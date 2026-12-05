@@ -45,7 +45,8 @@ pub struct ReviewTriageInput {
 pub struct ReviewDeps<'a> {
     pub forge: &'a dyn CodeForge,
     pub tracker: &'a dyn IssueTracker,
-    pub classifier: Option<&'a dyn ClassifierBackend>,
+    /// Holds the error from building the backend, so triage can publish it on the check instead of failing silently.
+    pub classifier: std::result::Result<Option<&'a dyn ClassifierBackend>, &'a Error>,
     pub git: &'a dyn GitInspector,
     pub rules: &'a dyn RuleRunner,
     pub ledger: Option<&'a dyn LedgerStore>,
@@ -55,7 +56,7 @@ impl fmt::Debug for ReviewDeps<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReviewDeps")
             .field("repo", &self.forge.repo_id().to_string())
-            .field("has_classifier", &self.classifier.is_some())
+            .field("has_classifier", &matches!(self.classifier, Ok(Some(_))))
             .field("has_ledger", &self.ledger.is_some())
             .finish_non_exhaustive()
     }
@@ -64,6 +65,7 @@ impl fmt::Debug for ReviewDeps<'_> {
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, and review classifiers.
 ///
 /// Publishes the `Review triage` check run on the head commit and enables auto-merge when configured.
+/// When the classifier cannot run, the check concludes `action_required` and names the failure.
 ///
 /// # Errors
 ///
@@ -140,8 +142,15 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         return Err(Error::Validation("fixed review rules returned no merge-base SHA".to_owned()));
     };
 
-    let Some(classifier_backend) = deps.classifier.filter(|_| config.classifier.backend != ClassifierBackendKind::None)
-    else {
+    let classifier_backend = match deps.classifier {
+        Ok(Some(backend)) if config.classifier.backend != ClassifierBackendKind::None => Some(backend),
+        Ok(_) => None,
+        Err(err) => {
+            let failure = Error::Classifier(err.to_string());
+            return Err(publish_classifier_failure(deps.forge, &pr.head_sha, &input.run_url, &config, failure));
+        }
+    };
+    let Some(classifier_backend) = classifier_backend else {
         let verdict = "May merge on its own (fixed rules only)";
         conclude_review(
             deps.forge,
@@ -158,46 +167,12 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         return Ok(CheckConclusion::Success);
     };
 
-    let issue = deps.tracker.get_issue(&issue_id)?;
-    let diff = deps.git.diff(&input.repo_path, &base_sha, &pr.head_sha)?;
-    let classifiers = load_review_classifiers(&input.repo_path)?;
-    let questions: BTreeMap<String, ClassifierQuestion> = classifiers
-        .iter()
-        .map(|(name, c)| {
-            (
-                name.clone(),
-                ClassifierQuestion {
-                    kind: "choice",
-                    instructions: c.instructions.clone(),
-                    criteria: c.criteria.clone(),
-                },
-            )
-        })
-        .collect();
-
-    let state = serde_json::json!({
-        "issue": {
-            "identifier": issue.id.to_string(),
-            "title": issue.title,
-            "description": issue.body.as_deref().unwrap_or(""),
-        },
-        "pull_request": {
-            "title": pr.title,
-            "description": pr.body,
-        },
-        "diff": diff,
-    });
-
-    let response = classifier_backend.evaluate(&ClassificationRequest {
-        model: config.classifier.model.clone(),
-        state,
-        questions,
-    })?;
-    let scores = score_review_answers(&classifiers, &response.answers, config.review.min_probability);
-    let failed_names: Vec<String> = scores.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
-
-    let summary_payload =
-        ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers: scores };
+    let classified =
+        classify_pull_request(deps, classifier_backend, &config, &input.repo_path, &issue_id, &base_sha, &pr);
+    let (summary_payload, failed_names) = match classified {
+        Ok(result) => result,
+        Err(err) => return Err(publish_classifier_failure(deps.forge, &pr.head_sha, &input.run_url, &config, err)),
+    };
 
     let (conclusion, verdict, hold_reasons) = if failed_names.is_empty() {
         (CheckConclusion::Success, "May merge on its own", Vec::new())
@@ -236,6 +211,83 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
     )?;
 
     Ok(conclusion)
+}
+
+/// Asks the classifier backend about the pull request and returns the scored summary and the held classifier names.
+fn classify_pull_request(
+    deps: &ReviewDeps<'_>,
+    backend: &dyn ClassifierBackend,
+    config: &ProjectConfig,
+    repo_path: &Path,
+    issue_id: &IssueId,
+    base_sha: &str,
+    pr: &PullRequest,
+) -> Result<(ReviewClassifierSummary, Vec<String>)> {
+    let issue = deps.tracker.get_issue(issue_id)?;
+    let diff = deps.git.diff(repo_path, base_sha, &pr.head_sha)?;
+    let classifiers = load_review_classifiers(repo_path)?;
+    let questions: BTreeMap<String, ClassifierQuestion> = classifiers
+        .iter()
+        .map(|(name, c)| {
+            (
+                name.clone(),
+                ClassifierQuestion {
+                    kind: "choice",
+                    instructions: c.instructions.clone(),
+                    criteria: c.criteria.clone(),
+                },
+            )
+        })
+        .collect();
+
+    let state = serde_json::json!({
+        "issue": {
+            "identifier": issue.id.to_string(),
+            "title": issue.title,
+            "description": issue.body.as_deref().unwrap_or(""),
+        },
+        "pull_request": {
+            "title": pr.title,
+            "description": pr.body,
+        },
+        "diff": diff,
+    });
+
+    let response =
+        backend.evaluate(&ClassificationRequest { model: config.classifier.model.clone(), state, questions })?;
+    let scores = score_review_answers(&classifiers, &response.answers, config.review.min_probability);
+    let failed_names: Vec<String> = scores.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
+
+    let summary_payload =
+        ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers: scores };
+    Ok((summary_payload, failed_names))
+}
+
+/// Publishes an `action_required` check naming why classification failed, then returns the failure.
+fn publish_classifier_failure(
+    forge: &dyn CodeForge,
+    head_sha: &str,
+    run_url: &str,
+    config: &ProjectConfig,
+    failure: Error,
+) -> Error {
+    let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
+    let published = conclude_review(
+        forge,
+        head_sha,
+        run_url,
+        CheckConclusion::ActionRequired,
+        "Review triage could not classify",
+        config.review.min_probability,
+        std::slice::from_ref(&reason),
+        None,
+    );
+    match published {
+        Ok(()) => failure,
+        Err(publish_err) => {
+            Error::Forge(format!("{failure}; publishing the Review triage check also failed: {publish_err}"))
+        }
+    }
 }
 
 struct FixedReviewEvaluation {
