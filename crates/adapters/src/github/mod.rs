@@ -70,6 +70,9 @@ impl GitHubAdapter {
     fn require_github_number(id: &IssueId) -> Result<u64> {
         match id {
             IssueId::GitHub(n) => Ok(*n),
+            IssueId::GitLab(n) => {
+                Err(Error::Tracker(format!("GitHub tracker expected a GitHub issue ID, got GitLab issue `#{n}`")))
+            }
             IssueId::Linear(ident) => Err(Error::Tracker(format!(
                 "GitHub tracker expected numeric issue ID, got Linear identifier `{ident}`"
             ))),

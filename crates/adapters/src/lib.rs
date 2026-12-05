@@ -4,6 +4,7 @@
 
 pub mod git;
 pub mod github;
+pub mod gitlab;
 pub mod harness;
 pub mod herdr;
 pub mod jev;

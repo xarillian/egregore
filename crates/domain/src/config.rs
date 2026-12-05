@@ -71,12 +71,43 @@ impl AutoMergeMode {
     }
 }
 
+/// Code forge backend configured for a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForgeKind {
+    #[default]
+    GitHub,
+    GitLab,
+}
+
+/// Code forge configuration from `[forge]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForgeConfig {
+    pub kind: ForgeKind,
+    pub host: Option<String>,
+}
+
+impl ForgeConfig {
+    /// Returns the GitLab v4 REST API base URL (`https://gitlab.com/api/v4` when `host` is unset).
+    #[must_use]
+    pub fn effective_gitlab_api_base(&self) -> String {
+        match &self.host {
+            None => "https://gitlab.com/api/v4".to_owned(),
+            Some(host) => {
+                let trimmed = host.trim_end_matches('/');
+                if trimmed.ends_with("/api/v4") { trimmed.to_owned() } else { format!("{trimmed}/api/v4") }
+            }
+        }
+    }
+}
+
 /// Issue tracker backend configured for a repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackerKind {
     #[default]
     GitHub,
+    GitLab,
     Linear,
 }
 
@@ -177,6 +208,7 @@ pub struct ProjectConfig {
     pub verify_cmd: Vec<String>,
     pub review_rules_cmd: Option<Vec<String>>,
     pub pre_edit_cmd: Option<Vec<String>>,
+    pub forge: ForgeConfig,
     pub tracker: TrackerConfig,
     pub classifier: ClassifierConfig,
     pub review: ReviewConfig,
@@ -190,10 +222,18 @@ struct RawProjectConfig {
     verify_cmd: Option<Vec<String>>,
     review_rules_cmd: Option<Vec<String>>,
     pre_edit_cmd: Option<Vec<String>>,
+    forge: Option<RawForgeConfig>,
     tracker: Option<RawTrackerConfig>,
     classifier: Option<RawClassifierConfig>,
     review: Option<RawReviewConfig>,
     worktree: Option<RawWorktreeConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawForgeConfig {
+    kind: Option<ForgeKind>,
+    host: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -260,6 +300,7 @@ impl ProjectConfig {
         validate_optional_cmd("review_rules_cmd", raw.review_rules_cmd.as_deref())?;
         validate_optional_cmd("pre_edit_cmd", raw.pre_edit_cmd.as_deref())?;
 
+        let forge = parse_forge(raw.forge)?;
         let tracker = parse_tracker(raw.tracker)?;
         let classifier = parse_classifier(raw.classifier)?;
         let review = parse_review(raw.review)?;
@@ -273,12 +314,27 @@ impl ProjectConfig {
             verify_cmd,
             review_rules_cmd: raw.review_rules_cmd,
             pre_edit_cmd: raw.pre_edit_cmd,
+            forge,
             tracker,
             classifier,
             review,
             worktree,
         })
     }
+}
+
+fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
+    let Some(f) = raw else {
+        return Ok(ForgeConfig::default());
+    };
+    let host = match f.host {
+        Some(h) if h.trim().is_empty() => {
+            return Err(Error::Config("forge.host must not be empty".to_owned()));
+        }
+        Some(h) => Some(h.trim().to_owned()),
+        None => None,
+    };
+    Ok(ForgeConfig { kind: f.kind.unwrap_or(ForgeKind::GitHub), host })
 }
 
 fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
@@ -354,7 +410,24 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoMergeMode, ClassifierBackendKind, ProbabilityFloor, ProjectConfig, TrackerKind};
+    use super::{AutoMergeMode, ClassifierBackendKind, ForgeKind, ProbabilityFloor, ProjectConfig, TrackerKind};
+
+    #[test]
+    fn parses_gitlab_forge_and_tracker_configuration() {
+        let toml = r#"
+[forge]
+kind = "gitlab"
+host = "https://gitlab.example.com/"
+
+[tracker]
+kind = "gitlab"
+"#;
+        let config = ProjectConfig::parse(toml).expect("valid gitlab config");
+        assert_eq!(config.forge.kind, ForgeKind::GitLab);
+        assert_eq!(config.forge.effective_gitlab_api_base(), "https://gitlab.example.com/api/v4");
+        assert_eq!(config.tracker.kind, TrackerKind::GitLab);
+        assert!(ProjectConfig::parse("[forge]\nhost = \"  \"").is_err());
+    }
 
     #[test]
     fn parses_linear_and_harness_configuration() {

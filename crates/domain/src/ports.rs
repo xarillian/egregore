@@ -21,20 +21,19 @@ pub struct RepoId {
 }
 
 impl RepoId {
-    /// Parses a repository slug of the form `owner/repo`.
+    /// Parses a repository slug of the form `owner/repo` (or `group/subgroup/repo` on GitLab).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if the slug is not two non-empty segments without whitespace.
+    /// Returns [`Error::Validation`] if any path segment is empty or contains whitespace.
     pub fn parse(slug: &str) -> Result<Self> {
-        let Some((owner, name)) = slug.split_once('/') else {
+        let Some((owner, name)) = slug.rsplit_once('/') else {
             return Err(Error::Validation(format!("repository must be `owner/repo`, got `{slug}`")));
         };
         if owner.is_empty()
             || name.is_empty()
-            || name.contains('/')
-            || owner.chars().any(char::is_whitespace)
             || name.chars().any(char::is_whitespace)
+            || owner.split('/').any(|seg| seg.is_empty() || seg.chars().any(char::is_whitespace))
         {
             return Err(Error::Validation(format!("invalid repository slug `{slug}`")));
         }
@@ -52,6 +51,7 @@ impl fmt::Display for RepoId {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IssueId {
     GitHub(u64),
+    GitLab(u64),
     Linear(String),
 }
 
@@ -64,13 +64,8 @@ impl IssueId {
     pub fn parse_for_tracker(raw: &str, tracker_kind: TrackerKind) -> Result<Self> {
         let trimmed = raw.trim();
         match tracker_kind {
-            TrackerKind::GitHub => {
-                let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
-                let number = digits.parse::<u64>().map_err(|err| {
-                    Error::Validation(format!("expected numeric GitHub issue number, got `{raw}`: {err}"))
-                })?;
-                Ok(Self::GitHub(number))
-            }
+            TrackerKind::GitHub => parse_numeric_issue(trimmed, raw).map(Self::GitHub),
+            TrackerKind::GitLab => parse_numeric_issue(trimmed, raw).map(Self::GitLab),
             TrackerKind::Linear => {
                 let Some((team, num)) = trimmed.split_once('-') else {
                     return Err(Error::Validation(format!("expected Linear identifier like `ENG-123`, got `{raw}`")));
@@ -91,7 +86,7 @@ impl IssueId {
     #[must_use]
     pub fn telemetry_number(&self) -> u64 {
         match self {
-            Self::GitHub(n) => *n,
+            Self::GitHub(n) | Self::GitLab(n) => *n,
             Self::Linear(ident) => {
                 ident.split_once('-').and_then(|(_, digits)| digits.parse::<u64>().ok()).unwrap_or(0)
             }
@@ -102,16 +97,21 @@ impl IssueId {
     #[must_use]
     pub fn worktree_slug(&self) -> String {
         match self {
-            Self::GitHub(n) => format!("issue-{n}"),
+            Self::GitHub(n) | Self::GitLab(n) => format!("issue-{n}"),
             Self::Linear(ident) => ident.to_ascii_lowercase(),
         }
     }
 }
 
+fn parse_numeric_issue(trimmed: &str, raw: &str) -> Result<u64> {
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    digits.parse::<u64>().map_err(|err| Error::Validation(format!("expected numeric issue number, got `{raw}`: {err}")))
+}
+
 impl fmt::Display for IssueId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GitHub(n) => write!(f, "#{n}"),
+            Self::GitHub(n) | Self::GitLab(n) => write!(f, "#{n}"),
             Self::Linear(ident) => f.write_str(ident),
         }
     }
@@ -691,18 +691,27 @@ mod tests {
         assert_eq!(parsed.name, "egregore");
         assert_eq!(parsed.to_string(), "xarillian/egregore");
 
+        let nested = RepoId::parse("acme/platform/payments").expect("nested gitlab subgroup");
+        assert_eq!(nested.owner, "acme/platform");
+        assert_eq!(nested.name, "payments");
+        assert_eq!(nested.to_string(), "acme/platform/payments");
+
         assert!(RepoId::parse("xarillian").is_err());
         assert!(RepoId::parse("/egregore").is_err());
         assert!(RepoId::parse("xarillian/").is_err());
-        assert!(RepoId::parse("a/b/c").is_err());
+        assert!(RepoId::parse("acme//payments").is_err());
         assert!(RepoId::parse("a/b c").is_err());
     }
 
     #[test]
-    fn issue_id_parses_for_github_and_linear() {
+    fn issue_id_parses_for_github_gitlab_and_linear() {
         assert_eq!(IssueId::parse_for_tracker("42", TrackerKind::GitHub).expect("gh"), IssueId::GitHub(42));
         assert_eq!(IssueId::parse_for_tracker("#42", TrackerKind::GitHub).expect("gh hash"), IssueId::GitHub(42));
         assert!(IssueId::parse_for_tracker("CHR-42", TrackerKind::GitHub).is_err());
+
+        assert_eq!(IssueId::parse_for_tracker("42", TrackerKind::GitLab).expect("gl"), IssueId::GitLab(42));
+        assert_eq!(IssueId::parse_for_tracker("#42", TrackerKind::GitLab).expect("gl hash"), IssueId::GitLab(42));
+        assert!(IssueId::parse_for_tracker("CHR-42", TrackerKind::GitLab).is_err());
 
         assert_eq!(
             IssueId::parse_for_tracker("chr-197", TrackerKind::Linear).expect("linear"),

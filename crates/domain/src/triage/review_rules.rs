@@ -56,6 +56,7 @@ impl CheckConclusion {
 pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> Option<IssueId> {
     match tracker.kind {
         TrackerKind::GitHub => extract_github_issue_id(body, head_ref).map(IssueId::GitHub),
+        TrackerKind::GitLab => extract_github_issue_id(body, head_ref).map(IssueId::GitLab),
         TrackerKind::Linear => {
             let team_key = tracker.team_key.as_deref()?;
             extract_linear_issue_id(body, head_ref, team_key).map(IssueId::Linear)

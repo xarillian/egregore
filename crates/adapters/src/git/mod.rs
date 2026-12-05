@@ -3,21 +3,34 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use egregore_domain::config::ForgeKind;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{GitInspector, RuleRunner};
 use egregore_domain::triage::review_rules::{HoldReason, parse_rule_command_output};
 
 /// Executes `git` commands against a local checkout.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct LocalGit;
+pub struct LocalGit {
+    forge: ForgeKind,
+}
+
+impl LocalGit {
+    /// Constructs a local git inspector configured for `forge` PR/MR ref layouts.
+    #[must_use]
+    pub const fn for_forge(forge: ForgeKind) -> Self {
+        Self { forge }
+    }
+}
 
 impl GitInspector for LocalGit {
     fn fetch_pr_refs(&self, repo_path: &Path, base_ref: &str, pr_number: u64) -> Result<()> {
         let base_refspec = format!("+refs/heads/{base_ref}:refs/triage/base");
-        let head_refspec = format!("+refs/pull/{pr_number}/head:refs/triage/head");
-        let _stdout = run_git(
-            repo_path,
-            &[
+        let head_refspec = match self.forge {
+            ForgeKind::GitHub => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
+            ForgeKind::GitLab => format!("+refs/merge-requests/{pr_number}/head:refs/triage/head"),
+        };
+        let args: Vec<&str> = match self.forge {
+            ForgeKind::GitHub => vec![
                 "-c",
                 "credential.helper=",
                 "-c",
@@ -29,7 +42,9 @@ impl GitInspector for LocalGit {
                 &base_refspec,
                 &head_refspec,
             ],
-        )?;
+            ForgeKind::GitLab => vec!["fetch", "--quiet", "--no-tags", "origin", &base_refspec, &head_refspec],
+        };
+        let _stdout = run_git(repo_path, &args)?;
         Ok(())
     }
 
