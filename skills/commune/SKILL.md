@@ -101,7 +101,7 @@ Keep to one line per decision in `decision.md`: the choice, then why. Findings, 
 
 ## Checks
 1. Run `bash ${CLAUDE_SKILL_DIR}/scripts/check.sh <directory>` and fix everything it reports. It checks that the seven files exist, that every relative link and anchor resolves, and that every source tag has a reference definition.
-2. Invoke the `unslop` skill on every document.
+2. Invoke the `humanize` skill on every document.
 3. Hand the brief to a cold reader. From the documents directory, run `claude -p --model haiku --tools Read --safe-mode --no-session-persistence "<prompt>" < /dev/null`. The prompt is `${CLAUDE_SKILL_DIR}/references/brief-reader-prompt.md` with the brief's path filled in. The reader has one tool, Read, and none of these instructions. Compare its report with what you meant the brief to say. Where they differ, or where it lists a gap that a reader should not be left with, rewrite the brief and run the reader again. The reader cannot see `analysis.md`, so check yourself that the brief does not repeat it.
 4. Read each prompt as a fresh session would. It should need nothing from another prompt or from this conversation.
 
