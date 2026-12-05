@@ -80,6 +80,22 @@ pub struct RoutingRule {
     pub effort: String,
 }
 
+/// Morning digest delivery settings configured under `[digest]` in `~/.config/egregore/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DigestConfig {
+    #[serde(default = "default_digest_enabled")]
+    pub enabled: bool,
+    pub hour: Option<u8>,
+    pub to: Option<String>,
+    pub from: Option<String>,
+}
+
+impl Default for DigestConfig {
+    fn default() -> Self {
+        Self { enabled: true, hour: None, to: None, from: None }
+    }
+}
+
 /// Daemon configuration parsed from `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DaemonConfig {
@@ -100,10 +116,18 @@ pub struct DaemonConfig {
     #[serde(default = "default_max_ci_repair_attempts")]
     pub max_ci_repair_attempts: u32,
     pub digest_hour: Option<u8>,
+    #[serde(default)]
+    pub digest: DigestConfig,
     pub worktree_base_dir: Option<PathBuf>,
 }
 
 impl DaemonConfig {
+    /// Returns the configured morning digest hour (`0..24`), preferring `[digest].hour` over `digest_hour`.
+    #[must_use]
+    pub fn effective_digest_hour(&self) -> Option<u8> {
+        self.digest.hour.or(self.digest_hour)
+    }
+
     /// Loads and validates daemon configuration from `path`.
     ///
     /// # Errors
@@ -133,6 +157,11 @@ impl DaemonConfig {
         }
         if config.poll_interval_secs == 0 {
             return Err(Error::Config("poll_interval_secs must be greater than zero".to_owned()));
+        }
+        if let Some(hour) = config.digest.hour
+            && hour >= 24
+        {
+            return Err(Error::Config(format!("digest.hour must be in 0..24, got {hour}")));
         }
         if let Some(hour) = config.digest_hour
             && hour >= 24
@@ -375,6 +404,10 @@ const fn default_max_ci_repair_attempts() -> u32 {
     2
 }
 
+const fn default_digest_enabled() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -529,5 +562,29 @@ effort = "low"
         let selected = select_ci_repairs(&candidates, &busy, 10, 2, now);
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].pr_number, 6);
+    }
+
+    #[test]
+    fn parses_digest_section_falls_back_to_digest_hour_and_rejects_invalid_hour() {
+        let configured = DaemonConfig::parse(
+            r#"
+[digest]
+enabled = false
+hour = 7
+to = "dev@example.com"
+from = "egregore@example.com"
+"#,
+        )
+        .expect("digest config");
+        assert!(!configured.digest.enabled);
+        assert_eq!(configured.effective_digest_hour(), Some(7));
+        assert_eq!(configured.digest.to.as_deref(), Some("dev@example.com"));
+        assert_eq!(configured.digest.from.as_deref(), Some("egregore@example.com"));
+
+        let legacy = DaemonConfig::parse("digest_hour = 8").expect("legacy digest_hour");
+        assert!(legacy.digest.enabled);
+        assert_eq!(legacy.effective_digest_hour(), Some(8));
+
+        assert!(DaemonConfig::parse("[digest]\nhour = 24").is_err());
     }
 }
