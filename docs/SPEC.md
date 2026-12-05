@@ -13,9 +13,15 @@ Each project owns domain correctness, and Egregore owns delivery orchestration.
 
 Keeping domain rules inside each repository ensures any contributor can build and verify the project without Egregore installed. Egregore invokes project checks through `.agents/egregore.toml` rather than hardcoding language rules.
 
-## Distribution and centralized workflows
+## Distribution, monorepo boundary, and centralized workflows
 
-- **Binary:** One static Rust executable (`egregore`) compiled from `~/dev/projects/egregore`, run locally on Arch Linux and inside GitHub Actions on Ubuntu.
+- **Single agentic monorepo:** `~/dev/projects/egregore` is the primary repository for shared agentic tooling, skills, and factory workflows. Machine dotfiles (`~/.agents`) hold only host-specific harness wiring, personal profiles, and symlinks consuming `egregore`.
+- **Workspace architecture:** `egregore` is structured as a 5-crate Rust workspace enforcing clean dependency boundaries at compile time:
+  - `crates/domain`: pure domain types, `.agents/egregore.toml` config, guardrail matching, fixed triage rules, classifier scoring, Markdown summary rendering, and port traits.
+  - `crates/engine`: orchestration workflows (`triage`, `sync`, `doctor`) depending only on `egregore-domain`.
+  - `crates/adapters`: concrete implementations for GitHub (`CodeForge` and `IssueTracker`), Linear (`IssueTracker`), Jev (`ClassifierBackend`), CLI harness voting (`ClassifierBackend`), local git/rule execution, and SQLite telemetry.
+  - `crates/cli`: the `egregore` CLI binary wiring concrete adapters from project configuration.
+  - `crates/integration`: walking-skeleton integration tests against local HTTP servers, temp git repos, and SQLite.
 - **Public repository:** `xarillian/egregore` is public so target repositories can call centralized GitHub Reusable Workflows (`issue-triage.yml`, `review-triage.yml`, `approval.yml`) via `workflow_call`.
 - **Caller stubs:** Participating repositories carry minimal `.github/workflows/egregore-*.yml` caller stubs pinned to an `egregore` release tag or commit SHA. `egregore sync` creates and updates those stubs.
 
@@ -74,10 +80,24 @@ review_rules_cmd = ["cargo", "xtask", "review-rules"]
 # Optional fast check run during pre-edit agent hooks.
 pre_edit_cmd = ["cargo", "xtask", "pre-edit"]
 
+[tracker]
+kind = "github" # "github" | "linear"
+# When kind = "linear":
+# team_key = "ENG"
+# queue_state = "Queued"
+# ready_state = "In Progress"
+# not_ready_state = "Todo"
+
+[classifier]
+backend = "jev" # "jev" | "harness" | "none"
+model = "jev-1.14.0"
+# When backend = "harness":
+# command = ["claude", "-p", "--output-format", "json"]
+# samples = 3
+
 [review]
 max_diff_lines = 500
 min_probability = 0.8
-jev_model = "jev-1.14.0"
 auto_merge = "squash" # "off" | "merge" | "squash" | "rebase"
 
 [worktree]

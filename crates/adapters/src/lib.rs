@@ -1,0 +1,10 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! Concrete adapters implementing `egregore-domain` ports for GitHub, Linear, Jev, CLI harnesses, git, and SQLite.
+
+pub mod git;
+pub mod github;
+pub mod harness;
+pub mod jev;
+pub mod ledger;
+pub mod linear;

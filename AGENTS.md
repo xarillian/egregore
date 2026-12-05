@@ -2,16 +2,24 @@
 
 Read [the specification](docs/SPEC.md) before designing or implementing factory features.
 
+## Crate boundaries
+
+- `crates/domain` holds pure domain logic and port traits (`IssueTracker`, `CodeForge`, `ClassifierBackend`, `GitInspector`, `RuleRunner`, `LedgerStore`). Never add HTTP, SQLite, or CLI dependencies to `crates/domain`.
+- `crates/engine` holds application orchestration depending only on `egregore-domain`. Never import adapters directly into `crates/engine`.
+- `crates/adapters` implements domain ports for external tools and APIs.
+- `crates/cli` parses arguments and wires concrete adapters.
+- `crates/integration` houses walking-skeleton integration tests.
+
 # Engineering rules
 
-- Do not add `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, `unreachable!`, or `std::process::exit` in non-test code. Return `Result` or `ExitCode` instead.
+- Do not add `unwrap`, `expect`, `panic!`, `todo`, `unimplemented`, `unreachable`, or `std::process::exit` in non-test code. Return `Result` or `ExitCode` instead.
 - Prefer `From`, `Into`, `TryFrom`, and `TryInto` over numeric `as` casts.
 - Do not silence errors with `.unwrap_or_default()` or `let _ = ...` unless discarding the result is explicitly part of the contract.
 - Do not add `#[allow(...)]` attributes or weaken workspace lints in `Cargo.toml` or `clippy.toml`.
 - Keep functions small, single-purpose, and free of duplicated logic.
 - Default to private fields and narrow visibility (`pub(crate)` when internal sharing suffices).
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization.
-- Every library crate root (`src/lib.rs`) must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
+- Every library crate root (`crates/*/src/lib.rs`) and `crates/cli/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 
 # Documentation and comments
 
@@ -25,10 +33,10 @@ Run all checks after edits and before committing:
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
-cargo test --all-targets
-cargo run -- doctor
+cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo test --workspace --all-targets
+cargo run --package egregore -- doctor
 ```
 
-Weekly mutation testing (`cargo mutants` with `cargo nextest`) runs via `.github/workflows/mutants.yml` targeting at least 95% caught mutants. Every PR should keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.
+Weekly mutation testing (`cargo mutants` with `cargo nextest`) runs via `.github/workflows/mutants.yml` targeting at least 95% caught mutants. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.

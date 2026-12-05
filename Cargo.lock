@@ -207,12 +207,48 @@ name = "egregore"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "egregore-adapters",
+ "egregore-domain",
+ "egregore-engine",
+]
+
+[[package]]
+name = "egregore-adapters"
+version = "0.1.0"
+dependencies = [
+ "egregore-domain",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "egregore-domain"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "toml",
- "ureq",
+]
+
+[[package]]
+name = "egregore-engine"
+version = "0.1.0"
+dependencies = [
+ "egregore-domain",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-integration"
+version = "0.1.0"
+dependencies = [
+ "egregore-adapters",
+ "egregore-domain",
+ "egregore-engine",
+ "serde_json",
 ]
 
 [[package]]

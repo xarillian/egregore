@@ -1,0 +1,112 @@
+//! Local git CLI and project rule-command adapters implementing [`GitInspector`] and [`RuleRunner`].
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{GitInspector, RuleRunner};
+use egregore_domain::triage::review_rules::{HoldReason, parse_rule_command_output};
+
+/// Executes `git` commands against a local checkout.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocalGit;
+
+impl GitInspector for LocalGit {
+    fn fetch_pr_refs(&self, repo_path: &Path, base_ref: &str, pr_number: u64) -> Result<()> {
+        let base_refspec = format!("+refs/heads/{base_ref}:refs/triage/base");
+        let head_refspec = format!("+refs/pull/{pr_number}/head:refs/triage/head");
+        let _stdout = run_git(
+            repo_path,
+            &[
+                "-c",
+                "credential.helper=",
+                "-c",
+                "credential.helper=!gh auth git-credential",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "origin",
+                &base_refspec,
+                &head_refspec,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn merge_base(&self, repo_path: &Path, base_sha: &str, head_sha: &str) -> Result<String> {
+        Ok(run_git(repo_path, &["merge-base", base_sha, head_sha])?.trim().to_owned())
+    }
+
+    fn changed_paths(&self, repo_path: &Path, base: &str, head: &str) -> Result<Vec<PathBuf>> {
+        let output = run_git(repo_path, &["diff", "-z", "--name-status", "--find-renames", base, head])?;
+        let mut fields = output.split('\0').filter(|f| !f.is_empty());
+        let mut paths = Vec::new();
+
+        while let Some(status) = fields.next() {
+            match status.chars().next() {
+                Some('R' | 'C') => {
+                    if let Some(src) = fields.next() {
+                        paths.push(PathBuf::from(src));
+                    }
+                    if let Some(dst) = fields.next() {
+                        paths.push(PathBuf::from(dst));
+                    }
+                }
+                Some(_) => {
+                    if let Some(name) = fields.next() {
+                        paths.push(PathBuf::from(name));
+                    }
+                }
+                None => {}
+            }
+        }
+
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String> {
+        run_git(repo_path, &["diff", base, head])
+    }
+}
+
+/// Executes project-defined deterministic review rule commands.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocalRuleRunner;
+
+impl RuleRunner for LocalRuleRunner {
+    fn run_review_rules(&self, repo_path: &Path, cmd: &[String], base: &str, head: &str) -> Result<Vec<HoldReason>> {
+        let Some((program, args)) = cmd.split_first() else {
+            return Ok(Vec::new());
+        };
+        let output = Command::new(program)
+            .args(args)
+            .arg(base)
+            .arg(head)
+            .current_dir(repo_path)
+            .output()
+            .map_err(|err| Error::RuleCommand(format!("failed to execute `{program}`: {err}")))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::RuleCommand(format!("`{program}` exited with {}: {}", output.status, stderr.trim())));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_rule_command_output(&stdout)
+    }
+}
+
+fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(repo_path)
+        .output()
+        .map_err(|err| Error::Git(format!("failed to run git: {err}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Git(format!("git {} failed: {}", args.join(" "), stderr.trim())));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}

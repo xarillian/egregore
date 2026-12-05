@@ -1,0 +1,62 @@
+//! Typesafe Jev HTTP adapter implementing [`ClassifierBackend`].
+
+use std::fmt;
+use std::time::Duration;
+
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{ClassificationRequest, ClassificationResponse, ClassifierBackend};
+
+const DEFAULT_JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Blocking HTTP client for the Typesafe Jev classifier API.
+pub struct JevAdapter {
+    endpoint_url: String,
+    api_key: String,
+    agent: ureq::Agent,
+}
+
+impl fmt::Debug for JevAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JevAdapter").field("endpoint_url", &self.endpoint_url).field("api_key", &"[REDACTED]").finish()
+    }
+}
+
+impl JevAdapter {
+    /// Creates a Jev adapter targeting the production Typesafe API endpoint.
+    #[must_use]
+    pub fn new(api_key: impl Into<String>) -> Self {
+        Self::with_endpoint_url(DEFAULT_JEV_URL, api_key)
+    }
+
+    /// Creates a Jev adapter targeting a custom endpoint URL (for integration tests).
+    #[must_use]
+    pub fn with_endpoint_url(endpoint_url: impl Into<String>, api_key: impl Into<String>) -> Self {
+        let config =
+            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
+        Self { endpoint_url: endpoint_url.into(), api_key: api_key.into(), agent: config.into() }
+    }
+}
+
+impl ClassifierBackend for JevAdapter {
+    fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
+        let mut response = self
+            .agent
+            .post(&self.endpoint_url)
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .send_json(request)
+            .map_err(|err| Error::Http(err.to_string()))?;
+
+        let status = response.status().as_u16();
+        if status != 200 {
+            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Classifier(format!("Jev answered HTTP {status}: {body}")));
+        }
+
+        response
+            .body_mut()
+            .read_json::<ClassificationResponse>()
+            .map_err(|err| Error::Classifier(format!("invalid Jev JSON response: {err}")))
+    }
+}

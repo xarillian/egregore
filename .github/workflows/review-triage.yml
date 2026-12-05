@@ -90,4 +90,4 @@ jobs:
           if [ -n "$HEAD_SHA" ]; then
             args+=(--head-sha "$HEAD_SHA")
           fi
-          cargo run --manifest-path egregore/Cargo.toml --locked -- "${args[@]}"
+          cargo run --manifest-path egregore/Cargo.toml --package egregore --locked -- "${args[@]}"

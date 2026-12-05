@@ -1,0 +1,408 @@
+//! Linear GraphQL adapter implementing [`IssueTracker`] for work and Linear-backed repositories.
+
+use std::fmt;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{
+    CommentAuthorKind, IssueComment, IssueId, IssueReadinessState, IssueTracker, TrackerIssue,
+};
+use egregore_domain::triage::issue_rules::IssueType;
+
+const DEFAULT_GRAPHQL_URL: &str = "https://api.linear.app/graphql";
+const DEFAULT_OAUTH_TOKEN_URL: &str = "https://api.linear.app/oauth/token";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Authentication credentials supported by the Linear API.
+#[derive(Clone)]
+pub enum LinearAuth {
+    ApiKey(String),
+    OAuthClientCredentials { client_id: String, client_secret: String, token_url: String },
+}
+
+impl LinearAuth {
+    /// Constructs OAuth client-credentials authentication using Linear's production token endpoint.
+    #[must_use]
+    pub fn oauth(client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+        Self::OAuthClientCredentials {
+            client_id: client_id.into(),
+            client_secret: client_secret.into(),
+            token_url: DEFAULT_OAUTH_TOKEN_URL.to_owned(),
+        }
+    }
+}
+
+impl fmt::Debug for LinearAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ApiKey(_) => f.write_str("ApiKey([REDACTED])"),
+            Self::OAuthClientCredentials { client_id, token_url, .. } => f
+                .debug_struct("OAuthClientCredentials")
+                .field("client_id", client_id)
+                .field("token_url", token_url)
+                .field("client_secret", &"[REDACTED]")
+                .finish(),
+        }
+    }
+}
+
+/// Linear GraphQL client implementing [`IssueTracker`].
+pub struct LinearAdapter {
+    auth: LinearAuth,
+    graphql_url: String,
+    queue_state: String,
+    ready_state: String,
+    not_ready_state: String,
+    agent: ureq::Agent,
+}
+
+impl fmt::Debug for LinearAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinearAdapter")
+            .field("auth", &self.auth)
+            .field("graphql_url", &self.graphql_url)
+            .field("queue_state", &self.queue_state)
+            .field("ready_state", &self.ready_state)
+            .field("not_ready_state", &self.not_ready_state)
+            .finish()
+    }
+}
+
+impl LinearAdapter {
+    /// Creates a Linear adapter targeting `api.linear.app/graphql`.
+    #[must_use]
+    pub fn new(
+        auth: LinearAuth,
+        queue_state: impl Into<String>,
+        ready_state: impl Into<String>,
+        not_ready_state: impl Into<String>,
+    ) -> Self {
+        Self::with_graphql_url(auth, DEFAULT_GRAPHQL_URL, queue_state, ready_state, not_ready_state)
+    }
+
+    /// Creates a Linear adapter targeting a custom GraphQL endpoint (for integration tests).
+    #[must_use]
+    pub fn with_graphql_url(
+        auth: LinearAuth,
+        graphql_url: impl Into<String>,
+        queue_state: impl Into<String>,
+        ready_state: impl Into<String>,
+        not_ready_state: impl Into<String>,
+    ) -> Self {
+        let config =
+            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
+        Self {
+            auth,
+            graphql_url: graphql_url.into(),
+            queue_state: queue_state.into(),
+            ready_state: ready_state.into(),
+            not_ready_state: not_ready_state.into(),
+            agent: config.into(),
+        }
+    }
+
+    fn require_identifier(id: &IssueId) -> Result<&str> {
+        match id {
+            IssueId::Linear(ident) => Ok(ident.as_str()),
+            IssueId::GitHub(n) => {
+                Err(Error::Tracker(format!("Linear tracker expected `TEAM-123` identifier, got GitHub issue `#{n}`")))
+            }
+        }
+    }
+
+    fn authorization_header(&self) -> Result<String> {
+        match &self.auth {
+            LinearAuth::ApiKey(key) => Ok(key.clone()),
+            LinearAuth::OAuthClientCredentials { client_id, client_secret, token_url } => {
+                let mut response = self
+                    .agent
+                    .post(token_url)
+                    .send_form([
+                        ("grant_type", "client_credentials"),
+                        ("scope", "read,write"),
+                        ("client_id", client_id.as_str()),
+                        ("client_secret", client_secret.as_str()),
+                    ])
+                    .map_err(|err| Error::Http(err.to_string()))?;
+
+                let status = response.status().as_u16();
+                if !(200..300).contains(&status) {
+                    let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+                    return Err(Error::Tracker(format!("Linear OAuth failed with HTTP {status}: {body}")));
+                }
+                let parsed: OAuthTokenResponse = response
+                    .body_mut()
+                    .read_json()
+                    .map_err(|err| Error::Tracker(format!("invalid Linear OAuth JSON: {err}")))?;
+                Ok(format!("Bearer {}", parsed.access_token))
+            }
+        }
+    }
+
+    fn fetch_raw_issue(&self, identifier: &str) -> Result<RawLinearIssue> {
+        let query = r"
+            query($id: String!) {
+              issue(id: $id) {
+                id
+                identifier
+                title
+                description
+                state { name }
+                labels { nodes { name } }
+                comments { nodes { body createdAt user { name app } } }
+                inverseRelations { nodes { type issue { identifier state { type } } } }
+                team { states { nodes { id name } } }
+              }
+            }
+        ";
+        let data: IssueQueryData = self.graphql(query, &serde_json::json!({ "id": identifier }))?;
+        data.issue.ok_or_else(|| Error::Tracker(format!("Linear issue `{identifier}` was not found")))
+    }
+
+    fn move_to_state(&self, raw: &RawLinearIssue, target_state: &str) -> Result<()> {
+        let state_id =
+            raw.team.states.nodes.iter().find(|s| s.name == target_state).map(|s| s.id.as_str()).ok_or_else(|| {
+                Error::Tracker(format!("Linear team for {} has no state named `{target_state}`", raw.identifier))
+            })?;
+
+        let mutation = r"
+            mutation($id: String!, $state: String!) {
+              issueUpdate(id: $id, input: {stateId: $state}) { success }
+            }
+        ";
+        let data: IssueUpdateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "state": state_id }))?;
+        if !data.issue_update.success {
+            return Err(Error::Tracker(format!("Linear refused moving {} to `{target_state}`", raw.identifier)));
+        }
+        Ok(())
+    }
+
+    fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
+        let auth_header = self.authorization_header()?;
+        let payload = serde_json::json!({ "query": query, "variables": variables });
+        let mut response = self
+            .agent
+            .post(&self.graphql_url)
+            .header("Authorization", &auth_header)
+            .header("Content-Type", "application/json")
+            .send_json(&payload)
+            .map_err(|err| Error::Http(err.to_string()))?;
+
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Tracker(format!("Linear GraphQL failed with HTTP {status}: {body}")));
+        }
+
+        let envelope: GraphQlEnvelope<Resp> = response
+            .body_mut()
+            .read_json()
+            .map_err(|err| Error::Tracker(format!("invalid Linear GraphQL JSON: {err}")))?;
+
+        if let Some(errors) = envelope.errors
+            && !errors.is_empty()
+        {
+            let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
+            return Err(Error::Tracker(format!("Linear GraphQL errors: {}", joined.join("; "))));
+        }
+
+        envelope.data.ok_or_else(|| Error::Tracker("Linear GraphQL response had no `data` field".to_owned()))
+    }
+}
+
+impl IssueTracker for LinearAdapter {
+    fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+
+        let readiness_state = if raw.state.name == self.queue_state {
+            IssueReadinessState::ReadyForTriage
+        } else {
+            IssueReadinessState::Other(format!("is in {}, not {}", raw.state.name, self.queue_state))
+        };
+
+        let labels: Vec<String> = raw.labels.nodes.into_iter().map(|l| l.name).collect();
+        let issue_type = if labels.iter().any(|l| l.eq_ignore_ascii_case("Decision")) {
+            Some(IssueType::Decision)
+        } else if labels.iter().any(|l| l.eq_ignore_ascii_case("Research")) {
+            Some(IssueType::Research)
+        } else {
+            None
+        };
+
+        let comments = raw
+            .comments
+            .nodes
+            .into_iter()
+            .map(|c| {
+                let (author, author_kind) = match c.user {
+                    Some(user) => {
+                        let kind =
+                            if user.app == Some(true) { CommentAuthorKind::Bot } else { CommentAuthorKind::Human };
+                        (user.name, kind)
+                    }
+                    None => ("app".to_owned(), CommentAuthorKind::Bot),
+                };
+                IssueComment { author, body: c.body, created_at: c.created_at, author_kind }
+            })
+            .collect();
+
+        let open_blockers = raw
+            .inverse_relations
+            .nodes
+            .into_iter()
+            .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
+            .map(|rel| rel.issue.identifier)
+            .collect();
+
+        Ok(TrackerIssue {
+            id: IssueId::Linear(raw.identifier),
+            title: raw.title,
+            body: raw.description,
+            readiness_state,
+            labels,
+            issue_type,
+            comments,
+            open_blockers,
+        })
+    }
+
+    fn mark_ready(&self, id: &IssueId) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        self.move_to_state(&raw, &self.ready_state)
+    }
+
+    fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        self.move_to_state(&raw, &self.not_ready_state)?;
+
+        let mut body =
+            format!("Issue triage moved this issue back to {}. It is not ready for an agent:\n", self.not_ready_state);
+        for reason in reasons {
+            body.push_str("\n- ");
+            body.push_str(reason);
+        }
+        body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.queue_state));
+
+        let mutation = r"
+            mutation($id: String!, $body: String!) {
+              commentCreate(input: {issueId: $id, body: $body}) { success }
+            }
+        ";
+        let data: CommentCreateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "body": body }))?;
+        if !data.comment_create.success {
+            return Err(Error::Tracker(format!("Linear refused creating comment on {}", raw.identifier)));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OAuthTokenResponse {
+    access_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlEnvelope<T> {
+    data: Option<T>,
+    errors: Option<Vec<GraphQlError>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlError {
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueQueryData {
+    issue: Option<RawLinearIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLinearIssue {
+    id: String,
+    identifier: String,
+    title: String,
+    description: Option<String>,
+    state: NamedNode,
+    labels: Nodes<NamedNode>,
+    comments: Nodes<RawLinearComment>,
+    inverse_relations: Nodes<RawInverseRelation>,
+    team: RawTeam,
+}
+
+#[derive(Debug, Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NamedNode {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLinearComment {
+    body: String,
+    created_at: String,
+    user: Option<RawLinearUser>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawLinearUser {
+    name: String,
+    app: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawInverseRelation {
+    #[serde(rename = "type")]
+    kind: String,
+    issue: RawRelatedIssue,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRelatedIssue {
+    identifier: String,
+    state: RawStateType,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawStateType {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTeam {
+    states: Nodes<RawWorkflowState>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawWorkflowState {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueUpdateData {
+    issue_update: SuccessFlag,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentCreateData {
+    comment_create: SuccessFlag,
+}
+
+#[derive(Debug, Deserialize)]
+struct SuccessFlag {
+    success: bool,
+}

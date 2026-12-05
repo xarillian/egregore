@@ -1,7 +1,7 @@
 # Changes to these files always hold review triage for maintainer inspection.
 .agents/protected
 **/AGENTS.md
-Cargo.toml
+**/Cargo.toml
 Cargo.lock
 clippy.toml
 rustfmt.toml

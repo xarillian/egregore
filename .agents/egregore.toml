@@ -1,10 +1,16 @@
 default_branch = "main"
-verify_cmd = ["cargo", "test"]
+verify_cmd = ["cargo", "test", "--workspace", "--all-targets"]
+
+[tracker]
+kind = "github"
+
+[classifier]
+backend = "jev"
+model = "jev-1.14.0"
 
 [review]
 max_diff_lines = 500
 min_probability = 0.8
-jev_model = "jev-1.14.0"
 auto_merge = "squash"
 
 [worktree]
