@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -141,12 +141,15 @@ enum Commands {
         /// Send via Resend instead of printing the digest to stdout.
         #[arg(long)]
         send: bool,
-        /// Recipient email (defaults to `$EGREGORE_DIGEST_TO`).
+        /// Recipient email (defaults to `[digest].to` or `$EGREGORE_DIGEST_TO`).
         #[arg(long)]
         to: Option<String>,
-        /// Sender email (defaults to `$EGREGORE_DIGEST_FROM` or `egregore@resend.dev`).
+        /// Sender email (defaults to `[digest].from`, `$EGREGORE_DIGEST_FROM`, or `egregore@resend.dev`).
         #[arg(long)]
         from: Option<String>,
+        /// Path to daemon configuration TOML (`~/.config/egregore/config.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Optional path to the SQLite ledger database.
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -512,7 +515,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         },
-        Commands::Digest { send, to, from, ledger } => {
+        Commands::Digest { send, to, from, config, ledger } => {
+            let daemon_cfg = load_optional_daemon_config(config.as_deref())?;
             let db_path = match ledger {
                 Some(p) => p,
                 None => SqliteLedger::default_path()?,
@@ -521,22 +525,28 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let now_iso = epoch_secs_to_iso(now_secs);
             let recipient = to
+                .or_else(|| daemon_cfg.as_ref().and_then(|c| c.digest.to.clone()))
                 .or_else(|| env::var("EGREGORE_DIGEST_TO").ok())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "dry-run@localhost".to_owned());
             let sender_addr = from
+                .or_else(|| daemon_cfg.as_ref().and_then(|c| c.digest.from.clone()))
                 .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "egregore@resend.dev".to_owned());
 
             if send {
                 if recipient == "dry-run@localhost" {
-                    return Err(Error::Config("--to or EGREGORE_DIGEST_TO must be set with --send".to_owned()));
+                    return Err(Error::Config(
+                        "--to, [digest].to, or EGREGORE_DIGEST_TO must be set with --send".to_owned(),
+                    ));
                 }
-                let api_key = env::var("RESEND_API_KEY")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| Error::Config("RESEND_API_KEY must be set with --send".to_owned()))?;
+                let api_key = resolve_resend_api_key().ok_or_else(|| {
+                    Error::Config(
+                        "RESEND_API_KEY must be set in env or system keyring (`service egregore key RESEND_API_KEY`) with --send"
+                            .to_owned(),
+                    )
+                })?;
                 let adapter = ResendEmailAdapter::new(api_key);
                 let email = send_digest(&ledger_conn, &adapter, &recipient, &sender_addr, &now_iso)?;
                 writeln!(io::stdout().lock(), "Sent digest `{}` to {recipient}.", email.subject)?;
@@ -956,19 +966,54 @@ fn require_linear_auth() -> Result<LinearAuth> {
     Err(Error::Config("LINEAR_API_KEY or LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET must be set".to_owned()))
 }
 
+fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
+    if let Some(p) = path {
+        return Ok(Some(DaemonConfig::load(p)?));
+    }
+    let default_path = DaemonConfig::default_path()?;
+    if default_path.is_file() {
+        return Ok(Some(DaemonConfig::load(&default_path)?));
+    }
+    Ok(None)
+}
+
+fn resolve_resend_api_key() -> Option<String> {
+    if let Some(val) = env::var("RESEND_API_KEY").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        return Some(val);
+    }
+
+    #[cfg(target_os = "macos")]
+    let output = Command::new("security")
+        .args(["find-generic-password", "-s", "egregore", "-a", "RESEND_API_KEY", "-w"])
+        .output()
+        .ok()?;
+
+    #[cfg(not(target_os = "macos"))]
+    let output =
+        Command::new("secret-tool").args(["lookup", "service", "egregore", "key", "RESEND_API_KEY"]).output().ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!val.is_empty()).then_some(val)
+}
+
 fn maybe_send_scheduled_digest(
     daemon_cfg: &DaemonConfig,
     ledger: &SqliteLedger,
     regina_hour: u8,
     now_secs: u64,
 ) -> Result<()> {
-    if daemon_cfg.digest_hour != Some(regina_hour) {
+    if !daemon_cfg.digest.enabled || daemon_cfg.effective_digest_hour() != Some(regina_hour) {
         return Ok(());
     }
-    let Some(api_key) = env::var("RESEND_API_KEY").ok().filter(|s| !s.trim().is_empty()) else {
+    let Some(api_key) = resolve_resend_api_key() else {
         return Ok(());
     };
-    let Some(recipient) = env::var("EGREGORE_DIGEST_TO").ok().filter(|s| !s.trim().is_empty()) else {
+    let Some(recipient) =
+        daemon_cfg.digest.to.clone().or_else(|| env::var("EGREGORE_DIGEST_TO").ok()).filter(|s| !s.trim().is_empty())
+    else {
         return Ok(());
     };
     let now_iso = epoch_secs_to_iso(now_secs);
@@ -976,8 +1021,11 @@ fn maybe_send_scheduled_digest(
     if ledger.last_digest_cursor()?.as_deref().and_then(|s| s.get(..10)) == Some(today) {
         return Ok(());
     }
-    let sender = env::var("EGREGORE_DIGEST_FROM")
-        .ok()
+    let sender = daemon_cfg
+        .digest
+        .from
+        .clone()
+        .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "egregore@resend.dev".to_owned());
     let adapter = ResendEmailAdapter::new(api_key);
