@@ -1,0 +1,12 @@
+instructions: >-
+  How far does `diff` depart from what `issue` asks for? `issue` is authoritative. `pull_request.description` can
+  explain a departure, but explaining it does not make it smaller.
+criteria:
+  trivial: Changes no behavior, such as formatting, comments, documentation, or typos.
+  same_intent: >-
+    Does what `issue` asks. Any departure adjusts only a detail and keeps what `issue` asks for, such as a different
+    name or a test of the same behavior at a slightly different point.
+  different: >-
+    Does more than, less than, or other than `issue` asks, such as changing or testing a different behavior, or
+    leaving out part of what `issue` asks for, whether or not `pull_request.description` declares it.
+merges_on: [trivial, same_intent]

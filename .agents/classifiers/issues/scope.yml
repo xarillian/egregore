@@ -1,0 +1,9 @@
+instructions: >-
+  Does `issue` state what changes, and what the change leaves alone?
+  Read `issue.comments` as part of the issue. Later comments can settle or narrow an issue.
+criteria:
+  bounded: >-
+    The issue states what changes and provides clear boundaries through an Out of Scope section, named modules or commands, or concrete behavior constraints.
+  unbounded: >-
+    The issue leaves the bounds of the change to the agent, such as "improve triage" with no target, or "clean up the CLI" with no definition.
+starts_on: [bounded]

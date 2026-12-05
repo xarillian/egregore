@@ -1,0 +1,11 @@
+default_branch = "main"
+verify_cmd = ["cargo", "test"]
+
+[review]
+max_diff_lines = 500
+min_probability = 0.8
+jev_model = "jev-1.14.0"
+auto_merge = "squash"
+
+[worktree]
+shared_target_dir = true

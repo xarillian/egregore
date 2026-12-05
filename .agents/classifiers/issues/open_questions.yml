@@ -1,0 +1,9 @@
+instructions: >-
+  Does `issue` leave a choice open that an agent would have to make before or during the work?
+  Read `issue.comments` as part of the issue. Later comments can settle or narrow an issue.
+criteria:
+  "yes": >-
+    The issue has an entry under "Open". Or, anywhere in its text asks a question, hedges, or offers options without choosing one, such as "whether", "maybe", "TBD", or two approaches with no pick.
+  "no": >-
+    Settles every choice the work needs. A note that records a choice already made, or names a later issue, does not count.
+starts_on: ["no"]

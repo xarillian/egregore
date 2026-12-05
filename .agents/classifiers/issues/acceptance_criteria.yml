@@ -1,0 +1,9 @@
+instructions: >-
+  Can a reviewer check a pull request against each acceptance criterion in `issue`?
+  Read `issue.comments` as part of the issue. Later comments can settle or narrow an issue.
+criteria:
+  checkable: >-
+    The issue has numbered acceptance criteria. Each criterion states a result a reviewer can verify from a diff, a test, or a command output.
+  uncheckable: >-
+    The issue has no acceptance criteria, or has acceptance criteria that is vague or a matter of taste, such as "is fast" or "is ergonomic".
+starts_on: [checkable]

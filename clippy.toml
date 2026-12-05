@@ -1,0 +1,11 @@
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+max-fn-params-bools = 0
+max-struct-bools = 1
+
+disallowed-methods = [
+    { path = "core::result::Result::unwrap_or_default", reason = "Do not silence errors with unwrap_or_default; propagate or handle Err explicitly" },
+]

@@ -1,0 +1,10 @@
+# Changes to these files always hold review triage for maintainer inspection.
+.agents/protected
+**/AGENTS.md
+Cargo.toml
+Cargo.lock
+clippy.toml
+rustfmt.toml
+rust-toolchain.toml
+.github/
+docs/SPEC.md

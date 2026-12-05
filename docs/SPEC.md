@@ -1,0 +1,174 @@
+# Egregore specification
+
+Egregore is a GitHub-native software factory for agent-driven development across multiple repositories. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
+
+## Boundary between projects and Egregore
+
+Each project owns domain correctness, and Egregore owns delivery orchestration.
+
+| Owner | Responsibility | Artifacts |
+|---|---|---|
+| Project repository | Domain correctness and safety checks | Test suite (`verify_cmd`), linters, domain static rules (`review_rules_cmd`, `pre_edit_cmd`), `.agents/guardrails`, `.agents/protected`, `.agents/classifiers/`, `.agents/egregore.toml` |
+| Egregore | Delivery orchestration and process quality | Issue and review triage runners, Jev client, guardrail enforcement, worktree lifecycle, harness scheduling, PR and commit formatting checks, CI self-repair, snag intake, SQLite ledger, email digest |
+
+Keeping domain rules inside each repository ensures any contributor can build and verify the project without Egregore installed. Egregore invokes project checks through `.agents/egregore.toml` rather than hardcoding language rules.
+
+## Distribution and centralized workflows
+
+- **Binary:** One static Rust executable (`egregore`) compiled from `~/dev/projects/egregore`, run locally on Arch Linux and inside GitHub Actions on Ubuntu.
+- **Public repository:** `xarillian/egregore` is public so target repositories can call centralized GitHub Reusable Workflows (`issue-triage.yml`, `review-triage.yml`, `approval.yml`) via `workflow_call`.
+- **Caller stubs:** Participating repositories carry minimal `.github/workflows/egregore-*.yml` caller stubs pinned to an `egregore` release tag or commit SHA. `egregore sync` creates and updates those stubs.
+
+## Shared skills
+
+`egregore/skills/` is the canonical home for cross-project delivery and writing skills:
+
+- `humanize`
+- `humanize-technical`
+- `pr-authoring`
+- `implementation-flow`
+- `branch-standards`
+- `commit-standards`
+- `mending` (updated to invoke `egregore snag report`)
+
+`~/.agents/skills` links to `egregore/skills/` so interactive sessions and factory-dispatched sessions read the same skill definitions.
+
+## GitHub contract
+
+Egregore reads GitHub state directly and replaces all Linear integrations.
+
+### Standardized labels
+
+`egregore sync` creates and reconciles the following labels on every managed repository.
+
+| Label | Scope | Meaning |
+|---|---|---|
+| `egregore:triage` | Issue | Maintainer offers the issue for readiness triage |
+| `egregore:under-specified` | Issue | Issue failed readiness triage and holds feedback comments |
+| `egregore:implementation` | Issue | Issue passed readiness triage and awaits pickup |
+| `egregore:in-progress` | Issue | Issue is claimed by an active worktree and agent |
+| `egregore:needs-human` | Issue | Agent stopped on an open decision, guardrail block, or retry cap |
+| `egregore:review` | Pull request | Maintainer requests review triage on an external PR or current head commit |
+| `egregore:bypass` | Pull request | Maintainer signs off the current head commit to bypass review triage |
+| `p0`, `p1`, `p2`, `p3` | Issue | Priority from urgent (`p0`) to low (`p3`). Unlabelled issues sort last |
+
+### Native GitHub metadata
+
+- **Issue types:** Code triage skips non-code GitHub Issue Types (`Decision`, `Research`).
+- **Dependencies:** Pickup queries GitHub GraphQL `blockedBy` nodes and skips any issue with an open blocker.
+- **Collapsible blocks:** `## Open` section parsing ends at the next Markdown heading, a line starting with `<details` (case-insensitive), or `+++`.
+- **PR-to-issue linking:** Review triage extracts the linked issue from `Closes #N`, `Fixes #N`, or `Resolves #N` in the PR body, falling back to the branch name (`egregore/<n>-<slug>` or `feature/<n>-<slug>`).
+
+## Per-project manifest
+
+Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`.
+
+```toml
+default_branch = "master"
+verify_cmd = ["cargo", "xtask"]
+
+# Optional deterministic diff rules run from the trusted default branch during review triage.
+# Expected stdout: one JSON object per line, {"reason": "...", "findings": ["..."]}.
+review_rules_cmd = ["cargo", "xtask", "review-rules"]
+
+# Optional fast check run during pre-edit agent hooks.
+pre_edit_cmd = ["cargo", "xtask", "pre-edit"]
+
+[review]
+max_diff_lines = 500
+min_probability = 0.8
+jev_model = "jev-1.14.0"
+auto_merge = "squash" # "off" | "merge" | "squash" | "rebase"
+
+[worktree]
+shared_target_dir = true
+```
+
+## CLI and daemon subcommands
+
+1. **`egregore triage issue <owner/repo> <number>`**
+   Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with Jev (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and Jev's top concern.
+
+2. **`egregore triage review <owner/repo> <pr>`**
+   Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA or applied `egregore:bypass` after the head commit's CI run was created. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, linked GitHub issue present, and optional `review_rules_cmd` passes), runs Jev against `.agents/classifiers/review/*.yml`, posts the `Review triage` check run with an action-first summary, and enables GitHub auto-merge when `success` and `auto_merge != "off"`.
+
+3. **`egregore run [--once]`**
+   Local multi-project daemon configured by `~/.config/egregore/config.toml`. Each pass executes six steps in order:
+   1. Sync recent GitHub PR, check, and review outcomes into SQLite, recording maintainer overrides.
+   2. Remove finished worktrees, local branches, and factory Herdr terminals for merged or closed PRs unless dirty or occupied by a non-factory terminal.
+   3. Check open factory PRs for debounced CI failures and resume repairs.
+   4. Check active agent terminals for stalls or loop caps and escalate to `egregore:needs-human`.
+   5. Check default-branch CI health per project, select eligible unblocked `egregore:implementation` issues across projects, route to an available `(harness, model, effort)`, swap to `egregore:in-progress`, prepare the worktree, and launch via `hc`.
+   6. Aggregate new snags into self-repair or self-improvement issues and send the morning digest if due.
+
+4. **`egregore hooks <claude|antigravity|pi> <session-start|pre-edit|pre-pr|commit-msg|stop>`**
+   Uniform hook handler for supported agent harnesses. Enforces `.agents/guardrails`, wires `.githooks`, runs optional `pre_edit_cmd`, validates Conventional Commits, validates PR descriptions against `pr-authoring`, `humanize`, and `humanize-technical` rules before PR submission, and runs `verify_cmd` on unchanged-cache miss at `stop`.
+
+5. **`egregore issue create` and `egregore pr create`**
+   Structured GitHub issue creation (using repository templates, issue types, priority labels, and `blockedBy` links, without adding `egregore:triage` when invoked by coding agents) and structured PR creation that runs `pre-pr` formatting and `humanize` checks locally before calling GitHub.
+
+6. **`egregore snag report` and `egregore mend`**
+   Captures tool failures, stale documentation, host quirks, and workflow friction into SQLite and drives the self-repair and self-improvement loops.
+
+7. **`egregore init`, `egregore sync`, `egregore doctor`, `egregore digest`, `egregore stats`, and `egregore labels`**
+   Bootstraps repositories, reconciles labels and reusable workflow stubs, verifies local and GitHub readiness (`gh`, `TYPESAFE_API_KEY`, `hc`, guardrail coverage, branch protection), sends email digests, and prints tuning metrics.
+
+## Usage optimization
+
+- **Quota and rate-limit circuit breakers:** Track active slots, rate-limit errors, and cooldown deadlines per harness in SQLite. When one harness hits a cap, dispatch shifts eligible work to remaining harnesses instead of retrying the blocked harness.
+- **Schedule windows:** Time-of-day profiles in `~/.config/egregore/config.toml` control slot concurrency (for example, holding headroom during daytime interactive work and draining queued work overnight).
+- **Complexity-tiered routing:** Routing rules map `(repo, issue_type, labels)` to `(harness, model, effort)` so `Docs` and small `Enhancement` issues use lighter tiers while `Feature` and `Bug` work receive frontier capacity.
+- **Preflight gating:** Event-driven GitHub issue triage rejects under-specified issues before local dispatch. Red-master preflight pauses dispatch for a repository whenever its default branch CI is failing.
+- **Shared build cache:** When `[worktree].shared_target_dir` is enabled, `egregore` sets `CARGO_TARGET_DIR` to a per-repository shared directory so new worktrees reuse compiled artifacts.
+- **Watchdog:** Bounds agent wall time and repeated stop-hook failures, cleanly terminates runaway terminals, posts the failure state on the GitHub issue, and swaps `egregore:in-progress` to `egregore:needs-human`.
+
+## Closed-loop CI repair
+
+Egregore repairs failing factory PRs without interrupting active runs or fighting in-flight CI:
+
+1. Inspect check runs and workflow runs on the PR's current `head_sha`, excluding `Review triage` and `Approval`.
+2. Require zero non-triage checks in `queued` or `in_progress` state.
+3. Require at least one failing check whose latest `completed_at` timestamp is older than `ci_repair_debounce_minutes` (default `10`), with no newer run started since.
+4. Require zero active agent terminals inside that PR's worktree and `repair_attempts < max_repair_attempts` (default `2`).
+5. Fetch failing job log tails, resume the agent in its existing worktree with the failure context, and increment `repair_attempts` in SQLite. Once attempts are exhausted, post a summary comment on the issue and PR and apply `egregore:needs-human`.
+
+## Self-repair and self-improvement loops
+
+Snags come from two sources: coding agents running `egregore snag report` and automatic daemon capture on hook, API, worktree, or Herdr failures. Each snag carries a normalized `fingerprint`, `kind` (`repair` or `improvement`), `repo`, `model`, `summary`, and `hypothesis`.
+
+- **Self-repair:** When a repair fingerprint reaches its severity or count threshold, Egregore searches open issues on `xarillian/egregore` for that fingerprint. If none exists, it creates a complete issue matching the `egregore` issue template (Description, numbered Acceptance Criteria, Out of Scope, Notes for Agents) and applies `egregore:triage` immediately. Because `egregore` manages itself as a project, `triage issue` validates the generated issue via Jev and `Review triage` gates any self-modification PR before merge.
+- **Self-improvement:** Analyzes SQLite records for repeated workarounds, slow steps, harness failure skew, and high classifier override rates. Surfaces proposals in the morning digest and opens deduplicated `Enhancement` issues on `xarillian/egregore` or the affected repository.
+
+## SQLite ledger and factory tuning
+
+Egregore stores operational history in `~/.local/share/egregore/egregore.db` using SQLite WAL mode across seven tables:
+
+- `runs`: dispatched sessions, harness, model, effort, repo, issue number, start and end timestamps, terminal outcome.
+- `triage_verdicts`: issue and review triage results, classifier names, `merges_on`/`starts_on` probabilities, and fixed-rule hold reasons.
+- `overrides`: head SHAs where `Review triage` posted `action_required` and the maintainer subsequently approved the same SHA or added `egregore:bypass` without pushing new commits.
+- `ci_failures`: failing PR head SHAs, workflow names, timestamps, and repair attempt counts.
+- `harness_state`: active slots, recent rate-limit hits, and cooldown expiration timestamps.
+- `snags`: fingerprinted repair and improvement events and linked GitHub issue numbers.
+- `digests`: timestamp and cursor of sent morning digests.
+
+`egregore stats` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak routing tiers are visible in data.
+
+## Morning email digest
+
+`egregore digest --send` emails a daily summary at the configured local time (`America/Regina`), covering all activity since the previous entry in `digests`. Mail transport uses SMTP with recipient address and credentials supplied through environment variables, GitHub Actions secrets, or `secret-tool` (never committed to the repository).
+
+Sections appear in action-first order:
+
+1. **Needs attention:** PRs held by `Review triage` with hold reasons and links, `egregore:needs-human` issues with the agent's question, and issues bounced to `egregore:under-specified`.
+2. **Shipped:** Merged and auto-merged PRs plus successful CI self-repairs.
+3. **Queue and harness health:** Active worktrees, queued depth per repository, and active rate-limit cooldowns.
+4. **Factory tuning and mending:** New or updated `xarillian/egregore` self-repair issues, recurring snags, and the highest-override review classifiers.
+
+## Phased implementation roadmap
+
+1. **Phase 1: Core extraction and GitHub migration.**
+   Rust CLI structure, label reconciliation, pattern matching, issue and review fixed rules, Jev HTTP client, GitHub REST and GraphQL client, `triage issue`, `triage review`, `init`, `sync`, `doctor`, centralized reusable workflows, skills moved to `egregore/skills/`, and `chorus-rust` migrated off Linear.
+2. **Phase 2: Local daemon, universal hooks, and usage optimization.**
+   `egregore run`, multi-project worktree management with shared `CARGO_TARGET_DIR`, Herdr (`hc`) orchestration, `egregore hooks` (`pre-edit`, `pre-pr` humanize validation, `commit-msg`, `stop`), harness quota and cooldown tracking, schedule windows, tiered routing, red-master preflight, `issue create`, and `pr create`.
+3. **Phase 3: Closed loops, mending, and digest.**
+   Debounced CI repair, auto-merge enablement, `egregore snag report` and `egregore mend` self-repair/self-improvement issue loops, override detection and `egregore stats`, and the scheduled SMTP morning digest.
