@@ -1,0 +1,51 @@
+name: Access gate
+
+on:
+  issues:
+    types: [opened, reopened]
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  enforce-author:
+    name: Restrict issues and PRs to maintainer and egregore
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Reject unauthorized author
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          AUTHOR: ${{ github.event_name == 'issues' && github.event.issue.user.login || github.event.pull_request.user.login }}
+          ITEM_NUMBER: ${{ github.event_name == 'issues' && github.event.issue.number || github.event.pull_request.number }}
+          EGREGORE_BOT_LOGIN: ${{ vars.EGREGORE_BOT_LOGIN }}
+        run: |
+          set -euo pipefail
+          case "$AUTHOR" in
+            "$OWNER" | "github-actions[bot]" | "egregore[bot]")
+              echo "Authorized author: $AUTHOR"
+              exit 0
+              ;;
+          esac
+          if [ -n "$EGREGORE_BOT_LOGIN" ] && [ "$AUTHOR" = "$EGREGORE_BOT_LOGIN" ]; then
+            echo "Authorized bot author: $AUTHOR"
+            exit 0
+          fi
+
+          echo "Closing and locking ${EVENT_NAME} #${ITEM_NUMBER} opened by unauthorized author: ${AUTHOR}"
+          body="This repository only accepts issues and pull requests from @${OWNER} and egregore."
+          if [ "$EVENT_NAME" = "issues" ]; then
+            gh api "repos/${REPO}/issues/${ITEM_NUMBER}/comments" -f body="$body" >/dev/null
+            gh api -X PATCH "repos/${REPO}/issues/${ITEM_NUMBER}" -f state=closed -f state_reason=not_planned >/dev/null
+            gh api -X PUT "repos/${REPO}/issues/${ITEM_NUMBER}/lock" -f lock_reason=off-topic >/dev/null
+          else
+            gh api "repos/${REPO}/issues/${ITEM_NUMBER}/comments" -f body="$body" >/dev/null
+            gh api -X PATCH "repos/${REPO}/pulls/${ITEM_NUMBER}" -f state=closed >/dev/null
+            gh api -X PUT "repos/${REPO}/issues/${ITEM_NUMBER}/lock" -f lock_reason=off-topic >/dev/null
+          fi
