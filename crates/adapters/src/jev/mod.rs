@@ -36,6 +36,11 @@ impl JevAdapter {
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
         Self { endpoint_url: endpoint_url.into(), api_key: api_key.into(), agent: config.into() }
     }
+
+    /// Removes the API key from text that may reach a published check, since some APIs echo a rejected key.
+    fn redact(&self, text: &str) -> String {
+        if self.api_key.is_empty() { text.to_owned() } else { text.replace(&self.api_key, "[REDACTED]") }
+    }
 }
 
 impl ClassifierBackend for JevAdapter {
@@ -51,7 +56,7 @@ impl ClassifierBackend for JevAdapter {
         let status = response.status().as_u16();
         if status != 200 {
             let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Classifier(format!("Jev answered HTTP {status}: {body}")));
+            return Err(Error::Classifier(format!("Jev answered HTTP {status}: {}", self.redact(&body))));
         }
 
         response
