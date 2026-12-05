@@ -1,0 +1,93 @@
+name: Review triage (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Pull request number (empty when triggered from workflow_run)
+        required: false
+        type: string
+        default: ""
+      head_sha:
+        description: Head commit SHA (used when triggered from workflow_run)
+        required: false
+        type: string
+        default: ""
+      event_name:
+        description: GitHub event name that triggered the caller workflow
+        required: true
+        type: string
+      run_url:
+        description: Caller workflow run URL for check details
+        required: true
+        type: string
+      maintainer:
+        description: Maintainer GitHub login
+        required: false
+        type: string
+        default: ""
+      egregore_ref:
+        description: Git ref of xarillian/egregore to run
+        required: false
+        type: string
+        default: main
+    secrets:
+      TYPESAFE_API_KEY:
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  triage:
+    name: Review triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout target default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout Egregore
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: xarillian/egregore
+          ref: ${{ inputs.egregore_ref }}
+          path: egregore
+          persist-credentials: false
+
+      - name: Cache Egregore build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: egregore
+
+      - name: Run review triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          MAINTAINER: ${{ inputs.maintainer || github.repository_owner }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          EVENT_NAME: ${{ inputs.event_name }}
+          RUN_URL: ${{ inputs.run_url }}
+        run: |
+          args=(
+            triage review "${{ github.repository }}"
+            --repo-path target
+            --event "$EVENT_NAME"
+            --run-url "$RUN_URL"
+            --maintainer "$MAINTAINER"
+          )
+          if [ -n "$PR_NUMBER" ]; then
+            args+=(--pr "$PR_NUMBER")
+          fi
+          if [ -n "$HEAD_SHA" ]; then
+            args+=(--head-sha "$HEAD_SHA")
+          fi
+          cargo run --manifest-path egregore/Cargo.toml --locked -- "${args[@]}"

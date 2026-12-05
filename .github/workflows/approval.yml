@@ -1,0 +1,18 @@
+name: Approval (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      commit_id:
+        description: Approved head commit SHA
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  approved:
+    name: Approved
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "The maintainer approved ${{ inputs.commit_id }}."

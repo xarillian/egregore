@@ -1,0 +1,60 @@
+name: Issue triage (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      issue_number:
+        description: GitHub issue number to evaluate
+        required: true
+        type: number
+      egregore_ref:
+        description: Git ref of xarillian/egregore to run
+        required: false
+        type: string
+        default: main
+    secrets:
+      TYPESAFE_API_KEY:
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage:
+    name: Issue triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout target default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+
+      - name: Checkout Egregore
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: xarillian/egregore
+          ref: ${{ inputs.egregore_ref }}
+          path: egregore
+          persist-credentials: false
+
+      - name: Cache Egregore build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: egregore
+
+      - name: Run issue triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+        run: |
+          status=0
+          cargo run --manifest-path egregore/Cargo.toml --locked -- \
+            triage issue "${{ github.repository }}" "${{ inputs.issue_number }}" --repo-path target || status=$?
+          if [ "$status" -eq 3 ]; then
+            echo "Issue #${{ inputs.issue_number }} moved to egregore:under-specified."
+            exit 0
+          fi
+          exit "$status"

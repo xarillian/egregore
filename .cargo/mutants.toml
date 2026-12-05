@@ -1,0 +1,5 @@
+test_workspace = true
+test_tool = "nextest"
+additional_cargo_test_args = ["--profile=mutants"]
+minimum_test_timeout = 60
+gitignore = true

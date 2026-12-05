@@ -11,7 +11,7 @@ Read [the specification](docs/SPEC.md) before designing or implementing factory 
 - Keep functions small, single-purpose, and free of duplicated logic.
 - Default to private fields and narrow visibility (`pub(crate)` when internal sharing suffices).
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization.
-- Every crate root (`src/lib.rs`, `src/main.rs`) must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
+- Every library crate root (`src/lib.rs`) must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 
 # Documentation and comments
 
@@ -26,5 +26,9 @@ Run all checks after edits and before committing:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo test --all-targets
+cargo run -- doctor
 ```
+
+Weekly mutation testing (`cargo mutants` with `cargo nextest`) runs via `.github/workflows/mutants.yml` targeting at least 95% caught mutants. Every PR should keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.
