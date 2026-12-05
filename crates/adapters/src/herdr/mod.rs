@@ -36,6 +36,14 @@ impl HerdrAdapter {
         Self { hc_bin: hc_bin.into(), start_timeout, poll_interval }
     }
 
+    fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
+        let output = Command::new(&self.hc_bin).args(["get", "--json", id]).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        serde_json::from_slice::<HcTerminalDetail>(&output.stdout).ok()
+    }
+
     fn resolve_herdr_space(&self) -> Option<String> {
         let mut terminal = env::var("HC_TERMINAL_ID").ok().filter(|s| !s.is_empty());
         let mut depth = 0usize;
@@ -43,13 +51,7 @@ impl HerdrAdapter {
             if depth >= 16 {
                 break;
             }
-            let Ok(output) = Command::new(&self.hc_bin).args(["get", &id]).output() else {
-                break;
-            };
-            if !output.status.success() {
-                break;
-            }
-            let Ok(info) = serde_json::from_slice::<HcTerminalDetail>(&output.stdout) else {
+            let Some(info) = self.get_terminal_detail(&id) else {
                 break;
             };
             if let Some(space) = info.labels.get("herdr.space").filter(|s| !s.is_empty()) {
@@ -104,11 +106,19 @@ impl HarnessLauncher for HerdrAdapter {
         Ok(parsed
             .terminals
             .into_iter()
-            .map(|t| TerminalInfo {
-                address: t.address,
-                cwd: PathBuf::from(t.cwd),
-                status_state: t.status.state,
-                labels: t.labels,
+            .map(|t| {
+                let mut status_state = t.status.as_ref().map(|s| s.state().to_owned()).unwrap_or_default();
+                let mut labels = t.labels;
+                // `hc ls --json` omits terminal labels; hydrate them via `hc get --json` for slot/repo accounting.
+                if labels.is_empty()
+                    && let Some(detail) = self.get_terminal_detail(&t.address)
+                {
+                    labels = detail.labels;
+                    if status_state.is_empty() {
+                        status_state = detail.status.as_ref().map(|s| s.state().to_owned()).unwrap_or_default();
+                    }
+                }
+                TerminalInfo { address: t.address, cwd: PathBuf::from(t.cwd), status_state, labels }
             })
             .collect())
     }
@@ -151,15 +161,13 @@ impl HarnessLauncher for HerdrAdapter {
 
         let start = Instant::now();
         while start.elapsed() < self.start_timeout {
-            let status_out = Command::new(&self.hc_bin).args(["get", &spec.name]).output()?;
-            if status_out.status.success()
-                && let Ok(detail) = serde_json::from_slice::<HcTerminalDetail>(&status_out.stdout)
-            {
-                let msg = detail.status.msg.as_deref().unwrap_or("");
-                if detail.status.state == "working" {
+            if let Some(detail) = self.get_terminal_detail(&spec.name) {
+                let state = detail.status.as_ref().map_or("", HcStatusField::state);
+                let msg = detail.status.as_ref().and_then(HcStatusField::msg).unwrap_or("");
+                if state == "working" {
                     return Ok(LaunchOutcome::Launched { terminal_address: spec.name.clone() });
                 }
-                if detail.status.state == "error" && looks_rate_limited(msg) {
+                if state == "error" && looks_rate_limited(msg) {
                     return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
                 }
             }
@@ -198,7 +206,7 @@ struct HcTerminalEntry {
     address: String,
     cwd: String,
     #[serde(default)]
-    status: HcStatus,
+    status: Option<HcStatusField>,
     #[serde(default)]
     labels: BTreeMap<String, String>,
 }
@@ -207,9 +215,32 @@ struct HcTerminalEntry {
 struct HcTerminalDetail {
     parent: Option<String>,
     #[serde(default)]
-    status: HcStatus,
+    status: Option<HcStatusField>,
     #[serde(default)]
     labels: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum HcStatusField {
+    Object(HcStatus),
+    State(String),
+}
+
+impl HcStatusField {
+    fn state(&self) -> &str {
+        match self {
+            Self::Object(s) => &s.state,
+            Self::State(s) => s,
+        }
+    }
+
+    fn msg(&self) -> Option<&str> {
+        match self {
+            Self::Object(s) => s.msg.as_deref(),
+            Self::State(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -217,4 +248,28 @@ struct HcStatus {
     #[serde(default)]
     state: String,
     msg: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HcListResponse, HcStatusField, HcTerminalDetail};
+
+    #[test]
+    fn parses_live_hc_ls_and_get_json_schemas() {
+        let ls_json = r#"{"hidden_finished":1,"terminals":[{"address":"t4m","agent":"bash","cwd":"/tmp/a","state":"live"},{"address":"t61","agent":"antigravity","cwd":"/tmp/b","state":"live","status":"working"}]}"#;
+        let list: HcListResponse = serde_json::from_str(ls_json).expect("hc ls schema");
+        assert_eq!(list.terminals.len(), 2);
+        assert!(list.terminals[0].status.is_none());
+        assert_eq!(list.terminals[1].status.as_ref().map(HcStatusField::state), Some("working"));
+
+        let get_null_json = r#"{"address":"t4m","parent":null,"status":null,"labels":{"where":"~ / 1"}}"#;
+        let shell_detail: HcTerminalDetail = serde_json::from_str(get_null_json).expect("hc get null status");
+        assert!(shell_detail.status.is_none());
+        assert_eq!(shell_detail.labels.get("where").map(String::as_str), Some("~ / 1"));
+
+        let get_obj_json = r#"{"address":"t61","parent":"t1","status":{"app":"antigravity","state":"working"},"labels":{"egregore.repo":"xarillian/egregore"}}"#;
+        let agent_detail: HcTerminalDetail = serde_json::from_str(get_obj_json).expect("hc get object status");
+        assert_eq!(agent_detail.status.as_ref().map(HcStatusField::state), Some("working"));
+        assert_eq!(agent_detail.parent.as_deref(), Some("t1"));
+    }
 }
