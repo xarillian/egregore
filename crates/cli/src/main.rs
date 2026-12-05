@@ -23,7 +23,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, TrackerKind};
+use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, TrackerKind, TriageConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
@@ -427,7 +427,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 )?;
             }
             if !labels_only {
-                let files = write_workflow_stubs(&repo_path, &egregore_ref)?;
+                let files = write_workflow_stubs(&repo_path, &egregore_ref, &triage_environment(&repo_path)?)?;
                 for path in files {
                     writeln!(out, "Wrote {}", path.display())?;
                 }
@@ -912,6 +912,15 @@ fn build_classifier(config: &ProjectConfig) -> Result<Option<Box<dyn ClassifierB
             Ok(Some(Box::new(adapter)))
         }
         ClassifierBackendKind::None => Ok(None),
+    }
+}
+
+/// Returns the manifest's triage environment, or the default when the repository has no manifest yet.
+fn triage_environment(repo_path: &Path) -> Result<String> {
+    if repo_path.join(".agents").join("egregore.toml").is_file() {
+        Ok(ProjectConfig::load_from_repo(repo_path)?.triage.environment)
+    } else {
+        Ok(TriageConfig::default().environment)
     }
 }
 

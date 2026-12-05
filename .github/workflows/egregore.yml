@@ -29,6 +29,7 @@ jobs:
     with:
       issue_number: ${{ github.event.issue.number || 0 }}
       egregore_ref: main
+      environment: "Triage"
     secrets:
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
 
@@ -53,5 +54,6 @@ jobs:
       event_name: ${{ github.event_name }}
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       egregore_ref: main
+      environment: "Triage"
     secrets:
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}

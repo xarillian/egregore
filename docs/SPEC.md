@@ -102,6 +102,11 @@ auto_merge = "squash" # "off" | "merge" | "squash" | "rebase"
 
 [worktree]
 shared_target_dir = true
+
+[triage]
+# GitHub Actions environment in this repository that holds TYPESAFE_API_KEY.
+# `egregore sync` writes it into the caller stub. Defaults to "Triage".
+environment = "Triage"
 ```
 
 ## CLI and daemon subcommands

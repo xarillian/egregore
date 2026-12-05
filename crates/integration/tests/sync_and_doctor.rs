@@ -3,6 +3,7 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use egregore_adapters::github::GitHubAdapter;
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::ports::RepoId;
 use egregore_engine::doctor::{CheckStatus, run_doctor};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
@@ -49,7 +50,7 @@ fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
 #[test]
 fn write_workflow_stubs_generates_reusable_workflow_callers() {
     let repo = TempRepo::new("sync-stubs").expect("temp repo");
-    let written = write_workflow_stubs(&repo.path, "v0.1.0").expect("write stubs");
+    let written = write_workflow_stubs(&repo.path, "v0.1.0", "Triage").expect("write stubs");
     assert_eq!(written.len(), 1);
     assert!(written[0].ends_with(".github/workflows/egregore.yml"));
 
@@ -62,6 +63,35 @@ fn write_workflow_stubs_generates_reusable_workflow_callers() {
     assert!(stub.contains("xarillian/egregore/.github/workflows/review-triage.yml@v0.1.0"));
     assert!(stub.contains("egregore:triage"));
     assert!(stub.contains("egregore:bypass"));
+}
+
+fn stub_triage_environments(manifest: &str) -> Result<Vec<serde_yaml_ng::Value>, Box<dyn std::error::Error>> {
+    let repo = TempRepo::new("sync-environment")?;
+    repo.write(".agents/egregore.toml", manifest)?;
+    let config = ProjectConfig::load_from_repo(&repo.path)?;
+
+    write_workflow_stubs(&repo.path, "main", &config.triage.environment)?;
+
+    let stub = std::fs::read_to_string(repo.path.join(".github/workflows/egregore.yml"))?;
+    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stub)?;
+    Ok(["issue-triage", "review-triage"]
+        .iter()
+        .map(|job| parsed["jobs"][*job]["with"]["environment"].clone())
+        .collect())
+}
+
+#[test]
+fn workflow_stub_passes_the_manifest_triage_environment_to_both_jobs() {
+    let environments = stub_triage_environments("[triage]\nenvironment = \"Classifier Keys\"\n").expect("stub renders");
+
+    assert_eq!(environments, vec![serde_yaml_ng::Value::from("Classifier Keys"); 2]);
+}
+
+#[test]
+fn workflow_stub_defaults_to_the_triage_environment_without_a_manifest_name() {
+    let environments = stub_triage_environments("default_branch = \"main\"\n").expect("stub renders");
+
+    assert_eq!(environments, vec![serde_yaml_ng::Value::from("Triage"); 2]);
 }
 
 #[test]
