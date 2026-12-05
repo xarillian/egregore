@@ -4,4 +4,4 @@ You are in `{{worktree}}` on branch `{{branch}}`.
 Title: {{title}}
 
 Follow `implementation-flow`, `commit-standards`, and `pr-authoring`.
-Open a single pull request closing {{issue_id}} when checks pass. Never merge yourself.
+Open a single pull request closing {{issue_id}} when checks pass. If review triage approves the PR and CI is green, you may merge it yourself; otherwise leave it open for the maintainer.

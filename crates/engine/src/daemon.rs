@@ -9,7 +9,7 @@ use egregore_domain::daemon::{ActiveHarnessState, DaemonConfig, DispatchPlan, Qu
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
     AgentLaunchSpec, CodeForge, HarnessLauncher, IssueTracker, LaunchOutcome, LedgerStore, PullRequestBranchState,
-    RepoId, RunRecord, TerminalInfo, WorktreeManager,
+    RepoId, RunRecord, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
 /// Managed repository handle passed into [`run_pass`].
@@ -47,6 +47,7 @@ pub struct PassSummary {
     pub skipped_red_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
     pub rate_limited_harnesses: Vec<String>,
+    pub active_runs: usize,
 }
 
 /// Executes one complete daemon scheduling and cleanup pass across `projects`.
@@ -144,7 +145,24 @@ pub fn run_pass(
         }
     }
 
+    summary.active_runs = count_active_runs(&terminals).saturating_add(summary.launched.len());
+
     Ok(summary)
+}
+
+/// Counts live factory terminals currently executing an agent task.
+#[must_use]
+pub fn count_active_runs(terminals: &[TerminalInfo]) -> usize {
+    terminals.iter().filter(|t| t.labels.contains_key("egregore.harness") && is_busy_status(&t.status_state)).count()
+}
+
+/// Keeps OS sleep inhibited while `active_runs > 0` and releases it once zero runs remain active.
+///
+/// # Errors
+///
+/// Returns an error if acquiring or releasing the OS sleep inhibitor fails.
+pub fn sync_sleep_inhibition(inhibitor: &mut dyn SleepInhibitor, active_runs: usize) -> Result<()> {
+    if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
 }
 
 fn cleanup_finished_worktrees(

@@ -5,12 +5,13 @@ use std::time::Duration;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, TrackerConfig};
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{IssueId, PullRequestDraft, RepoId, WorktreeManager};
+use egregore_domain::ports::{IssueId, PullRequestDraft, RepoId, SleepInhibitor, WorktreeManager};
 use egregore_engine::authoring::create_pr;
-use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass, sync_sleep_inhibition};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
 
 #[test]
@@ -234,10 +235,36 @@ default_effort = "high"
     assert_eq!(summary.skipped_red_repos, vec![red_id]);
     assert_eq!(summary.rate_limited_harnesses, vec!["claude"]);
     assert_eq!(summary.launched.len(), 1);
+    assert_eq!(summary.active_runs, 1);
     assert_eq!(summary.launched[0].issue.issue_id, IssueId::GitHub(11));
     assert_eq!(summary.launched[0].harness, "antigravity");
 
     // Cooldown persisted in SQLite for claude
     use egregore_domain::ports::LedgerStore;
     assert!(ledger.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
+}
+
+#[test]
+fn sleep_inhibitor_tracks_active_runs_and_releases_child_process() {
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
+    assert!(!inhibitor.is_active());
+
+    // Zero active runs leaves sleep uninhibited.
+    sync_sleep_inhibition(&mut inhibitor, 0).expect("release when idle");
+    assert!(!inhibitor.is_active());
+
+    // Active run spawns inhibitor process and holds it across subsequent ticks.
+    sync_sleep_inhibition(&mut inhibitor, 2).expect("acquire on active runs");
+    assert!(inhibitor.is_active());
+    sync_sleep_inhibition(&mut inhibitor, 1).expect("keep holding while still busy");
+    assert!(inhibitor.is_active());
+
+    // Zero active runs terminates and reaps the inhibitor subprocess.
+    sync_sleep_inhibition(&mut inhibitor, 0).expect("release once finished");
+    assert!(!inhibitor.is_active());
+
+    // Drop also releases an active inhibitor without panicking.
+    sync_sleep_inhibition(&mut inhibitor, 1).expect("re-acquire");
+    assert!(inhibitor.is_active());
+    drop(inhibitor);
 }

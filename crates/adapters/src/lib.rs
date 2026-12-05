@@ -10,4 +10,5 @@ pub mod herdr;
 pub mod jev;
 pub mod ledger;
 pub mod linear;
+pub mod sleep;
 pub mod worktree;

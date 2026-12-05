@@ -617,6 +617,26 @@ pub trait HarnessLauncher {
     fn kill_and_remove(&self, address: &str) -> Result<()>;
 }
 
+/// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.
+pub trait SleepInhibitor {
+    /// Acquires (or keeps holding) the sleep inhibitor with human-readable `reason`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if the platform inhibitor command fails to spawn.
+    fn acquire(&mut self, reason: &str) -> Result<()>;
+
+    /// Releases the sleep inhibitor if currently held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if releasing or reaping the inhibitor fails.
+    fn release(&mut self) -> Result<()>;
+
+    /// Returns whether the sleep inhibitor is currently active.
+    fn is_active(&self) -> bool;
+}
+
 /// Project-specific deterministic rule runner port.
 pub trait RuleRunner {
     /// Executes `cmd` with `base` and `head` arguments in `repo_path` and parses JSON hold lines.

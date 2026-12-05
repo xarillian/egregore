@@ -20,6 +20,7 @@ use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
@@ -27,11 +28,12 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::{self, Priority};
 use egregore_domain::ports::{
-    ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
+    ClassifierBackend, CodeForge, HarnessLauncher, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft,
+    RepoId, SleepInhibitor,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
-use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle, count_active_runs, run_pass, sync_sleep_inhibition};
 use egregore_engine::doctor::{CheckStatus, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
@@ -679,25 +681,51 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
         .collect();
 
     let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger };
+    let mut inhibitor = SystemSleepInhibitor::default();
 
     loop {
         let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let regina_hour = u8::try_from((now_secs.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
         let summary = run_pass(&daemon_cfg, &handles, &deps, regina_hour, now_secs)?;
-        let mut out = io::stdout().lock();
-        writeln!(
-            out,
-            "Pass complete: {} launched, {} cleaned, {} skipped (red master), {} rate-limited.",
-            summary.launched.len(),
-            summary.cleaned_worktrees.len(),
-            summary.skipped_red_repos.len(),
-            summary.rate_limited_harnesses.len()
-        )?;
+        sync_sleep_inhibition(&mut inhibitor, summary.active_runs)?;
+        {
+            let mut out = io::stdout().lock();
+            writeln!(
+                out,
+                "Pass complete: {} launched, {} cleaned, {} skipped (red master), {} rate-limited, {} active.",
+                summary.launched.len(),
+                summary.cleaned_worktrees.len(),
+                summary.skipped_red_repos.len(),
+                summary.rate_limited_harnesses.len(),
+                summary.active_runs
+            )?;
+        }
         match mode {
             RunMode::Once => return Ok(ExitCode::SUCCESS),
-            RunMode::Loop(interval) => thread::sleep(interval),
+            RunMode::Loop(interval) => wait_for_next_pass(&launcher, &mut inhibitor, interval)?,
         }
     }
+}
+
+fn wait_for_next_pass(
+    launcher: &dyn HarnessLauncher,
+    inhibitor: &mut dyn SleepInhibitor,
+    interval: Duration,
+) -> Result<()> {
+    const POLL_STEP: Duration = Duration::from_secs(30);
+    let mut remaining = interval;
+    while !remaining.is_zero() {
+        if !inhibitor.is_active() {
+            thread::sleep(remaining);
+            break;
+        }
+        let step = remaining.min(POLL_STEP);
+        thread::sleep(step);
+        remaining = remaining.saturating_sub(step);
+        let terminals = launcher.list_terminals()?;
+        sync_sleep_inhibition(inhibitor, count_active_runs(&terminals))?;
+    }
+    Ok(())
 }
 
 fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {
