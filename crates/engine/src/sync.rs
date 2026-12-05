@@ -51,9 +51,9 @@ pub fn sync_labels(forge: &dyn CodeForge) -> Result<SyncReport> {
 }
 
 /// Renders the single thin caller workflow file (`.github/workflows/egregore.yml`)
-/// targeting `xarillian/egregore` at `egregore_ref`.
+/// targeting `xarillian/egregore` at `egregore_ref`, with triage jobs reading secrets from `triage_environment`.
 #[must_use]
-pub fn render_workflow_stubs(egregore_ref: &str) -> Vec<(&'static str, String)> {
+pub fn render_workflow_stubs(egregore_ref: &str, triage_environment: &str) -> Vec<(&'static str, String)> {
     const TEMPLATE: &str = r#"name: Egregore
 
 on:
@@ -85,6 +85,7 @@ jobs:
     with:
       issue_number: ${{ github.event.issue.number || 0 }}
       egregore_ref: __EGREGORE_REF__
+      environment: "__TRIAGE_ENVIRONMENT__"
     secrets:
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
 
@@ -109,11 +110,13 @@ jobs:
       event_name: ${{ github.event_name }}
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       egregore_ref: __EGREGORE_REF__
+      environment: "__TRIAGE_ENVIRONMENT__"
     secrets:
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
 "#;
 
-    vec![("egregore.yml", TEMPLATE.replace("__EGREGORE_REF__", egregore_ref))]
+    let stub = TEMPLATE.replace("__EGREGORE_REF__", egregore_ref).replace("__TRIAGE_ENVIRONMENT__", triage_environment);
+    vec![("egregore.yml", stub)]
 }
 
 /// Writes the thin workflow stubs into `<repo_path>/.github/workflows/`.
@@ -121,12 +124,12 @@ jobs:
 /// # Errors
 ///
 /// Returns [`egregore_domain::error::Error::Io`] if directories or files cannot be written.
-pub fn write_workflow_stubs(repo_path: &Path, egregore_ref: &str) -> Result<Vec<PathBuf>> {
+pub fn write_workflow_stubs(repo_path: &Path, egregore_ref: &str, triage_environment: &str) -> Result<Vec<PathBuf>> {
     let workflows_dir = repo_path.join(".github").join("workflows");
     fs::create_dir_all(&workflows_dir)?;
 
     let mut written = Vec::new();
-    for (filename, content) in render_workflow_stubs(egregore_ref) {
+    for (filename, content) in render_workflow_stubs(egregore_ref, triage_environment) {
         let dest = workflows_dir.join(filename);
         fs::write(&dest, content)?;
         written.push(dest);

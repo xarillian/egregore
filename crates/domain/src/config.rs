@@ -16,6 +16,7 @@ const DEFAULT_HARNESS_SAMPLES: usize = 3;
 const DEFAULT_LINEAR_QUEUE_STATE: &str = "Queued";
 const DEFAULT_LINEAR_READY_STATE: &str = "In Progress";
 const DEFAULT_LINEAR_NOT_READY_STATE: &str = "Todo";
+const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
 
 /// Validated probability floor in the half-open interval `(0.0, 1.0]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -201,6 +202,19 @@ impl Default for WorktreeConfig {
     }
 }
 
+/// Triage workflow configuration from `[triage]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageConfig {
+    /// Names the GitHub Actions environment whose secrets the triage jobs read.
+    pub environment: String,
+}
+
+impl Default for TriageConfig {
+    fn default() -> Self {
+        Self { environment: DEFAULT_TRIAGE_ENVIRONMENT.to_owned() }
+    }
+}
+
 /// Parsed and validated `.agents/egregore.toml` manifest for a repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectConfig {
@@ -213,6 +227,7 @@ pub struct ProjectConfig {
     pub classifier: ClassifierConfig,
     pub review: ReviewConfig,
     pub worktree: WorktreeConfig,
+    pub triage: TriageConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,6 +242,7 @@ struct RawProjectConfig {
     classifier: Option<RawClassifierConfig>,
     review: Option<RawReviewConfig>,
     worktree: Option<RawWorktreeConfig>,
+    triage: Option<RawTriageConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -269,6 +285,12 @@ struct RawWorktreeConfig {
     shared_target_dir: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTriageConfig {
+    environment: Option<String>,
+}
+
 impl ProjectConfig {
     /// Loads and validates `.agents/egregore.toml` from `repo_path`.
     ///
@@ -308,6 +330,7 @@ impl ProjectConfig {
             Some(w) => WorktreeConfig { shared_target_dir: w.shared_target_dir.unwrap_or(true) },
             None => WorktreeConfig::default(),
         };
+        let triage = parse_triage(raw.triage)?;
 
         Ok(Self {
             default_branch,
@@ -319,6 +342,7 @@ impl ProjectConfig {
             classifier,
             review,
             worktree,
+            triage,
         })
     }
 }
@@ -389,6 +413,21 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         None => ProbabilityFloor::default(),
     };
     Ok(ReviewConfig { max_diff_lines, min_probability, auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off) })
+}
+
+fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
+    let Some(environment) = raw.and_then(|t| t.environment) else {
+        return Ok(TriageConfig::default());
+    };
+    // Sync writes the name into a double-quoted YAML string, so quotes, backslashes and newlines must not pass.
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
+    if environment.trim().is_empty() || environment.trim() != environment || !environment.chars().all(plain) {
+        return Err(Error::Config(
+            "triage.environment must be trimmed, non-empty, and use only letters, digits, spaces, '_', '-' or '.'"
+                .to_owned(),
+        ));
+    }
+    Ok(TriageConfig { environment })
 }
 
 fn non_empty_or(value: Option<String>, default: &str, field: &str) -> Result<String> {
@@ -495,5 +534,19 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[review]\nmax_diff_lines = 0").is_err());
         assert!(ProjectConfig::parse("[review]\nmin_probability = 0.0").is_err());
         assert!(ProjectConfig::parse("review_rules_cmd = []").is_err());
+    }
+
+    #[test]
+    fn triage_environment_defaults_to_triage_and_accepts_a_named_environment() {
+        assert_eq!(ProjectConfig::parse("").expect("empty manifest").triage.environment, "Triage");
+        let named = ProjectConfig::parse("[triage]\nenvironment = \"Classifier Keys\"").expect("named environment");
+        assert_eq!(named.triage.environment, "Classifier Keys");
+    }
+
+    #[test]
+    fn triage_environment_rejects_empty_names_and_yaml_syntax() {
+        assert!(ProjectConfig::parse("[triage]\nenvironment = \" \"").is_err());
+        assert!(ProjectConfig::parse("[triage]\nenvironment = \"Triage\\n  injected: true\"").is_err());
+        assert!(ProjectConfig::parse("[triage]\nenvironment = \"a: b\"").is_err());
     }
 }

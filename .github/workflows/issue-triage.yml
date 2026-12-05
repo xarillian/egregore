@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: main
+      environment:
+        description: GitHub Actions environment in the caller repository that holds the triage secrets
+        required: false
+        type: string
+        default: Triage
     secrets:
       TYPESAFE_API_KEY:
         required: false
@@ -23,6 +28,7 @@ permissions:
 jobs:
   triage:
     name: Issue triage
+    environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
