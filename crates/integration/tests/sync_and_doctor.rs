@@ -50,12 +50,18 @@ fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
 fn write_workflow_stubs_generates_reusable_workflow_callers() {
     let repo = TempRepo::new("sync-stubs").expect("temp repo");
     let written = write_workflow_stubs(&repo.path, "v0.1.0").expect("write stubs");
-    assert_eq!(written.len(), 3);
+    assert_eq!(written.len(), 1);
+    assert!(written[0].ends_with(".github/workflows/egregore.yml"));
 
-    let review_stub = std::fs::read_to_string(repo.path.join(".github/workflows/egregore-review-triage.yml"))
-        .expect("read review stub");
-    assert!(review_stub.contains("xarillian/egregore/.github/workflows/review-triage.yml@v0.1.0"));
-    assert!(review_stub.contains("egregore:bypass"));
+    let stub = std::fs::read_to_string(repo.path.join(".github/workflows/egregore.yml")).expect("read workflow stub");
+    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stub).expect("valid workflow yaml");
+    let jobs = parsed.get("jobs").expect("jobs key");
+    assert!(jobs.get("issue-triage").is_some(), "missing issue-triage job: {stub}");
+    assert!(jobs.get("review-triage").is_some(), "missing review-triage job: {stub}");
+    assert!(stub.contains("xarillian/egregore/.github/workflows/issue-triage.yml@v0.1.0"));
+    assert!(stub.contains("xarillian/egregore/.github/workflows/review-triage.yml@v0.1.0"));
+    assert!(stub.contains("egregore:triage"));
+    assert!(stub.contains("egregore:bypass"));
 }
 
 #[test]
