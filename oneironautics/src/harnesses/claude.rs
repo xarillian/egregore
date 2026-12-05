@@ -1,0 +1,209 @@
+//! Claude Code transcript parser and hook formatting adapter.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::{HookSession, NormalizedEvent, TranscriptSource, text_event, text_of_value};
+
+#[must_use]
+pub fn from_hook(payload: &serde_json::Value) -> HookSession {
+    let session_id = payload.get("session_id").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+    let transcript = payload.get("transcript_path").and_then(serde_json::Value::as_str).unwrap_or("");
+    let cwd = payload.get("cwd").and_then(serde_json::Value::as_str).unwrap_or(".");
+    HookSession { session_id, transcript: PathBuf::from(transcript), cwd: PathBuf::from(cwd) }
+}
+
+#[must_use]
+pub fn current_from_env() -> Option<(String, PathBuf)> {
+    let session_id = std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|s| !s.is_empty())?;
+    let home = std::env::var_os("HOME")?;
+    let projects_dir = PathBuf::from(home).join(".claude").join("projects");
+    let entries = fs::read_dir(projects_dir).ok()?;
+    let target_name = format!("{session_id}.jsonl");
+    for entry in entries.flatten() {
+        let candidate = entry.path().join(&target_name);
+        if candidate.is_file() {
+            return Some((session_id, candidate));
+        }
+    }
+    None
+}
+
+#[must_use]
+pub fn sources(transcript: &Path, session_id: &str) -> Vec<TranscriptSource> {
+    let mut out = vec![TranscriptSource {
+        file: transcript.to_path_buf(),
+        session_id: session_id.to_owned(),
+        parent_session_id: None,
+    }];
+
+    if let Some(parent_dir) = transcript.parent() {
+        let subagents_dir = parent_dir.join(session_id).join("subagents");
+        if let Ok(entries) = fs::read_dir(subagents_dir) {
+            let mut sub_files: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+                .collect();
+            sub_files.sort();
+            for file in sub_files {
+                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("subagent");
+                out.push(TranscriptSource {
+                    file: file.clone(),
+                    session_id: format!("{session_id}/{stem}"),
+                    parent_session_id: Some(session_id.to_owned()),
+                });
+            }
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
+    let rec_type = record.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+    let at = record.get("timestamp").and_then(serde_json::Value::as_str).unwrap_or("");
+
+    if rec_type == "attachment" {
+        return queued_prompt(record, at);
+    }
+    if rec_type != "user" && rec_type != "assistant" {
+        return Vec::new();
+    }
+    if record.get("isCompactSummary").and_then(serde_json::Value::as_bool) == Some(true)
+        || record.get("isVirtual").and_then(serde_json::Value::as_bool) == Some(true)
+    {
+        return Vec::new();
+    }
+
+    let Some(msg) = record.get("message") else {
+        return Vec::new();
+    };
+    let role = msg.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
+    let origin = if record.get("isMeta").and_then(serde_json::Value::as_bool) == Some(true) {
+        MessageOrigin::Meta
+    } else {
+        MessageOrigin::Normal
+    };
+
+    let Some(content) = msg.get("content") else {
+        return Vec::new();
+    };
+    if let Some(text) = content.as_str() {
+        return spoken_text(role, origin, text, at);
+    }
+    let Some(blocks) = content.as_array() else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for block in blocks {
+        let block_type = block.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+        match block_type {
+            "text" => {
+                let text = block.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
+                out.extend(spoken_text(role, origin, text, at));
+            }
+            "thinking" => {
+                let thinking = block.get("thinking").and_then(serde_json::Value::as_str).unwrap_or("");
+                out.extend(text_event("thinking", thinking, at));
+            }
+            "tool_use" => {
+                let name = block.get("name").and_then(serde_json::Value::as_str).map(str::to_owned);
+                let id = block.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
+                let input = block.get("input").and_then(|v| serde_json::to_string(v).ok()).unwrap_or_default();
+                out.push(NormalizedEvent {
+                    kind: "tool_call".to_owned(),
+                    tool: name,
+                    call_id: id,
+                    content: input,
+                    at: at.to_owned(),
+                });
+            }
+            "tool_result" => {
+                let call_id = block.get("tool_use_id").and_then(serde_json::Value::as_str).map(str::to_owned);
+                let text = block.get("content").map(text_of_value).unwrap_or_default();
+                out.push(NormalizedEvent {
+                    kind: "tool_result".to_owned(),
+                    tool: None,
+                    call_id,
+                    content: text,
+                    at: at.to_owned(),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+enum MessageOrigin {
+    Normal,
+    Meta,
+}
+
+fn spoken_text(role: &str, origin: MessageOrigin, text: &str, at: &str) -> Vec<NormalizedEvent> {
+    if matches!(origin, MessageOrigin::Normal) {
+        return text_event(role, text, at);
+    }
+    if let Some(rest) = text.strip_prefix("Base directory for this skill: ") {
+        let first_line = rest.lines().next().unwrap_or(rest).trim();
+        let skill_name = Path::new(first_line).file_name().and_then(|s| s.to_str()).unwrap_or(first_line);
+        return vec![NormalizedEvent {
+            kind: "skill".to_owned(),
+            tool: Some(skill_name.to_owned()),
+            call_id: None,
+            content: text.to_owned(),
+            at: at.to_owned(),
+        }];
+    }
+    text_event("harness", text, at)
+}
+
+fn queued_prompt(record: &serde_json::Value, at: &str) -> Vec<NormalizedEvent> {
+    let Some(attachment) = record.get("attachment") else {
+        return Vec::new();
+    };
+    if attachment.get("type").and_then(serde_json::Value::as_str) != Some("queued_command") {
+        return Vec::new();
+    }
+    let is_human =
+        attachment.get("origin").and_then(|o| o.get("kind")).and_then(serde_json::Value::as_str) == Some("human");
+    if !is_human {
+        return Vec::new();
+    }
+    let prompt_text = attachment.get("prompt").map(text_of_value).unwrap_or_default();
+    text_event("user", &prompt_text, at)
+}
+
+#[must_use]
+pub fn title(records: &[serde_json::Value]) -> Option<String> {
+    for record in records.iter().rev() {
+        if record.get("type").and_then(serde_json::Value::as_str) == Some("custom-title")
+            && let Some(raw) = record.get("customTitle").and_then(serde_json::Value::as_str)
+        {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+#[must_use]
+pub fn session_start_reply(context: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": context,
+        }
+    })
+    .to_string()
+}
+
+#[must_use]
+pub fn quiet_reply(_payload: &serde_json::Value) -> String {
+    String::new()
+}

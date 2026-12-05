@@ -1,0 +1,240 @@
+//! Incremental watermarked transcript ingestion with tool-call attribution and fail-closed masking.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+
+use crate::error::Result;
+use crate::harnesses::{HarnessKind, NormalizedEvent, TranscriptSource};
+use crate::mask::Masker;
+use crate::project::project_of;
+
+/// Ingests all unread complete JSONL lines for `session_id` and its harness sub-sources.
+///
+/// # Errors
+///
+/// Returns [`crate::error::Error`] if file reading, secret masking, or SQLite writes fail.
+pub fn ingest(
+    conn: &mut Connection,
+    masker: &dyn Masker,
+    harness: HarnessKind,
+    transcript: &Path,
+    session_id: &str,
+    cwd: &Path,
+) -> Result<()> {
+    let sources = harness.sources(transcript, session_id, &|path| watermark(conn, path).unwrap_or(0) > 0);
+    for source in sources {
+        ingest_source(conn, masker, harness, &source, cwd)?;
+    }
+    Ok(())
+}
+
+/// Ensures the parent/child session row exists, preserving the project recorded at start.
+///
+/// # Errors
+///
+/// Returns [`crate::error::Error::Sqlite`] if querying or inserting fails.
+pub fn start_session(
+    conn: &Connection,
+    harness: HarnessKind,
+    session_id: &str,
+    cwd: &Path,
+    parent_session_id: Option<&str>,
+) -> Result<()> {
+    let exists: Option<i64> =
+        conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", [session_id], |r| r.get(0)).optional()?;
+    if exists.is_some() {
+        return Ok(());
+    }
+    let project = project_of(cwd);
+    conn.execute(
+        "INSERT OR IGNORE INTO sessions (id, harness, project, cwd, parent_session_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            session_id,
+            harness.as_str(),
+            project.to_string_lossy().as_ref(),
+            cwd.to_string_lossy().as_ref(),
+            parent_session_id
+        ],
+    )?;
+    Ok(())
+}
+
+fn ingest_source(
+    conn: &mut Connection,
+    masker: &dyn Masker,
+    harness: HarnessKind,
+    source: &TranscriptSource,
+    cwd: &Path,
+) -> Result<()> {
+    let from = watermark(conn, &source.file)?;
+    let (records, end) = records_since(&source.file, from)?;
+    let raw_title = harness.title(&records, source);
+    if end == from && raw_title.is_none() {
+        return Ok(());
+    }
+
+    let events = if end > from {
+        let extracted = events_in(conn, harness, &source.session_id, &records)?;
+        mask_events(masker, extracted)?
+    } else {
+        Vec::new()
+    };
+
+    let masked_title = match raw_title {
+        Some(t) => masker.mask_secrets(&[t])?.into_iter().next(),
+        None => None,
+    };
+
+    start_session(conn, harness, &source.session_id, cwd, source.parent_session_id.as_deref())?;
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(title) = masked_title {
+        tx.execute("UPDATE sessions SET title = ?1 WHERE id = ?2", params![title, &source.session_id])?;
+    }
+    if end > from {
+        // Re-check watermark inside the transaction in case a concurrent ingest finished while masking ran.
+        if watermark_tx(&tx, &source.file)? == from {
+            append_events(&tx, &source.session_id, &events)?;
+            set_watermark(&tx, &source.file, end)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn events_in(
+    conn: &Connection,
+    harness: HarnessKind,
+    session_id: &str,
+    records: &[serde_json::Value],
+) -> Result<Vec<NormalizedEvent>> {
+    let mut called: HashMap<String, String> = HashMap::new();
+    let mut find_earlier =
+        conn.prepare("SELECT tool FROM events WHERE session_id = ?1 AND call_id = ?2 AND kind = 'tool_call'")?;
+
+    let mut out = Vec::new();
+    for record in records {
+        for mut ev in harness.events(record) {
+            if ev.kind == "tool_call"
+                && let (Some(call_id), Some(tool)) = (&ev.call_id, &ev.tool)
+            {
+                called.insert(call_id.clone(), tool.clone());
+            } else if ev.kind == "tool_result"
+                && ev.tool.is_none()
+                && let Some(call_id) = &ev.call_id
+            {
+                if let Some(tool) = called.get(call_id) {
+                    ev.tool = Some(tool.clone());
+                } else {
+                    let earlier: Option<String> =
+                        find_earlier.query_row(params![session_id, call_id], |r| r.get(0)).optional()?;
+                    ev.tool = earlier;
+                }
+            }
+            out.push(ev);
+        }
+    }
+    Ok(out)
+}
+
+fn mask_events(masker: &dyn Masker, mut events: Vec<NormalizedEvent>) -> Result<Vec<NormalizedEvent>> {
+    if events.is_empty() {
+        return Ok(events);
+    }
+    let raw_contents: Vec<String> = events.iter().map(|e| e.content.clone()).collect();
+    let masked_contents = masker.mask_secrets(&raw_contents)?;
+    for (ev, masked) in events.iter_mut().zip(masked_contents) {
+        ev.content = masked;
+    }
+    Ok(events)
+}
+
+fn append_events(conn: &Connection, session_id: &str, events: &[NormalizedEvent]) -> Result<()> {
+    let Some(first) = events.first() else {
+        return Ok(());
+    };
+    let Some(last) = events.last() else {
+        return Ok(());
+    };
+
+    let mut seq: i64 =
+        conn.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM events WHERE session_id = ?1", [session_id], |r| {
+            r.get(0)
+        })?;
+
+    {
+        let mut insert = conn.prepare(
+            "INSERT INTO events (session_id, seq, at, kind, tool, call_id, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for ev in events {
+            insert.execute(params![session_id, seq, &ev.at, &ev.kind, &ev.tool, &ev.call_id, &ev.content])?;
+            seq += 1;
+        }
+    }
+
+    conn.execute(
+        "UPDATE sessions SET started_at = COALESCE(started_at, ?1), ended_at = ?2 WHERE id = ?3",
+        params![&first.at, &last.at, session_id],
+    )?;
+    Ok(())
+}
+
+fn records_since(file: &Path, from: u64) -> Result<(Vec<serde_json::Value>, u64)> {
+    let mut handle = match File::open(file) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), from)),
+        Err(err) => return Err(err.into()),
+    };
+
+    let len = handle.metadata()?.len();
+    if len <= from {
+        return Ok((Vec::new(), from));
+    }
+
+    handle.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    handle.read_to_end(&mut bytes)?;
+
+    let Some(last_nl) = bytes.iter().rposition(|&b| b == b'\n') else {
+        return Ok((Vec::new(), from));
+    };
+    let complete_len = last_nl + 1;
+    let complete = bytes.get(..complete_len).unwrap_or(&[]);
+    let complete_u64 = u64::try_from(complete_len).unwrap_or(0);
+
+    let text = String::from_utf8_lossy(complete);
+    let mut records = Vec::new();
+    for line in text.lines() {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(line) {
+            records.push(serde_json::Value::Object(map));
+        }
+    }
+
+    Ok((records, from.saturating_add(complete_u64)))
+}
+
+fn watermark(conn: &Connection, file: &Path) -> Result<u64> {
+    let key = file.to_string_lossy();
+    let offset: Option<i64> =
+        conn.query_row("SELECT offset FROM watermarks WHERE source = ?1", [key.as_ref()], |r| r.get(0)).optional()?;
+    Ok(offset.and_then(|v| u64::try_from(v).ok()).unwrap_or(0))
+}
+
+fn watermark_tx(conn: &Connection, file: &Path) -> Result<u64> {
+    watermark(conn, file)
+}
+
+fn set_watermark(conn: &Connection, file: &Path, offset: u64) -> Result<()> {
+    let key = file.to_string_lossy();
+    let offset_i = i64::try_from(offset).unwrap_or(i64::MAX);
+    conn.execute(
+        "INSERT INTO watermarks (source, offset) VALUES (?1, ?2)
+         ON CONFLICT (source) DO UPDATE SET offset = excluded.offset",
+        params![key.as_ref(), offset_i],
+    )?;
+    Ok(())
+}
