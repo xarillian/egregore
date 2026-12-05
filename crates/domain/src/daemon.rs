@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::labels::Priority;
-use crate::ports::{IssueId, RepoId};
+use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
 
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
@@ -89,6 +89,11 @@ pub struct DaemonConfig {
     pub schedule: ScheduleConfig,
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
+    #[serde(default = "default_ci_repair_delay_minutes")]
+    pub ci_repair_delay_minutes: u64,
+    #[serde(default = "default_max_ci_repair_attempts")]
+    pub max_ci_repair_attempts: u32,
+    pub digest_hour: Option<u8>,
     pub worktree_base_dir: Option<PathBuf>,
 }
 
@@ -119,6 +124,11 @@ impl DaemonConfig {
             if harness.name.trim().is_empty() {
                 return Err(Error::Config("harness name must not be empty".to_owned()));
             }
+        }
+        if let Some(hour) = config.digest_hour
+            && hour >= 24
+        {
+            return Err(Error::Config(format!("digest_hour must be in 0..24, got {hour}")));
         }
         Ok(config)
     }
@@ -170,6 +180,75 @@ pub struct DispatchPlan {
     pub harness: String,
     pub model: String,
     pub effort: String,
+}
+
+/// Stale failed PR eligible for closed-loop CI repair dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiRepairCandidate {
+    pub repo: RepoId,
+    pub pr_number: u64,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub workflow_name: String,
+    pub failed_at_epoch_secs: u64,
+}
+
+/// Filters failed open PRs that stayed red past `delay_minutes` without newer CI runs or active workers.
+#[must_use]
+pub fn select_ci_repairs(
+    candidates: &[(RepoId, OpenPrCiStatus, u32)],
+    busy_branches: &BTreeSet<(RepoId, String)>,
+    delay_minutes: u64,
+    max_attempts: u32,
+    now_epoch_secs: u64,
+) -> Vec<CiRepairCandidate> {
+    let min_age_secs = delay_minutes.saturating_mul(60);
+    let mut selected = Vec::new();
+    for (repo, status, attempts) in candidates {
+        if status.workflow_name.eq_ignore_ascii_case("review triage")
+            || status.has_newer_run
+            || *attempts >= max_attempts
+            || busy_branches.contains(&(repo.clone(), status.head_ref.clone()))
+        {
+            continue;
+        }
+        let ready_at = status.failed_at_epoch_secs.saturating_add(min_age_secs);
+        if now_epoch_secs < ready_at {
+            continue;
+        }
+        selected.push(CiRepairCandidate {
+            repo: repo.clone(),
+            pr_number: status.pr_number,
+            head_sha: status.head_sha.clone(),
+            head_ref: status.head_ref.clone(),
+            workflow_name: status.workflow_name.clone(),
+            failed_at_epoch_secs: status.failed_at_epoch_secs,
+        });
+    }
+    selected
+}
+
+/// Selects the first available harness with capacity for `repo` at `current_hour`.
+#[must_use]
+pub fn select_repair_harness(
+    config: &DaemonConfig,
+    active_harnesses: &[ActiveHarnessState],
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    repo: &RepoId,
+    current_hour: u8,
+) -> Option<(String, String, String)> {
+    let cap = config.projects.iter().find(|p| p.repo == repo.to_string()).and_then(|p| p.max_concurrent);
+    if let Some(limit) = cap
+        && active_repo_counts.get(repo).copied().unwrap_or(0) >= limit.get()
+    {
+        return None;
+    }
+    for pool in &config.harnesses {
+        if harness_has_capacity(config, active_harnesses, &pool.name, current_hour) {
+            return Some((pool.name.clone(), pool.default_model.clone(), pool.default_effort.clone()));
+        }
+    }
+    None
 }
 
 /// Selects the highest-priority eligible issue and best available `(harness, model, effort)`.
@@ -275,13 +354,21 @@ const fn default_cooldown_minutes() -> u64 {
     30
 }
 
+const fn default_ci_repair_delay_minutes() -> u64 {
+    10
+}
+
+const fn default_max_ci_repair_attempts() -> u32 {
+    2
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::{ActiveHarnessState, DaemonConfig, QueuedIssue, select_next_dispatch};
     use crate::labels::Priority;
-    use crate::ports::{IssueId, RepoId};
+    use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
     use crate::triage::issue_rules::IssueType;
 
     fn sample_config() -> DaemonConfig {
@@ -392,5 +479,42 @@ effort = "low"
         assert_eq!(routed.harness, "antigravity");
         assert_eq!(routed.model, "gemini-flash");
         assert_eq!(routed.effort, "low");
+    }
+
+    #[test]
+    fn select_ci_repairs_filters_review_triage_newer_runs_busy_branches_and_delay() {
+        use super::select_ci_repairs;
+
+        let repo = RepoId::parse("xarillian/egregore").expect("repo");
+        let now = 1_700_001_000;
+        let busy = BTreeSet::from([(repo.clone(), "busy-branch".to_owned())]);
+
+        let status = |pr: u64, wf: &str, branch: &str, failed_at: u64, newer: bool| OpenPrCiStatus {
+            pr_number: pr,
+            head_sha: format!("sha-{pr}"),
+            head_ref: branch.to_owned(),
+            workflow_name: wf.to_owned(),
+            failed_at_epoch_secs: failed_at,
+            has_newer_run: newer,
+        };
+
+        let candidates = vec![
+            // Ignored: Review triage never triggers CI repair.
+            (repo.clone(), status(1, "Review triage", "b1", now - 1200, false), 0),
+            // Ignored: newer CI run started.
+            (repo.clone(), status(2, "CI", "b2", now - 1200, true), 0),
+            // Ignored: still within 10-minute grace period.
+            (repo.clone(), status(3, "CI", "b3", now - 300, false), 0),
+            // Ignored: attempts exhausted.
+            (repo.clone(), status(4, "CI", "b4", now - 1200, false), 2),
+            // Ignored: branch already has an active terminal.
+            (repo.clone(), status(5, "CI", "busy-branch", now - 1200, false), 0),
+            // Eligible!
+            (repo.clone(), status(6, "CI", "fix-ci", now - 900, false), 1),
+        ];
+
+        let selected = select_ci_repairs(&candidates, &busy, 10, 2, now);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].pr_number, 6);
     }
 }

@@ -363,6 +363,91 @@ pub enum LaunchOutcome {
     RateLimited { reason: String },
 }
 
+/// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrCiStatus {
+    pub pr_number: u64,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub workflow_name: String,
+    pub failed_at_epoch_secs: u64,
+    pub has_newer_run: bool,
+}
+
+/// Classification of an agent-reported friction event for self-repair vs self-improvement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnagKind {
+    Repair,
+    Improvement,
+}
+
+impl SnagKind {
+    /// Returns the lowercase wire label used in SQLite, CLI, and GitHub labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Repair => "repair",
+            Self::Improvement => "improvement",
+        }
+    }
+}
+
+/// Input submitted by `egregore snag report`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnagInput {
+    pub kind: SnagKind,
+    pub repo: String,
+    pub model: String,
+    pub summary: String,
+    pub hypothesis: Option<String>,
+}
+
+/// Persisted snag row deduplicated by fingerprint in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnagRecord {
+    pub fingerprint: String,
+    pub kind: SnagKind,
+    pub repo: String,
+    pub model: String,
+    pub summary: String,
+    pub hypothesis: Option<String>,
+    pub occurrences: u64,
+    pub github_issue_number: Option<u64>,
+    pub updated_at: String,
+}
+
+/// Aggregate operational metrics included in a morning digest email.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DigestSnapshot {
+    pub since: Option<String>,
+    pub runs_started: u64,
+    pub issue_triages: u64,
+    pub review_triages: u64,
+    pub ci_repairs: u64,
+    pub override_stats: Vec<ClassifierOverrideStat>,
+    pub recent_snags: Vec<SnagRecord>,
+}
+
+/// Rendered morning digest email payload sent by [`EmailSender`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigestEmail {
+    pub to: String,
+    pub from: String,
+    pub subject: String,
+    pub text_body: String,
+    pub html_body: String,
+}
+
+/// Email delivery port (implemented via Resend API).
+pub trait EmailSender {
+    /// Sends `email`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Http`] or [`Error::Config`] on delivery failure.
+    fn send(&self, email: &DigestEmail) -> Result<()>;
+}
+
 /// Dispatched coding run recorded in SQLite.
 #[derive(Debug, Clone)]
 pub struct RunRecord {
@@ -474,6 +559,13 @@ pub trait CodeForge {
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
+
+    /// Lists open pull/merge requests whose latest non-triage CI run failed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>>;
 
     /// Opens a pull request and returns its number and URL.
     ///
@@ -697,6 +789,69 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on write failure.
     fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
+
+    /// Returns prior CI repair attempts recorded for `(repo, pr_number, head_sha)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn ci_repair_attempts(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<u32>;
+
+    /// Records a CI repair dispatch attempt and returns the updated attempt count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_ci_repair_attempt(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        head_sha: &str,
+        workflow_name: &str,
+        failed_at: &str,
+    ) -> Result<u32>;
+
+    /// Inserts or increments a deduplicated snag by `fingerprint`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on storage failure.
+    fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord>;
+
+    /// Stores the filed GitHub issue number for a deduplicated snag.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on update failure.
+    fn link_snag_issue(&self, fingerprint: &str, issue_number: u64) -> Result<()>;
+
+    /// Lists the most recently updated snags.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn list_recent_snags(&self, limit: usize) -> Result<Vec<SnagRecord>>;
+
+    /// Returns the timestamp cursor from the last delivered digest, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn last_digest_cursor(&self) -> Result<Option<String>>;
+
+    /// Records delivery of a digest covering events up to `cursor_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_digest_sent(&self, sent_at: &str, cursor_at: &str) -> Result<()>;
+
+    /// Aggregates runs, triages, repairs, classifier overrides, and recent snags since `since_iso`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot>;
 }
 
 #[cfg(test)]

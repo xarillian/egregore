@@ -1,0 +1,6 @@
+# Repair Failed CI on PR #{{pr_number}} ({{repo}})
+
+You are in `{{worktree}}` on branch `{{branch}}` (`{{head_sha}}`).
+Failing workflow: `{{workflow_name}}` (remaining failed past the configured delay with no newer run).
+
+Inspect the workflow failure and repository checks locally, fix the root cause on branch `{{branch}}`, run verification until passing, and push commits to update PR #{{pr_number}}. Do not open a duplicate PR.

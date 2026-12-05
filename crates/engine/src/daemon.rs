@@ -5,12 +5,17 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::config::ProjectConfig;
-use egregore_domain::daemon::{ActiveHarnessState, DaemonConfig, DispatchPlan, QueuedIssue, select_next_dispatch};
+use egregore_domain::daemon::{
+    ActiveHarnessState, CiRepairCandidate, DaemonConfig, DispatchPlan, QueuedIssue, select_ci_repairs,
+    select_next_dispatch, select_repair_harness,
+};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    AgentLaunchSpec, CodeForge, HarnessLauncher, IssueTracker, LaunchOutcome, LedgerStore, PullRequestBranchState,
-    RepoId, RunRecord, SleepInhibitor, TerminalInfo, WorktreeManager,
+    AgentLaunchSpec, CodeForge, HarnessLauncher, IssueId, IssueTracker, LaunchOutcome, LedgerStore,
+    PullRequestBranchState, RepoId, RunRecord, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
+
+const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("ci_repair_prompt.md");
 
 /// Managed repository handle passed into [`run_pass`].
 pub struct ProjectHandle<'a> {
@@ -46,6 +51,7 @@ pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
     pub skipped_red_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
+    pub repaired_prs: Vec<u64>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
 }
@@ -83,6 +89,17 @@ pub fn run_pass(
 
     let mut active_repo_counts = count_active_by_repo(&terminals);
     let mut active_harnesses = build_harness_states(config, &terminals, deps.ledger, now_epoch_secs)?;
+    dispatch_ci_repairs(
+        config,
+        projects,
+        deps,
+        &terminals,
+        &mut active_harnesses,
+        &mut active_repo_counts,
+        current_hour,
+        now_epoch_secs,
+        &mut summary,
+    )?;
 
     while let Some(plan) =
         select_next_dispatch(config, &active_harnesses, &active_repo_counts, &green_repos, &queued_issues, current_hour)
@@ -145,9 +162,114 @@ pub fn run_pass(
         }
     }
 
-    summary.active_runs = count_active_runs(&terminals).saturating_add(summary.launched.len());
+    summary.active_runs =
+        count_active_runs(&terminals).saturating_add(summary.launched.len()).saturating_add(summary.repaired_prs.len());
 
     Ok(summary)
+}
+
+#[expect(clippy::too_many_arguments, reason = "keeps daemon repair pass cleanly separated from new-issue dispatch")]
+fn dispatch_ci_repairs(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    terminals: &[TerminalInfo],
+    active_harnesses: &mut [ActiveHarnessState],
+    active_repo_counts: &mut BTreeMap<RepoId, usize>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+    summary: &mut PassSummary,
+) -> Result<()> {
+    let mut busy_branches = BTreeSet::new();
+    let mut raw_failed = Vec::new();
+    for project in projects {
+        for wt in deps.worktrees.list_managed(&project.path)? {
+            if terminals.iter().any(|t| is_busy_status(&t.status_state) && path_inside(&t.cwd, &wt.path)) {
+                busy_branches.insert((project.repo.clone(), wt.branch));
+            }
+        }
+        for pr_status in project.forge.list_failed_open_prs()? {
+            let attempts =
+                deps.ledger.ci_repair_attempts(&project.repo.to_string(), pr_status.pr_number, &pr_status.head_sha)?;
+            raw_failed.push((project.repo.clone(), pr_status, attempts));
+        }
+    }
+
+    let repairs = select_ci_repairs(
+        &raw_failed,
+        &busy_branches,
+        config.ci_repair_delay_minutes,
+        config.max_ci_repair_attempts,
+        now_epoch_secs,
+    );
+
+    for candidate in repairs {
+        let Some(project) = projects.iter().find(|p| p.repo == candidate.repo) else {
+            continue;
+        };
+        let Some((harness, model, effort)) =
+            select_repair_harness(config, active_harnesses, active_repo_counts, &candidate.repo, current_hour)
+        else {
+            break;
+        };
+
+        let slug = format!("pr-{}", candidate.pr_number);
+        let worktree =
+            deps.worktrees.open_or_reuse(&project.path, &project.config.default_branch, &slug, &candidate.head_ref)?;
+        let cargo_target_dir = if project.config.worktree.shared_target_dir {
+            Some(deps.worktrees.shared_target_dir(&project.path))
+        } else {
+            None
+        };
+        let prompt = format_ci_repair_prompt(&candidate, &worktree);
+        let spec = AgentLaunchSpec {
+            name: slug,
+            harness: harness.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+            issue_id: IssueId::GitHub(candidate.pr_number),
+            worktree: worktree.clone(),
+            branch: candidate.head_ref.clone(),
+            prompt,
+            cargo_target_dir,
+        };
+
+        match deps.launcher.launch(&spec)? {
+            LaunchOutcome::Launched { .. } => {
+                deps.ledger.record_ci_repair_attempt(
+                    &candidate.repo.to_string(),
+                    candidate.pr_number,
+                    &candidate.head_sha,
+                    &candidate.workflow_name,
+                    &candidate.failed_at_epoch_secs.to_string(),
+                )?;
+                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == harness) {
+                    h.busy_slots += 1;
+                }
+                *active_repo_counts.entry(candidate.repo.clone()).or_insert(0) += 1;
+                summary.repaired_prs.push(candidate.pr_number);
+            }
+            LaunchOutcome::RateLimited { reason } => {
+                let until = now_epoch_secs.saturating_add(config.default_cooldown_minutes.saturating_mul(60));
+                deps.ledger.set_harness_cooldown(&harness, until, &reason)?;
+                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == harness) {
+                    h.cooldown_active = true;
+                }
+                summary.rate_limited_harnesses.push(harness);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> String {
+    CI_REPAIR_PROMPT_TEMPLATE
+        .replace("{{pr_number}}", &candidate.pr_number.to_string())
+        .replace("{{repo}}", &candidate.repo.to_string())
+        .replace("{{worktree}}", &worktree.display().to_string())
+        .replace("{{branch}}", &candidate.head_ref)
+        .replace("{{head_sha}}", &candidate.head_sha)
+        .replace("{{workflow_name}}", &candidate.workflow_name)
 }
 
 /// Counts live factory terminals currently executing an agent task.

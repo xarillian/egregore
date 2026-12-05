@@ -1,0 +1,152 @@
+//! Morning digest formatting and delivery over [`EmailSender`].
+
+use egregore_domain::error::Result;
+use egregore_domain::ports::{DigestEmail, DigestSnapshot, EmailSender, LedgerStore};
+
+/// Builds plain-text and HTML morning digest bodies from the ledger without advancing the cursor.
+///
+/// # Errors
+///
+/// Returns [`egregore_domain::error::Error::Database`] if querying ledger metrics fails.
+pub fn build_digest(ledger: &dyn LedgerStore, to: &str, from: &str, now_iso: &str) -> Result<DigestEmail> {
+    let since = ledger.last_digest_cursor()?;
+    let snapshot = ledger.digest_snapshot(since.as_deref())?;
+    let date_label = now_iso.get(..10).unwrap_or(now_iso);
+    let subject = format!(
+        "Egregore Digest ({date_label}): {} runs, {} repairs, {} overrides",
+        snapshot.runs_started,
+        snapshot.ci_repairs,
+        snapshot.override_stats.iter().map(|s| s.overrides).sum::<u64>()
+    );
+
+    let text_body = render_text_digest(&snapshot);
+    let html_body = render_html_digest(&snapshot);
+    Ok(DigestEmail { to: to.to_owned(), from: from.to_owned(), subject, text_body, html_body })
+}
+
+/// Builds, delivers, and records a morning digest email in `ledger`.
+///
+/// # Errors
+///
+/// Returns an error if querying `ledger`, sending email, or updating the digest cursor fails.
+pub fn send_digest(
+    ledger: &dyn LedgerStore,
+    sender: &dyn EmailSender,
+    to: &str,
+    from: &str,
+    now_iso: &str,
+) -> Result<DigestEmail> {
+    let email = build_digest(ledger, to, from, now_iso)?;
+    sender.send(&email)?;
+    ledger.record_digest_sent(now_iso, now_iso)?;
+    Ok(email)
+}
+
+fn render_text_digest(snap: &DigestSnapshot) -> String {
+    let window = snap.since.as_deref().unwrap_or("all time");
+    let mut out = format!(
+        "Egregore Morning Digest (since {window})\n\n\
+Activity\n\
+- Runs started: {}\n\
+- Issue triages: {}\n\
+- Review triages: {}\n\
+- Total CI repair attempts: {}\n\n\
+Factory Tuning (most overridden classifiers)\n",
+        snap.runs_started, snap.issue_triages, snap.review_triages, snap.ci_repairs
+    );
+
+    if snap.override_stats.is_empty() {
+        out.push_str("- No review classifier holds recorded yet.\n");
+    } else {
+        for row in &snap.override_stats {
+            let pct = override_pct(row.overrides, row.holds);
+            out.push_str(&format!(
+                "- {} / {}: {} overrides / {} holds ({pct:.1}%)\n",
+                row.repo, row.classifier, row.overrides, row.holds
+            ));
+        }
+    }
+
+    out.push_str("\nRecent Snags & Self-Reports\n");
+    if snap.recent_snags.is_empty() {
+        out.push_str("- None recorded.\n");
+    } else {
+        for s in &snap.recent_snags {
+            let issue_str = s.github_issue_number.map_or_else(|| "local-only".to_owned(), |n| format!("#{n}"));
+            out.push_str(&format!(
+                "- [{} x{}] {} ({}, {}): {}\n",
+                s.kind.as_str(),
+                s.occurrences,
+                s.repo,
+                s.model,
+                issue_str,
+                s.summary
+            ));
+        }
+    }
+    out
+}
+
+fn render_html_digest(snap: &DigestSnapshot) -> String {
+    let window = escape_html(snap.since.as_deref().unwrap_or("all time"));
+    let mut out = format!(
+        "<html><body style=\"font-family:sans-serif;max-width:720px;margin:auto;\">\
+<h2>Egregore Morning Digest</h2><p>Window: since <code>{window}</code></p>\
+<ul><li>Runs started: <strong>{}</strong></li><li>Issue triages: <strong>{}</strong></li>\
+<li>Review triages: <strong>{}</strong></li><li>CI repairs: <strong>{}</strong></li></ul>\
+<h3>Factory Tuning (Classifier Overrides)</h3>",
+        snap.runs_started, snap.issue_triages, snap.review_triages, snap.ci_repairs
+    );
+
+    if snap.override_stats.is_empty() {
+        out.push_str("<p>No review classifier holds recorded yet.</p>");
+    } else {
+        out.push_str("<table border=\"1\" cellpadding=\"6\" cellspacing=\"0\"><tr><th>Repo</th><th>Classifier</th><th>Overrides</th><th>Holds</th><th>Rate</th></tr>");
+        for row in &snap.override_stats {
+            let pct = override_pct(row.overrides, row.holds);
+            out.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{pct:.1}%</td></tr>",
+                escape_html(&row.repo),
+                escape_html(&row.classifier),
+                row.overrides,
+                row.holds
+            ));
+        }
+        out.push_str("</table>");
+    }
+
+    out.push_str("<h3>Recent Snags &amp; Self-Reports</h3>");
+    if snap.recent_snags.is_empty() {
+        out.push_str("<p>None recorded.</p>");
+    } else {
+        out.push_str("<ul>");
+        for s in &snap.recent_snags {
+            let issue_str = s.github_issue_number.map_or_else(|| "local-only".to_owned(), |n| format!("#{n}"));
+            out.push_str(&format!(
+                "<li><code>[{} x{}]</code> {} ({}, {}): {}</li>",
+                s.kind.as_str(),
+                s.occurrences,
+                escape_html(&s.repo),
+                escape_html(&s.model),
+                issue_str,
+                escape_html(&s.summary)
+            ));
+        }
+        out.push_str("</ul>");
+    }
+    out.push_str("</body></html>");
+    out
+}
+
+fn override_pct(overrides: u64, holds: u64) -> f64 {
+    if holds == 0 {
+        return 0.0;
+    }
+    let o = f64::from(u32::try_from(overrides).unwrap_or(u32::MAX));
+    let h = f64::from(u32::try_from(holds).unwrap_or(u32::MAX));
+    (o / h) * 100.0
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
