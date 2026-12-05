@@ -45,7 +45,8 @@ pub struct ReviewTriageInput {
 pub struct ReviewDeps<'a> {
     pub forge: &'a dyn CodeForge,
     pub tracker: &'a dyn IssueTracker,
-    pub classifier: Option<&'a dyn ClassifierBackend>,
+    /// Holds the error from building the backend, so triage can publish it on the check instead of failing silently.
+    pub classifier: std::result::Result<Option<&'a dyn ClassifierBackend>, &'a Error>,
     pub git: &'a dyn GitInspector,
     pub rules: &'a dyn RuleRunner,
     pub ledger: Option<&'a dyn LedgerStore>,
@@ -55,7 +56,7 @@ impl fmt::Debug for ReviewDeps<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReviewDeps")
             .field("repo", &self.forge.repo_id().to_string())
-            .field("has_classifier", &self.classifier.is_some())
+            .field("has_classifier", &matches!(self.classifier, Ok(Some(_))))
             .field("has_ledger", &self.ledger.is_some())
             .finish_non_exhaustive()
     }
@@ -64,6 +65,7 @@ impl fmt::Debug for ReviewDeps<'_> {
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, and review classifiers.
 ///
 /// Publishes the `Review triage` check run on the head commit and enables auto-merge when configured.
+/// When the classifier cannot run, the check concludes `action_required` and names the failure.
 ///
 /// # Errors
 ///
@@ -129,6 +131,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
             &fixed.reasons,
             None,
         )?;
+        withhold_auto_merge(deps.forge, &pr)?;
         record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "action_required", &reason_strings, &[])?;
         return Ok(CheckConclusion::ActionRequired);
     }
@@ -140,8 +143,15 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         return Err(Error::Validation("fixed review rules returned no merge-base SHA".to_owned()));
     };
 
-    let Some(classifier_backend) = deps.classifier.filter(|_| config.classifier.backend != ClassifierBackendKind::None)
-    else {
+    let classifier_backend = match deps.classifier {
+        Ok(Some(backend)) if config.classifier.backend != ClassifierBackendKind::None => Some(backend),
+        Ok(_) => None,
+        Err(err) => {
+            let failure = Error::Classifier(err.to_string());
+            return Err(publish_classifier_failure(deps.forge, &pr, &input.run_url, &config, failure));
+        }
+    };
+    let Some(classifier_backend) = classifier_backend else {
         let verdict = "May merge on its own (fixed rules only)";
         conclude_review(
             deps.forge,
@@ -158,9 +168,67 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         return Ok(CheckConclusion::Success);
     };
 
-    let issue = deps.tracker.get_issue(&issue_id)?;
-    let diff = deps.git.diff(&input.repo_path, &base_sha, &pr.head_sha)?;
-    let classifiers = load_review_classifiers(&input.repo_path)?;
+    let classified =
+        classify_pull_request(deps, classifier_backend, &config, &input.repo_path, &issue_id, &base_sha, &pr);
+    let (summary_payload, failed_names) = match classified {
+        Ok(result) => result,
+        Err(err) => return Err(publish_classifier_failure(deps.forge, &pr, &input.run_url, &config, err)),
+    };
+
+    let (conclusion, verdict, hold_reasons) = if failed_names.is_empty() {
+        (CheckConclusion::Success, "May merge on its own", Vec::new())
+    } else {
+        (
+            CheckConclusion::ActionRequired,
+            "Requires maintainer review",
+            vec![HoldReason { reason: format!("Classifier held {}", failed_names.join(", ")), findings: Vec::new() }],
+        )
+    };
+
+    conclude_review(
+        deps.forge,
+        &pr.head_sha,
+        &input.run_url,
+        conclusion,
+        verdict,
+        config.review.min_probability,
+        &hold_reasons,
+        Some(&summary_payload),
+    )?;
+
+    if conclusion == CheckConclusion::Success {
+        maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
+    } else {
+        withhold_auto_merge(deps.forge, &pr)?;
+    }
+
+    let reason_strings: Vec<String> = hold_reasons.iter().map(|r| r.reason.clone()).collect();
+    record_verdict(
+        deps.ledger,
+        &repo_label,
+        pr.number,
+        &pr.head_sha,
+        conclusion.as_str(),
+        &reason_strings,
+        &failed_names,
+    )?;
+
+    Ok(conclusion)
+}
+
+/// Asks the classifier backend about the pull request and returns the scored summary and the held classifier names.
+fn classify_pull_request(
+    deps: &ReviewDeps<'_>,
+    backend: &dyn ClassifierBackend,
+    config: &ProjectConfig,
+    repo_path: &Path,
+    issue_id: &IssueId,
+    base_sha: &str,
+    pr: &PullRequest,
+) -> Result<(ReviewClassifierSummary, Vec<String>)> {
+    let issue = deps.tracker.get_issue(issue_id)?;
+    let diff = deps.git.diff(repo_path, base_sha, &pr.head_sha)?;
+    let classifiers = load_review_classifiers(repo_path)?;
     let questions: BTreeMap<String, ClassifierQuestion> = classifiers
         .iter()
         .map(|(name, c)| {
@@ -188,54 +256,42 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         "diff": diff,
     });
 
-    let response = classifier_backend.evaluate(&ClassificationRequest {
-        model: config.classifier.model.clone(),
-        state,
-        questions,
-    })?;
+    let response =
+        backend.evaluate(&ClassificationRequest { model: config.classifier.model.clone(), state, questions })?;
     let scores = score_review_answers(&classifiers, &response.answers, config.review.min_probability);
     let failed_names: Vec<String> = scores.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
 
     let summary_payload =
         ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers: scores };
+    Ok((summary_payload, failed_names))
+}
 
-    let (conclusion, verdict, hold_reasons) = if failed_names.is_empty() {
-        (CheckConclusion::Success, "May merge on its own", Vec::new())
-    } else {
-        (
-            CheckConclusion::ActionRequired,
-            "Requires maintainer review",
-            vec![HoldReason { reason: format!("Classifier held {}", failed_names.join(", ")), findings: Vec::new() }],
-        )
-    };
-
-    conclude_review(
-        deps.forge,
+/// Publishes an `action_required` check naming why classification failed, withholds auto-merge, then returns the failure.
+fn publish_classifier_failure(
+    forge: &dyn CodeForge,
+    pr: &PullRequest,
+    run_url: &str,
+    config: &ProjectConfig,
+    failure: Error,
+) -> Error {
+    let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
+    let published = conclude_review(
+        forge,
         &pr.head_sha,
-        &input.run_url,
-        conclusion,
-        verdict,
+        run_url,
+        CheckConclusion::ActionRequired,
+        "Review triage could not classify",
         config.review.min_probability,
-        &hold_reasons,
-        Some(&summary_payload),
-    )?;
-
-    if conclusion == CheckConclusion::Success {
-        maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
+        std::slice::from_ref(&reason),
+        None,
+    )
+    .and_then(|()| withhold_auto_merge(forge, pr));
+    match published {
+        Ok(()) => failure,
+        Err(publish_err) => {
+            Error::Forge(format!("{failure}; publishing the Review triage check also failed: {publish_err}"))
+        }
     }
-
-    let reason_strings: Vec<String> = hold_reasons.iter().map(|r| r.reason.clone()).collect();
-    record_verdict(
-        deps.ledger,
-        &repo_label,
-        pr.number,
-        &pr.head_sha,
-        conclusion.as_str(),
-        &reason_strings,
-        &failed_names,
-    )?;
-
-    Ok(conclusion)
 }
 
 struct FixedReviewEvaluation {
@@ -391,6 +447,14 @@ fn conclude_review(
         details_url: run_url.to_owned(),
         output: CheckRunOutput { title, summary },
     })
+}
+
+/// Turns off auto-merge left on from an earlier passing push, since only `CI` may be a required check.
+fn withhold_auto_merge(forge: &dyn CodeForge, pr: &PullRequest) -> Result<()> {
+    if pr.auto_merge_enabled {
+        forge.disable_auto_merge(&pr.node_id)?;
+    }
+    Ok(())
 }
 
 fn maybe_enable_auto_merge(forge: &dyn CodeForge, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {

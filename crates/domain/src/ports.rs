@@ -204,6 +204,7 @@ pub struct PullRequest {
     pub labels: Vec<String>,
     pub additions: usize,
     pub deletions: usize,
+    pub auto_merge_enabled: bool,
 }
 
 /// Pull request review entry used for maintainer sign-off detection.
@@ -588,6 +589,13 @@ pub trait CodeForge {
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()>;
+
+    /// Turns off auto-merge on a pull request node ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()>;
 
     /// Lists repository labels.
     ///

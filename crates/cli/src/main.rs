@@ -598,7 +598,7 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             let config = ProjectConfig::load_from_repo(&repo_path)?;
             let forge = build_forge(&repo_id, &config)?;
             let tracker = build_tracker(&repo_id, &config)?;
-            let classifier = build_classifier(&config)?;
+            let classifier = build_classifier(&config);
             let ledger_conn = open_optional_ledger(ledger.as_deref())?;
             let maintainer_login = maintainer.unwrap_or_else(|| repo_id.owner.clone());
 
@@ -607,7 +607,7 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             let deps = ReviewDeps {
                 forge: forge.as_ref(),
                 tracker: tracker.as_ref(),
-                classifier: classifier.as_deref(),
+                classifier: classifier.as_ref().map(Option::as_deref),
                 git: &git,
                 rules: &rules,
                 ledger: ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l }),
