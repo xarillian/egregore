@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, params};
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{ClassifierOverrideStat, LedgerStore, OverrideRecord, TriageVerdictRecord};
+use egregore_domain::ports::{ClassifierOverrideStat, LedgerStore, OverrideRecord, RunRecord, TriageVerdictRecord};
 
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
@@ -249,6 +249,53 @@ impl LedgerStore for SqliteLedger {
             .collect();
         stats.sort_by(|a, b| b.overrides.cmp(&a.overrides).then_with(|| b.holds.cmp(&a.holds)));
         Ok(stats)
+    }
+
+    fn record_run_start(&self, record: &RunRecord) -> Result<()> {
+        let issue_num = i64::try_from(record.issue_number)
+            .map_err(|err| Error::Validation(format!("issue number out of range: {err}")))?;
+        self.conn
+            .execute(
+                "INSERT INTO runs (repo, issue_number, harness, model, effort, worktree, branch, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    record.repo,
+                    issue_num,
+                    record.harness,
+                    record.model,
+                    record.effort,
+                    record.worktree,
+                    record.branch,
+                    record.started_at,
+                ],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT cooldown_until FROM harness_state WHERE harness = ?1")
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let mut rows = stmt.query(params![harness]).map_err(|err| Error::Database(err.to_string()))?;
+        let Some(row) = rows.next().map_err(|err| Error::Database(err.to_string()))? else {
+            return Ok(false);
+        };
+        let until: Option<String> = row.get(0).map_err(|err| Error::Database(err.to_string()))?;
+        Ok(until.and_then(|s| s.parse::<u64>().ok()).is_some_and(|deadline| now_epoch_secs < deadline))
+    }
+
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO harness_state (harness, active_slots, cooldown_until, last_error)
+                 VALUES (?1, 0, ?2, ?3)
+                 ON CONFLICT(harness) DO UPDATE SET cooldown_until = excluded.cooldown_until, last_error = excluded.last_error",
+                params![harness, until_epoch_secs.to_string(), reason],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
     }
 }
 

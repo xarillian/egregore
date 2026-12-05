@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
+use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
-    CommentAuthorKind, IssueComment, IssueId, IssueReadinessState, IssueTracker, TrackerIssue,
+    CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker, RepoId, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 
@@ -52,6 +54,7 @@ impl fmt::Debug for LinearAuth {
 pub struct LinearAdapter {
     auth: LinearAuth,
     graphql_url: String,
+    team_key: Option<String>,
     queue_state: String,
     ready_state: String,
     not_ready_state: String,
@@ -96,11 +99,19 @@ impl LinearAdapter {
         Self {
             auth,
             graphql_url: graphql_url.into(),
+            team_key: None,
             queue_state: queue_state.into(),
             ready_state: ready_state.into(),
             not_ready_state: not_ready_state.into(),
             agent: config.into(),
         }
+    }
+
+    /// Sets the Linear team key used when listing queued issues or creating new issues.
+    #[must_use]
+    pub fn with_team_key(mut self, team_key: Option<String>) -> Self {
+        self.team_key = team_key;
+        self
     }
 
     fn require_identifier(id: &IssueId) -> Result<&str> {
@@ -299,6 +310,122 @@ impl IssueTracker for LinearAdapter {
         }
         Ok(())
     }
+
+    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
+        let team_key = self
+            .team_key
+            .as_deref()
+            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list ready Linear issues".to_owned()))?;
+        let query = r"
+            query($team: String!, $state: String!) {
+              issues(first: 100, filter: {team: {key: {eq: $team}}, state: {name: {eq: $state}}}) {
+                nodes {
+                  identifier
+                  title
+                  priority
+                  createdAt
+                  branchName
+                  labels { nodes { name } }
+                  inverseRelations { nodes { type issue { identifier state { type } } } }
+                }
+              }
+            }
+        ";
+        let data: ReadyLinearIssuesData =
+            self.graphql(query, &serde_json::json!({ "team": team_key, "state": self.queue_state }))?;
+        let placeholder_repo = RepoId::parse("linear/workspace")?;
+        Ok(data
+            .issues
+            .nodes
+            .into_iter()
+            .map(|node| {
+                let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
+                let priority = match node.priority {
+                    1 => Priority::P0,
+                    2 => Priority::P1,
+                    3 => Priority::P2,
+                    4 => Priority::P3,
+                    _other => Priority::Unset,
+                };
+                let open_blockers = node
+                    .inverse_relations
+                    .nodes
+                    .into_iter()
+                    .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
+                    .map(|rel| rel.issue.identifier)
+                    .collect();
+                QueuedIssue {
+                    repo: placeholder_repo.clone(),
+                    issue_id: IssueId::Linear(node.identifier),
+                    title: node.title,
+                    priority,
+                    issue_type: None,
+                    labels,
+                    created_at: node.created_at,
+                    branch_hint: Some(node.branch_name),
+                    open_blockers,
+                }
+            })
+            .collect())
+    }
+
+    fn claim_issue(&self, id: &IssueId) -> Result<()> {
+        self.mark_ready(id)
+    }
+
+    fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
+        let team_key = self
+            .team_key
+            .as_deref()
+            .ok_or_else(|| Error::Tracker("tracker.team_key is required to create Linear issues".to_owned()))?;
+        let team_query = r"
+            query($key: String!) {
+              teams(filter: {key: {eq: $key}}) { nodes { id } }
+            }
+        ";
+        let team_data: TeamLookupData = self.graphql(team_query, &serde_json::json!({ "key": team_key }))?;
+        let team_id = team_data
+            .teams
+            .nodes
+            .into_iter()
+            .next()
+            .map(|t| t.id)
+            .ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))?;
+
+        let priority = match draft.priority {
+            Priority::P0 => 1,
+            Priority::P1 => 2,
+            Priority::P2 => 3,
+            Priority::P3 => 4,
+            Priority::Unset => 0,
+        };
+        let mutation = r"
+            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!) {
+              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority}) {
+                success
+                issue { identifier }
+              }
+            }
+        ";
+        let data: IssueCreateData = self.graphql(
+            mutation,
+            &serde_json::json!({
+                "teamId": team_id,
+                "title": draft.title,
+                "description": draft.body,
+                "priority": priority,
+            }),
+        )?;
+        if !data.issue_create.success {
+            return Err(Error::Tracker("Linear refused creating issue".to_owned()));
+        }
+        let ident = data
+            .issue_create
+            .issue
+            .map(|i| i.identifier)
+            .ok_or_else(|| Error::Tracker("Linear issueCreate returned no identifier".to_owned()))?;
+        Ok(IssueId::Linear(ident))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -405,4 +532,48 @@ struct CommentCreateData {
 #[derive(Debug, Deserialize)]
 struct SuccessFlag {
     success: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadyLinearIssuesData {
+    issues: Nodes<ReadyLinearIssueNode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadyLinearIssueNode {
+    identifier: String,
+    title: String,
+    priority: u8,
+    created_at: String,
+    branch_name: String,
+    labels: Nodes<NamedNode>,
+    inverse_relations: Nodes<RawInverseRelation>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TeamLookupData {
+    teams: Nodes<TeamNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TeamNode {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueCreateData {
+    issue_create: IssueCreatePayload,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueCreatePayload {
+    success: bool,
+    issue: Option<IdentifierNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IdentifierNode {
+    identifier: String,
 }

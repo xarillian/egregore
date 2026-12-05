@@ -3,23 +3,36 @@
 //! CLI entry point wiring `egregore-domain`, `egregore-engine`, and `egregore-adapters`.
 
 use std::env;
-use std::io::{self, Write as _};
+use std::fs;
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
+use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels;
-use egregore_domain::ports::{ClassifierBackend, IssueId, IssueTracker, LedgerStore, RepoId};
+use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
+use egregore_domain::labels::{self, Priority};
+use egregore_domain::ports::{
+    ClassifierBackend, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
+};
+use egregore_domain::triage::issue_rules::IssueType;
+use egregore_engine::authoring::{create_issue, create_pr};
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_engine::doctor::{CheckStatus, run_doctor};
+use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
@@ -39,6 +52,46 @@ enum Commands {
     Triage {
         #[command(subcommand)]
         target: TriageTarget,
+    },
+    /// Handle agent harness lifecycle hooks (`session-start`, `pre-edit`, `pre-pr`, `commit-msg`, `stop`).
+    Hooks {
+        #[arg(value_enum)]
+        harness: CliHarness,
+        #[arg(value_enum)]
+        event: CliHookEvent,
+        /// Optional JSON payload or commit-message file path (reads stdin if omitted).
+        payload: Option<String>,
+        /// Target file path (for `pre-edit` or `commit-msg`).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Head branch name (for `pre-pr`).
+        #[arg(long, default_value = "HEAD")]
+        head_ref: String,
+    },
+    /// Create a structured issue in the configured tracker.
+    Issue {
+        #[command(subcommand)]
+        action: IssueAction,
+    },
+    /// Validate and open a pull request on GitHub.
+    Pr {
+        #[command(subcommand)]
+        action: PrAction,
+    },
+    /// Run the multi-project dispatch and cleanup daemon.
+    Run {
+        /// Path to daemon configuration TOML (`~/.config/egregore/config.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Execute a single scheduling pass and exit.
+        #[arg(long)]
+        once: bool,
+        /// Polling interval in seconds when running continuously.
+        #[arg(long, default_value_t = 14_400)]
+        interval_secs: u64,
+        /// Optional SQLite ledger path.
+        #[arg(long)]
+        ledger: Option<PathBuf>,
     },
     /// Synchronize GitHub labels and reusable workflow caller stubs.
     Sync {
@@ -70,6 +123,44 @@ enum Commands {
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliHarness {
+    Claude,
+    Antigravity,
+    Pi,
+}
+
+impl From<CliHarness> for HarnessKind {
+    fn from(value: CliHarness) -> Self {
+        match value {
+            CliHarness::Claude => Self::Claude,
+            CliHarness::Antigravity => Self::Antigravity,
+            CliHarness::Pi => Self::Pi,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliHookEvent {
+    SessionStart,
+    PreEdit,
+    PrePr,
+    CommitMsg,
+    Stop,
+}
+
+impl From<CliHookEvent> for HookEvent {
+    fn from(value: CliHookEvent) -> Self {
+        match value {
+            CliHookEvent::SessionStart => Self::SessionStart,
+            CliHookEvent::PreEdit => Self::PreEdit,
+            CliHookEvent::PrePr => Self::PrePr,
+            CliHookEvent::CommitMsg => Self::CommitMsg,
+            CliHookEvent::Stop => Self::Stop,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -115,6 +206,60 @@ enum TriageTarget {
     },
 }
 
+#[derive(Subcommand)]
+enum IssueAction {
+    /// Create a new issue in the configured tracker.
+    Create {
+        /// Repository slug (`owner/repo`).
+        repo: String,
+        /// Issue title.
+        #[arg(long)]
+        title: String,
+        /// File containing the issue body Markdown.
+        #[arg(long)]
+        body_file: PathBuf,
+        /// Priority label (`p0`..`p3`).
+        #[arg(long)]
+        priority: Option<String>,
+        /// Issue type (`Feature`, `Enhancement`, `Bug`, `Decision`, `Docs`, `Research`).
+        #[arg(long, rename_all = "kebab-case")]
+        r#type: Option<String>,
+        /// Extra label(s) to apply.
+        #[arg(long = "label")]
+        labels: Vec<String>,
+        /// Immediately label for triage (`egregore:triage`). Omit for agent-filed follow-ups.
+        #[arg(long)]
+        triage: bool,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum PrAction {
+    /// Validate a PR body with `pre-pr` checks and open a GitHub pull request.
+    Create {
+        /// Repository slug (`owner/repo`).
+        repo: String,
+        /// Pull request title.
+        #[arg(long)]
+        title: String,
+        /// File containing the pull request body Markdown.
+        #[arg(long)]
+        body_file: PathBuf,
+        /// Head branch name.
+        #[arg(long)]
+        head: String,
+        /// Base branch name (defaults to `default_branch` in `.agents/egregore.toml`).
+        #[arg(long)]
+        base: Option<String>,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match dispatch(cli) {
@@ -137,76 +282,56 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Triage { target } => match target {
-            TriageTarget::Issue { repo, issue_id, repo_path, ledger } => {
+        Commands::Triage { target } => handle_triage(target),
+        Commands::Hooks { harness, event, payload, file, head_ref } => {
+            handle_hooks(harness.into(), event.into(), payload, file.as_deref(), &head_ref)
+        }
+        Commands::Issue { action } => match action {
+            IssueAction::Create { repo, title, body_file, priority, r#type, labels, triage, repo_path } => {
                 let repo_id = RepoId::parse(&repo)?;
                 let config = ProjectConfig::load_from_repo(&repo_path)?;
-                let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
                 let tracker = build_tracker(&repo_id, &config)?;
-                let classifier = build_classifier(&config)?;
-                let ledger_conn = open_optional_ledger(ledger.as_deref())?;
-                let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
-                let classifier_ref = classifier.as_deref();
-
-                let outcome = run_issue_triage(
-                    tracker.as_ref(),
-                    classifier_ref,
-                    &repo_id.to_string(),
-                    &parsed_id,
-                    &repo_path,
-                    ledger_ref,
-                )?;
-                let mut out = io::stdout().lock();
-                match outcome {
-                    IssueTriageOutcome::Ready => {
-                        writeln!(out, "{repo_id} {parsed_id} is ready for implementation.")?;
-                        Ok(ExitCode::SUCCESS)
-                    }
-                    IssueTriageOutcome::NotReady(reasons) => {
-                        writeln!(out, "{repo_id} {parsed_id} is not ready:")?;
-                        for reason in reasons {
-                            writeln!(out, "- {reason}")?;
-                        }
-                        Ok(ExitCode::from(3))
-                    }
-                }
-            }
-            TriageTarget::Review { repo, pr, head_sha, event, run_url, maintainer, repo_path, ledger } => {
-                let repo_id = RepoId::parse(&repo)?;
-                let config = ProjectConfig::load_from_repo(&repo_path)?;
-                let forge = GitHubAdapter::new(repo_id.clone(), require_github_token()?);
-                let tracker = build_tracker(&repo_id, &config)?;
-                let classifier = build_classifier(&config)?;
-                let ledger_conn = open_optional_ledger(ledger.as_deref())?;
-                let maintainer_login = maintainer.unwrap_or_else(|| repo_id.owner.clone());
-
-                let git = LocalGit;
-                let rules = LocalRuleRunner;
-                let deps = ReviewDeps {
-                    forge: &forge,
-                    tracker: tracker.as_ref(),
-                    classifier: classifier.as_deref(),
-                    git: &git,
-                    rules: &rules,
-                    ledger: ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l }),
+                let body = fs::read_to_string(&body_file)?;
+                let parsed_priority = match priority.as_deref() {
+                    Some(p) => Priority::from_name(p)
+                        .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
+                    None => Priority::Unset,
                 };
-
-                let conclusion = run_review_triage(
-                    &deps,
-                    &ReviewTriageInput {
-                        pr_number: pr,
-                        head_sha,
-                        event_name: event,
-                        run_url,
-                        repo_path,
-                        maintainer: maintainer_login,
-                        commit_source: CommitSource::FetchOrigin,
+                let created_id = create_issue(
+                    tracker.as_ref(),
+                    &IssueDraft {
+                        title,
+                        body,
+                        priority: parsed_priority,
+                        issue_type: r#type.as_deref().map(IssueType::from_name),
+                        labels,
+                        ready_for_triage: triage,
                     },
                 )?;
-                writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
+                writeln!(io::stdout().lock(), "Created {repo_id} {created_id}.")?;
                 Ok(ExitCode::SUCCESS)
             }
         },
+        Commands::Pr { action } => match action {
+            PrAction::Create { repo, title, body_file, head, base, repo_path } => {
+                let repo_id = RepoId::parse(&repo)?;
+                let config = ProjectConfig::load_from_repo(&repo_path)?;
+                let forge = GitHubAdapter::new(repo_id, require_github_token()?);
+                let body = fs::read_to_string(&body_file)?;
+                let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
+                let created = create_pr(
+                    &forge,
+                    &config.tracker,
+                    &PullRequestDraft { title, body, head_branch: head, base_branch },
+                )?;
+                writeln!(io::stdout().lock(), "Opened PR #{}: {}", created.number, created.url)?;
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Commands::Run { config, once, interval_secs, ledger } => {
+            let mode = if once { RunMode::Once } else { RunMode::Loop(Duration::from_secs(interval_secs)) };
+            handle_run(config.as_deref(), mode, ledger.as_deref())
+        }
         Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
             let mut out = io::stdout().lock();
             if !workflows_only {
@@ -280,17 +405,309 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     }
 }
 
+fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
+    match target {
+        TriageTarget::Issue { repo, issue_id, repo_path, ledger } => {
+            let repo_id = RepoId::parse(&repo)?;
+            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
+            let tracker = build_tracker(&repo_id, &config)?;
+            let classifier = build_classifier(&config)?;
+            let ledger_conn = open_optional_ledger(ledger.as_deref())?;
+            let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
+
+            let outcome = run_issue_triage(
+                tracker.as_ref(),
+                classifier.as_deref(),
+                &repo_id.to_string(),
+                &parsed_id,
+                &repo_path,
+                ledger_ref,
+            )?;
+            let mut out = io::stdout().lock();
+            match outcome {
+                IssueTriageOutcome::Ready => {
+                    writeln!(out, "{repo_id} {parsed_id} is ready for implementation.")?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                IssueTriageOutcome::NotReady(reasons) => {
+                    writeln!(out, "{repo_id} {parsed_id} is not ready:")?;
+                    for reason in reasons {
+                        writeln!(out, "- {reason}")?;
+                    }
+                    Ok(ExitCode::from(3))
+                }
+            }
+        }
+        TriageTarget::Review { repo, pr, head_sha, event, run_url, maintainer, repo_path, ledger } => {
+            let repo_id = RepoId::parse(&repo)?;
+            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let forge = GitHubAdapter::new(repo_id.clone(), require_github_token()?);
+            let tracker = build_tracker(&repo_id, &config)?;
+            let classifier = build_classifier(&config)?;
+            let ledger_conn = open_optional_ledger(ledger.as_deref())?;
+            let maintainer_login = maintainer.unwrap_or_else(|| repo_id.owner.clone());
+
+            let git = LocalGit;
+            let rules = LocalRuleRunner;
+            let deps = ReviewDeps {
+                forge: &forge,
+                tracker: tracker.as_ref(),
+                classifier: classifier.as_deref(),
+                git: &git,
+                rules: &rules,
+                ledger: ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l }),
+            };
+
+            let conclusion = run_review_triage(
+                &deps,
+                &ReviewTriageInput {
+                    pr_number: pr,
+                    head_sha,
+                    event_name: event,
+                    run_url,
+                    repo_path,
+                    maintainer: maintainer_login,
+                    commit_source: CommitSource::FetchOrigin,
+                },
+            )?;
+            writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn handle_hooks(
+    harness: HarnessKind,
+    event: HookEvent,
+    payload_arg: Option<String>,
+    file_arg: Option<&Path>,
+    head_ref: &str,
+) -> Result<ExitCode> {
+    let raw = match payload_arg {
+        Some(arg) if !(event == HookEvent::CommitMsg && Path::new(&arg).is_file()) => arg,
+        Some(path_str) if event == HookEvent::CommitMsg => {
+            let msg = fs::read_to_string(path_str)?;
+            return reply_hook(harness, event, run_commit_msg(&msg));
+        }
+        None => {
+            let mut buf = String::new();
+            io::stdin().read_to_string(&mut buf)?;
+            buf
+        }
+        Some(_) => String::new(),
+    };
+
+    let payload: serde_json::Value = if raw.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&raw).map_err(|err| Error::Validation(format!("invalid hook JSON payload: {err}")))?
+    };
+
+    let directory = extract_hook_directory(harness, &payload);
+    let already_sent_back = extract_already_sent_back(harness, &payload);
+
+    let verdict = match event {
+        HookEvent::SessionStart => run_session_start(&directory)?,
+        HookEvent::PreEdit => {
+            let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
+            match target {
+                Some(path) => run_pre_edit(&directory, &path)?,
+                None => HookVerdict::Allow,
+            }
+        }
+        HookEvent::CommitMsg => {
+            let msg = match file_arg {
+                Some(path) => fs::read_to_string(path)?,
+                None => payload.get("message").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+            };
+            run_commit_msg(&msg)
+        }
+        HookEvent::PrePr => {
+            let body = match file_arg {
+                Some(path) => fs::read_to_string(path)?,
+                None => payload.get("body").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+            };
+            let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
+            run_pre_pr(&directory, &body, branch)?
+        }
+        HookEvent::Stop => {
+            if already_sent_back {
+                HookVerdict::Allow
+            } else {
+                run_stop(&directory)?
+            }
+        }
+    };
+
+    reply_hook(harness, event, verdict)
+}
+
+fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> Result<ExitCode> {
+    match harness {
+        HarnessKind::Antigravity => {
+            let json = match (&verdict, event) {
+                (HookVerdict::Allow, HookEvent::SessionStart) => serde_json::json!({}),
+                (HookVerdict::Refuse(reason), HookEvent::SessionStart) => {
+                    serde_json::json!({ "injectSteps": [{ "errorMessage": reason }] })
+                }
+                (HookVerdict::Allow, _) => serde_json::json!({ "decision": "allow" }),
+                (HookVerdict::Refuse(reason), HookEvent::Stop) => {
+                    serde_json::json!({ "decision": "continue", "reason": reason })
+                }
+                (HookVerdict::Refuse(reason), _) => {
+                    serde_json::json!({ "decision": "deny", "reason": reason })
+                }
+            };
+            writeln!(io::stdout().lock(), "{json}")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        HarnessKind::Claude | HarnessKind::Pi => match verdict {
+            HookVerdict::Allow => Ok(ExitCode::SUCCESS),
+            HookVerdict::Refuse(reason) => {
+                writeln!(io::stderr().lock(), "{reason}")?;
+                Ok(ExitCode::from(2))
+            }
+        },
+    }
+}
+
+fn extract_hook_directory(harness: HarnessKind, payload: &serde_json::Value) -> PathBuf {
+    let candidate = match harness {
+        HarnessKind::Claude => payload
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| env::var("CLAUDE_PROJECT_DIR").ok()),
+        HarnessKind::Antigravity => {
+            payload.get("cwd").and_then(serde_json::Value::as_str).map(str::to_owned).or_else(|| {
+                payload
+                    .get("workspacePaths")
+                    .and_then(|v| v.get(0))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+        }
+        HarnessKind::Pi => payload.get("cwd").and_then(serde_json::Value::as_str).map(str::to_owned),
+    };
+    candidate.filter(|s| !s.is_empty()).map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+fn extract_hook_target(harness: HarnessKind, payload: &serde_json::Value) -> Option<PathBuf> {
+    let raw = match harness {
+        HarnessKind::Claude => payload
+            .get("tool_input")
+            .and_then(|ti| ti.get("file_path").or_else(|| ti.get("path")))
+            .and_then(serde_json::Value::as_str),
+        HarnessKind::Antigravity => payload
+            .get("toolCall")
+            .and_then(|tc| tc.get("args"))
+            .and_then(|args| args.get("Path").or_else(|| args.get("TargetFile")).or_else(|| args.get("path")))
+            .and_then(serde_json::Value::as_str),
+        HarnessKind::Pi => payload.get("path").and_then(serde_json::Value::as_str),
+    };
+    raw.filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
+fn extract_already_sent_back(harness: HarnessKind, payload: &serde_json::Value) -> bool {
+    match harness {
+        HarnessKind::Claude => payload.get("stop_hook_active") == Some(&serde_json::Value::Bool(true)),
+        HarnessKind::Antigravity => {
+            let cont = payload.get("continuationActive") == Some(&serde_json::Value::Bool(true));
+            let term = payload
+                .get("terminationReason")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|r| r != "NO_TOOL_CALL");
+            cont || term
+        }
+        HarnessKind::Pi => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RunMode {
+    Once,
+    Loop(Duration),
+}
+
+fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Path>) -> Result<ExitCode> {
+    let cfg_path = match config_path {
+        Some(p) => p.to_path_buf(),
+        None => DaemonConfig::default_path()?,
+    };
+    let daemon_cfg = DaemonConfig::load(&cfg_path)?;
+    let db_path = match ledger_path {
+        Some(p) => p.to_path_buf(),
+        None => SqliteLedger::default_path()?,
+    };
+    let ledger = SqliteLedger::open(&db_path)?;
+    let worktrees = LocalWorktreeManager;
+    let launcher = HerdrAdapter::default();
+
+    struct OwnedProject {
+        repo: RepoId,
+        path: PathBuf,
+        config: ProjectConfig,
+        forge: GitHubAdapter,
+        tracker: Box<dyn IssueTracker>,
+    }
+
+    let mut owned = Vec::with_capacity(daemon_cfg.projects.len());
+    for entry in &daemon_cfg.projects {
+        let repo = RepoId::parse(&entry.repo)?;
+        let proj_cfg = ProjectConfig::load_from_repo(&entry.path)?;
+        let forge = GitHubAdapter::new(repo.clone(), require_github_token()?);
+        let tracker = build_tracker(&repo, &proj_cfg)?;
+        owned.push(OwnedProject { repo, path: entry.path.clone(), config: proj_cfg, forge, tracker });
+    }
+
+    let handles: Vec<ProjectHandle<'_>> = owned
+        .iter()
+        .map(|p| ProjectHandle {
+            repo: p.repo.clone(),
+            path: p.path.clone(),
+            config: p.config.clone(),
+            tracker: p.tracker.as_ref(),
+            forge: &p.forge,
+        })
+        .collect();
+
+    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger };
+
+    loop {
+        let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let regina_hour = u8::try_from((now_secs.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
+        let summary = run_pass(&daemon_cfg, &handles, &deps, regina_hour, now_secs)?;
+        let mut out = io::stdout().lock();
+        writeln!(
+            out,
+            "Pass complete: {} launched, {} cleaned, {} skipped (red master), {} rate-limited.",
+            summary.launched.len(),
+            summary.cleaned_worktrees.len(),
+            summary.skipped_red_repos.len(),
+            summary.rate_limited_harnesses.len()
+        )?;
+        match mode {
+            RunMode::Once => return Ok(ExitCode::SUCCESS),
+            RunMode::Loop(interval) => thread::sleep(interval),
+        }
+    }
+}
+
 fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
     match config.tracker.kind {
         TrackerKind::GitHub => Ok(Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))),
         TrackerKind::Linear => {
             let auth = require_linear_auth()?;
-            Ok(Box::new(LinearAdapter::new(
-                auth,
-                config.tracker.queue_state.clone(),
-                config.tracker.ready_state.clone(),
-                config.tracker.not_ready_state.clone(),
-            )))
+            Ok(Box::new(
+                LinearAdapter::new(
+                    auth,
+                    config.tracker.queue_state.clone(),
+                    config.tracker.ready_state.clone(),
+                    config.tracker.not_ready_state.clone(),
+                )
+                .with_team_key(config.tracker.team_key.clone()),
+            ))
         }
     }
 }

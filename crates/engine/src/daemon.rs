@@ -1,0 +1,239 @@
+//! Multi-project daemon pass executing worktree cleanup, preflight checks, and optimized dispatch.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::{ActiveHarnessState, DaemonConfig, DispatchPlan, QueuedIssue, select_next_dispatch};
+use egregore_domain::error::Result;
+use egregore_domain::ports::{
+    AgentLaunchSpec, CodeForge, HarnessLauncher, IssueTracker, LaunchOutcome, LedgerStore, PullRequestBranchState,
+    RepoId, RunRecord, TerminalInfo, WorktreeManager,
+};
+
+/// Managed repository handle passed into [`run_pass`].
+pub struct ProjectHandle<'a> {
+    pub repo: RepoId,
+    pub path: PathBuf,
+    pub config: ProjectConfig,
+    pub tracker: &'a dyn IssueTracker,
+    pub forge: &'a dyn CodeForge,
+}
+
+impl fmt::Debug for ProjectHandle<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProjectHandle").field("repo", &self.repo).field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+/// Runtime port implementations injected into [`run_pass`].
+pub struct DaemonDeps<'a> {
+    pub worktrees: &'a dyn WorktreeManager,
+    pub launcher: &'a dyn HarnessLauncher,
+    pub ledger: &'a dyn LedgerStore,
+}
+
+impl fmt::Debug for DaemonDeps<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaemonDeps").finish_non_exhaustive()
+    }
+}
+
+/// Summary of actions taken during one daemon pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassSummary {
+    pub cleaned_worktrees: Vec<PathBuf>,
+    pub skipped_red_repos: Vec<RepoId>,
+    pub launched: Vec<DispatchPlan>,
+    pub rate_limited_harnesses: Vec<String>,
+}
+
+/// Executes one complete daemon scheduling and cleanup pass across `projects`.
+///
+/// # Errors
+///
+/// Returns an error on fatal git, forge, tracker, launcher, or ledger failures.
+pub fn run_pass(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<PassSummary> {
+    let mut summary = PassSummary::default();
+    let mut terminals = deps.launcher.list_terminals()?;
+
+    for project in projects {
+        cleanup_finished_worktrees(project, deps, &mut terminals, &mut summary)?;
+    }
+
+    let mut green_repos = BTreeSet::new();
+    let mut queued_issues = Vec::new();
+    for project in projects {
+        if project.forge.default_branch_ci_green(&project.config.default_branch)? {
+            green_repos.insert(project.repo.clone());
+            let mut ready = project.tracker.list_ready_issues()?;
+            queued_issues.append(&mut ready);
+        } else {
+            summary.skipped_red_repos.push(project.repo.clone());
+        }
+    }
+
+    let mut active_repo_counts = count_active_by_repo(&terminals);
+    let mut active_harnesses = build_harness_states(config, &terminals, deps.ledger, now_epoch_secs)?;
+
+    while let Some(plan) =
+        select_next_dispatch(config, &active_harnesses, &active_repo_counts, &green_repos, &queued_issues, current_hour)
+    {
+        let Some(project) = projects.iter().find(|p| p.repo == plan.issue.repo) else {
+            break;
+        };
+
+        let slug = plan.issue.issue_id.worktree_slug();
+        let branch = plan.issue.branch_hint.clone().unwrap_or_else(|| format!("egregore/{slug}"));
+        let worktree = deps.worktrees.open_or_reuse(&project.path, &project.config.default_branch, &slug, &branch)?;
+        let cargo_target_dir = if project.config.worktree.shared_target_dir {
+            Some(deps.worktrees.shared_target_dir(&project.path))
+        } else {
+            None
+        };
+
+        let prompt = format_kickoff_prompt(&plan.issue, &worktree, &branch);
+        let spec = AgentLaunchSpec {
+            name: slug,
+            harness: plan.harness.clone(),
+            model: plan.model.clone(),
+            effort: plan.effort.clone(),
+            issue_id: plan.issue.issue_id.clone(),
+            worktree: worktree.clone(),
+            branch: branch.clone(),
+            prompt,
+            cargo_target_dir,
+        };
+
+        match deps.launcher.launch(&spec)? {
+            LaunchOutcome::Launched { .. } => {
+                project.tracker.claim_issue(&plan.issue.issue_id)?;
+                deps.ledger.record_run_start(&RunRecord {
+                    repo: plan.issue.repo.to_string(),
+                    issue_number: plan.issue.issue_id.telemetry_number(),
+                    harness: plan.harness.clone(),
+                    model: plan.model.clone(),
+                    effort: plan.effort.clone(),
+                    worktree: worktree.display().to_string(),
+                    branch,
+                    started_at: format!("{now_epoch_secs}"),
+                })?;
+
+                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == plan.harness) {
+                    h.busy_slots += 1;
+                }
+                *active_repo_counts.entry(plan.issue.repo.clone()).or_insert(0) += 1;
+                queued_issues.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
+                summary.launched.push(plan);
+            }
+            LaunchOutcome::RateLimited { reason } => {
+                let until = now_epoch_secs.saturating_add(config.default_cooldown_minutes.saturating_mul(60));
+                deps.ledger.set_harness_cooldown(&plan.harness, until, &reason)?;
+                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == plan.harness) {
+                    h.cooldown_active = true;
+                }
+                summary.rate_limited_harnesses.push(plan.harness);
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+fn cleanup_finished_worktrees(
+    project: &ProjectHandle<'_>,
+    deps: &DaemonDeps<'_>,
+    terminals: &mut Vec<TerminalInfo>,
+    summary: &mut PassSummary,
+) -> Result<()> {
+    let worktrees = deps.worktrees.list_managed(&project.path)?;
+    for wt in worktrees {
+        let state = project.forge.pr_state_for_branch(&wt.branch)?;
+        if !matches!(state, PullRequestBranchState::Merged | PullRequestBranchState::Closed) {
+            continue;
+        }
+        if deps.worktrees.is_dirty(&wt.path)? {
+            continue;
+        }
+
+        let occupying: Vec<TerminalInfo> =
+            terminals.iter().filter(|t| path_inside(&t.cwd, &wt.path)).cloned().collect();
+        let has_stranger = occupying.iter().any(|t| !t.labels.contains_key("egregore.harness"));
+        if has_stranger {
+            continue;
+        }
+
+        for term in &occupying {
+            deps.launcher.kill_and_remove(&term.address)?;
+        }
+        terminals.retain(|t| !occupying.iter().any(|killed| killed.address == t.address));
+
+        deps.worktrees.remove_worktree(&project.path, &wt.path, &wt.branch)?;
+        summary.cleaned_worktrees.push(wt.path);
+    }
+    Ok(())
+}
+
+fn path_inside(cwd: &Path, root: &Path) -> bool {
+    cwd == root || cwd.starts_with(root)
+}
+
+fn count_active_by_repo(terminals: &[TerminalInfo]) -> BTreeMap<RepoId, usize> {
+    let mut counts = BTreeMap::new();
+    for term in terminals {
+        if is_busy_status(&term.status_state)
+            && let Some(repo_str) = term.labels.get("egregore.repo")
+            && let Ok(repo) = RepoId::parse(repo_str)
+        {
+            *counts.entry(repo).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+fn build_harness_states(
+    config: &DaemonConfig,
+    terminals: &[TerminalInfo],
+    ledger: &dyn LedgerStore,
+    now_epoch_secs: u64,
+) -> Result<Vec<ActiveHarnessState>> {
+    let mut states = Vec::with_capacity(config.harnesses.len());
+    for pool in &config.harnesses {
+        let busy_slots = terminals
+            .iter()
+            .filter(|t| {
+                t.labels.get("egregore.harness").is_some_and(|h| h == &pool.name) && is_busy_status(&t.status_state)
+            })
+            .count();
+        let cooldown_active = ledger.is_harness_in_cooldown(&pool.name, now_epoch_secs)?;
+        states.push(ActiveHarnessState { name: pool.name.clone(), busy_slots, cooldown_active });
+    }
+    Ok(states)
+}
+
+fn is_busy_status(status_state: &str) -> bool {
+    !matches!(status_state, "idle" | "done" | "error")
+}
+
+fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str) -> String {
+    format!(
+        "# Implement {} ({})\n\n\
+You are in `{}` on branch `{}`.\n\
+Title: {}\n\n\
+Follow `implementation-flow`, `commit-standards`, and `pr-authoring`.\n\
+Open a single pull request closing {} when checks pass. Never merge yourself.\n",
+        issue.issue_id,
+        issue.repo,
+        worktree.display(),
+        branch,
+        issue.title,
+        issue.issue_id
+    )
+}

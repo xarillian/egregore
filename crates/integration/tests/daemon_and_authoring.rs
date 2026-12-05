@@ -1,0 +1,243 @@
+mod support;
+
+use std::time::Duration;
+
+use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::{ProjectConfig, TrackerConfig};
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::ports::{IssueId, PullRequestDraft, RepoId, WorktreeManager};
+use egregore_engine::authoring::create_pr;
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+
+#[test]
+fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
+    let github_server =
+        MockServer::start(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+
+    let bad = create_pr(
+        &forge,
+        &TrackerConfig::default(),
+        &PullRequestDraft {
+            title: "Bad PR".into(),
+            body: "No issue link and an em dash \u{2014} oops".into(),
+            head_branch: "cleanup".into(),
+            base_branch: "main".into(),
+        },
+    );
+    assert!(bad.is_err());
+    assert!(github_server.requests().is_empty());
+
+    let ok = create_pr(
+        &forge,
+        &TrackerConfig::default(),
+        &PullRequestDraft {
+            title: "Good PR".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            head_branch: "egregore/9-feature".into(),
+            base_branch: "main".into(),
+        },
+    )
+    .expect("opens valid PR");
+    assert_eq!(ok.number, 9);
+    assert_eq!(github_server.requests().len(), 1);
+}
+
+#[test]
+fn daemon_pass_cleans_merged_worktrees_skips_red_master_and_fails_over_on_rate_limit() {
+    let origin_bare = TempRepo::new("daemon-origin").expect("bare");
+    origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
+
+    let work_green = TempRepo::new("daemon-green").expect("green repo");
+    write_standard_classifiers(&work_green, ClassifierSet::IssuesOnly).expect("classifiers");
+    work_green.write("README.md", "green\n").expect("readme");
+    work_green.init_git_with_base("main").expect("init base");
+    work_green.git(&["remote", "add", "origin", &origin_bare.path.display().to_string()]).expect("add origin");
+    work_green.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
+
+    // Pre-create one merged PR worktree (clean -> removed) and one closed PR worktree (dirty -> preserved).
+    let wt_mgr = LocalWorktreeManager;
+    let clean_wt = wt_mgr.open_or_reuse(&work_green.path, "main", "issue-1", "egregore/issue-1").expect("clean wt");
+    let dirty_wt = wt_mgr.open_or_reuse(&work_green.path, "main", "issue-2", "egregore/issue-2").expect("dirty wt");
+    std::fs::write(dirty_wt.join("uncommitted.txt"), "wip\n").expect("dirty file");
+
+    let work_red = TempRepo::new("daemon-red").expect("red repo");
+    write_standard_classifiers(&work_red, ClassifierSet::IssuesOnly).expect("classifiers");
+    work_red.init_git_with_base("main").expect("init red");
+
+    // Fake `hc` CLI: claude rate-limits, antigravity launches and reaches `working`.
+    let hc_bin = work_green.path.join("fake_hc.sh");
+    let hc_script = r#"#!/usr/bin/env sh
+set -eu
+cmd=$1
+shift
+case "$cmd" in
+  ls)
+    echo '{"terminals":[]}'
+    ;;
+  run)
+    if printf '%s\n' "$*" | grep -q 'egregore.harness=claude'; then
+      echo "429 rate limit exceeded" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  get)
+    echo '{"parent":null,"status":{"state":"working","msg":"active"},"labels":{}}'
+    ;;
+  kill|rm)
+    exit 0
+    ;;
+esac
+"#;
+    create_executable_script(&work_green.path, "fake_hc.sh", hc_script).expect("write fake_hc");
+
+    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        // Default branch CI checks
+        ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+        ),
+        ("GET", "/repos/xarillian/red/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+        ),
+        // PR states for cleanup
+        ("GET", p) if p.contains("/repos/xarillian/green/pulls") && p.contains("issue-1") => (
+            200,
+            serde_json::json!([{ "state": "closed", "merged_at": "2026-12-04T01:00:00Z" }]).to_string(),
+        ),
+        ("GET", p) if p.contains("/repos/xarillian/green/pulls") && p.contains("issue-2") => (
+            200,
+            serde_json::json!([{ "state": "closed", "merged_at": null }]).to_string(),
+        ),
+        // Ready issues on green repo: #10 is blocked, #11 is ready P1
+        ("POST", "/graphql") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "nodes": [
+                                {
+                                    "number": 10,
+                                    "title": "Blocked p0",
+                                    "createdAt": "2026-12-01T00:00:00Z",
+                                    "issueType": { "name": "Feature" },
+                                    "labels": { "nodes": [{ "name": "p0" }] },
+                                    "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] }
+                                },
+                                {
+                                    "number": 11,
+                                    "title": "Eligible p1",
+                                    "createdAt": "2026-12-02T00:00:00Z",
+                                    "issueType": { "name": "Feature" },
+                                    "labels": { "nodes": [{ "name": "p1" }] },
+                                    "blockedBy": { "nodes": [] }
+                                }
+                            ]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        ("DELETE", "/repos/xarillian/green/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
+        ("POST", "/repos/xarillian/green/issues/11/labels") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+
+    let daemon_cfg = DaemonConfig::parse(&format!(
+        r#"
+default_cooldown_minutes = 30
+
+[[projects]]
+repo = "xarillian/green"
+path = "{}"
+
+[[projects]]
+repo = "xarillian/red"
+path = "{}"
+
+[[harnesses]]
+name = "claude"
+daytime_slots = 1
+nighttime_slots = 2
+default_model = "claude-sonnet"
+default_effort = "high"
+
+[[harnesses]]
+name = "antigravity"
+daytime_slots = 1
+nighttime_slots = 2
+default_model = "gemini-4-neon"
+default_effort = "high"
+"#,
+        work_green.path.display(),
+        work_red.path.display(),
+    ))
+    .expect("daemon cfg");
+
+    let green_id = RepoId::parse("xarillian/green").expect("repo");
+    let red_id = RepoId::parse("xarillian/red").expect("repo");
+    let green_adapter = GitHubAdapter::with_urls(
+        green_id.clone(),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let red_adapter = GitHubAdapter::with_urls(
+        red_id.clone(),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+
+    let projects = [
+        ProjectHandle {
+            repo: green_id.clone(),
+            path: work_green.path.clone(),
+            config: ProjectConfig::load_from_repo(&work_green.path).expect("cfg"),
+            tracker: &green_adapter,
+            forge: &green_adapter,
+        },
+        ProjectHandle {
+            repo: red_id.clone(),
+            path: work_red.path.clone(),
+            config: ProjectConfig::load_from_repo(&work_red.path).expect("cfg"),
+            tracker: &red_adapter,
+            forge: &red_adapter,
+        },
+    ];
+
+    let launcher =
+        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger };
+
+    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
+
+    assert_eq!(summary.cleaned_worktrees, vec![clean_wt.clone()]);
+    assert!(!clean_wt.exists());
+    assert!(dirty_wt.exists());
+    assert_eq!(summary.skipped_red_repos, vec![red_id]);
+    assert_eq!(summary.rate_limited_harnesses, vec!["claude"]);
+    assert_eq!(summary.launched.len(), 1);
+    assert_eq!(summary.launched[0].issue.issue_id, IssueId::GitHub(11));
+    assert_eq!(summary.launched[0].harness, "antigravity");
+
+    // Cooldown persisted in SQLite for claude
+    use egregore_domain::ports::LedgerStore;
+    assert!(ledger.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
+}

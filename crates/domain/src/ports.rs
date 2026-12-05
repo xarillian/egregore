@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AutoMergeMode, TrackerKind};
+use crate::daemon::QueuedIssue;
 use crate::error::{Error, Result};
-use crate::labels::LabelSpec;
+use crate::labels::{LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::review_rules::HoldReason;
 
 /// Validated `owner/repo` identifier.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RepoId {
     pub owner: String,
     pub name: String,
@@ -96,6 +97,15 @@ impl IssueId {
             }
         }
     }
+
+    /// Returns a lowercase filesystem-safe slug for worktree directory naming.
+    #[must_use]
+    pub fn worktree_slug(&self) -> String {
+        match self {
+            Self::GitHub(n) => format!("issue-{n}"),
+            Self::Linear(ident) => ident.to_ascii_lowercase(),
+        }
+    }
 }
 
 impl fmt::Display for IssueId {
@@ -141,6 +151,42 @@ pub struct TrackerIssue {
     pub issue_type: Option<IssueType>,
     pub comments: Vec<IssueComment>,
     pub open_blockers: Vec<String>,
+}
+
+/// Draft payload for creating a new issue through [`IssueTracker::create_issue`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueDraft {
+    pub title: String,
+    pub body: String,
+    pub priority: Priority,
+    pub issue_type: Option<IssueType>,
+    pub labels: Vec<String>,
+    pub ready_for_triage: bool,
+}
+
+/// Draft payload for creating a new pull request through [`CodeForge::create_pull_request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestDraft {
+    pub title: String,
+    pub body: String,
+    pub head_branch: String,
+    pub base_branch: String,
+}
+
+/// Pull request reference returned by [`CodeForge::create_pull_request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedPullRequest {
+    pub number: u64,
+    pub url: String,
+}
+
+/// Aggregate PR state for a worktree branch, used during worktree cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestBranchState {
+    Open,
+    Merged,
+    Closed,
+    None,
 }
 
 /// Pull request metadata retrieved from a [`CodeForge`].
@@ -280,6 +326,56 @@ pub struct ClassifierOverrideStat {
     pub overrides: u64,
 }
 
+/// Worktree tracked under `.agents/worktrees/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedWorktree {
+    pub path: PathBuf,
+    pub branch: String,
+}
+
+/// Terminal handle reported by [`HarnessLauncher`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalInfo {
+    pub address: String,
+    pub cwd: PathBuf,
+    pub status_state: String,
+    pub labels: BTreeMap<String, String>,
+}
+
+/// Parameters required to spawn an agent in a worktree.
+#[derive(Debug, Clone)]
+pub struct AgentLaunchSpec {
+    pub name: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub issue_id: IssueId,
+    pub worktree: PathBuf,
+    pub branch: String,
+    pub prompt: String,
+    pub cargo_target_dir: Option<PathBuf>,
+}
+
+/// Outcome of launching an agent via [`HarnessLauncher`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    Launched { terminal_address: String },
+    RateLimited { reason: String },
+}
+
+/// Dispatched coding run recorded in SQLite.
+#[derive(Debug, Clone)]
+pub struct RunRecord {
+    pub repo: String,
+    pub issue_number: u64,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub worktree: String,
+    pub branch: String,
+    pub started_at: String,
+}
+
 /// Issue tracker port implemented for GitHub Issues and Linear.
 pub trait IssueTracker {
     /// Fetches a normalized issue snapshot by ID.
@@ -288,6 +384,20 @@ pub trait IssueTracker {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] if the issue cannot be retrieved.
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue>;
+
+    /// Lists issues ready for agent implementation (`egregore:implementation` or Linear `Queued`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on query failure.
+    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>>;
+
+    /// Marks an issue as actively claimed (`egregore:in-progress` or Linear `In Progress`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
+    fn claim_issue(&self, id: &IssueId) -> Result<()>;
 
     /// Moves `id` into the ready-for-implementation state after passing triage.
     ///
@@ -302,6 +412,13 @@ pub trait IssueTracker {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] if state update or commenting fails.
     fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()>;
+
+    /// Creates a new issue from `draft` and returns its assigned identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on creation failure.
+    fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId>;
 }
 
 /// Code forge port for pull requests, CI runs, check runs, auto-merge, and labels.
@@ -343,6 +460,27 @@ pub trait CodeForge {
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>>;
+
+    /// Returns whether the latest completed CI run on `branch` succeeded (or `true` if no CI workflow exists).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn default_branch_ci_green(&self, branch: &str) -> Result<bool>;
+
+    /// Returns the state of pull requests for `branch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
+
+    /// Opens a pull request and returns its number and URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest>;
 
     /// Publishes a completed check run.
     ///
@@ -421,6 +559,64 @@ pub trait GitInspector {
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String>;
 }
 
+/// Git worktree lifecycle manager port.
+pub trait WorktreeManager {
+    /// Lists worktrees currently checked out under `<repo_path>/.agents/worktrees/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] on git worktree inspection failure.
+    fn list_managed(&self, repo_path: &Path) -> Result<Vec<ManagedWorktree>>;
+
+    /// Opens or reuses a worktree at `<repo_path>/.agents/worktrees/<slug>` off `origin/<default_branch>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if git worktree creation fails.
+    fn open_or_reuse(&self, repo_path: &Path, default_branch: &str, slug: &str, branch: &str) -> Result<PathBuf>;
+
+    /// Returns whether `worktree` has uncommitted modifications.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if git status fails.
+    fn is_dirty(&self, worktree: &Path) -> Result<bool>;
+
+    /// Removes `worktree` and deletes its local `branch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if removal fails.
+    fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()>;
+
+    /// Returns the shared Cargo target directory path for `repo_path`.
+    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf;
+}
+
+/// Terminal launcher and process orchestrator port (implemented via Herdr `hc`).
+pub trait HarnessLauncher {
+    /// Lists live terminals currently managed by the factory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] or [`Error::Io`] on query failure.
+    fn list_terminals(&self) -> Result<Vec<TerminalInfo>>;
+
+    /// Spawns a coding agent inside `spec.worktree` and waits until it starts working.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] or [`Error::Validation`] if launching fails unexpectedly.
+    fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome>;
+
+    /// Terminates and removes terminal `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] on failure.
+    fn kill_and_remove(&self, address: &str) -> Result<()>;
+}
+
 /// Project-specific deterministic rule runner port.
 pub trait RuleRunner {
     /// Executes `cmd` with `base` and `head` arguments in `repo_path` and parses JSON hold lines.
@@ -460,6 +656,27 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on query or JSON parse failure.
     fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>>;
+
+    /// Records the start of a dispatched agent run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on insertion failure.
+    fn record_run_start(&self, record: &RunRecord) -> Result<()>;
+
+    /// Returns whether `harness` is currently under an active rate-limit cooldown at `now_epoch_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool>;
+
+    /// Records a cooldown deadline (Unix epoch seconds) and error summary for `harness`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
 }
 
 #[cfg(test)]

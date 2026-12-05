@@ -6,11 +6,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use egregore_domain::config::AutoMergeMode;
+use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels::{EgregoreLabel, LabelSpec};
+use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    CheckRunRequest, CiRun, CodeForge, CommentAuthorKind, IssueComment, IssueEvent, IssueId, IssueReadinessState,
-    IssueTracker, PrReview, PullRequest, RemoteLabel, RepoId, TrackerIssue,
+    CheckRunRequest, CiRun, CodeForge, CommentAuthorKind, CreatedPullRequest, IssueComment, IssueDraft, IssueEvent,
+    IssueId, IssueReadinessState, IssueTracker, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    RemoteLabel, RepoId, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 
@@ -290,6 +292,86 @@ impl IssueTracker for GitHubAdapter {
         }
         self.upsert_feedback_comment(number, &body)
     }
+
+    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
+        let query = r"
+            query($owner: String!, $name: String!, $label: String!) {
+              repository(owner: $owner, name: $name) {
+                issues(first: 100, states: OPEN, labels: [$label]) {
+                  nodes {
+                    number
+                    title
+                    createdAt
+                    issueType { name }
+                    labels(first: 20) { nodes { name } }
+                    blockedBy(first: 20) { nodes { number state } }
+                  }
+                }
+              }
+            }
+        ";
+        let variables = serde_json::json!({
+            "owner": self.repo.owner,
+            "name": self.repo.name,
+            "label": EgregoreLabel::Implementation.name(),
+        });
+        let data: GraphQlReadyIssuesData = self.graphql(query, &variables)?;
+        let nodes = data.repository.map(|r| r.issues.nodes).unwrap_or_default();
+        Ok(nodes
+            .into_iter()
+            .map(|node| {
+                let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
+                let priority = Priority::from_labels(labels.iter().map(String::as_str));
+                let open_blockers = node
+                    .blocked_by
+                    .nodes
+                    .into_iter()
+                    .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
+                    .map(|b| format!("#{}", b.number))
+                    .collect();
+                QueuedIssue {
+                    repo: self.repo.clone(),
+                    issue_id: IssueId::GitHub(node.number),
+                    title: node.title,
+                    priority,
+                    issue_type: node.issue_type.map(|t| IssueType::from_name(&t.name)),
+                    labels,
+                    created_at: node.created_at,
+                    branch_hint: None,
+                    open_blockers,
+                }
+            })
+            .collect())
+    }
+
+    fn claim_issue(&self, id: &IssueId) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.remove_label(number, EgregoreLabel::Implementation.name())?;
+        self.add_labels(number, &[EgregoreLabel::InProgress.name()])
+    }
+
+    fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
+        let path = format!("/repos/{}/{}/issues", self.repo.owner, self.repo.name);
+        let mut labels = draft.labels.clone();
+        if let Some(priority_label) = draft.priority.name() {
+            labels.push(priority_label.to_owned());
+        }
+        if draft.ready_for_triage {
+            labels.push(EgregoreLabel::Triage.name().to_owned());
+        }
+        let mut payload = serde_json::json!({
+            "title": draft.title,
+            "body": draft.body,
+            "labels": labels,
+        });
+        if let Some(issue_type) = &draft.issue_type
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("type".to_owned(), serde_json::Value::String(issue_type.as_str().to_owned()));
+        }
+        let created: RestCreatedIssue = self.rest_json("POST", &path, Some(&payload))?;
+        Ok(IssueId::GitHub(created.number))
+    }
 }
 
 impl CodeForge for GitHubAdapter {
@@ -361,6 +443,45 @@ impl CodeForge for GitHubAdapter {
             .into_iter()
             .find(|run| run.name == "CI")
             .map(|run| CiRun { conclusion: run.conclusion, created_at: run.created_at }))
+    }
+
+    fn default_branch_ci_green(&self, branch: &str) -> Result<bool> {
+        let encoded = encode_path_segment(branch);
+        let path = format!("/repos/{}/{}/actions/runs?branch={encoded}&per_page=20", self.repo.owner, self.repo.name);
+        let raw: RestWorkflowRuns = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.conclusion.is_some());
+        Ok(match latest_ci {
+            Some(run) => run.conclusion.as_deref() == Some("success"),
+            None => true,
+        })
+    }
+
+    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
+        let head = encode_path_segment(&format!("{}:{branch}", self.repo.owner));
+        let path = format!("/repos/{}/{}/pulls?head={head}&state=all&per_page=10", self.repo.owner, self.repo.name);
+        let prs: Vec<RestBranchPr> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        if prs.iter().any(|pr| pr.state == "open") {
+            return Ok(PullRequestBranchState::Open);
+        }
+        if let Some(first) = prs.into_iter().next() {
+            if first.merged_at.is_some() {
+                return Ok(PullRequestBranchState::Merged);
+            }
+            return Ok(PullRequestBranchState::Closed);
+        }
+        Ok(PullRequestBranchState::None)
+    }
+
+    fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
+        let path = format!("/repos/{}/{}/pulls", self.repo.owner, self.repo.name);
+        let payload = serde_json::json!({
+            "title": draft.title,
+            "body": draft.body,
+            "head": draft.head_branch,
+            "base": draft.base_branch,
+        });
+        let created: RestCreatedPullRequest = self.rest_json("POST", &path, Some(&payload))?;
+        Ok(CreatedPullRequest { number: created.number, url: created.html_url })
     }
 
     fn create_check_run(&self, request: &CheckRunRequest) -> Result<()> {
@@ -559,6 +680,44 @@ struct RestWorkflowRun {
     name: String,
     conclusion: Option<String>,
     created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestCreatedIssue {
+    number: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestBranchPr {
+    state: String,
+    merged_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestCreatedPullRequest {
+    number: u64,
+    html_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlReadyIssuesData {
+    repository: Option<GraphQlReadyRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlReadyRepository {
+    issues: Nodes<GraphQlReadyIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlReadyIssue {
+    number: u64,
+    title: String,
+    created_at: String,
+    issue_type: Option<NamedNode>,
+    labels: Nodes<NamedNode>,
+    blocked_by: Nodes<BlockerNode>,
 }
 
 #[cfg(test)]

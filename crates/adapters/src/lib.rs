@@ -5,6 +5,8 @@
 pub mod git;
 pub mod github;
 pub mod harness;
+pub mod herdr;
 pub mod jev;
 pub mod ledger;
 pub mod linear;
+pub mod worktree;
