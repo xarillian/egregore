@@ -139,7 +139,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
         "tok",
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
-    let git = LocalGit;
+    let git = LocalGit::default();
     let rules = LocalRuleRunner;
     let deps =
         ReviewDeps { forge: &github, tracker: &github, classifier: Some(&jev), git: &git, rules: &rules, ledger: None };
@@ -268,7 +268,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
         "Todo",
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
-    let git = LocalGit;
+    let git = LocalGit::default();
     let rules = LocalRuleRunner;
 
     let deps =
@@ -351,7 +351,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
         "tok",
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
-    let git = LocalGit;
+    let git = LocalGit::default();
     let rules = LocalRuleRunner;
     let deps = ReviewDeps {
         forge: &github,
@@ -448,7 +448,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
         "tok",
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
-    let git = LocalGit;
+    let git = LocalGit::default();
     let rules = LocalRuleRunner;
     let deps =
         ReviewDeps { forge: &github, tracker: &github, classifier: Some(&jev), git: &git, rules: &rules, ledger: None };
@@ -580,7 +580,7 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
         "tok",
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
-    let git = LocalGit;
+    let git = LocalGit::default();
     let rules = LocalRuleRunner;
     let deps =
         ReviewDeps { forge: &github, tracker: &github, classifier: Some(&jev), git: &git, rules: &rules, ledger: None };

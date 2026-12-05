@@ -1,0 +1,676 @@
+//! GitLab REST v4 adapter implementing [`CodeForge`] and [`IssueTracker`].
+
+use std::fmt;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use egregore_domain::config::{AutoMergeMode, ForgeConfig};
+use egregore_domain::daemon::QueuedIssue;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
+use egregore_domain::ports::{
+    CheckRunRequest, CiRun, CodeForge, CommentAuthorKind, CreatedPullRequest, IssueComment, IssueDraft, IssueEvent,
+    IssueId, IssueReadinessState, IssueTracker, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    RemoteLabel, RepoId, TrackerIssue,
+};
+use egregore_domain::triage::issue_rules::IssueType;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
+
+/// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
+pub struct GitLabAdapter {
+    repo: RepoId,
+    api_base_url: String,
+    token: String,
+    agent: ureq::Agent,
+}
+
+impl fmt::Debug for GitLabAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitLabAdapter")
+            .field("repo", &self.repo)
+            .field("api_base_url", &self.api_base_url)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl GitLabAdapter {
+    /// Creates an adapter targeting GitLab `host` (or `gitlab.com` when `None`) for `repo`.
+    #[must_use]
+    pub fn new(repo: RepoId, host: Option<&str>, token: impl Into<String>) -> Self {
+        let cfg = ForgeConfig { kind: egregore_domain::config::ForgeKind::GitLab, host: host.map(str::to_owned) };
+        Self::with_api_base(repo, cfg.effective_gitlab_api_base(), token)
+    }
+
+    /// Creates an adapter targeting a custom GitLab `/api/v4` base URL (for integration tests).
+    #[must_use]
+    pub fn with_api_base(repo: RepoId, api_base_url: impl Into<String>, token: impl Into<String>) -> Self {
+        let config =
+            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
+        Self {
+            repo,
+            api_base_url: api_base_url.into().trim_end_matches('/').to_owned(),
+            token: token.into(),
+            agent: config.into(),
+        }
+    }
+
+    fn encoded_project(&self) -> String {
+        percent_encode_component(&self.repo.to_string())
+    }
+
+    fn require_gitlab_iid(id: &IssueId) -> Result<u64> {
+        match id {
+            IssueId::GitLab(n) => Ok(*n),
+            IssueId::GitHub(n) => {
+                Err(Error::Tracker(format!("GitLab tracker expected a GitLab issue IID, got GitHub issue `#{n}`")))
+            }
+            IssueId::Linear(ident) => Err(Error::Tracker(format!(
+                "GitLab tracker expected a numeric issue IID, got Linear identifier `{ident}`"
+            ))),
+        }
+    }
+
+    fn update_issue_labels(&self, iid: u64, add: &[&str], remove: &[&str]) -> Result<()> {
+        if add.is_empty() && remove.is_empty() {
+            return Ok(());
+        }
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/issues/{iid}");
+        let mut payload = serde_json::Map::new();
+        if !add.is_empty() {
+            payload.insert("add_labels".to_owned(), serde_json::Value::String(add.join(",")));
+        }
+        if !remove.is_empty() {
+            payload.insert("remove_labels".to_owned(), serde_json::Value::String(remove.join(",")));
+        }
+        let body = serde_json::Value::Object(payload);
+        let _: serde_json::Value = self.rest_put(&path, Some(&body))?;
+        Ok(())
+    }
+
+    fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
+        let project = self.encoded_project();
+        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
+        let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        let found_id = existing.into_iter().rev().find(|n| n.body.contains(FEEDBACK_MARKER)).map(|n| n.id);
+        let payload = serde_json::json!({ "body": body });
+
+        if let Some(note_id) = found_id {
+            let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
+            let _: serde_json::Value = self.rest_put(&patch_path, Some(&payload))?;
+        } else {
+            let post_path = format!("/projects/{project}/issues/{iid}/notes");
+            let _: serde_json::Value = self.rest_post(&post_path, &payload)?;
+        }
+        Ok(())
+    }
+
+    fn list_open_blockers(&self, iid: u64) -> Result<Vec<String>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/issues/{iid}/links");
+        let url = format!("{}{path}", self.api_base_url);
+        let mut response =
+            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let status = response.status().as_u16();
+        if status == 403 || status == 404 {
+            return Ok(Vec::new());
+        }
+        if !(200..300).contains(&status) {
+            let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Tracker(format!("GET {path} failed with HTTP {status}: {text}")));
+        }
+        let links: Vec<GitLabIssueLink> = response
+            .body_mut()
+            .read_json()
+            .map_err(|err| Error::Tracker(format!("invalid JSON on GET {path}: {err}")))?;
+        Ok(links
+            .into_iter()
+            .filter(|l| l.link_type == "is_blocked_by" && l.state.eq_ignore_ascii_case("opened"))
+            .map(|l| format!("#{}", l.iid))
+            .collect())
+    }
+
+    fn apply_headers<B>(&self, builder: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        builder
+            .header("PRIVATE-TOKEN", &self.token)
+            .header("Accept", "application/json")
+            .header("User-Agent", "egregore")
+    }
+
+    fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let url = format!("{}{path}", self.api_base_url);
+        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        read_json_response("GET", path, response)
+    }
+
+    fn rest_get_optional<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
+        let url = format!("{}{path}", self.api_base_url);
+        let mut response =
+            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let status = response.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {text}")));
+        }
+        let parsed = response
+            .body_mut()
+            .read_json()
+            .map_err(|err| Error::Forge(format!("invalid JSON on GET {path}: {err}")))?;
+        Ok(Some(parsed))
+    }
+
+    fn rest_post<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: &B) -> Result<T> {
+        let url = format!("{}{path}", self.api_base_url);
+        let response =
+            self.apply_headers(self.agent.post(&url)).send_json(body).map_err(|err| Error::Http(err.to_string()))?;
+        read_json_response("POST", path, response)
+    }
+
+    fn rest_put<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: Option<&B>) -> Result<T> {
+        let url = format!("{}{path}", self.api_base_url);
+        let req = self.apply_headers(self.agent.put(&url));
+        let response = match body {
+            Some(payload) => req.send_json(payload),
+            None => req.send_empty(),
+        }
+        .map_err(|err| Error::Http(err.to_string()))?;
+        read_json_response("PUT", path, response)
+    }
+}
+
+fn read_json_response<T: DeserializeOwned>(
+    method: &str,
+    path: &str,
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<T> {
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+        return Err(Error::Forge(format!("{method} {path} failed with HTTP {status}: {text}")));
+    }
+    response.body_mut().read_json().map_err(|err| Error::Forge(format!("invalid JSON on {method} {path}: {err}")))
+}
+
+impl IssueTracker for GitLabAdapter {
+    fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let project = self.encoded_project();
+        let issue_path = format!("/projects/{project}/issues/{iid}");
+        let raw: GitLabIssue = self.rest_get(&issue_path)?;
+
+        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
+        let notes: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        let comments = notes
+            .into_iter()
+            .filter(|n| !n.system)
+            .map(|n| IssueComment {
+                author: n.author.username,
+                body: n.body,
+                created_at: n.created_at,
+                author_kind: if n.author.bot == Some(true) { CommentAuthorKind::Bot } else { CommentAuthorKind::Human },
+            })
+            .collect();
+
+        let readiness_state = if raw.labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
+            IssueReadinessState::ReadyForTriage
+        } else {
+            IssueReadinessState::Other(format!("does not carry the `{}` label", EgregoreLabel::Triage.name()))
+        };
+
+        let issue_type = infer_issue_type(&raw.labels, raw.issue_type.as_deref());
+        let open_blockers = self.list_open_blockers(iid)?;
+
+        Ok(TrackerIssue {
+            id: IssueId::GitLab(raw.iid),
+            title: raw.title,
+            body: raw.description,
+            readiness_state,
+            labels: raw.labels,
+            issue_type,
+            comments,
+            open_blockers,
+        })
+    }
+
+    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
+        let project = self.encoded_project();
+        let label = percent_encode_component(EgregoreLabel::Implementation.name());
+        let path = format!("/projects/{project}/issues?state=opened&labels={label}&per_page=100");
+        let raw: Vec<GitLabIssue> = self.rest_get(&path)?;
+        let mut out = Vec::with_capacity(raw.len());
+        for issue in raw {
+            let priority = Priority::from_labels(issue.labels.iter().map(String::as_str));
+            let issue_type = infer_issue_type(&issue.labels, issue.issue_type.as_deref());
+            let open_blockers = self.list_open_blockers(issue.iid)?;
+            out.push(QueuedIssue {
+                repo: self.repo.clone(),
+                issue_id: IssueId::GitLab(issue.iid),
+                title: issue.title,
+                priority,
+                issue_type,
+                labels: issue.labels,
+                created_at: issue.created_at,
+                branch_hint: None,
+                open_blockers,
+            });
+        }
+        Ok(out)
+    }
+
+    fn claim_issue(&self, id: &IssueId) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(iid, &[EgregoreLabel::InProgress.name()], &[EgregoreLabel::Implementation.name()])
+    }
+
+    fn mark_ready(&self, id: &IssueId) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(
+            iid,
+            &[EgregoreLabel::Implementation.name()],
+            &[EgregoreLabel::Triage.name(), EgregoreLabel::UnderSpecified.name()],
+        )
+    }
+
+    fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(iid, &[EgregoreLabel::UnderSpecified.name()], &[EgregoreLabel::Triage.name()])?;
+
+        let mut body = String::from(FEEDBACK_MARKER);
+        body.push_str("\nIssue triage moved this issue to `egregore:under-specified`. Fix these checks and re-apply `egregore:triage`:\n");
+        for reason in reasons {
+            body.push_str("\n- ");
+            body.push_str(reason);
+        }
+        self.upsert_feedback_note(iid, &body)
+    }
+
+    fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/issues");
+        let mut labels = draft.labels.clone();
+        if let Some(priority_label) = draft.priority.name() {
+            labels.push(priority_label.to_owned());
+        }
+        if draft.ready_for_triage {
+            labels.push(EgregoreLabel::Triage.name().to_owned());
+        }
+        if let Some(issue_type) = &draft.issue_type {
+            labels.push(issue_type.as_str().to_owned());
+        }
+        let payload = serde_json::json!({
+            "title": draft.title,
+            "description": draft.body,
+            "labels": labels.join(","),
+        });
+        let created: GitLabCreatedIssue = self.rest_post(&path, &payload)?;
+        Ok(IssueId::GitLab(created.iid))
+    }
+}
+
+impl CodeForge for GitLabAdapter {
+    fn repo_id(&self) -> &RepoId {
+        &self.repo
+    }
+
+    fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
+        let project = self.encoded_project();
+        let mr_path = format!("/projects/{project}/merge_requests/{number}");
+        let raw: GitLabMergeRequest = self.rest_get(&mr_path)?;
+
+        let changes_path = format!("/projects/{project}/merge_requests/{number}/changes");
+        let changes_opt: Option<GitLabMrChangesResponse> = self.rest_get_optional(&changes_path)?;
+        let (additions, deletions) = changes_opt.map_or((0, 0), |c| count_unified_diff_stats(&c.changes));
+
+        let head_sha = raw.diff_refs.as_ref().and_then(|d| d.head_sha.clone()).unwrap_or(raw.sha);
+        let base_sha = raw.diff_refs.as_ref().and_then(|d| d.base_sha.clone()).unwrap_or_default();
+
+        Ok(PullRequest {
+            node_id: raw.iid.to_string(),
+            number: raw.iid,
+            title: raw.title,
+            body: raw.description.unwrap_or_default(),
+            head_sha,
+            head_ref: raw.source_branch,
+            base_ref: raw.target_branch,
+            base_sha,
+            author: raw.author.username,
+            labels: raw.labels,
+            additions,
+            deletions,
+        })
+    }
+
+    fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/repository/commits/{sha}/merge_requests");
+        let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
+        Ok(mrs.into_iter().find(|mr| mr.state == "opened").map(|mr| mr.iid))
+    }
+
+    fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
+        let project = self.encoded_project();
+        let mr_path = format!("/projects/{project}/merge_requests/{number}");
+        let mr: GitLabMergeRequest = self.rest_get(&mr_path)?;
+        let head_sha = mr.diff_refs.as_ref().and_then(|d| d.head_sha.clone()).unwrap_or(mr.sha);
+
+        let approvals_path = format!("/projects/{project}/merge_requests/{number}/approvals");
+        let approvals: GitLabApprovals = self.rest_get(&approvals_path)?;
+        Ok(approvals
+            .approved_by
+            .into_iter()
+            .map(|entry| PrReview {
+                author: entry.user.username,
+                state: "APPROVED".to_owned(),
+                commit_id: head_sha.clone(),
+            })
+            .collect())
+    }
+
+    fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{number}/resource_label_events?per_page=100");
+        let events: Vec<GitLabLabelEvent> = self.rest_get(&path)?;
+        Ok(events
+            .into_iter()
+            .filter(|e| e.action == "add")
+            .map(|e| IssueEvent {
+                event: "labeled".to_owned(),
+                label: e.label.map(|l| l.name),
+                actor: e.user.map(|u| u.username),
+                created_at: e.created_at,
+            })
+            .collect())
+    }
+
+    fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
+        let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
+        Ok(pipelines
+            .into_iter()
+            .next()
+            .map(|p| CiRun { conclusion: map_pipeline_conclusion(&p.status), created_at: p.created_at }))
+    }
+
+    fn default_branch_ci_green(&self, branch: &str) -> Result<bool> {
+        let project = self.encoded_project();
+        let enc_branch = percent_encode_component(branch);
+        let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
+        let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
+        let Some(latest) =
+            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
+        else {
+            return Ok(true);
+        };
+        Ok(latest.status == "success")
+    }
+
+    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
+        let project = self.encoded_project();
+        let enc_branch = percent_encode_component(branch);
+        let path = format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20");
+        let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
+        if mrs.iter().any(|mr| mr.state == "opened") {
+            return Ok(PullRequestBranchState::Open);
+        }
+        if mrs.iter().any(|mr| mr.state == "merged") {
+            return Ok(PullRequestBranchState::Merged);
+        }
+        if mrs.iter().any(|mr| mr.state == "closed") {
+            return Ok(PullRequestBranchState::Closed);
+        }
+        Ok(PullRequestBranchState::None)
+    }
+
+    fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests");
+        let payload = serde_json::json!({
+            "title": draft.title,
+            "description": draft.body,
+            "source_branch": draft.head_branch,
+            "target_branch": draft.base_branch,
+        });
+        let created: GitLabCreatedMr = self.rest_post(&path, &payload)?;
+        Ok(CreatedPullRequest { number: created.iid, url: created.web_url })
+    }
+
+    fn create_check_run(&self, request: &CheckRunRequest) -> Result<()> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/statuses/{}", request.head_sha);
+        let state = if request.conclusion == "success" { "success" } else { "failed" };
+        let description: String = request.output.title.chars().take(255).collect();
+        let payload = serde_json::json!({
+            "state": state,
+            "name": request.name,
+            "target_url": request.details_url,
+            "description": description,
+        });
+        let _: serde_json::Value = self.rest_post(&path, &payload)?;
+        Ok(())
+    }
+
+    fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {
+        if mode == AutoMergeMode::Off {
+            return Ok(());
+        }
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{pr_node_id}/merge");
+        let payload = serde_json::json!({
+            "merge_when_pipeline_succeeds": true,
+            "squash": mode == AutoMergeMode::Squash,
+        });
+        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
+        Ok(())
+    }
+
+    fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/labels?per_page=100");
+        let raw: Vec<GitLabLabel> = self.rest_get(&path)?;
+        Ok(raw
+            .into_iter()
+            .map(|l| RemoteLabel {
+                name: l.name,
+                color: l.color.trim_start_matches('#').to_owned(),
+                description: l.description,
+            })
+            .collect())
+    }
+
+    fn create_label(&self, spec: LabelSpec) -> Result<()> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/labels");
+        let payload = serde_json::json!({
+            "name": spec.name,
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        let _: serde_json::Value = self.rest_post(&path, &payload)?;
+        Ok(())
+    }
+
+    fn update_label(&self, spec: LabelSpec) -> Result<()> {
+        let project = self.encoded_project();
+        let encoded_name = percent_encode_component(spec.name);
+        let path = format!("/projects/{project}/labels/{encoded_name}");
+        let payload = serde_json::json!({
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
+        Ok(())
+    }
+}
+
+fn map_pipeline_conclusion(status: &str) -> Option<String> {
+    match status {
+        "success" => Some("success".to_owned()),
+        "failed" | "canceled" => Some("failure".to_owned()),
+        _ => None,
+    }
+}
+
+fn infer_issue_type(labels: &[String], api_type: Option<&str>) -> Option<IssueType> {
+    for label in labels {
+        let stripped = label.strip_prefix("type::").or_else(|| label.strip_prefix("type:")).unwrap_or(label);
+        let parsed = IssueType::from_name(stripped);
+        if !matches!(parsed, IssueType::Other(_)) {
+            return Some(parsed);
+        }
+    }
+    api_type.filter(|t| !t.eq_ignore_ascii_case("issue")).map(IssueType::from_name)
+}
+
+fn count_unified_diff_stats(changes: &[GitLabDiffChange]) -> (usize, usize) {
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    for change in changes {
+        for line in change.diff.lines() {
+            if line.starts_with('+') && !line.starts_with("+++") {
+                additions += 1;
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                deletions += 1;
+            }
+        }
+    }
+    (additions, deletions)
+}
+
+fn percent_encode_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _res = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabIssue {
+    iid: u64,
+    title: String,
+    description: Option<String>,
+    labels: Vec<String>,
+    issue_type: Option<String>,
+    created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabCreatedIssue {
+    iid: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabNote {
+    id: u64,
+    body: String,
+    created_at: String,
+    system: bool,
+    author: GitLabUser,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabUser {
+    username: String,
+    bot: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabIssueLink {
+    iid: u64,
+    state: String,
+    link_type: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabDiffRefs {
+    base_sha: Option<String>,
+    head_sha: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabMergeRequest {
+    iid: u64,
+    title: String,
+    description: Option<String>,
+    sha: String,
+    source_branch: String,
+    target_branch: String,
+    author: GitLabUser,
+    #[serde(default)]
+    labels: Vec<String>,
+    diff_refs: Option<GitLabDiffRefs>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabMrChangesResponse {
+    #[serde(default)]
+    changes: Vec<GitLabDiffChange>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabDiffChange {
+    diff: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabMrSummary {
+    iid: u64,
+    state: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabCreatedMr {
+    iid: u64,
+    web_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabApprovals {
+    #[serde(default)]
+    approved_by: Vec<GitLabApprovalEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabApprovalEntry {
+    user: GitLabUser,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabLabelName {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabLabelEvent {
+    action: String,
+    label: Option<GitLabLabelName>,
+    user: Option<GitLabUser>,
+    created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabPipeline {
+    status: String,
+    created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabLabel {
+    name: String,
+    color: String,
+    description: Option<String>,
+}

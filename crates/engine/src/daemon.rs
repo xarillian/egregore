@@ -222,18 +222,13 @@ fn is_busy_status(status_state: &str) -> bool {
     !matches!(status_state, "idle" | "done" | "error")
 }
 
+const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");
+
 fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str) -> String {
-    format!(
-        "# Implement {} ({})\n\n\
-You are in `{}` on branch `{}`.\n\
-Title: {}\n\n\
-Follow `implementation-flow`, `commit-standards`, and `pr-authoring`.\n\
-Open a single pull request closing {} when checks pass. Never merge yourself.\n",
-        issue.issue_id,
-        issue.repo,
-        worktree.display(),
-        branch,
-        issue.title,
-        issue.issue_id
-    )
+    DAEMON_KICKOFF_PROMPT_TEMPLATE
+        .replace("{{issue_id}}", &issue.issue_id.to_string())
+        .replace("{{repo}}", &issue.repo.to_string())
+        .replace("{{worktree}}", &worktree.display().to_string())
+        .replace("{{branch}}", branch)
+        .replace("{{title}}", &issue.title)
 }

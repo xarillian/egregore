@@ -14,19 +14,20 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
+use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::{self, Priority};
 use egregore_domain::ports::{
-    ClassifierBackend, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
+    ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
@@ -316,11 +317,11 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             PrAction::Create { repo, title, body_file, head, base, repo_path } => {
                 let repo_id = RepoId::parse(&repo)?;
                 let config = ProjectConfig::load_from_repo(&repo_path)?;
-                let forge = GitHubAdapter::new(repo_id, require_github_token()?);
+                let forge = build_forge(&repo_id, &config)?;
                 let body = fs::read_to_string(&body_file)?;
                 let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
                 let created = create_pr(
-                    &forge,
+                    forge.as_ref(),
                     &config.tracker,
                     &PullRequestDraft { title, body, head_branch: head, base_branch },
                 )?;
@@ -339,8 +340,13 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     Error::Validation("--repo <owner/repo> is required unless --workflows-only is set".to_owned())
                 })?;
                 let repo_id = RepoId::parse(&slug)?;
-                let forge = GitHubAdapter::new(repo_id.clone(), require_github_token()?);
-                let report = sync_labels(&forge)?;
+                let forge: Box<dyn CodeForge> = if repo_path.join(".agents").join("egregore.toml").is_file() {
+                    let config = ProjectConfig::load_from_repo(&repo_path)?;
+                    build_forge(&repo_id, &config)?
+                } else {
+                    Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))
+                };
+                let report = sync_labels(forge.as_ref())?;
                 writeln!(
                     out,
                     "Labels synced on {repo_id}: {} created, {} updated, {} unchanged.",
@@ -442,16 +448,16 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
         TriageTarget::Review { repo, pr, head_sha, event, run_url, maintainer, repo_path, ledger } => {
             let repo_id = RepoId::parse(&repo)?;
             let config = ProjectConfig::load_from_repo(&repo_path)?;
-            let forge = GitHubAdapter::new(repo_id.clone(), require_github_token()?);
+            let forge = build_forge(&repo_id, &config)?;
             let tracker = build_tracker(&repo_id, &config)?;
             let classifier = build_classifier(&config)?;
             let ledger_conn = open_optional_ledger(ledger.as_deref())?;
             let maintainer_login = maintainer.unwrap_or_else(|| repo_id.owner.clone());
 
-            let git = LocalGit;
+            let git = LocalGit::for_forge(config.forge.kind);
             let rules = LocalRuleRunner;
             let deps = ReviewDeps {
-                forge: &forge,
+                forge: forge.as_ref(),
                 tracker: tracker.as_ref(),
                 classifier: classifier.as_deref(),
                 git: &git,
@@ -648,7 +654,7 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
         repo: RepoId,
         path: PathBuf,
         config: ProjectConfig,
-        forge: GitHubAdapter,
+        forge: Box<dyn CodeForge>,
         tracker: Box<dyn IssueTracker>,
     }
 
@@ -656,7 +662,7 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
     for entry in &daemon_cfg.projects {
         let repo = RepoId::parse(&entry.repo)?;
         let proj_cfg = ProjectConfig::load_from_repo(&entry.path)?;
-        let forge = GitHubAdapter::new(repo.clone(), require_github_token()?);
+        let forge = build_forge(&repo, &proj_cfg)?;
         let tracker = build_tracker(&repo, &proj_cfg)?;
         owned.push(OwnedProject { repo, path: entry.path.clone(), config: proj_cfg, forge, tracker });
     }
@@ -668,7 +674,7 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
             path: p.path.clone(),
             config: p.config.clone(),
             tracker: p.tracker.as_ref(),
-            forge: &p.forge,
+            forge: p.forge.as_ref(),
         })
         .collect();
 
@@ -694,9 +700,21 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
     }
 }
 
+fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {
+    match config.forge.kind {
+        ForgeKind::GitHub => Ok(Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))),
+        ForgeKind::GitLab => {
+            Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?)))
+        }
+    }
+}
+
 fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
     match config.tracker.kind {
         TrackerKind::GitHub => Ok(Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))),
+        TrackerKind::GitLab => {
+            Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?)))
+        }
         TrackerKind::Linear => {
             let auth = require_linear_auth()?;
             Ok(Box::new(
@@ -743,6 +761,17 @@ fn require_github_token() -> Result<String> {
         }
     }
     Err(Error::Config("GH_TOKEN or GITHUB_TOKEN must be set".to_owned()))
+}
+
+fn require_gitlab_token() -> Result<String> {
+    for var in ["GITLAB_TOKEN", "GL_TOKEN"] {
+        if let Ok(token) = env::var(var)
+            && !token.trim().is_empty()
+        {
+            return Ok(token);
+        }
+    }
+    Err(Error::Config("GITLAB_TOKEN or GL_TOKEN must be set".to_owned()))
 }
 
 fn require_typesafe_key() -> Result<String> {
