@@ -131,6 +131,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
             &fixed.reasons,
             None,
         )?;
+        withhold_auto_merge(deps.forge, &pr)?;
         record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "action_required", &reason_strings, &[])?;
         return Ok(CheckConclusion::ActionRequired);
     }
@@ -147,7 +148,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         Ok(_) => None,
         Err(err) => {
             let failure = Error::Classifier(err.to_string());
-            return Err(publish_classifier_failure(deps.forge, &pr.head_sha, &input.run_url, &config, failure));
+            return Err(publish_classifier_failure(deps.forge, &pr, &input.run_url, &config, failure));
         }
     };
     let Some(classifier_backend) = classifier_backend else {
@@ -171,7 +172,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         classify_pull_request(deps, classifier_backend, &config, &input.repo_path, &issue_id, &base_sha, &pr);
     let (summary_payload, failed_names) = match classified {
         Ok(result) => result,
-        Err(err) => return Err(publish_classifier_failure(deps.forge, &pr.head_sha, &input.run_url, &config, err)),
+        Err(err) => return Err(publish_classifier_failure(deps.forge, &pr, &input.run_url, &config, err)),
     };
 
     let (conclusion, verdict, hold_reasons) = if failed_names.is_empty() {
@@ -197,6 +198,8 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
 
     if conclusion == CheckConclusion::Success {
         maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
+    } else {
+        withhold_auto_merge(deps.forge, &pr)?;
     }
 
     let reason_strings: Vec<String> = hold_reasons.iter().map(|r| r.reason.clone()).collect();
@@ -263,10 +266,10 @@ fn classify_pull_request(
     Ok((summary_payload, failed_names))
 }
 
-/// Publishes an `action_required` check naming why classification failed, then returns the failure.
+/// Publishes an `action_required` check naming why classification failed, withholds auto-merge, then returns the failure.
 fn publish_classifier_failure(
     forge: &dyn CodeForge,
-    head_sha: &str,
+    pr: &PullRequest,
     run_url: &str,
     config: &ProjectConfig,
     failure: Error,
@@ -274,14 +277,15 @@ fn publish_classifier_failure(
     let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
     let published = conclude_review(
         forge,
-        head_sha,
+        &pr.head_sha,
         run_url,
         CheckConclusion::ActionRequired,
         "Review triage could not classify",
         config.review.min_probability,
         std::slice::from_ref(&reason),
         None,
-    );
+    )
+    .and_then(|()| withhold_auto_merge(forge, pr));
     match published {
         Ok(()) => failure,
         Err(publish_err) => {
@@ -443,6 +447,14 @@ fn conclude_review(
         details_url: run_url.to_owned(),
         output: CheckRunOutput { title, summary },
     })
+}
+
+/// Turns off auto-merge left on from an earlier passing push, since only `CI` may be a required check.
+fn withhold_auto_merge(forge: &dyn CodeForge, pr: &PullRequest) -> Result<()> {
+    if pr.auto_merge_enabled {
+        forge.disable_auto_merge(&pr.node_id)?;
+    }
+    Ok(())
 }
 
 fn maybe_enable_auto_merge(forge: &dyn CodeForge, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {

@@ -640,6 +640,11 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
 
 /// Starts a repository and GitHub mock whose pull request passes every fixed rule, so triage reaches the classifier.
 fn pr_ready_for_classifier(name: &str) -> io::Result<(TempRepo, String, MockServer)> {
+    auto_merging_pr(name, "success")
+}
+
+/// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
+fn auto_merging_pr(name: &str, ci_conclusion: &'static str) -> io::Result<(TempRepo, String, MockServer)> {
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
@@ -650,24 +655,21 @@ fn pr_ready_for_classifier(name: &str) -> io::Result<(TempRepo, String, MockServ
 
     let head_clone = head_sha.clone();
     let github_server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/xarillian/egregore/pulls/42") => (
-            200,
-            pr_payload(&PrFixture {
-                number: 42,
-                author: "xarillian",
-                body: "Closes #12",
-                base_sha: &base_sha,
-                head_sha: &head_clone,
-                head_ref: "egregore/12-update-ok",
-                labels: &[],
-                additions: 1,
-                deletions: 1,
-            }),
-        ),
+        ("GET", "/repos/xarillian/egregore/pulls/42") => with_auto_merge(&pr_payload(&PrFixture {
+            number: 42,
+            author: "xarillian",
+            body: "Closes #12",
+            base_sha: &base_sha,
+            head_sha: &head_clone,
+            head_ref: "egregore/12-update-ok",
+            labels: &[],
+            additions: 1,
+            deletions: 1,
+        })),
         ("GET", p) if p.contains("/actions/runs") => (
             200,
             serde_json::json!({
-                "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T10:00:00Z" }]
+                "workflow_runs": [{ "name": "CI", "conclusion": ci_conclusion, "created_at": "2026-12-04T10:00:00Z" }]
             })
             .to_string(),
         ),
@@ -696,6 +698,20 @@ fn pr_ready_for_classifier(name: &str) -> io::Result<(TempRepo, String, MockServ
         _ => (404, "{}".to_owned()),
     })?;
     Ok((repo, head_sha, github_server))
+}
+
+fn with_auto_merge(payload: &str) -> (u16, String) {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(mut pr) => {
+            pr["auto_merge"] = serde_json::json!({ "merge_method": "squash" });
+            (200, pr.to_string())
+        }
+        Err(err) => (500, err.to_string()),
+    }
+}
+
+fn disabled_auto_merge(server: &MockServer) -> bool {
+    server.requests().iter().any(|r| r.path == "/graphql" && r.body.contains("disablePullRequestAutoMerge"))
 }
 
 fn dispatch_input(repo: &TempRepo) -> ReviewTriageInput {
@@ -745,6 +761,7 @@ fn missing_classifier_key_publishes_action_required_check_and_fails() {
     assert_eq!(check["conclusion"], "action_required");
     let title = check["output"]["title"].as_str().expect("title");
     assert!(title.contains("TYPESAFE_API_KEY must be set"), "title names the reason: {title}");
+    assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
 }
 
 #[test]
@@ -782,4 +799,25 @@ fn rejected_classifier_key_publishes_the_failure_without_the_key() {
     let title = check["output"]["title"].as_str().expect("title");
     assert!(title.contains("HTTP 401"), "title names the failure: {title}");
     assert!(!check.to_string().contains(secret), "check leaks the key: {check}");
+    assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
+}
+
+#[test]
+fn held_pull_request_turns_off_auto_merge_from_an_earlier_push() {
+    let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-auto-merge", "failure").expect("fixture");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps =
+        ReviewDeps { forge: &github, tracker: &github, classifier: Ok(None), git: &git, rules: &rules, ledger: None };
+
+    let conclusion = run_review_triage(&deps, &dispatch_input(&repo)).expect("triage holds");
+
+    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
 }

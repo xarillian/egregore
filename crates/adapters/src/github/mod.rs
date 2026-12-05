@@ -398,6 +398,7 @@ impl CodeForge for GitHubAdapter {
             labels: raw.labels.into_iter().map(|l| l.name).collect(),
             additions: raw.additions,
             deletions: raw.deletions,
+            auto_merge_enabled: raw.auto_merge.is_some(),
         })
     }
 
@@ -544,6 +545,18 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
+    fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()> {
+        let query = r"
+            mutation($id: ID!) {
+              disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
+                pullRequest { number }
+              }
+            }
+        ";
+        let _: serde_json::Value = self.graphql(query, &serde_json::json!({ "id": pr_node_id }))?;
+        Ok(())
+    }
+
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         let path = format!("/repos/{}/{}/labels?per_page=100", self.repo.owner, self.repo.name);
         self.rest_json("GET", &path, Option::<&()>::None)
@@ -667,6 +680,8 @@ struct RestPullRequest {
     labels: Vec<NamedNode>,
     additions: usize,
     deletions: usize,
+    #[serde(default)]
+    auto_merge: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
