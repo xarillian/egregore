@@ -33,7 +33,7 @@ on:
         default: main
     secrets:
       TYPESAFE_API_KEY:
-        required: true
+        required: false
 
 permissions:
   actions: read

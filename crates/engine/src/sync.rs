@@ -50,98 +50,70 @@ pub fn sync_labels(forge: &dyn CodeForge) -> Result<SyncReport> {
     Ok(report)
 }
 
-/// Renders thin caller workflow files targeting `xarillian/egregore` at `egregore_ref`.
+/// Renders the single thin caller workflow file (`.github/workflows/egregore.yml`)
+/// targeting `xarillian/egregore` at `egregore_ref`.
 #[must_use]
 pub fn render_workflow_stubs(egregore_ref: &str) -> Vec<(&'static str, String)> {
-    let issue_triage = format!(
-        "name: Egregore issue triage\n\
-\n\
-on:\n\
-  issues:\n\
-    types: [labeled]\n\
-\n\
-permissions: {{}}\n\
-\n\
-jobs:\n\
-  triage:\n\
-    if: github.event.label.name == 'egregore:triage'\n\
-    uses: xarillian/egregore/.github/workflows/issue-triage.yml@{egregore_ref}\n\
-    permissions:\n\
-      contents: read\n\
-      issues: write\n\
-    with:\n\
-      issue_number: ${{{{ github.event.issue.number }}}}\n\
-      egregore_ref: {egregore_ref}\n\
-    secrets:\n\
-      TYPESAFE_API_KEY: ${{{{ secrets.TYPESAFE_API_KEY }}}}\n"
-    );
+    const TEMPLATE: &str = r#"name: Egregore
 
-    let review_triage = format!(
-        "name: Review triage\n\
-\n\
-on:\n\
-  workflow_run:\n\
-    workflows: [CI, Approval]\n\
-    types: [completed]\n\
-  pull_request_target:\n\
-    types: [labeled]\n\
-  workflow_dispatch:\n\
-    inputs:\n\
-      number:\n\
-        description: Pull request number\n\
-        required: true\n\
-        type: number\n\
-\n\
-permissions: {{}}\n\
-\n\
-jobs:\n\
-  triage:\n\
-    if: >-\n\
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')\n\
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request_review' && github.event.workflow_run.conclusion == 'success')\n\
-      || (github.event_name == 'pull_request_target' && contains(fromJSON('[\"egregore:review\", \"egregore:bypass\"]'), github.event.label.name) && github.event.sender.login == github.repository_owner && github.event.pull_request.base.ref == github.event.repository.default_branch)\n\
-      || (github.event_name == 'workflow_dispatch' && github.event.sender.login == github.repository_owner && github.ref == format('refs/heads/{{0}}', github.event.repository.default_branch))\n\
-    concurrency:\n\
-      group: review-triage-${{{{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || inputs.number }}}}\n\
-      cancel-in-progress: true\n\
-    uses: xarillian/egregore/.github/workflows/review-triage.yml@{egregore_ref}\n\
-    permissions:\n\
-      actions: read\n\
-      contents: read\n\
-      pull-requests: write\n\
-      checks: write\n\
-    with:\n\
-      pr_number: ${{{{ github.event.pull_request.number || inputs.number || '' }}}}\n\
-      head_sha: ${{{{ github.event.workflow_run.head_sha || '' }}}}\n\
-      event_name: ${{{{ github.event_name }}}}\n\
-      run_url: ${{{{ github.server_url }}}}/${{{{ github.repository }}}}/actions/runs/${{{{ github.run_id }}}}\n\
-      egregore_ref: {egregore_ref}\n\
-    secrets:\n\
-      TYPESAFE_API_KEY: ${{{{ secrets.TYPESAFE_API_KEY }}}}\n"
-    );
+on:
+  issues:
+    types: [labeled]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  pull_request_target:
+    types: [labeled]
+  pull_request_review:
+    types: [submitted]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Pull request number
+        required: true
+        type: number
 
-    let approval = format!(
-        "name: Approval\n\
-\n\
-on:\n\
-  pull_request_review:\n\
-    types: [submitted]\n\
-\n\
-permissions: {{}}\n\
-\n\
-jobs:\n\
-  approved:\n\
-    if: github.event.review.state == 'approved' && github.event.review.user.login == github.repository_owner\n\
-    uses: xarillian/egregore/.github/workflows/approval.yml@{egregore_ref}\n\
-    with:\n\
-      commit_id: ${{{{ github.event.review.commit_id }}}}\n"
-    );
+permissions: {}
 
-    vec![
-        ("egregore-issue-triage.yml", issue_triage),
-        ("egregore-review-triage.yml", review_triage),
-        ("egregore-approval.yml", approval),
-    ]
+jobs:
+  issue-triage:
+    if: github.event_name == 'issues' && github.event.label.name == 'egregore:triage'
+    uses: xarillian/egregore/.github/workflows/issue-triage.yml@__EGREGORE_REF__
+    permissions:
+      contents: read
+      issues: write
+    with:
+      issue_number: ${{ github.event.issue.number || 0 }}
+      egregore_ref: __EGREGORE_REF__
+    secrets:
+      TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+
+  review-triage:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
+      || (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' && github.event.review.user.login == github.repository_owner)
+      || (github.event_name == 'pull_request_target' && contains(fromJSON('["egregore:review", "egregore:bypass"]'), github.event.label.name) && github.event.sender.login == github.repository_owner && github.event.pull_request.base.ref == github.event.repository.default_branch)
+      || (github.event_name == 'workflow_dispatch' && github.event.sender.login == github.repository_owner && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    concurrency:
+      group: review-triage-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || inputs.number }}
+      cancel-in-progress: true
+    uses: xarillian/egregore/.github/workflows/review-triage.yml@__EGREGORE_REF__
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      checks: write
+    with:
+      pr_number: ${{ format('{0}', github.event.pull_request.number || inputs.number || '') }}
+      head_sha: ${{ github.event.workflow_run.head_sha || '' }}
+      event_name: ${{ github.event_name }}
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      egregore_ref: __EGREGORE_REF__
+    secrets:
+      TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+"#;
+
+    vec![("egregore.yml", TEMPLATE.replace("__EGREGORE_REF__", egregore_ref))]
 }
 
 /// Writes the thin workflow stubs into `<repo_path>/.github/workflows/`.

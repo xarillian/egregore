@@ -63,7 +63,7 @@ pub fn run_doctor(repo_path: &Path) -> Vec<DoctorFinding> {
                 ".agents/protected",
                 ".agents/classifiers/issues/scope.yml",
                 ".agents/egregore.toml",
-                ".github/workflows/egregore-review-triage.yml",
+                ".github/workflows/egregore.yml",
             ];
             let uncovered: Vec<&str> = required_covered
                 .into_iter()

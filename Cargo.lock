@@ -250,6 +250,7 @@ dependencies = [
  "egregore-domain",
  "egregore-engine",
  "serde_json",
+ "serde_yaml_ng",
 ]
 
 [[package]]
