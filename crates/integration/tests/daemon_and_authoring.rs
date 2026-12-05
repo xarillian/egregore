@@ -1,5 +1,8 @@
 mod support;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use egregore_adapters::github::GitHubAdapter;
@@ -9,9 +12,15 @@ use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, TrackerConfig};
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{IssueId, PullRequestDraft, RepoId, SleepInhibitor, WorktreeManager};
+use egregore_domain::error::Result;
+use egregore_domain::ports::{
+    AgentLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, PullRequestDraft, RepoId, SleepInhibitor,
+    TerminalInfo, WorktreeManager,
+};
 use egregore_engine::authoring::create_pr;
-use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass, sync_sleep_inhibition};
+use egregore_engine::daemon::{
+    DaemonDeps, ProjectHandle, WaitOptions, WakeReason, run_pass, sync_sleep_inhibition, wait_for_next_pass,
+};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
 
 #[test]
@@ -268,4 +277,115 @@ fn sleep_inhibitor_tracks_active_runs_and_releases_child_process() {
     sync_sleep_inhibition(&mut inhibitor, 1).expect("re-acquire");
     assert!(inhibitor.is_active());
     drop(inhibitor);
+}
+
+struct MockWaitLauncher {
+    sequence: Vec<Vec<TerminalInfo>>,
+    calls: AtomicUsize,
+}
+
+impl HarnessLauncher for MockWaitLauncher {
+    fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
+        let idx = self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(self.sequence.get(idx).or_else(|| self.sequence.last()).cloned().unwrap_or_default())
+    }
+
+    fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+        Ok(LaunchOutcome::Launched { terminal_address: "unused".into() })
+    }
+
+    fn kill_and_remove(&self, _address: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn active_terminal() -> TerminalInfo {
+    let mut labels = BTreeMap::new();
+    labels.insert("egregore.harness".into(), "claude".into());
+    TerminalInfo { address: "t1".into(), cwd: PathBuf::from("/tmp/wt"), status_state: "working".into(), labels }
+}
+
+#[test]
+fn wait_for_next_pass_wakes_on_slot_freed_cooldown_expiry_and_idle_interval() {
+    let daemon_cfg = DaemonConfig::parse(
+        r#"
+[[harnesses]]
+name = "claude"
+daytime_slots = 1
+nighttime_slots = 2
+"#,
+    )
+    .expect("cfg with default poll_interval_secs and optional model/effort");
+    assert_eq!(daemon_cfg.poll_interval_secs, 300);
+    assert!(DaemonConfig::parse("poll_interval_secs = 0").is_err());
+
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    // 1. Active run finishes on second poll step -> wakes early via SlotFreed and releases inhibitor.
+    let slot_launcher =
+        MockWaitLauncher { sequence: vec![vec![active_terminal()], Vec::new()], calls: AtomicUsize::new(0) };
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
+    inhibitor.acquire("active").expect("acquire");
+    let mut sleeps = Vec::new();
+    let wake = wait_for_next_pass(
+        &daemon_cfg,
+        &slot_launcher,
+        &ledger,
+        &mut inhibitor,
+        WaitOptions {
+            initial_active_runs: 1,
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || 1_000,
+            sleep_fn: |d| sleeps.push(d),
+        },
+    )
+    .expect("slot freed wake");
+    assert_eq!(wake, WakeReason::SlotFreed);
+    assert_eq!(sleeps, vec![Duration::from_secs(30), Duration::from_secs(30)]);
+    assert!(!inhibitor.is_active());
+
+    // 2. Active cooldown expires at t=1_050 -> wakes early via CooldownExpired.
+    ledger.set_harness_cooldown("claude", 1_045, "429").expect("set cooldown");
+    let empty_launcher = MockWaitLauncher { sequence: vec![Vec::new()], calls: AtomicUsize::new(0) };
+    let now_secs = AtomicU64::new(1_000);
+    let mut cooldown_sleeps = Vec::new();
+    let wake = wait_for_next_pass(
+        &daemon_cfg,
+        &empty_launcher,
+        &ledger,
+        &mut inhibitor,
+        WaitOptions {
+            initial_active_runs: 0,
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || now_secs.load(Ordering::Relaxed),
+            sleep_fn: |d: Duration| {
+                cooldown_sleeps.push(d);
+                now_secs.fetch_add(d.as_secs(), Ordering::Relaxed);
+            },
+        },
+    )
+    .expect("cooldown wake");
+    assert_eq!(wake, WakeReason::CooldownExpired);
+    assert_eq!(cooldown_sleeps, vec![Duration::from_secs(30), Duration::from_secs(30)]);
+
+    // 3. Idle with no cooldowns -> sleeps full interval once and wakes with IntervalElapsed.
+    let mut idle_sleeps = Vec::new();
+    let wake = wait_for_next_pass(
+        &daemon_cfg,
+        &empty_launcher,
+        &ledger,
+        &mut inhibitor,
+        WaitOptions {
+            initial_active_runs: 0,
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || 2_000,
+            sleep_fn: |d| idle_sleeps.push(d),
+        },
+    )
+    .expect("idle wake");
+    assert_eq!(wake, WakeReason::IntervalElapsed);
+    assert_eq!(idle_sleeps, vec![Duration::from_secs(300)]);
 }

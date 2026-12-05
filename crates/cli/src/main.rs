@@ -29,12 +29,14 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::{self, Priority};
 use egregore_domain::ports::{
-    ClassifierBackend, CodeForge, HarnessLauncher, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft,
-    RepoId, SleepInhibitor, SnagInput, SnagKind,
+    ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId, SnagInput,
+    SnagKind,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
-use egregore_engine::daemon::{DaemonDeps, ProjectHandle, count_active_runs, run_pass, sync_sleep_inhibition};
+use egregore_engine::daemon::{
+    DaemonDeps, ProjectHandle, WaitOptions, run_pass, sync_sleep_inhibition, wait_for_next_pass,
+};
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
@@ -92,9 +94,9 @@ enum Commands {
         /// Execute a single scheduling pass and exit.
         #[arg(long)]
         once: bool,
-        /// Polling interval in seconds when running continuously.
-        #[arg(long, default_value_t = 14_400)]
-        interval_secs: u64,
+        /// Polling interval in seconds when running continuously (defaults to daemon config's `poll_interval_secs`, 300s).
+        #[arg(long)]
+        interval_secs: Option<u64>,
         /// Optional SQLite ledger path.
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -396,7 +398,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
         },
         Commands::Run { config, once, interval_secs, ledger } => {
-            let mode = if once { RunMode::Once } else { RunMode::Loop(Duration::from_secs(interval_secs)) };
+            let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
             handle_run(config.as_deref(), mode, ledger.as_deref())
         }
         Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
@@ -769,7 +771,7 @@ fn extract_already_sent_back(harness: HarnessKind, payload: &serde_json::Value) 
 #[derive(Clone, Copy)]
 enum RunMode {
     Once,
-    Loop(Duration),
+    Loop(Option<Duration>),
 }
 
 fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Path>) -> Result<ExitCode> {
@@ -838,30 +840,24 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
         }
         match mode {
             RunMode::Once => return Ok(ExitCode::SUCCESS),
-            RunMode::Loop(interval) => wait_for_next_pass(&launcher, &mut inhibitor, interval)?,
+            RunMode::Loop(interval_override) => {
+                let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
+                let _wake = wait_for_next_pass(
+                    &daemon_cfg,
+                    &launcher,
+                    &ledger,
+                    &mut inhibitor,
+                    WaitOptions {
+                        initial_active_runs: summary.active_runs,
+                        interval,
+                        poll_step: Duration::from_secs(30),
+                        now_epoch_secs: || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+                        sleep_fn: thread::sleep,
+                    },
+                )?;
+            }
         }
     }
-}
-
-fn wait_for_next_pass(
-    launcher: &dyn HarnessLauncher,
-    inhibitor: &mut dyn SleepInhibitor,
-    interval: Duration,
-) -> Result<()> {
-    const POLL_STEP: Duration = Duration::from_secs(30);
-    let mut remaining = interval;
-    while !remaining.is_zero() {
-        if !inhibitor.is_active() {
-            thread::sleep(remaining);
-            break;
-        }
-        let step = remaining.min(POLL_STEP);
-        thread::sleep(step);
-        remaining = remaining.saturating_sub(step);
-        let terminals = launcher.list_terminals()?;
-        sync_sleep_inhibition(inhibitor, count_active_runs(&terminals))?;
-    }
-    Ok(())
 }
 
 fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {
