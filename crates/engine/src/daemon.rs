@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::{
@@ -120,6 +121,7 @@ pub fn run_pass(
         let prompt = format_kickoff_prompt(&plan.issue, &worktree, &branch);
         let spec = AgentLaunchSpec {
             name: slug,
+            repo: plan.issue.repo.clone(),
             harness: plan.harness.clone(),
             model: plan.model.clone(),
             effort: plan.effort.clone(),
@@ -224,6 +226,7 @@ fn dispatch_ci_repairs(
         let prompt = format_ci_repair_prompt(&candidate, &worktree);
         let spec = AgentLaunchSpec {
             name: slug,
+            repo: candidate.repo.clone(),
             harness: harness.clone(),
             model: model.clone(),
             effort: effort.clone(),
@@ -276,6 +279,90 @@ fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> St
 #[must_use]
 pub fn count_active_runs(terminals: &[TerminalInfo]) -> usize {
     terminals.iter().filter(|t| t.labels.contains_key("egregore.harness") && is_busy_status(&t.status_state)).count()
+}
+
+/// Reason the daemon sleep wait ended and triggered another scheduling pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeReason {
+    IntervalElapsed,
+    SlotFreed,
+    CooldownExpired,
+}
+
+/// Timing and clock/sleep hooks for [`wait_for_next_pass`].
+pub struct WaitOptions<N, S> {
+    pub initial_active_runs: usize,
+    pub interval: Duration,
+    pub poll_step: Duration,
+    pub now_epoch_secs: N,
+    pub sleep_fn: S,
+}
+
+impl<N, S> fmt::Debug for WaitOptions<N, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WaitOptions")
+            .field("initial_active_runs", &self.initial_active_runs)
+            .field("interval", &self.interval)
+            .field("poll_step", &self.poll_step)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Waits up to `options.interval`, waking early when a running slot frees up or a harness cooldown expires.
+///
+/// # Errors
+///
+/// Returns an error if querying terminals, ledger cooldowns, or OS sleep inhibition fails.
+pub fn wait_for_next_pass<N, S>(
+    config: &DaemonConfig,
+    launcher: &dyn HarnessLauncher,
+    ledger: &dyn LedgerStore,
+    inhibitor: &mut dyn SleepInhibitor,
+    mut options: WaitOptions<N, S>,
+) -> Result<WakeReason>
+where
+    N: FnMut() -> u64,
+    S: FnMut(Duration),
+{
+    let initial_now = (options.now_epoch_secs)();
+    let mut active_cooldowns = BTreeSet::new();
+    for pool in &config.harnesses {
+        if ledger.is_harness_in_cooldown(&pool.name, initial_now)? {
+            active_cooldowns.insert(pool.name.clone());
+        }
+    }
+
+    let mut tracked_active = options.initial_active_runs;
+    let mut remaining = options.interval;
+    while !remaining.is_zero() {
+        if tracked_active == 0 && active_cooldowns.is_empty() {
+            (options.sleep_fn)(remaining);
+            return Ok(WakeReason::IntervalElapsed);
+        }
+
+        let step = if options.poll_step.is_zero() { remaining } else { remaining.min(options.poll_step) };
+        (options.sleep_fn)(step);
+        remaining = remaining.saturating_sub(step);
+
+        let terminals = launcher.list_terminals()?;
+        let current_active = count_active_runs(&terminals);
+        sync_sleep_inhibition(inhibitor, current_active)?;
+        if current_active < tracked_active {
+            return Ok(WakeReason::SlotFreed);
+        }
+        tracked_active = current_active;
+
+        if !active_cooldowns.is_empty() {
+            let now = (options.now_epoch_secs)();
+            for harness in &active_cooldowns {
+                if !ledger.is_harness_in_cooldown(harness, now)? {
+                    return Ok(WakeReason::CooldownExpired);
+                }
+            }
+        }
+    }
+
+    Ok(WakeReason::IntervalElapsed)
 }
 
 /// Keeps OS sleep inhibited while `active_runs > 0` and releases it once zero runs remain active.

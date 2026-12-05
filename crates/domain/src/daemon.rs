@@ -53,7 +53,9 @@ pub struct HarnessPoolEntry {
     pub name: String,
     pub daytime_slots: usize,
     pub nighttime_slots: usize,
+    #[serde(default)]
     pub default_model: String,
+    #[serde(default)]
     pub default_effort: String,
 }
 
@@ -72,7 +74,9 @@ pub struct RoutingRule {
     pub issue_type: Option<String>,
     pub label: Option<String>,
     pub harness: String,
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
     pub effort: String,
 }
 
@@ -87,6 +91,8 @@ pub struct DaemonConfig {
     pub routing: Vec<RoutingRule>,
     #[serde(default)]
     pub schedule: ScheduleConfig,
+    #[serde(default = "default_poll_interval_secs")]
+    pub poll_interval_secs: u64,
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
     #[serde(default = "default_ci_repair_delay_minutes")]
@@ -124,6 +130,9 @@ impl DaemonConfig {
             if harness.name.trim().is_empty() {
                 return Err(Error::Config("harness name must not be empty".to_owned()));
             }
+        }
+        if config.poll_interval_secs == 0 {
+            return Err(Error::Config("poll_interval_secs must be greater than zero".to_owned()));
         }
         if let Some(hour) = config.digest_hour
             && hour >= 24
@@ -348,6 +357,10 @@ const fn default_daytime_start() -> u8 {
 
 const fn default_daytime_end() -> u8 {
     22
+}
+
+const fn default_poll_interval_secs() -> u64 {
+    300
 }
 
 const fn default_cooldown_minutes() -> u64 {

@@ -63,32 +63,28 @@ impl HerdrAdapter {
 
     fn build_agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
         match spec.harness.as_str() {
-            "claude" => Ok(vec![
-                "claude".to_owned(),
-                "--permission-mode".to_owned(),
-                "auto".to_owned(),
-                "--model".to_owned(),
-                spec.model.clone(),
-                spec.prompt.clone(),
-            ]),
+            "claude" => {
+                let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), "auto".to_owned()];
+                if !spec.model.trim().is_empty() {
+                    cmd.extend(["--model".to_owned(), spec.model.clone()]);
+                }
+                cmd.push(spec.prompt.clone());
+                Ok(cmd)
+            }
             "antigravity" => {
                 let settings = serde_json::json!({
                     "trustedWorkspaces": [spec.worktree.display().to_string()],
                 })
                 .to_string();
-                Ok(vec![
-                    "agy".to_owned(),
-                    "--mode".to_owned(),
-                    "auto".to_owned(),
-                    "--model".to_owned(),
-                    spec.model.clone(),
-                    "--effort".to_owned(),
-                    spec.effort.clone(),
-                    "--settings".to_owned(),
-                    settings,
-                    "--prompt-interactive".to_owned(),
-                    spec.prompt.clone(),
-                ])
+                let mut cmd = vec!["agy".to_owned(), "--mode".to_owned(), "auto".to_owned()];
+                if !spec.model.trim().is_empty() {
+                    cmd.extend(["--model".to_owned(), spec.model.clone()]);
+                }
+                if !spec.effort.trim().is_empty() {
+                    cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
+                }
+                cmd.extend(["--settings".to_owned(), settings, "--prompt-interactive".to_owned(), spec.prompt.clone()]);
+                Ok(cmd)
             }
             "pi" => Ok(vec!["pi".to_owned(), spec.prompt.clone()]),
             other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
@@ -128,6 +124,8 @@ impl HarnessLauncher for HerdrAdapter {
             &spec.name,
             "--cwd",
             &spec.worktree.display().to_string(),
+            "--label",
+            &format!("egregore.repo={}", spec.repo),
             "--label",
             &format!("egregore.harness={}", spec.harness),
             "--label",

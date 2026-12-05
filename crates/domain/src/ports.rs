@@ -346,6 +346,7 @@ pub struct TerminalInfo {
 #[derive(Debug, Clone)]
 pub struct AgentLaunchSpec {
     pub name: String,
+    pub repo: RepoId,
     pub harness: String,
     pub model: String,
     pub effort: String,
