@@ -508,6 +508,10 @@ impl CodeForge for GitLabAdapter {
         Ok(())
     }
 
+    fn environment_secret_names(&self, _environment: &str) -> Result<Option<Vec<String>>> {
+        Err(Error::Forge("listing GitLab environment variables is not supported".to_owned()))
+    }
+
     fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests/{pr_node_id}/cancel_merge_when_pipeline_succeeds");

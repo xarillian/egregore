@@ -545,6 +545,27 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
+    fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>> {
+        let encoded = encode_path_segment(environment);
+        let path = format!("/repos/{}/{}/environments/{encoded}/secrets?per_page=100", self.repo.owner, self.repo.name);
+        let url = format!("{}{path}", self.rest_base_url);
+        let mut response =
+            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let status = response.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
+        }
+        let listing: RestEnvironmentSecrets = response
+            .body_mut()
+            .read_json()
+            .map_err(|err| Error::Forge(format!("invalid environment secrets JSON from GET {path}: {err}")))?;
+        Ok(Some(listing.secrets.into_iter().map(|secret| secret.name).collect()))
+    }
+
     fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()> {
         let query = r"
             mutation($id: ID!) {
@@ -660,6 +681,16 @@ struct GraphQlActor {
     #[serde(rename = "__typename")]
     typename: Option<String>,
     login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestEnvironmentSecrets {
+    secrets: Vec<RestSecretName>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestSecretName {
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
