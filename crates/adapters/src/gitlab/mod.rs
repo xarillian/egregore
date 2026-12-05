@@ -346,6 +346,7 @@ impl CodeForge for GitLabAdapter {
             labels: raw.labels,
             additions,
             deletions,
+            auto_merge_enabled: raw.merge_when_pipeline_succeeds,
         })
     }
 
@@ -507,6 +508,13 @@ impl CodeForge for GitLabAdapter {
         Ok(())
     }
 
+    fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{pr_node_id}/cancel_merge_when_pipeline_succeeds");
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({}))?;
+        Ok(())
+    }
+
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/labels?per_page=100");
@@ -647,6 +655,8 @@ struct GitLabMergeRequest {
     #[serde(default)]
     labels: Vec<String>,
     diff_refs: Option<GitLabDiffRefs>,
+    #[serde(default)]
+    merge_when_pipeline_succeeds: bool,
 }
 
 #[derive(Debug, Deserialize)]

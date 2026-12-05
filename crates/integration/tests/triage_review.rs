@@ -1,10 +1,13 @@
 mod support;
 
+use std::io;
+
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_domain::error::Error;
 use egregore_domain::ports::{LedgerStore, RepoId, TriageVerdictRecord};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
@@ -141,8 +144,14 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
-    let deps =
-        ReviewDeps { forge: &github, tracker: &github, classifier: Some(&jev), git: &git, rules: &rules, ledger: None };
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(&jev)),
+        git: &git,
+        rules: &rules,
+        ledger: None,
+    };
 
     let conclusion = run_review_triage(
         &deps,
@@ -271,8 +280,14 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
 
-    let deps =
-        ReviewDeps { forge: &forge, tracker: &tracker, classifier: Some(&jev), git: &git, rules: &rules, ledger: None };
+    let deps = ReviewDeps {
+        forge: &forge,
+        tracker: &tracker,
+        classifier: Ok(Some(&jev)),
+        git: &git,
+        rules: &rules,
+        ledger: None,
+    };
 
     let conclusion = run_review_triage(
         &deps,
@@ -356,7 +371,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
     let deps = ReviewDeps {
         forge: &github,
         tracker: &github,
-        classifier: Some(&jev),
+        classifier: Ok(Some(&jev)),
         git: &git,
         rules: &rules,
         ledger: Some(&ledger),
@@ -450,8 +465,14 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
-    let deps =
-        ReviewDeps { forge: &github, tracker: &github, classifier: Some(&jev), git: &git, rules: &rules, ledger: None };
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(&jev)),
+        git: &git,
+        rules: &rules,
+        ledger: None,
+    };
 
     let conclusion = run_review_triage(
         &deps,
@@ -582,8 +603,14 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
-    let deps =
-        ReviewDeps { forge: &github, tracker: &github, classifier: Some(&jev), git: &git, rules: &rules, ledger: None };
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(&jev)),
+        git: &git,
+        rules: &rules,
+        ledger: None,
+    };
 
     let conclusion = run_review_triage(
         &deps,
@@ -609,4 +636,188 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
         .expect("check run");
     assert!(check_req.body.contains("Full classifier breakdown"));
     assert!(check_req.body.contains("| Hold | `diff` |"));
+}
+
+/// Starts a repository and GitHub mock whose pull request passes every fixed rule, so triage reaches the classifier.
+fn pr_ready_for_classifier(name: &str) -> io::Result<(TempRepo, String, MockServer)> {
+    auto_merging_pr(name, "success")
+}
+
+/// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
+fn auto_merging_pr(name: &str, ci_conclusion: &'static str) -> io::Result<(TempRepo, String, MockServer)> {
+    let repo = TempRepo::new(name)?;
+    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
+    repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
+    let base_sha = repo.init_git_with_base("main")?;
+    repo.write("src/lib.rs", "pub fn ok() -> u8 { 2 }\n")?;
+    let head_sha = repo.commit_branch("egregore/12-update-ok", "feat: return 2")?;
+    repo.git(&["checkout", "--quiet", "main"])?;
+
+    let head_clone = head_sha.clone();
+    let github_server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/xarillian/egregore/pulls/42") => with_auto_merge(&pr_payload(&PrFixture {
+            number: 42,
+            author: "xarillian",
+            body: "Closes #12",
+            base_sha: &base_sha,
+            head_sha: &head_clone,
+            head_ref: "egregore/12-update-ok",
+            labels: &[],
+            additions: 1,
+            deletions: 1,
+        })),
+        ("GET", p) if p.contains("/actions/runs") => (
+            200,
+            serde_json::json!({
+                "workflow_runs": [{ "name": "CI", "conclusion": ci_conclusion, "created_at": "2026-12-04T10:00:00Z" }]
+            })
+            .to_string(),
+        ),
+        ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100")
+        | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100") => (200, "[]".to_owned()),
+        ("POST", "/graphql") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "issue": {
+                            "number": 12,
+                            "title": "Return 2",
+                            "body": "# Description\n\nReturn 2.",
+                            "issueType": { "name": "Feature" },
+                            "labels": { "nodes": [] },
+                            "blockedBy": { "nodes": [] },
+                            "comments": { "nodes": [] }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        ("POST", "/repos/xarillian/egregore/check-runs") => (201, "{}".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })?;
+    Ok((repo, head_sha, github_server))
+}
+
+fn with_auto_merge(payload: &str) -> (u16, String) {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(mut pr) => {
+            pr["auto_merge"] = serde_json::json!({ "merge_method": "squash" });
+            (200, pr.to_string())
+        }
+        Err(err) => (500, err.to_string()),
+    }
+}
+
+fn disabled_auto_merge(server: &MockServer) -> bool {
+    server.requests().iter().any(|r| r.path == "/graphql" && r.body.contains("disablePullRequestAutoMerge"))
+}
+
+fn dispatch_input(repo: &TempRepo) -> ReviewTriageInput {
+    ReviewTriageInput {
+        pr_number: Some(42),
+        head_sha: None,
+        event_name: "workflow_dispatch".to_owned(),
+        run_url: "https://example.invalid/run/9".to_owned(),
+        repo_path: repo.path.clone(),
+        maintainer: "xarillian".to_owned(),
+        commit_source: CommitSource::LocalRepo,
+    }
+}
+
+fn published_check(server: &MockServer) -> Option<serde_json::Value> {
+    let request = server.requests().into_iter().find(|r| r.path == "/repos/xarillian/egregore/check-runs")?;
+    serde_json::from_str(&request.body).ok()
+}
+
+#[test]
+fn missing_classifier_key_publishes_action_required_check_and_fails() {
+    let (repo, head_sha, github_server) = pr_ready_for_classifier("review-no-key").expect("fixture");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let missing_key = Error::Config("TYPESAFE_API_KEY must be set".to_owned());
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Err(&missing_key),
+        git: &git,
+        rules: &rules,
+        ledger: None,
+    };
+
+    let outcome = run_review_triage(&deps, &dispatch_input(&repo));
+
+    assert!(outcome.is_err(), "triage must fail so the workflow run shows red");
+    let check = published_check(&github_server).expect("Review triage check published");
+    assert_eq!(check["name"], "Review triage");
+    assert_eq!(check["head_sha"], head_sha.as_str());
+    assert_eq!(check["conclusion"], "action_required");
+    let title = check["output"]["title"].as_str().expect("title");
+    assert!(title.contains("TYPESAFE_API_KEY must be set"), "title names the reason: {title}");
+    assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
+}
+
+#[test]
+fn rejected_classifier_key_publishes_the_failure_without_the_key() {
+    let (repo, _head_sha, github_server) = pr_ready_for_classifier("review-rejected-key").expect("fixture");
+    let secret = "sk-live-0123456789abcdef";
+    let jev_server = MockServer::start(move |_req| {
+        (401, serde_json::json!({ "error": format!("invalid API key {secret}") }).to_string())
+    })
+    .expect("jev mock");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, secret);
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(&jev)),
+        git: &git,
+        rules: &rules,
+        ledger: None,
+    };
+
+    let outcome = run_review_triage(&deps, &dispatch_input(&repo));
+
+    let err = outcome.expect_err("triage must fail so the workflow run shows red");
+    assert!(!err.to_string().contains(secret));
+    let check = published_check(&github_server).expect("Review triage check published");
+    assert_eq!(check["conclusion"], "action_required");
+    let title = check["output"]["title"].as_str().expect("title");
+    assert!(title.contains("HTTP 401"), "title names the failure: {title}");
+    assert!(!check.to_string().contains(secret), "check leaks the key: {check}");
+    assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
+}
+
+#[test]
+fn held_pull_request_turns_off_auto_merge_from_an_earlier_push() {
+    let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-auto-merge", "failure").expect("fixture");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps =
+        ReviewDeps { forge: &github, tracker: &github, classifier: Ok(None), git: &git, rules: &rules, ledger: None };
+
+    let conclusion = run_review_triage(&deps, &dispatch_input(&repo)).expect("triage holds");
+
+    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
 }

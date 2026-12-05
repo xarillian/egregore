@@ -136,7 +136,7 @@ auto_merge = "squash"
         &ReviewDeps {
             forge: &forge,
             tracker: &tracker,
-            classifier: Some(&jev),
+            classifier: Ok(Some(&jev)),
             git: &git,
             rules: &rules,
             ledger: None,
