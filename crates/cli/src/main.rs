@@ -119,8 +119,11 @@ enum Commands {
         #[arg(long)]
         workflows_only: bool,
     },
-    /// Verify `.agents/` configuration, guardrails, protected list, and classifiers.
+    /// Verify `.agents/` configuration, guardrails, protected list, classifiers, and triage secrets.
     Doctor {
+        /// Repository slug (`owner/repo`) whose triage environment to check. Skips that check when unset.
+        #[arg(long)]
+        repo: Option<String>,
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
@@ -434,13 +437,18 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Doctor { repo_path } => {
-            let findings = run_doctor(&repo_path);
+        Commands::Doctor { repo, repo_path } => {
+            let forge = doctor_forge(repo.as_deref(), &repo_path);
+            let findings = match &forge {
+                Ok(forge) => run_doctor(&repo_path, Ok(forge.as_ref())),
+                Err(reason) => run_doctor(&repo_path, Err(reason)),
+            };
             let mut out = io::stdout().lock();
             let mut all_passed = true;
             for finding in &findings {
                 let badge = match finding.status {
                     CheckStatus::Pass => "PASS",
+                    CheckStatus::Skip => "SKIP",
                     CheckStatus::Fail => {
                         all_passed = false;
                         "FAIL"
@@ -922,6 +930,14 @@ fn triage_environment(repo_path: &Path) -> Result<String> {
     } else {
         Ok(TriageConfig::default().environment)
     }
+}
+
+/// Builds the forge `doctor` reads the triage environment from, or explains why it cannot.
+fn doctor_forge(repo: Option<&str>, repo_path: &Path) -> std::result::Result<Box<dyn CodeForge>, String> {
+    let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to check the triage environment".to_owned())?;
+    let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;
+    let config = ProjectConfig::load_from_repo(repo_path).map_err(|err| err.to_string())?;
+    build_forge(&repo_id, &config).map_err(|err| err.to_string())
 }
 
 fn open_optional_ledger(path: Option<&Path>) -> Result<Option<SqliteLedger>> {

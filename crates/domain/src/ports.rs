@@ -589,6 +589,14 @@ pub trait CodeForge {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()>;
 
+    /// Lists the secret names in deployment environment `environment`, or `None` when the environment does not exist.
+    /// Never returns secret values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] when the forge cannot be read.
+    fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>>;
+
     /// Lists repository labels.
     ///
     /// # Errors

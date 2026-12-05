@@ -507,6 +507,10 @@ impl CodeForge for GitLabAdapter {
         Ok(())
     }
 
+    fn environment_secret_names(&self, _environment: &str) -> Result<Option<Vec<String>>> {
+        Err(Error::Forge("listing GitLab environment variables is not supported".to_owned()))
+    }
+
     fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/labels?per_page=100");

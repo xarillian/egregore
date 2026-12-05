@@ -144,6 +144,17 @@ pub enum ClassifierBackendKind {
     None,
 }
 
+impl ClassifierBackendKind {
+    /// Returns the secret names the triage workflows need for this backend.
+    #[must_use]
+    pub const fn required_triage_secrets(self) -> &'static [&'static str] {
+        match self {
+            Self::Jev => &["TYPESAFE_API_KEY"],
+            Self::Harness | Self::None => &[],
+        }
+    }
+}
+
 /// Classifier evaluation configuration from `[classifier]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierConfig {
