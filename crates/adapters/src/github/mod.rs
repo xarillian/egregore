@@ -11,8 +11,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     CheckRunRequest, CiRun, CodeForge, CommentAuthorKind, CreatedPullRequest, IssueComment, IssueDraft, IssueEvent,
-    IssueId, IssueReadinessState, IssueTracker, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
-    RemoteLabel, RepoId, TrackerIssue,
+    IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, RemoteLabel, RepoId, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 
@@ -475,6 +475,41 @@ impl CodeForge for GitHubAdapter {
         Ok(PullRequestBranchState::None)
     }
 
+    fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>> {
+        let prs_path = format!("/repos/{}/{}/pulls?state=open&per_page=50", self.repo.owner, self.repo.name);
+        let open_prs: Vec<RestOpenPrSummary> = self.rest_json("GET", &prs_path, Option::<&()>::None)?;
+        let mut out = Vec::new();
+        for pr in open_prs {
+            let runs_path = format!(
+                "/repos/{}/{}/actions/runs?head_sha={}&per_page=20",
+                self.repo.owner, self.repo.name, pr.head.sha
+            );
+            let runs: RestWorkflowRuns = self.rest_json("GET", &runs_path, Option::<&()>::None)?;
+            let non_triage: Vec<RestWorkflowRun> =
+                runs.workflow_runs.into_iter().filter(|r| !r.name.eq_ignore_ascii_case("review triage")).collect();
+            let has_newer_run = non_triage.iter().any(|r| r.conclusion.is_none());
+            let Some(latest_completed) = non_triage.into_iter().find(|r| r.conclusion.is_some()) else {
+                continue;
+            };
+            if latest_completed.conclusion.as_deref() != Some("failure") {
+                continue;
+            }
+            let failed_at = latest_completed.updated_at.as_deref().unwrap_or(&latest_completed.created_at);
+            let Some(failed_at_epoch_secs) = crate::parse_rfc3339_epoch_secs(failed_at) else {
+                continue;
+            };
+            out.push(OpenPrCiStatus {
+                pr_number: pr.number,
+                head_sha: pr.head.sha,
+                head_ref: pr.head.ref_name,
+                workflow_name: latest_completed.name,
+                failed_at_epoch_secs,
+                has_newer_run,
+            });
+        }
+        Ok(out)
+    }
+
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
         let path = format!("/repos/{}/{}/pulls", self.repo.owner, self.repo.name);
         let payload = serde_json::json!({
@@ -642,6 +677,12 @@ struct RestPrSummary {
 }
 
 #[derive(Debug, Deserialize)]
+struct RestOpenPrSummary {
+    number: u64,
+    head: RestGitRef,
+}
+
+#[derive(Debug, Deserialize)]
 struct RestHeadSha {
     sha: String,
 }
@@ -683,6 +724,7 @@ struct RestWorkflowRun {
     name: String,
     conclusion: Option<String>,
     created_at: String,
+    updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

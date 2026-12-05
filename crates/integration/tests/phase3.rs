@@ -1,0 +1,332 @@
+mod support;
+
+use std::time::Duration;
+
+use egregore_adapters::email::ResendEmailAdapter;
+use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::ports::{
+    IssueId, LedgerStore, OverrideRecord, RepoId, RunRecord, SnagInput, SnagKind, TriageVerdictRecord,
+};
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_engine::digest::send_digest;
+use egregore_engine::snags::report_snag;
+use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+
+#[test]
+fn closed_loop_ci_repair_ignores_review_triage_waits_grace_period_and_caps_attempts() {
+    let origin_bare = TempRepo::new("ci-repair-origin").expect("bare");
+    origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
+
+    let work_repo = TempRepo::new("ci-repair-work").expect("work repo");
+    write_standard_classifiers(&work_repo, ClassifierSet::IssuesOnly).expect("classifiers");
+    work_repo.write("README.md", "ok\n").expect("readme");
+    let _base_sha = work_repo.init_git_with_base("main").expect("init");
+    work_repo.git(&["remote", "add", "origin", &origin_bare.path.display().to_string()]).expect("remote");
+    work_repo.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
+
+    // Push PR branch #22 and #23 to origin so worktree checkout on head_ref works.
+    work_repo.write("README.md", "stale ci change\n").expect("write stale");
+    work_repo.commit_branch("fix/stale-ci", "wip: failing test").expect("commit stale branch");
+    work_repo.git(&["push", "--quiet", "-u", "origin", "fix/stale-ci"]).expect("push stale");
+    work_repo.git(&["checkout", "--quiet", "main"]).expect("checkout main");
+    work_repo.write("README.md", "recent ci change\n").expect("write recent");
+    work_repo.commit_branch("fix/recent-ci", "wip: fresh failure").expect("commit recent branch");
+    work_repo.git(&["push", "--quiet", "-u", "origin", "fix/recent-ci"]).expect("push recent");
+    work_repo.git(&["checkout", "--quiet", "main"]).expect("checkout main");
+
+    let hc_bin = work_repo.path.join("fake_hc.sh");
+    create_executable_script(
+        &work_repo.path,
+        "fake_hc.sh",
+        r#"#!/usr/bin/env sh
+set -eu
+case "$1" in
+  ls) echo '{"terminals":[]}' ;;
+  run) exit 0 ;;
+  get) echo '{"parent":null,"status":{"state":"working","msg":"repairing"},"labels":{}}' ;;
+  kill|rm) exit 0 ;;
+esac
+"#,
+    )
+    .expect("fake hc");
+
+    // Epoch helper baseline: now = 2026-12-04T12:00:00Z = 1796385600
+    // Stale failure at 11:40:00Z (20 mins ago > 10m delay) -> eligible.
+    // Recent failure at 11:55:00Z (5 mins ago < 10m delay) -> skipped.
+    // Review triage failure at 11:30:00Z -> ignored.
+    let now_epoch = 1_796_385_600_u64;
+    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?head=") => (
+            200,
+            serde_json::json!([{ "state": "open", "merged_at": null }]).to_string(),
+        ),
+        ("GET", "/repos/xarillian/app/pulls?state=open&per_page=50") => (
+            200,
+            serde_json::json!([
+                { "number": 21, "state": "open", "head": { "sha": "sha-review", "ref": "fix/review-only" } },
+                { "number": 22, "state": "open", "head": { "sha": "sha-stale", "ref": "fix/stale-ci" } },
+                { "number": 23, "state": "open", "head": { "sha": "sha-recent", "ref": "fix/recent-ci" } },
+                { "number": 24, "state": "open", "head": { "sha": "sha-rerunning", "ref": "fix/rerunning" } }
+            ])
+            .to_string(),
+        ),
+        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-review&per_page=20") => (
+            200,
+            serde_json::json!({
+                "workflow_runs": [
+                    { "name": "Review triage", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" },
+                    { "name": "CI", "conclusion": "success", "created_at": "2026-12-04T11:25:00Z" }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-stale&per_page=20") => (
+            200,
+            serde_json::json!({
+                "workflow_runs": [
+                    { "name": "Review triage", "conclusion": "action_required", "created_at": "2026-12-04T11:41:00Z" },
+                    { "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T11:39:00Z", "updated_at": "2026-12-04T11:40:00Z" }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-recent&per_page=20") => (
+            200,
+            serde_json::json!({
+                "workflow_runs": [
+                    { "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T11:54:00Z", "updated_at": "2026-12-04T11:55:00Z" }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-rerunning&per_page=20") => (
+            200,
+            serde_json::json!({
+                "workflow_runs": [
+                    { "name": "CI", "conclusion": null, "created_at": "2026-12-04T11:59:00Z" },
+                    { "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" }
+                ]
+            })
+            .to_string(),
+        ),
+        ("POST", "/graphql") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+
+    let daemon_cfg = DaemonConfig::parse(&format!(
+        r#"
+ci_repair_delay_minutes = 10
+max_ci_repair_attempts = 1
+
+[[projects]]
+repo = "xarillian/app"
+path = "{}"
+
+[[harnesses]]
+name = "claude"
+daytime_slots = 2
+nighttime_slots = 2
+default_model = "claude-sonnet"
+default_effort = "high"
+"#,
+        work_repo.path.display(),
+    ))
+    .expect("daemon cfg");
+
+    let repo_id = RepoId::parse("xarillian/app").expect("repo");
+    let adapter = GitHubAdapter::with_urls(
+        repo_id.clone(),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let projects = [ProjectHandle {
+        repo: repo_id,
+        path: work_repo.path.clone(),
+        config: ProjectConfig::load_from_repo(&work_repo.path).expect("cfg"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+
+    let wt_mgr = LocalWorktreeManager;
+    let launcher =
+        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger };
+
+    // Pass 1 repairs PR #22 and leaves PR #21/#23/#24 alone.
+    let first = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch).expect("pass 1");
+    assert_eq!(first.repaired_prs, vec![22]);
+    assert_eq!(first.active_runs, 1);
+    assert_eq!(ledger.ci_repair_attempts("xarillian/app", 22, "sha-stale").expect("attempts"), 1);
+
+    // Pass 2 (+60s): PR #22 is capped at max_ci_repair_attempts=1, and PR #23 is still inside the 10m grace window.
+    let second = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 60).expect("pass 2");
+    assert!(second.repaired_prs.is_empty());
+
+    // Pass 3 (+10m): PR #23 has stayed failed past the delay and is now repaired; PR #22 remains capped.
+    let third = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 600).expect("pass 3");
+    assert_eq!(third.repaired_prs, vec![23]);
+}
+
+#[test]
+fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
+    let repo = TempRepo::new("snag-triage").expect("repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
+        .expect("cfg");
+
+    let created_payload = std::sync::Arc::new(std::sync::Mutex::new(Option::<serde_json::Value>::None));
+    let captured_ref = std::sync::Arc::clone(&created_payload);
+
+    let gh_server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/repos/xarillian/egregore/issues") => {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&req.body)
+                && let Ok(mut guard) = captured_ref.lock()
+            {
+                *guard = Some(parsed);
+            }
+            (201, serde_json::json!({ "number": 77 }).to_string())
+        }
+        ("POST", "/graphql") => {
+            let captured = captured_ref.lock().ok().and_then(|g| g.clone()).expect("created issue json");
+            (
+                200,
+                serde_json::json!({
+                    "data": {
+                        "repository": {
+                            "issue": {
+                                "number": 77,
+                                "title": captured["title"],
+                                "body": captured["body"],
+                                "issueType": { "name": "Bug" },
+                                "labels": { "nodes": [{ "name": "egregore:triage" }, { "name": "snag:repair" }] },
+                                "blockedBy": { "nodes": [] },
+                                "comments": { "nodes": [] }
+                            }
+                        }
+                    }
+                })
+                .to_string(),
+            )
+        }
+        ("DELETE", "/repos/xarillian/egregore/issues/77/labels/egregore%3Atriage")
+        | ("DELETE", "/repos/xarillian/egregore/issues/77/labels/egregore%3Aunder-specified") => (204, "{}".to_owned()),
+        ("POST", "/repos/xarillian/egregore/issues/77/labels") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("gh mock");
+
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &gh_server.base_url,
+        format!("{}/graphql", gh_server.base_url),
+        "tok",
+    );
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    let snag = SnagInput {
+        kind: SnagKind::Repair,
+        repo: "xarillian/chorus-rust".into(),
+        model: "claude-sonnet".into(),
+        summary: "hook fails when target directory symlink points outside repo".into(),
+        hypothesis: Some("Canonicalize symlink parent before prefix stripping.".into()),
+    };
+
+    let first = report_snag(&ledger, Some(&tracker), &snag).expect("first snag");
+    assert_eq!(first.created_issue, Some(IssueId::GitHub(77)));
+    assert_eq!(first.record.occurrences, 1);
+
+    // Repeating the same snag increments SQLite occurrences without filing a duplicate issue.
+    let second = report_snag(&ledger, Some(&tracker), &snag).expect("repeat snag");
+    assert_eq!(second.created_issue, None);
+    assert_eq!(second.record.occurrences, 2);
+    assert_eq!(second.record.github_issue_number, Some(77));
+
+    // Confirm generated snag issue passes issue triage readiness rules cleanly.
+    let triage_outcome =
+        run_issue_triage(&tracker, None, "xarillian/egregore", &IssueId::GitHub(77), &repo.path, Some(&ledger))
+            .expect("triage filed snag issue");
+    assert_eq!(triage_outcome, IssueTriageOutcome::Ready);
+}
+
+#[test]
+fn digest_renders_tuning_and_snag_sections_sends_via_resend_and_advances_cursor() {
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .record_run_start(&RunRecord {
+            repo: "xarillian/egregore".into(),
+            issue_number: 5,
+            harness: "claude".into(),
+            model: "claude-sonnet".into(),
+            effort: "high".into(),
+            worktree: "/tmp/wt".into(),
+            branch: "egregore/issue-5".into(),
+            started_at: "2026-12-04T09:00:00Z".into(),
+        })
+        .expect("run");
+    ledger
+        .record_triage_verdict(&TriageVerdictRecord {
+            kind: "review".into(),
+            repo: "xarillian/chorus-rust".into(),
+            target_number: 290,
+            head_sha: Some("abc".into()),
+            verdict: "action_required".into(),
+            reasons_json: "[\"held diff\"]".into(),
+            classifiers_json: "[\"diff\"]".into(),
+        })
+        .expect("verdict");
+    ledger
+        .record_override(&OverrideRecord {
+            repo: "xarillian/chorus-rust".into(),
+            pr_number: 290,
+            head_sha: "abc".into(),
+            method: "approval".into(),
+            classifiers_json: "[\"diff\"]".into(),
+        })
+        .expect("override");
+    let _snag = report_snag(
+        &ledger,
+        None,
+        &SnagInput {
+            kind: SnagKind::Improvement,
+            repo: "xarillian/egregore".into(),
+            model: "gemini-4-neon".into(),
+            summary: "Cache xtask build between review runs".into(),
+            hypothesis: None,
+        },
+    )
+    .expect("snag");
+
+    let resend = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/emails") => (200, r#"{"id":"email_123"}"#.to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("resend mock");
+    let sender = ResendEmailAdapter::with_endpoint(format!("{}/emails", resend.base_url), "re_test_key");
+
+    let delivered =
+        send_digest(&ledger, &sender, "xarillian@example.com", "egregore@resend.dev", "2026-12-05T13:00:00Z")
+            .expect("send digest");
+
+    assert!(delivered.text_body.contains("Runs started: 1"));
+    assert!(delivered.text_body.contains("xarillian/chorus-rust / diff: 1 overrides / 1 holds (100.0%)"));
+    assert!(delivered.text_body.contains("Cache xtask build between review runs"));
+    assert!(delivered.html_body.contains("Factory Tuning (Classifier Overrides)"));
+    assert_eq!(ledger.last_digest_cursor().expect("cursor").as_deref(), Some("2026-12-05T13:00:00Z"));
+    assert_eq!(resend.requests().len(), 1);
+}

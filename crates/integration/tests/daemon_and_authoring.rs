@@ -122,6 +122,7 @@ esac
             200,
             serde_json::json!([{ "state": "closed", "merged_at": null }]).to_string(),
         ),
+        ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         // Ready issues on green repo: #10 is blocked, #11 is ready P1
         ("POST", "/graphql") => (
             200,

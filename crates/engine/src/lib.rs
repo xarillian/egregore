@@ -4,7 +4,9 @@
 
 pub mod authoring;
 pub mod daemon;
+pub mod digest;
 pub mod doctor;
 pub mod hooks;
+pub mod snags;
 pub mod sync;
 pub mod triage;

@@ -28,5 +28,3 @@ Default to recording. Workarounds hide broken setups. Log first, work around sec
 ```sh
 egregore snag report --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause or fix>" "<1-2 sentence summary>"
 ```
-
-Until `egregore snag report` is active in your environment, record the snag in the session's final report or `~/.agents/skills/mending/scripts/mending.sh` if present.

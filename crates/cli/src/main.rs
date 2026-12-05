@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+use egregore_adapters::email::ResendEmailAdapter;
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::gitlab::GitLabAdapter;
@@ -29,13 +30,15 @@ use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::{self, Priority};
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, HarnessLauncher, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft,
-    RepoId, SleepInhibitor,
+    RepoId, SleepInhibitor, SnagInput, SnagKind,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, count_active_runs, run_pass, sync_sleep_inhibition};
+use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
+use egregore_engine::snags::report_snag;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
@@ -126,6 +129,67 @@ enum Commands {
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
+    /// Report a factory snag or improvement opportunity.
+    Snag {
+        #[command(subcommand)]
+        action: SnagAction,
+    },
+    /// Build or send the morning digest email.
+    Digest {
+        /// Send via Resend instead of printing the digest to stdout.
+        #[arg(long)]
+        send: bool,
+        /// Recipient email (defaults to `$EGREGORE_DIGEST_TO`).
+        #[arg(long)]
+        to: Option<String>,
+        /// Sender email (defaults to `$EGREGORE_DIGEST_FROM` or `egregore@resend.dev`).
+        #[arg(long)]
+        from: Option<String>,
+        /// Optional path to the SQLite ledger database.
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SnagAction {
+    /// Record an agent friction snag in SQLite and file a triaged issue on `xarillian/egregore`.
+    Report {
+        #[arg(long, value_enum)]
+        kind: CliSnagKind,
+        #[arg(long, default_value = "unknown")]
+        model: String,
+        #[arg(long)]
+        hypothesis: Option<String>,
+        /// Source repository where the snag was observed.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Target GitHub repo receiving the triaged issue.
+        #[arg(long, default_value = "xarillian/egregore")]
+        target_repo: String,
+        /// Record locally without filing a GitHub issue.
+        #[arg(long)]
+        no_issue: bool,
+        /// Optional path to the SQLite ledger database.
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+        summary: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliSnagKind {
+    Repair,
+    Improvement,
+}
+
+impl From<CliSnagKind> for SnagKind {
+    fn from(value: CliSnagKind) -> Self {
+        match value {
+            CliSnagKind::Repair => Self::Repair,
+            CliSnagKind::Improvement => Self::Improvement,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -410,6 +474,76 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Snag { action } => match action {
+            SnagAction::Report { kind, model, hypothesis, repo, target_repo, no_issue, ledger, summary } => {
+                let db_path = match ledger {
+                    Some(p) => p,
+                    None => SqliteLedger::default_path()?,
+                };
+                let ledger_conn = SqliteLedger::open(&db_path)?;
+                let source_repo = repo.unwrap_or_else(infer_current_repo_name);
+                let tracker_opt: Option<Box<dyn IssueTracker>> = if !no_issue && let Ok(token) = require_github_token()
+                {
+                    let target = RepoId::parse(&target_repo)?;
+                    Some(Box::new(GitHubAdapter::new(target, token)))
+                } else {
+                    None
+                };
+                let outcome = report_snag(
+                    &ledger_conn,
+                    tracker_opt.as_deref(),
+                    &SnagInput { kind: kind.into(), repo: source_repo, model, summary, hypothesis },
+                )?;
+                let mut out = io::stdout().lock();
+                match &outcome.created_issue {
+                    Some(id) => writeln!(
+                        out,
+                        "Recorded snag {} (occurrences: {}) and filed {target_repo} {id}.",
+                        outcome.record.fingerprint, outcome.record.occurrences
+                    )?,
+                    None => writeln!(
+                        out,
+                        "Recorded snag {} (occurrences: {}).",
+                        outcome.record.fingerprint, outcome.record.occurrences
+                    )?,
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Commands::Digest { send, to, from, ledger } => {
+            let db_path = match ledger {
+                Some(p) => p,
+                None => SqliteLedger::default_path()?,
+            };
+            let ledger_conn = SqliteLedger::open(&db_path)?;
+            let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let now_iso = epoch_secs_to_iso(now_secs);
+            let recipient = to
+                .or_else(|| env::var("EGREGORE_DIGEST_TO").ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "dry-run@localhost".to_owned());
+            let sender_addr = from
+                .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "egregore@resend.dev".to_owned());
+
+            if send {
+                if recipient == "dry-run@localhost" {
+                    return Err(Error::Config("--to or EGREGORE_DIGEST_TO must be set with --send".to_owned()));
+                }
+                let api_key = env::var("RESEND_API_KEY")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| Error::Config("RESEND_API_KEY must be set with --send".to_owned()))?;
+                let adapter = ResendEmailAdapter::new(api_key);
+                let email = send_digest(&ledger_conn, &adapter, &recipient, &sender_addr, &now_iso)?;
+                writeln!(io::stdout().lock(), "Sent digest `{}` to {recipient}.", email.subject)?;
+            } else {
+                let email = build_digest(&ledger_conn, &recipient, &sender_addr, &now_iso)?;
+                writeln!(io::stdout().lock(), "Subject: {}\n\n{}", email.subject, email.text_body)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -688,12 +822,14 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
         let regina_hour = u8::try_from((now_secs.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
         let summary = run_pass(&daemon_cfg, &handles, &deps, regina_hour, now_secs)?;
         sync_sleep_inhibition(&mut inhibitor, summary.active_runs)?;
+        maybe_send_scheduled_digest(&daemon_cfg, &ledger, regina_hour, now_secs)?;
         {
             let mut out = io::stdout().lock();
             writeln!(
                 out,
-                "Pass complete: {} launched, {} cleaned, {} skipped (red master), {} rate-limited, {} active.",
+                "Pass complete: {} launched, {} repaired, {} cleaned, {} skipped (red master), {} rate-limited, {} active.",
                 summary.launched.len(),
+                summary.repaired_prs.len(),
                 summary.cleaned_worktrees.len(),
                 summary.skipped_red_repos.len(),
                 summary.rate_limited_harnesses.len(),
@@ -822,4 +958,60 @@ fn require_linear_auth() -> Result<LinearAuth> {
         return Ok(LinearAuth::oauth(id, secret));
     }
     Err(Error::Config("LINEAR_API_KEY or LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET must be set".to_owned()))
+}
+
+fn maybe_send_scheduled_digest(
+    daemon_cfg: &DaemonConfig,
+    ledger: &SqliteLedger,
+    regina_hour: u8,
+    now_secs: u64,
+) -> Result<()> {
+    if daemon_cfg.digest_hour != Some(regina_hour) {
+        return Ok(());
+    }
+    let Some(api_key) = env::var("RESEND_API_KEY").ok().filter(|s| !s.trim().is_empty()) else {
+        return Ok(());
+    };
+    let Some(recipient) = env::var("EGREGORE_DIGEST_TO").ok().filter(|s| !s.trim().is_empty()) else {
+        return Ok(());
+    };
+    let now_iso = epoch_secs_to_iso(now_secs);
+    let today = now_iso.get(..10).unwrap_or("");
+    if ledger.last_digest_cursor()?.as_deref().and_then(|s| s.get(..10)) == Some(today) {
+        return Ok(());
+    }
+    let sender = env::var("EGREGORE_DIGEST_FROM")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "egregore@resend.dev".to_owned());
+    let adapter = ResendEmailAdapter::new(api_key);
+    let _sent = send_digest(ledger, &adapter, &recipient, &sender, &now_iso)?;
+    Ok(())
+}
+
+fn infer_current_repo_name() -> String {
+    env::current_dir()
+        .ok()
+        .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn epoch_secs_to_iso(epoch_secs: u64) -> String {
+    let secs_i = i64::try_from(epoch_secs).unwrap_or(0);
+    let days = secs_i.div_euclid(86_400);
+    let secs_of_day = secs_i.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }

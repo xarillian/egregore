@@ -13,8 +13,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     CheckRunRequest, CiRun, CodeForge, CommentAuthorKind, CreatedPullRequest, IssueComment, IssueDraft, IssueEvent,
-    IssueId, IssueReadinessState, IssueTracker, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
-    RemoteLabel, RepoId, TrackerIssue,
+    IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, RemoteLabel, RepoId, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 
@@ -431,6 +431,40 @@ impl CodeForge for GitLabAdapter {
         Ok(PullRequestBranchState::None)
     }
 
+    fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests?state=opened&per_page=50");
+        let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
+        let mut out = Vec::new();
+        for mr in open_mrs {
+            let pipes_path = format!("/projects/{project}/pipelines?sha={}&per_page=20", mr.sha);
+            let pipelines: Vec<GitLabPipeline> = self.rest_get(&pipes_path)?;
+            let has_newer_run =
+                pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
+            let Some(latest_completed) =
+                pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
+            else {
+                continue;
+            };
+            if latest_completed.status != "failed" {
+                continue;
+            }
+            let ts = latest_completed.updated_at.as_deref().unwrap_or(&latest_completed.created_at);
+            let Some(failed_at_epoch_secs) = crate::parse_rfc3339_epoch_secs(ts) else {
+                continue;
+            };
+            out.push(OpenPrCiStatus {
+                pr_number: mr.iid,
+                head_sha: mr.sha,
+                head_ref: mr.source_branch,
+                workflow_name: "CI".to_owned(),
+                failed_at_epoch_secs,
+                has_newer_run,
+            });
+        }
+        Ok(out)
+    }
+
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests");
@@ -633,6 +667,13 @@ struct GitLabMrSummary {
 }
 
 #[derive(Debug, Deserialize)]
+struct GitLabOpenMr {
+    iid: u64,
+    sha: String,
+    source_branch: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct GitLabCreatedMr {
     iid: u64,
     web_url: String,
@@ -666,6 +707,7 @@ struct GitLabLabelEvent {
 struct GitLabPipeline {
     status: String,
     created_at: String,
+    updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
