@@ -8,7 +8,12 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::error::Error;
-use egregore_domain::ports::{LedgerStore, RepoId, TriageVerdictRecord};
+use std::cell::RefCell;
+
+use egregore_domain::ports::{
+    ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RepoId, RunRecord, SnagInput, SnagRecord,
+    TriageVerdictRecord,
+};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
@@ -640,11 +645,17 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
 
 /// Starts a repository and GitHub mock whose pull request passes every fixed rule, so triage reaches the classifier.
 fn pr_ready_for_classifier(name: &str) -> io::Result<(TempRepo, String, MockServer)> {
-    auto_merging_pr(name, "success")
+    auto_merging_pr(name, "success", 201)
 }
 
 /// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
-fn auto_merging_pr(name: &str, ci_conclusion: &'static str) -> io::Result<(TempRepo, String, MockServer)> {
+///
+/// The mock answers check run creation with `check_run_status`.
+fn auto_merging_pr(
+    name: &str,
+    ci_conclusion: &'static str,
+    check_run_status: u16,
+) -> io::Result<(TempRepo, String, MockServer)> {
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
@@ -694,7 +705,7 @@ fn auto_merging_pr(name: &str, ci_conclusion: &'static str) -> io::Result<(TempR
             })
             .to_string(),
         ),
-        ("POST", "/repos/xarillian/egregore/check-runs") => (201, "{}".to_owned()),
+        ("POST", "/repos/xarillian/egregore/check-runs") => (check_run_status, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })?;
     Ok((repo, head_sha, github_server))
@@ -743,13 +754,14 @@ fn missing_classifier_key_publishes_action_required_check_and_fails() {
     let missing_key = Error::Config("TYPESAFE_API_KEY must be set".to_owned());
     let git = LocalGit::default();
     let rules = LocalRuleRunner;
+    let ledger = VerdictLedger::default();
     let deps = ReviewDeps {
         forge: &github,
         tracker: &github,
         classifier: Err(&missing_key),
         git: &git,
         rules: &rules,
-        ledger: None,
+        ledger: Some(&ledger),
     };
 
     let outcome = run_review_triage(&deps, &dispatch_input(&repo));
@@ -762,6 +774,12 @@ fn missing_classifier_key_publishes_action_required_check_and_fails() {
     let title = check["output"]["title"].as_str().expect("title");
     assert!(title.contains("TYPESAFE_API_KEY must be set"), "title names the reason: {title}");
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
+    let verdicts = ledger.verdicts.borrow();
+    let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
+    assert_eq!(verdict.verdict, "action_required");
+    assert_eq!(verdict.head_sha, head_sha);
+    assert!(verdict.reasons_json.contains("TYPESAFE_API_KEY must be set"), "reason: {}", verdict.reasons_json);
+    assert_eq!(verdict.classifiers_json, "[]");
 }
 
 #[test]
@@ -790,9 +808,9 @@ fn rejected_classifier_key_publishes_the_failure_without_the_key() {
         ledger: None,
     };
 
-    let outcome = run_review_triage(&deps, &dispatch_input(&repo));
+    let err =
+        run_review_triage(&deps, &dispatch_input(&repo)).expect_err("triage must fail so the workflow run shows red");
 
-    let err = outcome.expect_err("triage must fail so the workflow run shows red");
     assert!(!err.to_string().contains(secret));
     let check = published_check(&github_server).expect("Review triage check published");
     assert_eq!(check["conclusion"], "action_required");
@@ -803,8 +821,36 @@ fn rejected_classifier_key_publishes_the_failure_without_the_key() {
 }
 
 #[test]
+fn classifier_failure_names_the_publish_failure_when_the_check_cannot_publish() {
+    let (repo, _head_sha, github_server) = auto_merging_pr("review-no-key-no-check", "success", 403).expect("fixture");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let missing_key = Error::Config("TYPESAFE_API_KEY must be set".to_owned());
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Err(&missing_key),
+        git: &git,
+        rules: &rules,
+        ledger: None,
+    };
+
+    let err = run_review_triage(&deps, &dispatch_input(&repo)).expect_err("triage fails");
+
+    let message = err.to_string();
+    assert!(message.contains("TYPESAFE_API_KEY must be set"), "error names the classifier failure: {message}");
+    assert!(message.contains("publishing the Review triage check also failed"), "error names the publish: {message}");
+}
+
+#[test]
 fn held_pull_request_turns_off_auto_merge_from_an_earlier_push() {
-    let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-auto-merge", "failure").expect("fixture");
+    let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-auto-merge", "failure", 201).expect("fixture");
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
         &github_server.base_url,
@@ -820,4 +866,133 @@ fn held_pull_request_turns_off_auto_merge_from_an_earlier_push() {
 
     assert_eq!(conclusion, CheckConclusion::ActionRequired);
     assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
+}
+
+#[test]
+fn classifier_failure_names_the_ledger_failure_when_the_hold_cannot_be_recorded() {
+    let (repo, _head_sha, github_server) = pr_ready_for_classifier("review-no-key-no-ledger").expect("fixture");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let missing_key = Error::Config("TYPESAFE_API_KEY must be set".to_owned());
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let ledger = VerdictLedger { fail_writes: true, ..VerdictLedger::default() };
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Err(&missing_key),
+        git: &git,
+        rules: &rules,
+        ledger: Some(&ledger),
+    };
+
+    let err = run_review_triage(&deps, &dispatch_input(&repo)).expect_err("triage fails");
+
+    let message = err.to_string();
+    assert!(message.contains("TYPESAFE_API_KEY must be set"), "error names the classifier failure: {message}");
+    assert!(message.contains("recording the hold in the ledger also failed"), "error names the ledger: {message}");
+}
+
+/// Captures the summary of one recorded triage verdict.
+#[derive(Debug)]
+struct RecordedVerdict {
+    head_sha: String,
+    verdict: String,
+    reasons_json: String,
+    classifiers_json: String,
+}
+
+/// Records triage verdicts in memory, or refuses them when `fail_writes` is set.
+///
+/// Every other ledger method fails, since review triage reaches none of them on a classifier failure.
+#[derive(Debug, Default)]
+struct VerdictLedger {
+    verdicts: RefCell<Vec<RecordedVerdict>>,
+    fail_writes: bool,
+}
+
+fn unused_ledger_method() -> Error {
+    Error::Database("not used by review triage on a classifier failure".to_owned())
+}
+
+impl LedgerStore for VerdictLedger {
+    fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<(), Error> {
+        if self.fail_writes {
+            return Err(Error::Database("disk I/O error".to_owned()));
+        }
+        self.verdicts.borrow_mut().push(RecordedVerdict {
+            head_sha: record.head_sha.clone().unwrap_or_default(),
+            verdict: record.verdict.clone(),
+            reasons_json: record.reasons_json.clone(),
+            classifiers_json: record.classifiers_json.clone(),
+        });
+        Ok(())
+    }
+
+    fn record_override(&self, _record: &OverrideRecord) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn held_classifiers_for_sha(&self, _repo: &str, _pr: u64, _sha: &str) -> Result<Option<String>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_run_start(&self, _record: &RunRecord) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn is_harness_in_cooldown(&self, _harness: &str, _now: u64) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn set_harness_cooldown(&self, _harness: &str, _until: u64, _reason: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn ci_repair_attempts(&self, _repo: &str, _pr: u64, _sha: &str) -> Result<u32, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_ci_repair_attempt(
+        &self,
+        _repo: &str,
+        _pr: u64,
+        _sha: &str,
+        _workflow: &str,
+        _failed_at: &str,
+    ) -> Result<u32, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn upsert_snag(&self, _fingerprint: &str, _input: &SnagInput) -> Result<SnagRecord, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn link_snag_issue(&self, _fingerprint: &str, _issue: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn list_recent_snags(&self, _limit: usize) -> Result<Vec<SnagRecord>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn last_digest_cursor(&self) -> Result<Option<String>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_digest_sent(&self, _sent_at: &str, _cursor_at: &str) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
+        Err(unused_ledger_method())
+    }
 }
