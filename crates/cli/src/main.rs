@@ -30,7 +30,7 @@ use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::{self, Priority};
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId, SnagInput,
-    SnagKind,
+    SnagKind, SnagRecord,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
@@ -487,42 +487,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Snag { action } => match action {
-            SnagAction::Report { kind, model, hypothesis, repo, target_repo, no_issue, ledger, summary } => {
-                let db_path = match ledger {
-                    Some(p) => p,
-                    None => SqliteLedger::default_path()?,
-                };
-                let ledger_conn = SqliteLedger::open(&db_path)?;
-                let source_repo = repo.unwrap_or_else(infer_current_repo_name);
-                let tracker_opt: Option<Box<dyn IssueTracker>> = if !no_issue && let Ok(token) = require_github_token()
-                {
-                    let target = RepoId::parse(&target_repo)?;
-                    Some(Box::new(GitHubAdapter::new(target, token)))
-                } else {
-                    None
-                };
-                let outcome = report_snag(
-                    &ledger_conn,
-                    tracker_opt.as_deref(),
-                    &SnagInput { kind: kind.into(), repo: source_repo, model, summary, hypothesis },
-                )?;
-                let mut out = io::stdout().lock();
-                match &outcome.created_issue {
-                    Some(id) => writeln!(
-                        out,
-                        "Recorded snag {} (occurrences: {}) and filed {target_repo} {id}.",
-                        outcome.record.fingerprint, outcome.record.occurrences
-                    )?,
-                    None => writeln!(
-                        out,
-                        "Recorded snag {} (occurrences: {}).",
-                        outcome.record.fingerprint, outcome.record.occurrences
-                    )?,
-                }
-                Ok(ExitCode::SUCCESS)
-            }
-        },
+        Commands::Snag { action } => handle_snag(action),
         Commands::Digest { send, to, from, config, ledger } => {
             let daemon_cfg = load_optional_daemon_config(config.as_deref())?;
             let db_path = match ledger {
@@ -565,6 +530,45 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn handle_snag(action: SnagAction) -> Result<ExitCode> {
+    let SnagAction::Report { kind, model, hypothesis, repo, target_repo, no_issue, ledger, summary } = action;
+    let db_path = match ledger {
+        Some(p) => p,
+        None => SqliteLedger::default_path()?,
+    };
+    let ledger_conn = SqliteLedger::open(&db_path)?;
+    let source_repo = repo.unwrap_or_else(infer_current_repo_name);
+    // Keep the token error so the output can say why no issue was filed.
+    let token = if no_issue { None } else { Some(require_github_token()) };
+    let tracker_opt: Option<Box<dyn IssueTracker>> = match &token {
+        Some(Ok(token)) => Some(Box::new(GitHubAdapter::new(RepoId::parse(&target_repo)?, token.clone()))),
+        Some(Err(_)) | None => None,
+    };
+    let outcome = report_snag(
+        &ledger_conn,
+        tracker_opt.as_deref(),
+        &SnagInput { kind: kind.into(), repo: source_repo, model, summary, hypothesis },
+    )?;
+    let mut out = io::stdout().lock();
+    let SnagRecord { fingerprint, occurrences, github_issue_number, .. } = &outcome.record;
+    match &outcome.created_issue {
+        Some(id) => {
+            writeln!(out, "Recorded snag {fingerprint} (occurrences: {occurrences}) and filed {target_repo} {id}.")?;
+        }
+        None => writeln!(out, "Recorded snag {fingerprint} (occurrences: {occurrences}).")?,
+    }
+    if let Some(Err(_)) = &token
+        && github_issue_number.is_none()
+    {
+        writeln!(
+            out,
+            "No issue filed on {target_repo}: no GitHub token found in GH_TOKEN or GITHUB_TOKEN. \
+             Set one and report the snag again to file it, or pass --no-issue to record it locally only."
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
