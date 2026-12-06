@@ -65,11 +65,13 @@ impl fmt::Debug for ReviewDeps<'_> {
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, and review classifiers.
 ///
 /// Publishes the `Review triage` check run on the head commit and enables auto-merge when configured.
-/// When the classifier cannot run, the check concludes `action_required` and names the failure.
+/// When the classifier cannot run, the check concludes `action_required`, names the failure, and holds the merge.
 ///
 /// # Errors
 ///
-/// Returns an error if config, classifiers, git commands, or forge/tracker/classifier calls fail.
+/// Returns an error if config, classifiers, git commands, or forge/tracker/classifier calls fail. A classifier failure
+/// still returns an error after its check publishes, because the failed job is the only signal that reaches the
+/// maintainer: GitHub sends no notification for the check, and runs in Actions have no ledger.
 pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Result<CheckConclusion> {
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
     let repo_label = deps.forge.repo_id().to_string();
@@ -148,7 +150,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         Ok(_) => None,
         Err(err) => {
             let failure = Error::Classifier(err.to_string());
-            return Err(publish_classifier_failure(deps.forge, &pr, &input.run_url, &config, failure));
+            return Err(publish_classifier_failure(deps, &pr, &input.run_url, &config, failure));
         }
     };
     let Some(classifier_backend) = classifier_backend else {
@@ -172,7 +174,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         classify_pull_request(deps, classifier_backend, &config, &input.repo_path, &issue_id, &base_sha, &pr);
     let (summary_payload, failed_names) = match classified {
         Ok(result) => result,
-        Err(err) => return Err(publish_classifier_failure(deps.forge, &pr, &input.run_url, &config, err)),
+        Err(err) => return Err(publish_classifier_failure(deps, &pr, &input.run_url, &config, err)),
     };
 
     let (conclusion, verdict, hold_reasons) = if failed_names.is_empty() {
@@ -266,9 +268,12 @@ fn classify_pull_request(
     Ok((summary_payload, failed_names))
 }
 
-/// Publishes an `action_required` check naming why classification failed, withholds auto-merge, then returns the failure.
+/// Publishes an `action_required` check naming why classification failed, withholds auto-merge, records the hold,
+/// then returns the failure.
+///
+/// The returned error also names any failure to publish the check or record the hold.
 fn publish_classifier_failure(
-    forge: &dyn CodeForge,
+    deps: &ReviewDeps<'_>,
     pr: &PullRequest,
     run_url: &str,
     config: &ProjectConfig,
@@ -276,7 +281,7 @@ fn publish_classifier_failure(
 ) -> Error {
     let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
     let published = conclude_review(
-        forge,
+        deps.forge,
         &pr.head_sha,
         run_url,
         CheckConclusion::ActionRequired,
@@ -285,11 +290,15 @@ fn publish_classifier_failure(
         std::slice::from_ref(&reason),
         None,
     )
-    .and_then(|()| withhold_auto_merge(forge, pr));
-    match published {
+    .and_then(|()| withhold_auto_merge(deps.forge, pr));
+    if let Err(publish_err) = published {
+        return Error::Forge(format!("{failure}; publishing the Review triage check also failed: {publish_err}"));
+    }
+    let repo_label = deps.forge.repo_id().to_string();
+    match record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "action_required", &[reason.reason], &[]) {
         Ok(()) => failure,
-        Err(publish_err) => {
-            Error::Forge(format!("{failure}; publishing the Review triage check also failed: {publish_err}"))
+        Err(ledger_err) => {
+            Error::Database(format!("{failure}; recording the hold in the ledger also failed: {ledger_err}"))
         }
     }
 }
