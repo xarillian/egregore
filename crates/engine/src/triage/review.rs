@@ -271,7 +271,8 @@ fn classify_pull_request(
 /// Publishes an `action_required` check naming why classification failed, withholds auto-merge, records the hold,
 /// then returns the failure.
 ///
-/// The returned error also names any failure to publish the check or record the hold.
+/// The returned error also names any failure to publish the check or record the hold. A check that fails to publish
+/// leaves no hold in the ledger, since nothing on the pull request holds it either.
 fn publish_classifier_failure(
     deps: &ReviewDeps<'_>,
     pr: &PullRequest,
