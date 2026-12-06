@@ -540,15 +540,18 @@ fn handle_snag(action: SnagAction) -> Result<ExitCode> {
     };
     let ledger_conn = SqliteLedger::open(&db_path)?;
     let source_repo = repo.unwrap_or_else(infer_current_repo_name);
-    // Keep the token error so the output can say why no issue was filed.
-    let token = if no_issue { None } else { Some(require_github_token()) };
-    let tracker_opt: Option<Box<dyn IssueTracker>> = match &token {
-        Some(Ok(token)) => Some(Box::new(GitHubAdapter::new(RepoId::parse(&target_repo)?, token.clone()))),
-        Some(Err(_)) | None => None,
+    let target = if no_issue { None } else { Some(RepoId::parse(&target_repo)?) };
+    // A missing token skips filing rather than failing, so the snag is still recorded.
+    let (tracker, missing_token) = match target {
+        None => (None, false),
+        Some(target) => match require_github_token() {
+            Ok(token) => (Some(GitHubAdapter::new(target, token)), false),
+            Err(_) => (None, true),
+        },
     };
     let outcome = report_snag(
         &ledger_conn,
-        tracker_opt.as_deref(),
+        tracker.as_ref().map(|t| -> &dyn IssueTracker { t }),
         &SnagInput { kind: kind.into(), repo: source_repo, model, summary, hypothesis },
     )?;
     let mut out = io::stdout().lock();
@@ -559,9 +562,7 @@ fn handle_snag(action: SnagAction) -> Result<ExitCode> {
         }
         None => writeln!(out, "Recorded snag {fingerprint} (occurrences: {occurrences}).")?,
     }
-    if let Some(Err(_)) = &token
-        && github_issue_number.is_none()
-    {
+    if missing_token && github_issue_number.is_none() {
         writeln!(
             out,
             "No issue filed on {target_repo}: no GitHub token found in GH_TOKEN or GITHUB_TOKEN. \
