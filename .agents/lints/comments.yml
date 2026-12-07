@@ -1,0 +1,13 @@
+instructions: >-
+  Consider only the comments that `diff` adds: lines beginning with `+` that hold a `//` or `///` comment. Does any
+  added comment merely restate what the code beside it already says, so a reader learns nothing from it? A comment
+  earns its place when it explains why, or states a contract, invariant, unit, or error case that the code cannot show.
+  A doc comment that says what a public item returns or when it fails states a contract, not a restatement, unless it
+  only repeats the item's name.
+criteria:
+  clean: >-
+    No added comment restates its code. This includes a diff that adds no comments.
+  restates: >-
+    At least one added comment only repeats what the code beside it says, such as `// increment i` above
+    `i += 1`, or `/// Returns the name.` on `fn name()`.
+merges_on: [clean]
