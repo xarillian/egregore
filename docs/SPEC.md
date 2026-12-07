@@ -8,7 +8,7 @@ Each project owns domain correctness, and Egregore owns delivery orchestration.
 
 | Owner | Responsibility | Artifacts |
 |---|---|---|
-| Project repository | Domain correctness and safety checks | Test suite (`verify_cmd`), linters, domain static rules (`review_rules_cmd`, `pre_edit_cmd`), `.agents/guardrails`, `.agents/protected`, `.agents/classifiers/`, `.agents/egregore.toml` |
+| Project repository | Domain correctness and safety checks | Test suite (`verify_cmd`), linters, domain static rules (`review_rules_cmd`, `pre_edit_cmd`), `.agents/guardrails`, `.agents/protected`, `.agents/classifiers/`, `.agents/lints/`, `.agents/egregore.toml` |
 | Egregore | Delivery orchestration and process quality | Issue and review triage runners, Jev client, guardrail enforcement, worktree lifecycle, harness scheduling, PR and commit formatting checks, CI self-repair, snag intake, SQLite ledger, email digest |
 
 Keeping domain rules inside each repository ensures any contributor can build and verify the project without Egregore installed. Egregore invokes project checks through `.agents/egregore.toml` rather than hardcoding language rules.
@@ -67,7 +67,7 @@ Egregore reads GitHub state directly and replaces all Linear integrations.
 
 ## Per-project manifest
 
-Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`.
+Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`, and optionally `.agents/lints/*.yml`.
 
 ```toml
 default_branch = "master"
@@ -102,6 +102,10 @@ model = "jev-1.14.0"
 max_diff_lines = 500
 min_probability = 0.8
 auto_merge = "squash" # "off" | "merge" | "squash" | "rebase"
+
+[lint]
+# Optional. Validated like [review].min_probability; defaults to 0.8 whatever [review] says.
+min_probability = 0.8
 
 [worktree]
 shared_target_dir = true
@@ -147,6 +151,27 @@ A project whose code must never reach Jev sets `backend = "local"`. Triage then 
 
 For each request Egregore runs `<command...> <path>`, writes the request as one JSON line to stdin, and closes stdin. `chorus-decide` loads the model, answers with one line, either `{"answers": {...}, "usage": {...}}` or `{"error": {"code": "...", "message": "..."}}`, and exits 0. A model that fails to load exits non-zero with the reason on stderr. An error line, a non-zero exit, output that is not a decision line, or a run longer than 300 seconds fails triage with a message naming the model. Triage feedback names the local model, and the review check reports it as `chorus:<name>`.
 
+## Decision-model lints
+
+A lint is a rubric the decision model judges against the diff an agent's change makes. Agents run lints locally and climb against them while they work, pull request creation refuses a change that fails one, and CI fails on a failing lint.
+
+- **Where they live:** `.agents/lints/*.yml`, one lint per file, named by its file stem. A lint has the shape of a review classifier (`instructions`, `criteria`, `merges_on`), and the review classifier loader validates it. A repository without the directory has no lints; a directory with no `.yml` files is a configuration error.
+- **Verdict:** a lint passes when the probabilities of its `merges_on` choices sum to at least `[lint].min_probability` (default `0.8`), as review triage decides a classifier.
+- **What the model sees:** only `{"diff": ...}`, the unified diff from the merge base of the base ref and `HEAD` to the working tree's tracked files. Staged and unstaged edits count locally; CI judges `HEAD`. Untracked files do not count.
+- **How lints differ from review classifiers:** lints judge the diff alone, so they need no issue, pull request, or forge access, and they run before a pull request exists. Review classifiers judge a pull request against its linked issue at the end.
+- **Model choice:** lints pick their decision model as triage does (`--decision-model`, then the manifest's `[classifier]`, then the machine's `[decision].default`), so a `backend = "local"` project never reaches Jev. A project whose backend is `none` cannot run lints. The model is only connected when there are lints and a non-empty diff, so a run with nothing to judge needs no credentials.
+- **Guardrails:** once `.agents/lints/` exists, `egregore doctor` fails `guardrail-coverage` unless `.agents/guardrails` covers it, so an agent cannot weaken the lint it is climbing against. The `lints` doctor check validates every lint, passes a repository without lints, and fails lints in a project whose backend is `none`.
+
+`egregore lint [--base <ref>] [--repo-path <path>] [--decision-model <name>] [--config <path>]` prints one line per lint, such as `[PASS] comments  clean 0.93` or `[FAIL] comments  restates 0.12 (needs 0.80)`, giving the model's top choice and the `merges_on` probability, then a tally naming the model. `--base` defaults to the manifest's `default_branch`. A repository without lints or with an empty diff passes with a line saying so. Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | Every lint passed, or there was nothing to judge |
+| `1` | At least one lint failed |
+| `2` | The lints could not run: an invalid lint or manifest, a git error, no decision model, or a model failure |
+
+The `pre-pr` hook and `egregore pr create` run the same lints against `origin/<base branch>`, the base CI lints against, after the PR body checks pass. They refuse the pull request when a lint fails, listing each lint's line, and also when the lints cannot run, since an agent must not open a pull request its lints never judged. CI runs `egregore lint --base origin/<base>` on pull requests.
+
 ## CLI and daemon subcommands
 
 1. **`egregore triage issue <owner/repo> <number> [--decision-model <name>] [--config <path>]`**
@@ -165,15 +190,18 @@ For each request Egregore runs `<command...> <path>`, writes the request as one 
    6. Aggregate new snags into self-repair or self-improvement issues and send the morning digest if due.
 
 4. **`egregore hooks <claude|antigravity|pi> <session-start|pre-edit|pre-pr|commit-msg|stop>`**
-   Uniform hook handler for supported agent harnesses. Enforces `.agents/guardrails`, wires `.githooks`, runs optional `pre_edit_cmd`, validates Conventional Commits, validates PR descriptions against `pr-authoring`, `humanize`, and `humanize-technical` rules before PR submission, and runs `verify_cmd` on unchanged-cache miss at `stop`.
+   Uniform hook handler for supported agent harnesses. Enforces `.agents/guardrails`, wires `.githooks`, runs optional `pre_edit_cmd`, validates Conventional Commits, validates PR descriptions against `pr-authoring`, `humanize`, and `humanize-technical` rules and requires passing lints before PR submission, and runs `verify_cmd` on unchanged-cache miss at `stop`.
 
 5. **`egregore issue create` and `egregore pr create`**
-   Structured GitHub issue creation (using repository templates, issue types, priority labels, and `blockedBy` links, without adding `egregore:triage` when invoked by coding agents) and structured PR creation that runs `pre-pr` formatting and `humanize` checks locally before calling GitHub.
+   Structured GitHub issue creation (using repository templates, issue types, priority labels, and `blockedBy` links, without adding `egregore:triage` when invoked by coding agents) and structured PR creation that runs the `pre-pr` formatting, `humanize`, and lint checks locally before calling GitHub.
 
 6. **`egregore snag report` and `egregore mend`**
    Captures tool failures, stale documentation, host quirks, and workflow friction into SQLite and drives the self-repair and self-improvement loops. `snag report` files a new snag where the `[snags]` table of the reporting checkout points (`--project`, the current directory by default). A checkout without `.agents/egregore.toml` keeps its snags in the local ledger, so a private repository's friction never reaches a public tracker by default.
 
-7. **`egregore init`, `egregore sync`, `egregore doctor`, `egregore digest`, `egregore stats`, and `egregore labels`**
+7. **`egregore lint [--base <ref>] [--repo-path <path>] [--decision-model <name>] [--config <path>]`**
+   Judges the working tree's diff against `.agents/lints/*.yml`. See [Decision-model lints](#decision-model-lints).
+
+8. **`egregore init`, `egregore sync`, `egregore doctor`, `egregore digest`, `egregore stats`, and `egregore labels`**
    Bootstraps repositories, reconciles labels and reusable workflow stubs, verifies local and GitHub readiness (`gh`, `TYPESAFE_API_KEY`, `hc`, guardrail coverage, branch protection, and each local decision model's file and command), sends email digests, and prints tuning metrics.
 
 ## Usage optimization
