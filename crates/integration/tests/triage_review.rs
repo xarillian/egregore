@@ -10,6 +10,7 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::daemon::action::ActionKey;
 use egregore_domain::error::Error;
 use std::cell::RefCell;
 
@@ -1015,6 +1016,26 @@ impl LedgerStore for VerdictLedger {
         _workflow: &str,
         _failed_at: &str,
     ) -> Result<u32, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn is_action_applied(&self, _key: &ActionKey) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_action(&self, _key: &ActionKey, _applied_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn count_actions(&self, _kind: &str, _subject: &str) -> Result<u64, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn last_pass_at(&self) -> Result<Option<u64>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_pass(&self, _at: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 

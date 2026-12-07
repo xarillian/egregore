@@ -8,6 +8,9 @@ use crate::error::{Error, Result};
 use crate::labels::EgregoreLabel;
 use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview};
 
+/// Context of the commit status review triage posts on a pull request's head commit.
+pub const REVIEW_TRIAGE: &str = "Review triage";
+
 /// Deterministic reason a pull request is held for maintainer review.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HoldReason {

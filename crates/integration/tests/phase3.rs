@@ -124,6 +124,8 @@ esac
             })
             .to_string(),
         ),
+        ("GET", p) if p.contains("/commits/") && p.ends_with("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        ("GET", p) if p.contains("/issues/comments?since=") || p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),

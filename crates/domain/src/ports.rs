@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::QueuedIssue;
+use crate::daemon::action::ActionKey;
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
@@ -367,6 +368,8 @@ pub struct ClassifierOverrideStat {
 pub struct ManagedWorktree {
     pub path: PathBuf,
     pub branch: String,
+    /// Commit the worktree has checked out.
+    pub head: String,
 }
 
 /// Terminal handle reported by [`HarnessLauncher`].
@@ -410,6 +413,56 @@ pub struct OpenPrCiStatus {
     pub run_url: String,
     pub failed_at_epoch_secs: u64,
     pub has_newer_run: bool,
+}
+
+/// Latest finished CI result on a pull request's head commit, leaving out review triage's own workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadCi {
+    /// No CI run on the head commit has finished.
+    Unfinished,
+    Passed,
+    Failed(CiFailure),
+    /// The run ended another way, such as cancelled, named as the forge names it.
+    Other(String),
+}
+
+/// A failed CI run on a pull request's head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFailure {
+    pub workflow_name: String,
+    pub run_url: String,
+    pub failed_at_epoch_secs: u64,
+    pub has_newer_run: bool,
+}
+
+/// A commit status's state and description, such as review triage's verdict on a head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusVerdict {
+    pub state: String,
+    pub description: String,
+}
+
+/// An open pull request as one daemon pass reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub labels: Vec<String>,
+    pub ci: HeadCi,
+    /// The `Review triage` status on the head commit, or `None` before review triage has run there.
+    pub review_triage: Option<StatusVerdict>,
+    /// Conversation comments posted since the previous pass.
+    pub new_comments: Vec<IssueComment>,
+}
+
+/// A pull request that closed or merged since the previous pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedPullRequest {
+    pub number: u64,
+    pub head_ref: String,
+    pub labels: Vec<String>,
+    pub merged: bool,
 }
 
 /// Classification of an agent-reported friction event for self-repair vs self-improvement.
@@ -515,12 +568,13 @@ pub trait IssueTracker {
     /// Returns [`Error::Tracker`] or [`Error::Http`] if the issue cannot be retrieved.
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue>;
 
-    /// Lists issues ready for agent implementation (`egregore:implementation` or Linear `Queued`).
+    /// Lists open issues at an egregore stage: those with an `egregore:*` lifecycle label, or in one of the Linear
+    /// states egregore manages.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on query failure.
-    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>>;
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>>;
 
     /// Marks an issue as actively claimed (`egregore:in-progress` or Linear `In Progress`) and returns the change.
     ///
@@ -606,12 +660,20 @@ pub trait CodeForge {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
 
-    /// Lists open pull/merge requests whose latest non-triage CI run failed.
+    /// Lists open pull/merge requests with their head CI, review triage verdict, labels, and the conversation comments
+    /// posted since `comments_since` (Unix epoch seconds), or no comments when `None`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>>;
+    fn list_open_pull_requests(&self, comments_since: Option<u64>) -> Result<Vec<OpenPullRequest>>;
+
+    /// Lists pull/merge requests closed or merged since `since` (Unix epoch seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>>;
 
     /// Opens a pull request and returns its number and URL.
     ///
@@ -938,6 +1000,41 @@ pub trait LedgerStore {
         workflow_name: &str,
         failed_at: &str,
     ) -> Result<u32>;
+
+    /// Returns whether the daemon has applied the action `key` names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn is_action_applied(&self, key: &ActionKey) -> Result<bool>;
+
+    /// Records that the daemon applied the action `key` names at `applied_at` (Unix epoch seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_action(&self, key: &ActionKey, applied_at: u64) -> Result<()>;
+
+    /// Counts the applied actions of `kind` on `subject`, across every event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn count_actions(&self, kind: &str, subject: &str) -> Result<u64>;
+
+    /// Returns when the latest daemon pass read its snapshot (Unix epoch seconds), or `None` before the first pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn last_pass_at(&self) -> Result<Option<u64>>;
+
+    /// Records that a daemon pass read its snapshot at `at` (Unix epoch seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_pass(&self, at: u64) -> Result<()>;
 
     /// Inserts or increments a deduplicated snag by `fingerprint`.
     ///

@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use egregore_domain::config::LinearStates;
-use egregore_domain::daemon::QueuedIssue;
+use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
@@ -114,6 +114,16 @@ impl LinearAdapter {
             (Some(id), None) => Ok(id),
             (None, _) => Err(Error::Tracker(format!("Linear project `{name}` was not found"))),
             (Some(_), Some(_)) => Err(Error::Tracker(format!("Linear has more than one project named `{name}`"))),
+        }
+    }
+
+    /// Returns the Linear state that holds issues at `stage`.
+    fn state_name(&self, stage: IssueStage) -> &str {
+        match stage {
+            IssueStage::Triage => &self.states.triage,
+            IssueStage::UnderSpecified => &self.states.not_ready,
+            IssueStage::Ready => &self.states.ready,
+            IssueStage::InProgress => &self.states.claimed,
         }
     }
 
@@ -314,34 +324,37 @@ impl IssueTracker for LinearAdapter {
         Ok(())
     }
 
-    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let team_key = self
             .team_key
             .as_deref()
-            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list ready Linear issues".to_owned()))?;
+            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list Linear issues".to_owned()))?;
         let query = r"
-            query($team: String!, $state: String!) {
-              issues(first: 100, filter: {team: {key: {eq: $team}}, state: {name: {eq: $state}}}) {
+            query($team: String!, $states: [String!]) {
+              issues(first: 100, filter: {team: {key: {eq: $team}}, state: {name: {in: $states}}}) {
                 nodes {
                   identifier
                   title
                   priority
                   createdAt
                   branchName
+                  state { name }
                   labels { nodes { name } }
                   inverseRelations { nodes { type issue { identifier state { type } } } }
                 }
               }
             }
         ";
+        let states = IssueStage::ALL.map(|stage| self.state_name(stage));
         let data: ReadyLinearIssuesData =
-            self.graphql(query, &serde_json::json!({ "team": team_key, "state": self.states.ready }))?;
+            self.graphql(query, &serde_json::json!({ "team": team_key, "states": states }))?;
         let placeholder_repo = RepoId::parse("linear/workspace")?;
         Ok(data
             .issues
             .nodes
             .into_iter()
-            .map(|node| {
+            .filter_map(|node| {
+                let stage = IssueStage::ALL.into_iter().find(|stage| self.state_name(*stage) == node.state.name)?;
                 let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
                 let priority = match node.priority {
                     1 => Priority::P0,
@@ -357,9 +370,10 @@ impl IssueTracker for LinearAdapter {
                     .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
                     .map(|rel| rel.issue.identifier)
                     .collect();
-                QueuedIssue {
+                Some(QueuedIssue {
                     repo: placeholder_repo.clone(),
                     issue_id: IssueId::Linear(node.identifier),
+                    stage,
                     title: node.title,
                     priority,
                     issue_type: None,
@@ -367,7 +381,7 @@ impl IssueTracker for LinearAdapter {
                     created_at: node.created_at,
                     branch_hint: Some(node.branch_name),
                     open_blockers,
-                }
+                })
             })
             .collect())
     }
@@ -555,6 +569,7 @@ struct ReadyLinearIssueNode {
     priority: u8,
     created_at: String,
     branch_name: String,
+    state: NamedNode,
     labels: Nodes<NamedNode>,
     inverse_relations: Nodes<RawInverseRelation>,
 }

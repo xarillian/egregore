@@ -195,7 +195,7 @@ esac
                                     "title": "Blocked p0",
                                     "createdAt": "2026-12-01T00:00:00Z",
                                     "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p0" }] },
+                                    "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] }
                                 },
                                 {
@@ -203,7 +203,7 @@ esac
                                     "title": "Eligible p1",
                                     "createdAt": "2026-12-02T00:00:00Z",
                                     "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p1" }] },
+                                    "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [] }
                                 }
                             ]
@@ -386,6 +386,7 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
                 "priority": 2,
                 "createdAt": "2026-12-02T00:00:00Z",
                 "branchName": "ops-7-ready-work",
+                "state": { "name": "Agent Queue" },
                 "labels": { "nodes": [] },
                 "inverseRelations": { "nodes": [] }
             }] } })

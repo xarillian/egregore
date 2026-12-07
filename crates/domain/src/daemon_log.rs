@@ -54,6 +54,14 @@ pub enum DaemonEvent<'a> {
         call: &'a str,
         error: &'a Error,
     },
+    /// A watcher's call failed, so the pass skips the rest of that watcher's actions for the project, or the whole
+    /// watcher when `repo` is `None`, and goes on.
+    WatcherSkipped {
+        watcher: &'a str,
+        repo: Option<&'a RepoId>,
+        call: &'a str,
+        error: &'a Error,
+    },
 }
 
 /// Counts of what one pass did, closing the pass in the log.
@@ -117,6 +125,10 @@ impl DaemonEvent<'_> {
             Self::CallFailed { repo, call, error } => match repo {
                 Some(repo) => format!("Stopping: {call} failed for {repo}: {error}"),
                 None => format!("Stopping: {call} failed: {error}"),
+            },
+            Self::WatcherSkipped { watcher, repo, call, error } => match repo {
+                Some(repo) => format!("Skipping {watcher} for {repo} this pass: {call} failed: {error}"),
+                None => format!("Skipping {watcher} this pass: {call} failed: {error}"),
             },
         };
         one_line(&text)
@@ -334,5 +346,26 @@ mod tests {
 
         assert_eq!(for_project, "Stopping: list ready issues failed for acme/green: Code forge error: 502 Bad Gateway");
         assert_eq!(for_daemon, "Stopping: list terminals failed: Code forge error: 502 Bad Gateway");
+    }
+
+    #[test]
+    fn a_skipped_watcher_names_the_watcher_the_project_the_call_and_the_error() {
+        let green = repo("acme/green");
+        let error = Error::Git("worktree add failed".to_owned());
+
+        let for_project = describe(&DaemonEvent::WatcherSkipped {
+            watcher: "dispatch",
+            repo: Some(&green),
+            call: "open worktree",
+            error: &error,
+        });
+        let for_pass =
+            describe(&DaemonEvent::WatcherSkipped { watcher: "CI repair", repo: None, call: "decide", error: &error });
+
+        assert_eq!(
+            for_project,
+            "Skipping dispatch for acme/green this pass: open worktree failed: Git error: worktree add failed"
+        );
+        assert_eq!(for_pass, "Skipping CI repair this pass: decide failed: Git error: worktree add failed");
     }
 }
