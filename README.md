@@ -24,6 +24,8 @@ Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 cargo install --path crates/cli
 ```
 
+`egregore update` later builds the head of `main` and installs it over the running binary. `egregore --version` names the commit a binary was built from.
+
 To onboard a repo:
 
 1. Add `.agents/egregore.toml`, `.agents/guardrails`, `.agents/protected`, and classifiers under `.agents/classifiers/{issues,review}/`. See [`.agents/`](.agents/) for an example. `.agents/lints/` is optional.
@@ -48,6 +50,7 @@ Run `egregore <command> --help` for flags.
 | `sync` / `diagnose` | Provision labels, merge rule, and workflow / verify repo config, secrets, merge rule, and local models. |
 | `report` | Log agent friction and file a snag issue per `[snags]`. |
 | `tally` / `brief` | Print override/hold rates / print or `--send` the morning digest from the ledger. |
+| `update` | Install the head of `main` over the running binary. |
 
 ## Layout
 

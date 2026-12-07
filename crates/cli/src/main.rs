@@ -50,9 +50,11 @@ use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
 mod review;
 mod snag;
+mod update;
 
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
+use update::handle_update;
 
 /// Holds the `--version` text: the package version and the commit it was built from.
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
@@ -205,6 +207,8 @@ enum Commands {
     },
     /// Record an agent friction snag in SQLite and file an issue where the project's `[snags]` table sends it.
     Report(ReportArgs),
+    /// Build the head of `main` from xarillian/egregore and install it over this binary.
+    Update,
     /// Build or send the morning digest email.
     Brief {
         /// Send via Resend instead of printing the digest to stdout.
@@ -413,6 +417,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        Commands::Update => handle_update(),
         Commands::Lint { base, repo_path, decision_model, config } => {
             Ok(handle_lint(base.as_deref(), &repo_path, decision_model.as_deref(), config.as_deref()))
         }
