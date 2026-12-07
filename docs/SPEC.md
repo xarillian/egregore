@@ -213,7 +213,7 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
    - **The maintainer's `egregore:bypass`:** removes `egregore:bypass`, `egregore:triage`, and `egregore:under-specified`, adds `egregore:implementation`, and comments that the maintainer skipped issue triage.
    - **Anyone else's `egregore:bypass`:** removes that label and comments that only the maintainer skips issue triage. The issue's other labels stay.
-   - **Anyone else's `egregore:implementation`:** removes it and comments that the issue goes through `egregore:triage`. The stub skips the maintainer's own `egregore:implementation`. Issue triage applies the label with the workflow's `GITHUB_TOKEN`, and GitHub starts no workflow for that event, so triage's verdict never reaches the gate.
+   - **Anyone else's `egregore:implementation`:** removes it and comments that the issue goes through `egregore:triage`. The stub skips the maintainer's own `egregore:implementation`. Issue triage applies the label as `github-actions[bot]` with the workflow's `GITHUB_TOKEN`. GitHub starts no workflow for that event, and the gate would allow it anyway. Until the run removes the label, the daemon's [dispatch gating](#usage-optimization) keeps the issue from an agent.
 
    Skipping issue triage works on GitHub only for now: the GitLab and Linear trackers refuse `issue-label` with an error.
 
@@ -269,7 +269,7 @@ GitHub blocks a merge while review triage does not pass, for everyone except the
 - **Quota and rate-limit circuit breakers:** Track active slots, rate-limit errors, and cooldown deadlines per harness in SQLite. When one harness hits a cap, dispatch shifts eligible work to remaining harnesses instead of retrying the blocked harness.
 - **Schedule windows:** Each harness in `~/.config/egregore/config.toml` has `daytime_slots` and `nighttime_slots`. `[schedule]` sets daytime from `daytime_start_hour` (default `8`) to `daytime_end_hour` (default `22`) in `America/Regina`, so the daemon can keep headroom during interactive work and drain queued work overnight. `max_concurrent` on a project caps its parallel runs.
 - **Complexity-tiered routing:** Routing rules map `(repo, issue_type, label)` to `(harness, model, effort)` so `Docs` and small `Enhancement` issues use lighter tiers while `Feature` and `Bug` work receive frontier capacity.
-- **Dispatch gating:** Event-driven issue triage rejects under-specified issues before local dispatch. The red-branch pause stops dispatch to a repository while its default branch CI is failing.
+- **Dispatch gating:** Event-driven issue triage rejects under-specified issues before local dispatch. The red-branch pause stops dispatch to a repository while its default branch CI is failing. On GitHub, the daemon skips an issue unless the repository owner or issue triage (`github-actions[bot]`) last applied its `egregore:implementation`, and logs a `Skipped` line naming who did. The issue-label gate also removes such a label, but only once its workflow run starts. GitLab and Linear do not report who marked an issue ready, so the daemon dispatches their ready issues as before.
 - **Shared build cache:** When `[worktree].shared_target_dir` is enabled, `egregore` sets `CARGO_TARGET_DIR` to a per-repository shared directory so new worktrees reuse compiled artifacts.
 
 ## Closed-loop CI repair
