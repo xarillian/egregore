@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
+use crate::ports::RepoId;
 
 const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_MAX_DIFF_LINES: usize = 500;
@@ -226,6 +227,18 @@ impl Default for TriageConfig {
     }
 }
 
+/// Destination for issues filed by `egregore snag report`, from `[snags]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SnagTarget {
+    /// Files snags in the project's own `[tracker]`, so a snag never leaves the place the project's issues live.
+    #[default]
+    Tracker,
+    /// Keeps snags in the local ledger without filing anything.
+    Ledger,
+    /// Files snags in the named GitHub repository.
+    GitHub(RepoId),
+}
+
 /// Parsed and validated `.agents/egregore.toml` manifest for a repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectConfig {
@@ -239,6 +252,7 @@ pub struct ProjectConfig {
     pub review: ReviewConfig,
     pub worktree: WorktreeConfig,
     pub triage: TriageConfig,
+    pub snags: SnagTarget,
 }
 
 #[derive(Debug, Deserialize)]
@@ -254,6 +268,7 @@ struct RawProjectConfig {
     review: Option<RawReviewConfig>,
     worktree: Option<RawWorktreeConfig>,
     triage: Option<RawTriageConfig>,
+    snags: Option<RawSnagsConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -302,6 +317,21 @@ struct RawTriageConfig {
     environment: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSnagsConfig {
+    target: Option<RawSnagTargetKind>,
+    repo: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawSnagTargetKind {
+    Tracker,
+    Ledger,
+    GitHub,
+}
+
 impl ProjectConfig {
     /// Loads and validates `.agents/egregore.toml` from `repo_path`.
     ///
@@ -342,6 +372,7 @@ impl ProjectConfig {
             None => WorktreeConfig::default(),
         };
         let triage = parse_triage(raw.triage)?;
+        let snags = parse_snags(raw.snags)?;
 
         Ok(Self {
             default_branch,
@@ -354,6 +385,7 @@ impl ProjectConfig {
             review,
             worktree,
             triage,
+            snags,
         })
     }
 }
@@ -441,6 +473,25 @@ fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
     Ok(TriageConfig { environment })
 }
 
+fn parse_snags(raw: Option<RawSnagsConfig>) -> Result<SnagTarget> {
+    let Some(snags) = raw else {
+        return Ok(SnagTarget::default());
+    };
+    match (snags.target.unwrap_or(RawSnagTargetKind::Tracker), snags.repo) {
+        (RawSnagTargetKind::Tracker, None) => Ok(SnagTarget::Tracker),
+        (RawSnagTargetKind::Ledger, None) => Ok(SnagTarget::Ledger),
+        (RawSnagTargetKind::GitHub, Some(repo)) => RepoId::parse(&repo)
+            .map(SnagTarget::GitHub)
+            .map_err(|err| Error::Config(format!("snags.repo is not a repository: {err}"))),
+        (RawSnagTargetKind::GitHub, None) => {
+            Err(Error::Config("snags.repo is required when snags.target = \"github\"".to_owned()))
+        }
+        (RawSnagTargetKind::Tracker | RawSnagTargetKind::Ledger, Some(_)) => {
+            Err(Error::Config("snags.repo applies only when snags.target = \"github\"".to_owned()))
+        }
+    }
+}
+
 fn non_empty_or(value: Option<String>, default: &str, field: &str) -> Result<String> {
     match value {
         Some(v) if v.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
@@ -460,7 +511,10 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoMergeMode, ClassifierBackendKind, ForgeKind, ProbabilityFloor, ProjectConfig, TrackerKind};
+    use super::{
+        AutoMergeMode, ClassifierBackendKind, ForgeKind, ProbabilityFloor, ProjectConfig, SnagTarget, TrackerKind,
+    };
+    use crate::ports::RepoId;
 
     #[test]
     fn parses_gitlab_forge_and_tracker_configuration() {
@@ -559,5 +613,22 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[triage]\nenvironment = \" \"").is_err());
         assert!(ProjectConfig::parse("[triage]\nenvironment = \"Triage\\n  injected: true\"").is_err());
         assert!(ProjectConfig::parse("[triage]\nenvironment = \"a: b\"").is_err());
+    }
+
+    #[test]
+    fn snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise() {
+        assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags, SnagTarget::Tracker);
+        assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags, SnagTarget::Ledger);
+        let github = ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"").expect("github");
+        assert_eq!(github.snags, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
+    }
+
+    #[test]
+    fn snags_repo_must_accompany_a_github_target_and_nothing_else() {
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"github\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"not-a-repo\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\nrepo = \"acme/factory\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"\nrepo = \"acme/factory\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"slack\"").is_err());
     }
 }
