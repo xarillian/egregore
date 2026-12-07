@@ -1,9 +1,12 @@
 //! Repository configuration and guardrail health diagnostics (`egregore doctor`).
 
+use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
 use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
+use egregore_domain::decision::{DecisionConfig, LocalDecisionModel};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
 use egregore_domain::triage::classifiers::{load_issue_classifiers, load_review_classifiers};
@@ -154,6 +157,65 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     }
 
     findings
+}
+
+/// Checks each local decision model in the machine config: its model file exists and its command resolves on
+/// `search_path`.
+///
+/// `machine` is the machine config's `[decision]` table (`None` when it has none), or why the machine config could not
+/// be read.
+#[must_use]
+pub fn check_decision_models(
+    machine: std::result::Result<Option<&DecisionConfig>, &str>,
+    search_path: Option<&OsStr>,
+) -> Vec<DoctorFinding> {
+    match machine {
+        Err(reason) => vec![DoctorFinding {
+            check: "machine-config".to_owned(),
+            status: CheckStatus::Fail,
+            detail: reason.to_owned(),
+        }],
+        Ok(None) => Vec::new(),
+        Ok(Some(decision)) => decision
+            .models
+            .iter()
+            .map(|(name, model)| check_decision_model(name, model, decision.default.as_deref(), search_path))
+            .collect(),
+    }
+}
+
+fn check_decision_model(
+    name: &str,
+    model: &LocalDecisionModel,
+    default: Option<&str>,
+    search_path: Option<&OsStr>,
+) -> DoctorFinding {
+    let mut problems = Vec::new();
+    if !model.path.is_file() {
+        problems.push(format!("model file {} is missing", model.path.display()));
+    }
+    if let Some(program) = model.command.first()
+        && !command_found(program, search_path)
+    {
+        problems.push(format!("`{program}` is not on PATH"));
+    }
+    let check = format!("decision:{name}");
+    if problems.is_empty() {
+        let marker = if default == Some(name) { " (default)" } else { "" };
+        let detail = format!("{} runs {}{marker}", model.command.join(" "), model.path.display());
+        DoctorFinding { check, status: CheckStatus::Pass, detail }
+    } else {
+        DoctorFinding { check, status: CheckStatus::Fail, detail: problems.join("; ") }
+    }
+}
+
+/// Returns whether `program` names a file, either as a path or as a bare name found in a `search_path` directory.
+fn command_found(program: &str, search_path: Option<&OsStr>) -> bool {
+    let program = Path::new(program);
+    if program.components().count() > 1 {
+        return program.is_file();
+    }
+    search_path.is_some_and(|paths| env::split_paths(paths).any(|dir| dir.join(program).is_file()))
 }
 
 /// Checks that the triage environment named in the manifest holds every secret the classifier backend needs.

@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::decision::DecisionConfig;
 use egregore_domain::ports::RepoId;
-use egregore_engine::doctor::{CheckStatus, DoctorFinding, run_doctor};
+use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
-use support::{ClassifierSet, MockServer, TempRepo, write_standard_classifiers};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
 
 #[test]
 fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
@@ -191,4 +193,101 @@ fn doctor_needs_no_triage_secrets_without_a_classifier() {
     let finding = triage_secrets_finding("[classifier]\nbackend = \"none\"\n", Err("offline")).expect("finding");
 
     assert_eq!(finding.status, CheckStatus::Pass);
+}
+
+fn decision_config(toml: &str) -> Option<DecisionConfig> {
+    DaemonConfig::parse(toml).ok()?.decision
+}
+
+#[test]
+fn local_model_whose_file_and_command_exist_passes_and_is_marked_default() {
+    let dir = TempRepo::new("doctor-decision-ok").expect("temp dir");
+    dir.write("t-decision.gguf", "weights").expect("model file");
+    create_executable_script(&dir.path, "bin/chorus-decide", "#!/bin/sh\n").expect("command");
+    let model_path = dir.path.join("t-decision.gguf");
+    let decision = decision_config(&format!(
+        "[decision]\ndefault = \"t-decision\"\n[decision.models.t-decision]\npath = \"{}\"\n",
+        model_path.display()
+    ))
+    .expect("[decision] table");
+    let search_path = dir.path.join("bin").into_os_string();
+
+    let findings = check_decision_models(Ok(Some(&decision)), Some(&search_path));
+
+    assert_eq!(
+        findings,
+        vec![DoctorFinding {
+            check: "decision:t-decision".to_owned(),
+            status: CheckStatus::Pass,
+            detail: format!("chorus-decide runs {} (default)", model_path.display()),
+        }]
+    );
+}
+
+#[test]
+fn local_model_missing_its_file_and_command_fails_naming_both() {
+    let dir = TempRepo::new("doctor-decision-missing").expect("temp dir");
+    let model_path = dir.path.join("absent.gguf");
+    let decision = decision_config(&format!("[decision.models.t-decision]\npath = \"{}\"\n", model_path.display()))
+        .expect("[decision] table");
+    let empty_path = dir.path.join("bin").into_os_string();
+
+    let findings = check_decision_models(Ok(Some(&decision)), Some(&empty_path));
+
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, CheckStatus::Fail);
+    assert_eq!(
+        findings[0].detail,
+        format!("model file {} is missing; `chorus-decide` is not on PATH", model_path.display())
+    );
+}
+
+#[test]
+fn command_given_as_a_path_is_checked_at_that_path_without_searching_path() {
+    let dir = TempRepo::new("doctor-decision-abs").expect("temp dir");
+    dir.write("clef.gguf", "weights").expect("model file");
+    create_executable_script(&dir.path, "chorus-decide", "#!/bin/sh\n").expect("command");
+    let decision = decision_config(&format!(
+        "[decision]\ndefault = \"jev\"\n[decision.models.clef]\npath = \"{}\"\ncommand = [\"{}\", \"--verbose\"]\n",
+        dir.path.join("clef.gguf").display(),
+        dir.path.join("chorus-decide").display()
+    ))
+    .expect("[decision] table");
+
+    let findings = check_decision_models(Ok(Some(&decision)), None);
+
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].status, CheckStatus::Pass, "{:?}", findings[0]);
+    assert!(!findings[0].detail.contains("(default)"), "{}", findings[0].detail);
+}
+
+#[test]
+fn bare_command_with_no_search_path_is_not_found() {
+    let dir = TempRepo::new("doctor-decision-nopath").expect("temp dir");
+    dir.write("m.gguf", "weights").expect("model file");
+    let decision = decision_config(&format!("[decision.models.m]\npath = \"{}\"\n", dir.path.join("m.gguf").display()))
+        .expect("[decision] table");
+
+    let findings = check_decision_models(Ok(Some(&decision)), None);
+
+    assert_eq!(findings[0].detail, "`chorus-decide` is not on PATH");
+}
+
+#[test]
+fn unreadable_machine_config_is_a_failed_finding() {
+    let findings = check_decision_models(Err("invalid daemon config: expected `=`"), None);
+
+    assert_eq!(
+        findings,
+        vec![DoctorFinding {
+            check: "machine-config".to_owned(),
+            status: CheckStatus::Fail,
+            detail: "invalid daemon config: expected `=`".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn machine_without_decision_table_adds_no_findings() {
+    assert!(check_decision_models(Ok(None), None).is_empty());
 }
