@@ -107,6 +107,12 @@ shared_target_dir = true
 # GitHub Actions environment in this repository that holds TYPESAFE_API_KEY.
 # `egregore sync` writes it into the caller stub. Defaults to "Triage".
 environment = "Triage"
+
+[snags]
+# Where `egregore snag report` files issues for snags met in this repository.
+target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github"
+# When target = "github":
+# repo = "owner/repo"
 ```
 
 ## CLI and daemon subcommands
@@ -133,7 +139,7 @@ environment = "Triage"
    Structured GitHub issue creation (using repository templates, issue types, priority labels, and `blockedBy` links, without adding `egregore:triage` when invoked by coding agents) and structured PR creation that runs `pre-pr` formatting and `humanize` checks locally before calling GitHub.
 
 6. **`egregore snag report` and `egregore mend`**
-   Captures tool failures, stale documentation, host quirks, and workflow friction into SQLite and drives the self-repair and self-improvement loops.
+   Captures tool failures, stale documentation, host quirks, and workflow friction into SQLite and drives the self-repair and self-improvement loops. `snag report` files a new snag where the `[snags]` table of the reporting checkout points (`--project`, the current directory by default). A checkout without `.agents/egregore.toml` keeps its snags in the local ledger, so a private repository's friction never reaches a public tracker by default.
 
 7. **`egregore init`, `egregore sync`, `egregore doctor`, `egregore digest`, `egregore stats`, and `egregore labels`**
    Bootstraps repositories, reconciles labels and reusable workflow stubs, verifies local and GitHub readiness (`gh`, `TYPESAFE_API_KEY`, `hc`, guardrail coverage, branch protection), sends email digests, and prints tuning metrics.
@@ -161,7 +167,7 @@ Egregore repairs failing factory PRs without interrupting active runs or fightin
 
 Snags come from two sources: coding agents running `egregore snag report` and automatic daemon capture on hook, API, worktree, or Herdr failures. Each snag carries a normalized `fingerprint`, `kind` (`repair` or `improvement`), `repo`, `model`, `summary`, and `hypothesis`.
 
-- **Self-repair:** When a repair fingerprint reaches its severity or count threshold, Egregore searches open issues on `xarillian/egregore` for that fingerprint. If none exists, it creates a complete issue matching the `egregore` issue template (Description, numbered Acceptance Criteria, Out of Scope, Notes for Agents) and applies `egregore:triage` immediately. Because `egregore` manages itself as a project, `triage issue` validates the generated issue via Jev and `Review triage` gates any self-modification PR before merge.
+- **Self-repair:** When a repair fingerprint reaches its severity or count threshold, Egregore searches open issues on the project's snag target for that fingerprint. If none exists, it creates a complete issue matching the `egregore` issue template (Description, numbered Acceptance Criteria, Out of Scope, Notes for Agents) and applies `egregore:triage` immediately. Because `egregore` manages itself as a project, `triage issue` validates the generated issue via Jev and `Review triage` gates any self-modification PR before merge.
 - **Self-improvement:** Analyzes SQLite records for repeated workarounds, slow steps, harness failure skew, and high classifier override rates. Surfaces proposals in the morning digest and opens deduplicated `Enhancement` issues on `xarillian/egregore` or the affected repository.
 
 ## SQLite ledger and factory tuning

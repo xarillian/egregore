@@ -28,3 +28,5 @@ Default to recording. Workarounds hide broken setups. Log first, work around sec
 ```sh
 egregore snag report --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause or fix>" "<1-2 sentence summary>"
 ```
+
+The repository you run it from decides where the issue goes, through the `[snags]` table in its `.agents/egregore.toml`. A repository without that file keeps the snag on this machine. Pass `--project <path>` when the snag belongs to a checkout other than the current directory.
