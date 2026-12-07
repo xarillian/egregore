@@ -20,6 +20,8 @@ const HARNESS_FALLING_BACK: &str =
 
 /// A git checkout of a project with one lint and an uncommitted change, plus a machine config whose default model is
 /// a fake `chorus-decide` running `decide`.
+static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct Checkout {
     root: PathBuf,
 }
@@ -33,7 +35,11 @@ impl Checkout {
     /// Builds a checkout whose manifest is `manifest`, with `{root}` standing for the checkout's temporary root.
     fn of(name: &str, manifest: &str, decide: &str) -> io::Result<Self> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let root = std::env::temp_dir().join(format!("egregore-cli-lint-{name}-{nanos}"));
+        let root = std::env::temp_dir().join(format!(
+            "egregore-cli-lint-{name}-{nanos}-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let checkout = Self { root };
         checkout
             .write("repo/.agents/egregore.toml", &manifest.replace("{root}", &checkout.root.display().to_string()))?;

@@ -184,12 +184,18 @@ mod tests {
         "instructions: Do names say what things are?\ncriteria:\n  clear: Yes.\n  vague: No.\nmerges_on: [clear]\n";
     const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n+// adds one to x\n+x += 1;\n";
 
+    static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     struct Repo(PathBuf);
 
     impl Repo {
         fn with_lints(lints: &[(&str, &str)]) -> Self {
             let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-            let path = std::env::temp_dir().join(format!("egregore-lint-{nanos}-{}", lints.len()));
+            let path = std::env::temp_dir().join(format!(
+                "egregore-lint-{nanos}-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
             fs::create_dir_all(&path).expect("create temp dir");
             for (name, yaml) in lints {
                 let file = path.join(".agents/lints").join(format!("{name}.yml"));

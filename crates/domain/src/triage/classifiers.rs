@@ -281,12 +281,18 @@ mod tests {
     use crate::config::ProbabilityFloor;
     use crate::ports::ClassifierAnswer;
 
+    static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     struct TempDir(PathBuf);
 
     impl TempDir {
         fn new(prefix: &str) -> Self {
             let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-            let path = std::env::temp_dir().join(format!("egregore-{prefix}-{nanos}"));
+            let path = std::env::temp_dir().join(format!(
+                "egregore-{prefix}-{nanos}-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
             fs::create_dir_all(&path).expect("create temp dir");
             Self(path)
         }

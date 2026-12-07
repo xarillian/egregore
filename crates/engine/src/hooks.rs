@@ -195,11 +195,15 @@ fn worktree_changed_against_default(repo_path: &Path, default_branch: &str) -> b
         .map_or(true, |st| !st.success())
 }
 
+static NEXT_INDEX_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn worktree_tree_hash(repo_path: &Path, git_dir: &Path) -> Result<String> {
     let real_index = git_dir.join("index");
     let scratch_dir = env::temp_dir().join(format!(
-        "egregore-index-{}",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        "egregore-index-{}-{}-{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
+        std::process::id(),
+        NEXT_INDEX_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     fs::create_dir_all(&scratch_dir)?;
     let scratch_index = scratch_dir.join("index");

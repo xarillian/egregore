@@ -17,6 +17,8 @@ use oneironautics::recall::{
     search_words, supersedes,
 };
 
+static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct TempDir {
     path: PathBuf,
 }
@@ -24,7 +26,11 @@ struct TempDir {
 impl TempDir {
     fn new(prefix: &str) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("oneironautics-it-{prefix}-{nanos}"));
+        let path = std::env::temp_dir().join(format!(
+            "oneironautics-it-{prefix}-{nanos}-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let _res = fs::create_dir_all(&path);
         Self { path }
     }

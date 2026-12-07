@@ -144,6 +144,8 @@ fn handle_connection(
     Ok(())
 }
 
+static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) struct TempRepo {
     pub(crate) path: PathBuf,
 }
@@ -151,7 +153,11 @@ pub(crate) struct TempRepo {
 impl TempRepo {
     pub(crate) fn new(prefix: &str) -> io::Result<Self> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let path = std::env::temp_dir().join(format!("egregore-it-{prefix}-{nanos}"));
+        let path = std::env::temp_dir().join(format!(
+            "egregore-it-{prefix}-{nanos}-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         fs::create_dir_all(&path)?;
         Ok(Self { path })
     }
