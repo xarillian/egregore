@@ -1,0 +1,1 @@
+Report through the pull request, not this terminal. Record the choices you made on your own in the pull request description. When you need a decision from the maintainer, post it as one comment on your pull request, or on the issue when you have no pull request: give the options and your recommendation. Then add the `{{awaiting_decision_label}}` label to the issue and stop.

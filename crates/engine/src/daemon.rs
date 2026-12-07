@@ -12,12 +12,14 @@ use egregore_domain::daemon::{
     select_next_dispatch, select_repair_harness,
 };
 use egregore_domain::error::Result;
+use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
     AgentLaunchSpec, CodeForge, HarnessLauncher, IssueId, IssueTracker, LaunchOutcome, LedgerStore,
     PullRequestBranchState, RepoId, RunRecord, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("ci_repair_prompt.md");
+const OUTBOX_PROMPT_TEMPLATE: &str = include_str!("outbox_prompt.md");
 
 /// Managed repository handle passed into [`run_pass`].
 pub struct ProjectHandle<'a> {
@@ -278,6 +280,12 @@ fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> St
         .replace("{{branch}}", &candidate.head_ref)
         .replace("{{head_sha}}", &candidate.head_sha)
         .replace("{{workflow_name}}", &candidate.workflow_name)
+        .replace("{{outbox}}", &outbox_instructions())
+}
+
+/// Returns the instructions every agent prompt carries for reporting and asking for decisions on the pull request.
+fn outbox_instructions() -> String {
+    OUTBOX_PROMPT_TEMPLATE.replace("{{awaiting_decision_label}}", EgregoreLabel::AwaitingDecision.name())
 }
 
 /// Counts live factory terminals currently executing an agent task.
@@ -464,21 +472,27 @@ fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str, def
         .replace("{{branch}}", branch)
         .replace("{{default_branch}}", default_branch)
         .replace("{{title}}", &issue.title)
+        .replace("{{outbox}}", &outbox_instructions())
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use egregore_domain::daemon::QueuedIssue;
+    use egregore_domain::daemon::{CiRepairCandidate, QueuedIssue};
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{IssueId, RepoId};
 
-    use super::format_kickoff_prompt;
+    use super::{format_ci_repair_prompt, format_kickoff_prompt};
 
-    #[test]
-    fn kickoff_prompt_requires_lints_against_the_remote_default_branch() {
-        let issue = QueuedIssue {
+    const ASKS_ON_THE_PULL_REQUEST: &str = "When you need a decision from the maintainer, post it as one comment on your \
+        pull request, or on the issue when you have no pull request: give the options and your recommendation. Then \
+        add the `egregore:awaiting-decision` label to the issue and stop.";
+    const OWN_CHOICES_IN_THE_DESCRIPTION: &str =
+        "Record the choices you made on your own in the pull request description.";
+
+    fn queued_issue() -> QueuedIssue {
+        QueuedIssue {
             repo: RepoId::parse("acme/factory").expect("slug"),
             issue_id: IssueId::GitHub(12),
             title: "Add a flag".to_owned(),
@@ -488,12 +502,43 @@ mod tests {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
-        };
+        }
+    }
 
-        let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
+    #[test]
+    fn kickoff_prompt_requires_lints_against_the_remote_default_branch() {
+        let prompt = format_kickoff_prompt(&queued_issue(), Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
 
         assert!(prompt.contains("run `egregore lint --base origin/trunk` and change the code until every lint passes"));
         assert!(prompt.contains("review triage holds a pull request while a lint fails"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn kickoff_prompt_asks_for_decisions_on_the_pull_request_and_keeps_to_the_issue() {
+        let prompt = format_kickoff_prompt(&queued_issue(), Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
+
+        assert!(prompt.contains(ASKS_ON_THE_PULL_REQUEST), "{prompt}");
+        assert!(prompt.contains(OWN_CHOICES_IN_THE_DESCRIPTION), "{prompt}");
+        assert!(prompt.contains("Change only what the issue calls for."), "{prompt}");
+        assert!(prompt.contains("Leave files listed in `.agents/protected` alone unless the issue asks"), "{prompt}");
+    }
+
+    #[test]
+    fn ci_repair_prompt_asks_for_decisions_on_the_pull_request() {
+        let candidate = CiRepairCandidate {
+            repo: RepoId::parse("acme/factory").expect("slug"),
+            pr_number: 31,
+            head_sha: "abc123".to_owned(),
+            head_ref: "egregore/12-flag".to_owned(),
+            workflow_name: "CI".to_owned(),
+            failed_at_epoch_secs: 0,
+        };
+
+        let prompt = format_ci_repair_prompt(&candidate, Path::new("/work/acme-12"));
+
+        assert!(prompt.contains(ASKS_ON_THE_PULL_REQUEST), "{prompt}");
+        assert!(prompt.contains(OWN_CHOICES_IN_THE_DESCRIPTION), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 }
