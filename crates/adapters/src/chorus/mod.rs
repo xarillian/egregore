@@ -15,17 +15,29 @@ use egregore_domain::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
 
+mod queue;
+
+pub use queue::DecisionQueue;
+
 // Loading the model and answering one request takes about 10 s on a laptop, so this only stops a hung process.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EXCERPT_CHARS: usize = 200;
+// Clef-Flash measured about 3.2 bytes per token on egregore's own diffs; 3 errs toward refusing a request that would
+// barely fit over loading a model only to have it fail.
+const BYTES_PER_TOKEN: usize = 3;
 
 /// Runs one `chorus-decide` process per request, which loads the model, answers one JSON line, and exits.
+///
+/// Requests wait in a [`DecisionQueue`], so one model process runs on the machine at a time, and a request too large
+/// for the model's context is refused before any process starts.
 #[derive(Debug, Clone)]
 pub struct ChorusDecideAdapter {
     name: String,
     command: Vec<String>,
     model_path: PathBuf,
+    context_size: usize,
+    queue: DecisionQueue,
     timeout: Duration,
 }
 
@@ -53,17 +65,25 @@ struct DecideError {
 }
 
 impl ChorusDecideAdapter {
-    /// Creates an adapter that runs `model.command` with `model.path` for the local model `name`.
+    /// Creates an adapter that runs `model.command` with `model.path` for the local model `name`, one request at a time
+    /// in `queue`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if `model.command` is empty.
-    pub fn new(name: impl Into<String>, model: &LocalDecisionModel) -> Result<Self> {
+    /// Returns [`Error::Config`] if `model.command` is empty or sets an invalid `--context-size`.
+    pub fn new(name: impl Into<String>, model: &LocalDecisionModel, queue: DecisionQueue) -> Result<Self> {
         let name = name.into();
         if model.command.is_empty() {
             return Err(Error::Config(format!("decision.models.{name}.command must not be empty")));
         }
-        Ok(Self { name, command: model.command.clone(), model_path: model.path.clone(), timeout: DECISION_TIMEOUT })
+        Ok(Self {
+            context_size: model.context_size()?,
+            name,
+            command: model.command.clone(),
+            model_path: model.path.clone(),
+            queue,
+            timeout: DECISION_TIMEOUT,
+        })
     }
 
     /// Returns this adapter stopping any run that takes longer than `timeout`.
@@ -71,6 +91,19 @@ impl ChorusDecideAdapter {
     pub const fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+
+    /// Refuses a request whose estimated size exceeds the model's context, since the model would load only to fail.
+    fn check_fits(&self, line: &str) -> Result<()> {
+        let estimate = line.len().div_ceil(BYTES_PER_TOKEN);
+        if estimate <= self.context_size {
+            return Ok(());
+        }
+        Err(self.failure(&format!(
+            "the request is about {estimate} tokens, more than the model's {}-token context, so egregore did not start \
+             the model",
+            self.context_size
+        )))
     }
 
     fn run(&self, line: String) -> Result<Finished> {
@@ -165,8 +198,11 @@ impl ClassifierBackend for ChorusDecideAdapter {
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
         let line = serde_json::to_string(request)
             .map_err(|err| self.failure(&format!("could not encode the request: {err}")))?;
-        let finished = self.run(line)?;
-        self.answer(finished)
+        self.check_fits(&line)?;
+        let turn = self.queue.wait_turn()?;
+        let finished = self.run(line);
+        drop(turn);
+        self.answer(finished?)
     }
 }
 

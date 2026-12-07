@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LINT: &str =
@@ -100,16 +100,32 @@ impl Checkout {
         if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {} failed", args.join(" ")))) }
     }
 
+    /// Sets the machine's default model to run with a context of `tokens`.
+    fn with_context_size(&self, tokens: usize) -> io::Result<()> {
+        let config = fs::read_to_string(self.root.join("config.toml"))?;
+        self.write(
+            "config.toml",
+            &config.replace("chorus-decide\"]", &format!("chorus-decide\", \"--context-size\", \"{tokens}\"]")),
+        )
+    }
+
     /// Runs `egregore lint` with no Jev key in reach, so a run that tried Jev could not pass.
     fn lint(&self, extra: &[&str]) -> io::Result<Output> {
-        Command::new(env!("CARGO_BIN_EXE_egregore"))
+        self.lint_command(extra, &self.root.join("state")).output()
+    }
+
+    /// Builds `egregore lint` with no Jev key in reach, queueing for local models under `state`.
+    fn lint_command(&self, extra: &[&str], state: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        command
             .args(["lint", "--repo-path"])
             .arg(self.root.join("repo"))
             .arg("--config")
             .arg(self.root.join("config.toml"))
             .args(extra)
-            .env_remove("TYPESAFE_API_KEY")
-            .output()
+            .env("XDG_STATE_HOME", state)
+            .env_remove("TYPESAFE_API_KEY");
+        command
     }
 }
 
@@ -123,6 +139,7 @@ impl Checkout {
             .args(["hook", "claude", "preflight"])
             .arg(payload.to_string())
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
+            .env("XDG_STATE_HOME", self.root.join("state"))
             .env("HOME", &self.root)
             .env_remove("TYPESAFE_API_KEY")
             .output()
@@ -347,4 +364,52 @@ fn preflight_hook_allows_a_pull_request_whose_lints_pass() {
 
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
     assert!(stdout(&output).starts_with("Lints passed."), "{}", stdout(&output));
+}
+
+#[test]
+fn two_lints_at_once_run_the_local_model_one_at_a_time() {
+    let first = Checkout::new("queue-first", "").expect("checkout");
+    let second = Checkout::new("queue-second", "").expect("checkout");
+    let running = first.root.join("running");
+    let overlapped = first.root.join("overlapped");
+    let decide = format!(
+        "mkdir '{}' 2>/dev/null || touch '{}'\nsleep 1\nrmdir '{}'\n{}",
+        running.display(),
+        overlapped.display(),
+        running.display(),
+        answering(0.9)
+    );
+    first.script("chorus-decide", &decide).expect("first script");
+    second.script("chorus-decide", &decide).expect("second script");
+    let state = first.root.join("state");
+
+    let runs = [&first, &second].map(|checkout| {
+        checkout.lint_command(&[], &state).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start lint")
+    });
+
+    for run in runs {
+        let output = run.wait_with_output().expect("lint finishes");
+        assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    }
+    assert!(!overlapped.exists(), "two model processes ran at once");
+}
+
+#[test]
+fn diff_too_large_for_the_context_exits_two_without_starting_the_model() {
+    let checkout = Checkout::of("too-big", JEV_FALLING_BACK, "").expect("checkout");
+    let started = checkout.root.join("started");
+    checkout.script("chorus-decide", &format!("touch '{}'\n{}", started.display(), answering(0.9))).expect("script");
+    checkout.with_context_size(1024).expect("context size");
+    checkout.write("repo/src/lib.rs", &"// one line of a diff the model cannot hold\n".repeat(200)).expect("big diff");
+
+    let output = checkout.lint(&[]).expect("run egregore lint");
+
+    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stderr(&output)
+            .contains("tokens, more than the model's 1024-token context, so egregore did not start the model"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!started.exists(), "the model started");
 }

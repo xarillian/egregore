@@ -86,6 +86,7 @@ impl Checkout {
             .arg(self.root.join("config.toml"))
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("HOME", &self.root)
+            .env_remove("XDG_STATE_HOME")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .env_remove("LINEAR_API_KEY")

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use egregore_adapters::chorus::ChorusDecideAdapter;
+use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_adapters::email::ResendEmailAdapter;
 use egregore_adapters::git::LocalGit;
 use egregore_adapters::github::GitHubAdapter;
@@ -876,7 +876,9 @@ fn triage_decision(
 fn build_classifier(choice: &DecisionChoice) -> Result<Option<Box<dyn ClassifierBackend>>> {
     match choice {
         DecisionChoice::Classifier(classifier) => build_manifest_classifier(classifier),
-        DecisionChoice::Local { name, model } => Ok(Some(Box::new(ChorusDecideAdapter::new(name.clone(), model)?))),
+        DecisionChoice::Local { name, model } => {
+            Ok(Some(Box::new(ChorusDecideAdapter::new(name.clone(), model, DecisionQueue::for_machine()?)?)))
+        }
     }
 }
 
