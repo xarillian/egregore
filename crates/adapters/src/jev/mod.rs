@@ -3,12 +3,22 @@
 use std::fmt;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use egregore_domain::config::DEFAULT_JEV_MODEL;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{ClassificationRequest, ClassificationResponse, ClassifierBackend};
 
 const DEFAULT_JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Jev request body: the shared classification request plus the Jev model to ask.
+#[derive(Serialize)]
+struct JevRequest<'a> {
+    model: &'a str,
+    #[serde(flatten)]
+    request: &'a ClassificationRequest,
+}
 
 /// Blocking HTTP client for the Typesafe Jev classifier API.
 pub struct JevAdapter {
@@ -62,10 +72,6 @@ impl JevAdapter {
 }
 
 impl ClassifierBackend for JevAdapter {
-    fn model(&self) -> &str {
-        &self.model
-    }
-
     fn label(&self) -> &str {
         "Jev"
     }
@@ -76,7 +82,7 @@ impl ClassifierBackend for JevAdapter {
             .post(&self.endpoint_url)
             .header("Authorization", &format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
-            .send_json(request)
+            .send_json(JevRequest { model: &self.model, request })
             .map_err(|err| Error::Http(err.to_string()))?;
 
         let status = response.status().as_u16();
@@ -89,5 +95,21 @@ impl ClassifierBackend for JevAdapter {
             .body_mut()
             .read_json::<ClassificationResponse>()
             .map_err(|err| Error::Classifier(format!("invalid Jev JSON response: {err}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JevAdapter;
+
+    #[test]
+    fn debug_output_names_the_model_and_hides_the_api_key() {
+        let jev = JevAdapter::new("sk-secret").with_model("jev-2.0.0");
+
+        let shown = format!("{jev:?}");
+
+        assert!(shown.contains("jev-2.0.0"), "{shown}");
+        assert!(shown.contains("[REDACTED]"), "{shown}");
+        assert!(!shown.contains("sk-secret"), "{shown}");
     }
 }

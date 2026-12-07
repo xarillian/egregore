@@ -101,3 +101,22 @@ fn unknown_decision_model_names_the_known_ones() {
         stderr(&output)
     );
 }
+
+#[test]
+fn doctor_fails_a_local_model_whose_file_is_missing() {
+    let dir = ScratchDir::new("decision-doctor", "").expect("scratch dir");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_egregore"))
+        .args(["doctor", "--repo-path"])
+        .arg(&dir.path)
+        .arg("--config")
+        .arg(dir.path.join("config.toml"))
+        .output()
+        .expect("run egregore");
+
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let missing =
+        format!("[FAIL] decision:t-decision  model file {} is missing", dir.path.join("t-decision.gguf").display());
+    assert!(stdout.contains(&missing), "{stdout}");
+}

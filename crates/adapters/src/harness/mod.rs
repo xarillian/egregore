@@ -68,10 +68,6 @@ impl HarnessClassifierAdapter {
 }
 
 impl ClassifierBackend for HarnessClassifierAdapter {
-    fn model(&self) -> &str {
-        &self.model
-    }
-
     fn label(&self) -> &str {
         "Harness"
     }

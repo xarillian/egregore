@@ -257,7 +257,7 @@ fn classify_pull_request(
         "diff": diff,
     });
 
-    let response = backend.evaluate(&ClassificationRequest { model: backend.model().to_owned(), state, questions })?;
+    let response = backend.evaluate(&ClassificationRequest { state, questions })?;
     let scores = score_review_answers(&classifiers, &response.answers, config.review.min_probability);
     let failed_names: Vec<String> = scores.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
 

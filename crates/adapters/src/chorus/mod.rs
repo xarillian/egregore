@@ -158,10 +158,6 @@ impl ChorusDecideAdapter {
 }
 
 impl ClassifierBackend for ChorusDecideAdapter {
-    fn model(&self) -> &str {
-        &self.name
-    }
-
     fn label(&self) -> &str {
         &self.name
     }

@@ -74,8 +74,7 @@ pub fn run_issue_triage(
             }
         });
 
-        let response =
-            backend.evaluate(&ClassificationRequest { model: backend.model().to_owned(), state, questions })?;
+        let response = backend.evaluate(&ClassificationRequest { state, questions })?;
         let refusals =
             score_issue_answers(&classifiers, &response.answers, config.review.min_probability, backend.label());
         for refusal in &refusals {

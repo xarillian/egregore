@@ -46,7 +46,6 @@ fn scope_request() -> ClassificationRequest {
     ]);
     let question = ClassifierQuestion { kind: "choice", instructions: "Is scope bounded?".to_owned(), criteria };
     ClassificationRequest {
-        model: "t-decision".to_owned(),
         state: serde_json::json!({ "issue": { "title": "Add a flag" } }),
         questions: BTreeMap::from([("scope".to_owned(), question)]),
     }
