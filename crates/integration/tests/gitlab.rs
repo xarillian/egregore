@@ -252,7 +252,7 @@ backend = "none"
         &lint_deps_without_model(&git),
     )
     .expect("create mr");
-    assert_eq!(mr.number, 9);
+    assert_eq!(mr.pull_request.number, 9);
 
     let sync_report = sync_labels(&adapter).expect("sync labels");
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);

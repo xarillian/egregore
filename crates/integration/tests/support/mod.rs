@@ -259,7 +259,12 @@ pub(crate) fn create_executable_script(repo_path: &Path, rel: &str, body: &str) 
 
 /// Lint dependencies for a checkout whose lints must never reach a decision model.
 pub(crate) fn lint_deps_without_model(git: &LocalGit) -> LintDeps<'_> {
-    LintDeps { git, connect: &no_model }
+    LintDeps { git, connect: &no_model, fallback: &no_fallback }
+}
+
+/// Fallback connector for a project with no `[lint]` fallback.
+pub(crate) fn no_fallback(_: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
+    Ok(None)
 }
 
 /// Connector that fails, standing in for a decision model a test must never reach.

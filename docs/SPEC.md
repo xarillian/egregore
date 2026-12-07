@@ -106,6 +106,8 @@ auto_merge = "squash" # "off" | "merge" | "squash" | "rebase"
 [lint]
 # Optional. Validated like [review].min_probability; defaults to 0.8 whatever [review] says.
 min_probability = 0.8
+# Optional. Model that judges the lints when the project's own cannot be built or fails a call.
+fallback = "none" # "none" (the default) | "local" (the machine's [decision].default)
 
 [worktree]
 shared_target_dir = true
@@ -153,13 +155,14 @@ For each request Egregore runs `<command...> <path>`, writes the request as one 
 
 ## Decision-model lints
 
-A lint is a rubric the decision model judges against the diff an agent's change makes. Agents run lints locally and climb against them while they work, pull request creation refuses a change that fails one, and CI fails on a failing lint.
+A lint is a rubric the decision model judges against the diff an agent's change makes. Lints are advisory locally and blocking in CI: agents run them and climb against them while they work, pull request creation shows their result without refusing the pull request, and CI fails on a failing lint.
 
 - **Where they live:** `.agents/lints/*.yml`, one lint per file, named by its file stem. A lint has the shape of a review classifier (`instructions`, `criteria`, `merges_on`), and the review classifier loader validates it. A repository without the directory has no lints; a directory with no `.yml` files is a configuration error.
 - **Verdict:** a lint passes when the probabilities of its `merges_on` choices sum to at least `[lint].min_probability` (default `0.8`), as review triage decides a classifier.
 - **What the model sees:** only `{"diff": ...}`, the unified diff from the merge base of the base ref and `HEAD` to the working tree's tracked files. Staged and unstaged edits count locally; CI judges `HEAD`. Untracked files do not count.
 - **How lints differ from review classifiers:** lints judge the diff alone, so they need no issue, pull request, or forge access, and they run before a pull request exists. Review classifiers judge a pull request against its linked issue at the end.
 - **Model choice:** lints pick their decision model as triage does (`--decision-model`, then the manifest's `[classifier]`, then the machine's `[decision].default`), so a `backend = "local"` project never reaches Jev. A project whose backend is `none` cannot run lints. The model is only connected when there are lints and a non-empty diff, so a run with nothing to judge needs no credentials.
+- **Fallback:** `[lint] fallback` decides what judges when the project's model cannot be built (a missing `TYPESAFE_API_KEY`, say) or a call to it fails (a network or server error). With `"none"`, the default, the lints cannot run. With `"local"`, the machine's `[decision].default` judges instead when it names a local model, and the tally names that model and the project model's error. A model that answers is final, so a failing lint never falls back. Nothing falls back when `--decision-model` names a model, when the manifest names no backend (the machine's default already judges), or when the backend is `local`, so a local project never reaches Jev. CI has no machine config, so it never falls back. Fallback applies to lints only, not to triage.
 - **Guardrails:** once `.agents/lints/` exists, `egregore diagnose` fails `guardrail-coverage` unless `.agents/guardrails` covers it, so an agent cannot weaken the lint it is climbing against. The `lints` check in `egregore diagnose` validates every lint, passes a repository without lints, and fails lints in a project whose backend is `none`.
 
 `egregore lint [--base <ref>] [--repo-path <path>] [--decision-model <name>] [--config <path>]` prints one line per lint, such as `[PASS] comments  clean; passing choices 0.93` or `[FAIL] comments  restates; passing choices 0.12, needs 0.80`, giving the model's top choice and the probability mass on the lint's passing (`merges_on`) choices, then a tally naming the model. `--base` defaults to the manifest's `default_branch`. A repository without lints or with an empty diff passes with a line saying so. Exit codes:
@@ -168,9 +171,9 @@ A lint is a rubric the decision model judges against the diff an agent's change 
 |---|---|
 | `0` | Every lint passed, or there was nothing to judge |
 | `1` | At least one lint failed |
-| `2` | The lints could not run: an invalid lint or manifest, a git error, no decision model, or a model failure |
+| `2` | The lints could not run: an invalid lint or manifest, a git error, no decision model, or a model failure with no fallback to judge instead |
 
-The `preflight` hook and `egregore open` run the same lints against `origin/<base branch>`, the base CI lints against, after the PR body checks pass. They refuse the pull request when a lint fails, listing each lint's line, and also when the lints cannot run, since an agent must not open a pull request its lints never judged. CI runs `egregore lint --base origin/<base>` on pull requests.
+The `preflight` hook and `egregore open` run the same lints against `origin/<base branch>`, the base CI lints against, after the PR body checks pass. Locally the lints are advisory: they never refuse the pull request, whether a lint fails or the lints cannot run. Preflight allows it and prints a notice marked advisory, carrying each lint's line and the tally when the model judged, or the reason when the lints could not run, with the pointer that CI blocks on a failing lint. Only the PR body checks refuse. CI runs `egregore lint --base origin/<base>` on pull requests and blocks on exit `1` or `2`.
 
 ## CLI and daemon subcommands
 
@@ -194,10 +197,10 @@ The `preflight` hook and `egregore open` run the same lints against `origin/<bas
    6. Aggregate new snags into self-repair or self-improvement issues and send the morning digest if due.
 
 4. **`egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop>`**
-   Uniform hook handler for supported agent harnesses. Enforces `.agents/guardrails`, wires `.githooks`, runs optional `guard_cmd`, validates Conventional Commits, validates PR descriptions against `pr-authoring`, `humanize`, and `humanize-technical` rules and requires passing lints before PR submission, and runs `verify_cmd` on unchanged-cache miss at `stop`.
+   Uniform hook handler for supported agent harnesses. Enforces `.agents/guardrails`, wires `.githooks`, runs optional `guard_cmd`, validates Conventional Commits, validates PR descriptions against `pr-authoring`, `humanize`, and `humanize-technical` rules and shows the advisory lint results before PR submission, and runs `verify_cmd` on unchanged-cache miss at `stop`.
 
 5. **`egregore file` and `egregore open`**
-   Structured issue creation (using repository templates, issue types, priority labels, and `blockedBy` links, without adding `egregore:triage` when invoked by coding agents) and structured PR creation that runs the `preflight` formatting, `humanize`, and lint checks locally before calling the forge.
+   Structured issue creation (using repository templates, issue types, priority labels, and `blockedBy` links, without adding `egregore:triage` when invoked by coding agents) and structured PR creation that runs the `preflight` formatting and `humanize` checks and the advisory lints locally before calling the forge.
 
 6. **`egregore report` and `egregore mend`**
    Captures tool failures, stale documentation, host quirks, and workflow friction into SQLite and drives the self-repair and self-improvement loops. `report` files a new snag where the `[snags]` table of the reporting checkout points (`--project`, the current directory by default). A checkout without `.agents/egregore.toml` keeps its snags in the local ledger, so a private repository's friction never reaches a public tracker by default.

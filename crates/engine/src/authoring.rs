@@ -21,24 +21,31 @@ pub fn create_issue(tracker: &dyn IssueTracker, draft: &IssueDraft) -> Result<Is
     tracker.create_issue(draft)
 }
 
+/// Pull request [`create_pr`] opened, with the advisory notice `preflight` raised on the way, such as the lint results.
+#[derive(Debug)]
+pub struct OpenedPullRequest {
+    pub pull_request: CreatedPullRequest,
+    pub notice: Option<String>,
+}
+
 /// Opens the pull request via `forge` once the `preflight` checks on the checkout at `repo_path` pass.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if `pr-authoring` or `humanize` checks fail or a lint fails or cannot run, or a forge
-/// error.
+/// Returns [`Error::Validation`] if `pr-authoring` or `humanize` checks fail, or a forge error. Lints never refuse.
 pub fn create_pr(
     forge: &dyn CodeForge,
     repo_path: &Path,
     draft: &PullRequestDraft,
     lints: &LintDeps<'_>,
-) -> Result<CreatedPullRequest> {
+) -> Result<OpenedPullRequest> {
     if draft.title.trim().is_empty() {
         return Err(Error::Validation("pull request title must not be empty".to_owned()));
     }
-    let verdict = run_preflight(repo_path, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints)?;
-    if let HookVerdict::Refuse(reason) = verdict {
-        return Err(Error::Validation(reason));
-    }
-    forge.create_pull_request(draft)
+    let notice = match run_preflight(repo_path, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints)? {
+        HookVerdict::Refuse(reason) => return Err(Error::Validation(reason)),
+        HookVerdict::AllowWithNotice(notice) => Some(notice),
+        HookVerdict::Allow => None,
+    };
+    Ok(OpenedPullRequest { pull_request: forge.create_pull_request(draft)?, notice })
 }

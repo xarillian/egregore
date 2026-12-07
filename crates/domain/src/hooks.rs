@@ -25,6 +25,8 @@ pub enum HookEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookVerdict {
     Allow,
+    /// Allows the action and shows the agent a message it should read, such as advisory lint results.
+    AllowWithNotice(String),
     Refuse(String),
 }
 

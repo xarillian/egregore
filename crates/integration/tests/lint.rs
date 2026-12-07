@@ -7,13 +7,18 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::ClassifierBackend;
 use egregore_engine::lint::{LintDeps, LintOutcome, run_lints};
-use support::{FixedModel, TempRepo, linted_repo_with_change};
+use support::{FixedModel, TempRepo, linted_repo_with_change, no_fallback};
 
 fn lint(repo: &TempRepo, model: &FixedModel, base: Option<&str>) -> Result<LintOutcome> {
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
-    run_lints(&LintDeps { git: &LocalGit::default(), connect: &connect }, &config, &repo.path, base)
+    run_lints(
+        &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
+        &config,
+        &repo.path,
+        base,
+    )
 }
 
 #[test]

@@ -28,7 +28,7 @@ use egregore_domain::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind, TriageConfig,
 };
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::decision::{DecisionChoice, choose_decision_model};
+use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::Priority;
@@ -108,7 +108,7 @@ enum Commands {
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
     },
-    /// Run the `preflight` body and lint checks, then open a pull request (a merge request on GitLab).
+    /// Run the `preflight` body and advisory lint checks, then open a pull request (a merge request on GitLab).
     Open {
         /// Repository slug (`owner/repo`).
         repo: String,
@@ -175,7 +175,8 @@ enum Commands {
     },
     /// Judge the working tree's changes against the decision-model lints in `.agents/lints/`.
     ///
-    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run.
+    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run. With `[lint] fallback =
+    /// "local"`, the machine's `[decision].default` judges when the project's model cannot be built or fails a call.
     Lint {
         /// Branch or commit to diff from: the diff runs from its merge base with `HEAD` to the working tree (defaults to
         /// `default_branch` in `.agents/egregore.toml`).
@@ -184,7 +185,8 @@ enum Commands {
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
-        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config. Naming one
+        /// turns off the `[lint]` fallback.
         #[arg(long)]
         decision_model: Option<String>,
         /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
@@ -333,13 +335,18 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
             let git = LocalGit::for_forge(config.forge.kind);
             let connect = lint_model(None, None);
-            let created = create_pr(
+            let fallback = lint_fallback(None, None);
+            let opened = create_pr(
                 forge.as_ref(),
                 &repo_path,
                 &PullRequestDraft { title, body, head_branch: head, base_branch },
-                &LintDeps { git: &git, connect: &connect },
+                &LintDeps { git: &git, connect: &connect, fallback: &fallback },
             )?;
-            writeln!(io::stdout().lock(), "Opened PR #{}: {}", created.number, created.url)?;
+            let mut out = io::stdout().lock();
+            if let Some(notice) = opened.notice {
+                writeln!(out, "{notice}")?;
+            }
+            writeln!(out, "Opened PR #{}: {}", opened.pull_request.number, opened.pull_request.url)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Run { config, once, interval_secs, ledger } => {
@@ -542,7 +549,8 @@ fn run_lint_command(
     let config = ProjectConfig::load_from_repo(repo_path)?;
     let git = LocalGit::for_forge(config.forge.kind);
     let connect = lint_model(flag, machine_config);
-    let outcome = run_lints(&LintDeps { git: &git, connect: &connect }, &config, repo_path, base)?;
+    let fallback = lint_fallback(flag, machine_config);
+    let outcome = run_lints(&LintDeps { git: &git, connect: &connect, fallback: &fallback }, &config, repo_path, base)?;
     let mut out = io::stdout().lock();
     for line in outcome.lines() {
         writeln!(out, "{line}")?;
@@ -556,6 +564,22 @@ fn lint_model<'a>(
     machine_config: Option<&'a Path>,
 ) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
     move |config| build_classifier(&triage_decision(flag, machine_config, config)?)
+}
+
+/// Returns a connector to the local model that judges a project's lints when its own model cannot run, as its
+/// `[lint].fallback` allows.
+fn lint_fallback<'a>(
+    flag: Option<&'a str>,
+    machine_config: Option<&'a Path>,
+) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
+    move |config| {
+        let machine = load_optional_daemon_config(machine_config)?;
+        let decision = machine.as_ref().and_then(|m| m.decision.as_ref());
+        match choose_lint_fallback(config.lint.fallback, flag, &config.classifier, decision) {
+            Some(choice) => build_classifier(&choice),
+            None => Ok(None),
+        }
+    }
 }
 
 fn handle_hooks(
@@ -611,7 +635,9 @@ fn handle_hooks(
             };
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
             let connect = lint_model(None, None);
-            run_preflight(&directory, &body, branch, None, &LintDeps { git: &LocalGit::default(), connect: &connect })?
+            let fallback = lint_fallback(None, None);
+            let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
+            run_preflight(&directory, &body, branch, None, &lints)?
         }
         HookEvent::Stop => {
             if already_sent_back {
@@ -634,6 +660,9 @@ fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> R
                     serde_json::json!({ "injectSteps": [{ "errorMessage": reason }] })
                 }
                 (HookVerdict::Allow, _) => serde_json::json!({ "decision": "allow" }),
+                (HookVerdict::AllowWithNotice(notice), _) => {
+                    serde_json::json!({ "decision": "allow", "reason": notice })
+                }
                 (HookVerdict::Refuse(reason), HookEvent::Stop) => {
                     serde_json::json!({ "decision": "continue", "reason": reason })
                 }
@@ -646,6 +675,10 @@ fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> R
         }
         HarnessKind::Claude | HarnessKind::Pi => match verdict {
             HookVerdict::Allow => Ok(ExitCode::SUCCESS),
+            HookVerdict::AllowWithNotice(notice) => {
+                writeln!(io::stdout().lock(), "{notice}")?;
+                Ok(ExitCode::SUCCESS)
+            }
             HookVerdict::Refuse(reason) => {
                 writeln!(io::stderr().lock(), "{reason}")?;
                 Ok(ExitCode::from(2))

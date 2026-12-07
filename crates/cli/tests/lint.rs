@@ -9,18 +9,34 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const LINT: &str =
     "instructions: Does a comment restate the code?\ncriteria:\n  clean: No.\n  restates: Yes.\nmerges_on: [clean]\n";
 
-/// A git checkout of a `backend = "local"` project with one lint and an uncommitted change, plus a machine config
-/// whose default model is a fake `chorus-decide` running `decide`.
+const LOCAL_PROJECT: &str = "[classifier]\nbackend = \"local\"\n";
+
+/// Jev project whose lints fall back to the machine's local default.
+const JEV_FALLING_BACK: &str = "[classifier]\nbackend = \"jev\"\n[lint]\nfallback = \"local\"\n";
+
+/// Harness project running `{root}/harness`, whose lints fall back to the machine's local default.
+const HARNESS_FALLING_BACK: &str =
+    "[classifier]\nbackend = \"harness\"\ncommand = [\"{root}/harness\"]\nsamples = 1\n[lint]\nfallback = \"local\"\n";
+
+/// A git checkout of a project with one lint and an uncommitted change, plus a machine config whose default model is
+/// a fake `chorus-decide` running `decide`.
 struct Checkout {
     root: PathBuf,
 }
 
 impl Checkout {
+    /// Builds a checkout of a `backend = "local"` project.
     fn new(name: &str, decide: &str) -> io::Result<Self> {
+        Self::of(name, LOCAL_PROJECT, decide)
+    }
+
+    /// Builds a checkout whose manifest is `manifest`, with `{root}` standing for the checkout's temporary root.
+    fn of(name: &str, manifest: &str, decide: &str) -> io::Result<Self> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
         let root = std::env::temp_dir().join(format!("egregore-cli-lint-{name}-{nanos}"));
         let checkout = Self { root };
-        checkout.write("repo/.agents/egregore.toml", "[classifier]\nbackend = \"local\"\n")?;
+        checkout
+            .write("repo/.agents/egregore.toml", &manifest.replace("{root}", &checkout.root.display().to_string()))?;
         checkout.write("repo/.agents/lints/comments.yml", LINT)?;
         checkout.write("repo/src/lib.rs", "pub fn base() {}\n")?;
         checkout.git(&["init", "--quiet", "--initial-branch=main"])?;
@@ -29,8 +45,7 @@ impl Checkout {
         checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"])?;
         checkout.write("repo/src/lib.rs", "pub fn base() {}\n// returns nothing\n")?;
         checkout.write("model.gguf", "weights")?;
-        checkout.write("chorus-decide", &format!("#!/bin/sh\ncat > /dev/null\n{decide}\n"))?;
-        make_executable(&checkout.root.join("chorus-decide"))?;
+        checkout.script("chorus-decide", decide)?;
         let machine = format!(
             "[decision]\ndefault = \"fake\"\n[decision.models.fake]\npath = \"{}\"\ncommand = [\"{}\"]\n",
             checkout.root.join("model.gguf").display(),
@@ -39,6 +54,18 @@ impl Checkout {
         checkout.write("config.toml", &machine)?;
         checkout.write("xdg/egregore/config.toml", &machine)?;
         Ok(checkout)
+    }
+
+    /// Writes an executable `sh` script at `rel` that reads its input, then runs `body`.
+    fn script(&self, rel: &str, body: &str) -> io::Result<()> {
+        self.write(rel, &format!("#!/bin/sh\ncat > /dev/null\n{body}\n"))?;
+        make_executable(&self.root.join(rel))
+    }
+
+    /// Drops `[decision].default` from the machine config, keeping its models.
+    fn without_machine_default(&self) -> io::Result<()> {
+        let config = fs::read_to_string(self.root.join("config.toml"))?;
+        self.write("config.toml", &config.replace("default = \"fake\"\n", ""))
     }
 
     fn write(&self, rel: &str, content: &str) -> io::Result<()> {
@@ -81,14 +108,11 @@ impl Checkout {
 }
 
 impl Checkout {
-    /// Runs the Claude `preflight` hook on a valid body, with the fake model as the machine default, since the hook
-    /// takes no `--config`.
-    fn preflight_hook(&self) -> io::Result<Output> {
-        let payload = serde_json::json!({
-            "cwd": self.root.join("repo"),
-            "head_ref": "egregore/9-feature",
-            "body": "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n",
-        });
+    /// Runs the Claude `preflight` hook on `body`, with the fake model as the machine default, since the hook takes no
+    /// `--config`.
+    fn preflight_hook(&self, body: &str) -> io::Result<Output> {
+        let payload =
+            serde_json::json!({ "cwd": self.root.join("repo"), "head_ref": "egregore/9-feature", "body": body });
         Command::new(env!("CARGO_BIN_EXE_egregore"))
             .args(["hook", "claude", "preflight"])
             .arg(payload.to_string())
@@ -183,25 +207,138 @@ fn checkout_without_lints_exits_zero_saying_so() {
     assert!(stdout(&output).contains("no .agents/lints/ directory"), "{}", stdout(&output));
 }
 
-#[test]
-fn preflight_hook_refuses_a_pull_request_whose_lint_fails() {
-    let checkout = Checkout::new("hook-fail", &answering(0.2)).expect("checkout");
+const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n";
 
-    let output = checkout.preflight_hook().expect("run preflight hook");
+#[test]
+fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {
+    let checkout = Checkout::of("fallback-build", JEV_FALLING_BACK, &answering(0.9)).expect("checkout");
+
+    let output = checkout.lint(&[]).expect("run egregore lint");
+
+    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stdout(&output).contains(
+            "1 of 1 lints pass, judged by chorus:fake as the [lint] fallback, because the project's decision model \
+             failed: Configuration error: TYPESAFE_API_KEY must be set"
+        ),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn project_model_failing_mid_call_falls_back_to_the_machine_default() {
+    let checkout = Checkout::of("fallback-call", HARNESS_FALLING_BACK, &answering(0.2)).expect("checkout");
+    checkout.script("harness", "echo 'rate limited' >&2\nexit 1").expect("harness script");
+
+    let output = checkout.lint(&[]).expect("run egregore lint");
+
+    assert_eq!(output.status.code(), Some(1), "{}{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).contains("[FAIL] comments             clean; passing choices 0.20"), "{}", stdout(&output));
+    assert!(stdout(&output).contains("judged by chorus:fake as the [lint] fallback"), "{}", stdout(&output));
+    assert!(stdout(&output).contains("rate limited"), "{}", stdout(&output));
+}
+
+#[test]
+fn failing_lint_from_the_project_model_never_falls_back() {
+    let checkout = Checkout::of("fallback-fail", HARNESS_FALLING_BACK, &answering(0.9)).expect("checkout");
+    checkout.script("harness", "echo '{\"answers\":{\"comments\":\"restates\"}}'").expect("harness script");
+
+    let output = checkout.lint(&[]).expect("run egregore lint");
+
+    assert_eq!(output.status.code(), Some(1), "{}{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).contains("0 of 1 lints pass, judged by harness:claude\n"), "{}", stdout(&output));
+}
+
+#[test]
+fn project_without_a_lint_fallback_exits_two_when_its_model_cannot_be_built() {
+    let checkout = Checkout::of("no-fallback", "[classifier]\nbackend = \"jev\"\n", &answering(0.9)).expect("checkout");
+
+    let output = checkout.lint(&[]).expect("run egregore lint");
 
     assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert!(stderr(&output).contains("TYPESAFE_API_KEY must be set"), "{}", stderr(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+}
+
+#[test]
+fn machine_without_a_default_model_leaves_nothing_to_fall_back_to() {
+    let checkout = Checkout::of("fallback-no-default", JEV_FALLING_BACK, &answering(0.9)).expect("checkout");
+    checkout.without_machine_default().expect("drop default");
+
+    let output = checkout.lint(&[]).expect("run egregore lint");
+
+    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert!(stderr(&output).contains("TYPESAFE_API_KEY must be set"), "{}", stderr(&output));
+}
+
+#[test]
+fn explicit_decision_model_never_falls_back() {
+    let checkout = Checkout::of("fallback-flag", JEV_FALLING_BACK, &answering(0.9)).expect("checkout");
+
+    let output = checkout.lint(&["--decision-model", "jev"]).expect("run egregore lint");
+
+    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert!(stderr(&output).contains("TYPESAFE_API_KEY must be set"), "{}", stderr(&output));
+}
+
+#[test]
+fn local_project_whose_model_fails_never_reaches_jev() {
+    let manifest = format!("{LOCAL_PROJECT}[lint]\nfallback = \"local\"\n");
+    let checkout =
+        Checkout::of("local-no-jev", &manifest, "echo 'model would not load' >&2\nexit 3").expect("checkout");
+
+    let output = checkout.lint(&[]).expect("run egregore lint");
+
+    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert!(stderr(&output).contains("model would not load"), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("TYPESAFE_API_KEY"), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("fallback"), "{}", stderr(&output));
+}
+
+#[test]
+fn preflight_hook_allows_a_pull_request_whose_lint_fails_showing_the_advisory() {
+    let checkout = Checkout::new("hook-fail", &answering(0.2)).expect("checkout");
+
+    let output = checkout.preflight_hook(VALID_PR).expect("run preflight hook");
+
+    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).starts_with("Lints failed. Lints are advisory here"), "{}", stdout(&output));
     assert!(
-        stderr(&output).contains("[FAIL] comments             clean; passing choices 0.20, needs 0.80"),
+        stdout(&output).contains("[FAIL] comments             clean; passing choices 0.20, needs 0.80"),
         "{}",
-        stderr(&output)
+        stdout(&output)
     );
+}
+
+#[test]
+fn preflight_hook_allows_a_pull_request_whose_lints_cannot_run_saying_why() {
+    let checkout = Checkout::new("hook-error", "echo 'model would not load' >&2\nexit 3").expect("checkout");
+
+    let output = checkout.preflight_hook(VALID_PR).expect("run preflight hook");
+
+    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).starts_with("Lints could not run: "), "{}", stdout(&output));
+    assert!(stdout(&output).contains("model would not load"), "{}", stdout(&output));
+}
+
+#[test]
+fn preflight_hook_still_refuses_a_bad_pull_request_body() {
+    let checkout = Checkout::new("hook-bad-body", &answering(0.9)).expect("checkout");
+
+    let output = checkout.preflight_hook(&VALID_PR.replace("# Reversion", "# Rollback")).expect("run preflight hook");
+
+    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert!(stderr(&output).contains("PR validation failed"), "{}", stderr(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
 }
 
 #[test]
 fn preflight_hook_allows_a_pull_request_whose_lints_pass() {
     let checkout = Checkout::new("hook-pass", &answering(0.9)).expect("checkout");
 
-    let output = checkout.preflight_hook().expect("run preflight hook");
+    let output = checkout.preflight_hook(VALID_PR).expect("run preflight hook");
 
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).starts_with("Lints passed."), "{}", stdout(&output));
 }
