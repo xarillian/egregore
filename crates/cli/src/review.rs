@@ -1,5 +1,6 @@
 //! `egregore triage review`: publishes review triage on a pull request, or prints the verdict it would give.
 
+use std::env;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
@@ -33,7 +34,7 @@ pub(crate) struct ReviewArgs {
     /// Name of the CI event that triggered triage; `workflow_run` finds the pull request from `--head-sha`.
     #[arg(long, default_value = "workflow_dispatch")]
     event: String,
-    /// URL of the CI run the check links to for details.
+    /// URL of the CI run the commit status links to for details.
     #[arg(long, default_value = "")]
     run_url: String,
     /// Maintainer's forge username (defaults to the repository owner).
@@ -156,7 +157,7 @@ struct ReviewPorts {
     repo_id: RepoId,
     forge: Box<dyn CodeForge>,
     tracker: Box<dyn IssueTracker>,
-    /// Keeps the error from building the backend, so triage can publish it on the check.
+    /// Keeps the error from building the backend, so triage can publish it on the commit status.
     classifier: Result<Option<Box<dyn ClassifierBackend>>>,
     git: LocalGit,
 }
@@ -190,6 +191,7 @@ impl ReviewPorts {
             head_sha: args.head_sha.clone(),
             event_name: args.event.clone(),
             run_url: args.run_url.clone(),
+            step_summary: env::var_os("GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty()).map(PathBuf::from),
             repo_path: args.repo_path.clone(),
             maintainer: args.maintainer.clone().unwrap_or_else(|| self.repo_id.owner.clone()),
             commit_source: CommitSource::FetchOrigin,

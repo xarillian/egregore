@@ -34,7 +34,7 @@ impl SignOff {
     }
 }
 
-/// GitHub check run conclusion produced by review triage.
+/// Review triage's conclusion on a pull request's head commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckConclusion {
     Success,
@@ -42,7 +42,7 @@ pub enum CheckConclusion {
 }
 
 impl CheckConclusion {
-    /// Returns the GitHub API check run conclusion string.
+    /// Returns the conclusion as the ledger and the command line name it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

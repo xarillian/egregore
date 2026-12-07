@@ -10,16 +10,23 @@ use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    CheckRunRequest, CiRun, CodeForge, CommentAuthorKind, CreatedPullRequest, IssueComment, IssueDraft, IssueEvent,
-    IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, TrackerIssue,
+    BranchRuleset, Bypasser, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest,
+    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview,
+    PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
+use egregore_domain::triage::review_rules::CheckConclusion;
 
 const DEFAULT_REST_URL: &str = "https://api.github.com";
 const DEFAULT_GRAPHQL_URL: &str = "https://api.github.com/graphql";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
+/// GitHub Actions' app ID. A status posted with a workflow's `GITHUB_TOKEN` comes from this app, so a required check
+/// pinned to it ignores a status anyone else posts under the same context.
+const GITHUB_ACTIONS_APP_ID: u64 = 15_368;
+/// The `RepositoryRole` actor ID GitHub gives the repository admin role in a ruleset's bypass list.
+const REPOSITORY_ADMIN_ROLE_ID: u64 = 5;
+const REQUIRED_STATUS_CHECKS: &str = "required_status_checks";
 
 /// Blocking GitHub client serving both as a [`CodeForge`] and an [`IssueTracker`].
 pub struct GitHubAdapter {
@@ -141,6 +148,9 @@ impl GitHubAdapter {
             }
             ("PATCH", Some(payload)) => {
                 self.apply_headers(self.agent.patch(&url)).header("Content-Type", "application/json").send_json(payload)
+            }
+            ("PUT", Some(payload)) => {
+                self.apply_headers(self.agent.put(&url)).header("Content-Type", "application/json").send_json(payload)
             }
             _ => {
                 return Err(Error::Forge(format!("unsupported REST call {method} {path}")));
@@ -521,9 +531,62 @@ impl CodeForge for GitHubAdapter {
         Ok(CreatedPullRequest { number: created.number, url: created.html_url })
     }
 
-    fn create_check_run(&self, request: &CheckRunRequest) -> Result<()> {
-        let path = format!("/repos/{}/{}/check-runs", self.repo.owner, self.repo.name);
-        let _: serde_json::Value = self.rest_json("POST", &path, Some(request))?;
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
+        let path = format!("/repos/{}/{}/statuses/{}", self.repo.owner, self.repo.name, request.sha);
+        let state = match request.conclusion {
+            CheckConclusion::Success => "success",
+            CheckConclusion::ActionRequired => "failure",
+        };
+        let payload = serde_json::json!({
+            "state": state,
+            "context": request.context,
+            "target_url": Some(&request.target_url).filter(|url| !url.is_empty()),
+            "description": request.description,
+        });
+        let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
+        Ok(())
+    }
+
+    fn branch_rulesets(&self, branch: &str) -> Result<Vec<BranchRuleset>> {
+        let encoded = encode_path_segment(branch);
+        let path = format!("/repos/{}/{}/rules/branches/{encoded}?per_page=100", self.repo.owner, self.repo.name);
+        let rules: Vec<RestBranchRule> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let mut ids: Vec<u64> = rules
+            .into_iter()
+            .filter(|rule| rule.ruleset_source_type == "Repository")
+            .map(|rule| rule.ruleset_id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().map(|id| self.get_ruleset(id)?.into_branch_ruleset()).collect()
+    }
+
+    fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()> {
+        let mut ruleset = self.get_ruleset(ruleset_id)?;
+        require_check(&mut ruleset.rules, check)?;
+        let bypass_actors = ruleset.bypass_actors.get_or_insert_with(Vec::new);
+        if !bypass_actors.iter().any(RestBypassActor::is_repository_admin) {
+            bypass_actors.push(RestBypassActor::repository_admin());
+        }
+        let path = format!("/repos/{}/{}/rulesets/{ruleset_id}", self.repo.owner, self.repo.name);
+        let payload = serde_json::json!({ "rules": ruleset.rules, "bypass_actors": bypass_actors });
+        let _: serde_json::Value = self.rest_json("PUT", &path, Some(&payload))?;
+        Ok(())
+    }
+
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()> {
+        let mut rules = Vec::new();
+        require_check(&mut rules, check)?;
+        let path = format!("/repos/{}/{}/rulesets", self.repo.owner, self.repo.name);
+        let payload = serde_json::json!({
+            "name": name,
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": { "ref_name": { "include": [format!("refs/heads/{branch}")], "exclude": [] } },
+            "rules": rules,
+            "bypass_actors": [RestBypassActor::repository_admin()],
+        });
+        let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
         Ok(())
     }
 
@@ -603,6 +666,38 @@ impl CodeForge for GitHubAdapter {
         let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&payload))?;
         Ok(())
     }
+}
+
+impl GitHubAdapter {
+    fn get_ruleset(&self, id: u64) -> Result<RestRuleset> {
+        let path = format!("/repos/{}/{}/rulesets/{id}", self.repo.owner, self.repo.name);
+        self.rest_json("GET", &path, Option::<&()>::None)
+    }
+}
+
+/// Puts `check` into the `required_status_checks` rule among `rules`, adding that rule when there is none, in place of
+/// any check with the same context.
+fn require_check(rules: &mut Vec<RestRule>, check: &RequiredCheck) -> Result<()> {
+    let wanted = RestRequiredCheck::from(check);
+    let Some(rule) = rules.iter_mut().find(|rule| rule.kind == REQUIRED_STATUS_CHECKS) else {
+        rules.push(RestRule {
+            kind: REQUIRED_STATUS_CHECKS.to_owned(),
+            parameters: Some(serde_json::json!({
+                "strict_required_status_checks_policy": false,
+                "required_status_checks": [wanted],
+            })),
+        });
+        return Ok(());
+    };
+    let mut checks = rule.required_checks()?;
+    checks.retain(|existing| existing.context != wanted.context);
+    checks.push(wanted);
+    let checks = serde_json::to_value(checks).map_err(|err| Error::Forge(err.to_string()))?;
+    let Some(parameters) = rule.parameters.get_or_insert_with(|| serde_json::json!({})).as_object_mut() else {
+        return Err(Error::Forge("a ruleset's required status checks rule has malformed parameters".to_owned()));
+    };
+    parameters.insert(REQUIRED_STATUS_CHECKS.to_owned(), checks);
+    Ok(())
 }
 
 fn encode_path_segment(value: &str) -> String {
@@ -767,6 +862,109 @@ struct RestWorkflowRun {
     conclusion: Option<String>,
     created_at: String,
     updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestBranchRule {
+    ruleset_source_type: String,
+    ruleset_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestRuleset {
+    id: u64,
+    name: String,
+    rules: Vec<RestRule>,
+    /// Missing when the token cannot administer the repository.
+    bypass_actors: Option<Vec<RestBypassActor>>,
+}
+
+impl RestRuleset {
+    fn into_branch_ruleset(self) -> Result<BranchRuleset> {
+        let bypass_actors = self.bypass_actors.ok_or_else(|| {
+            Error::Forge(format!("ruleset `{}` hides its bypass actors; reading them needs admin access", self.name))
+        })?;
+        let mut required_checks = Vec::new();
+        for rule in self.rules.iter().filter(|rule| rule.kind == REQUIRED_STATUS_CHECKS) {
+            required_checks.extend(rule.required_checks()?.into_iter().map(RequiredCheck::from));
+        }
+        Ok(BranchRuleset {
+            id: self.id,
+            name: self.name,
+            required_checks,
+            bypassers: bypass_actors.iter().map(RestBypassActor::bypasser).collect(),
+        })
+    }
+}
+
+/// A ruleset rule, kept whole so writing the ruleset back leaves rules Egregore does not manage as they were.
+#[derive(Debug, Deserialize, Serialize)]
+struct RestRule {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parameters: Option<serde_json::Value>,
+}
+
+impl RestRule {
+    fn required_checks(&self) -> Result<Vec<RestRequiredCheck>> {
+        let Some(checks) = self.parameters.as_ref().and_then(|p| p.get(REQUIRED_STATUS_CHECKS)) else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_value(checks.clone())
+            .map_err(|err| Error::Forge(format!("invalid required status checks in a ruleset: {err}")))
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct RestRequiredCheck {
+    context: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    integration_id: Option<u64>,
+}
+
+impl From<&RequiredCheck> for RestRequiredCheck {
+    fn from(check: &RequiredCheck) -> Self {
+        Self { context: check.context.clone(), integration_id: check.ci_only.then_some(GITHUB_ACTIONS_APP_ID) }
+    }
+}
+
+impl From<RestRequiredCheck> for RequiredCheck {
+    fn from(check: RestRequiredCheck) -> Self {
+        Self { context: check.context, ci_only: check.integration_id == Some(GITHUB_ACTIONS_APP_ID) }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct RestBypassActor {
+    actor_id: Option<u64>,
+    actor_type: String,
+    bypass_mode: String,
+}
+
+impl RestBypassActor {
+    /// Lets the admin role merge a pull request past the ruleset, without opening direct pushes to the branch.
+    fn repository_admin() -> Self {
+        Self {
+            actor_id: Some(REPOSITORY_ADMIN_ROLE_ID),
+            actor_type: "RepositoryRole".to_owned(),
+            bypass_mode: "pull_request".to_owned(),
+        }
+    }
+
+    fn is_repository_admin(&self) -> bool {
+        self.actor_type == "RepositoryRole" && self.actor_id == Some(REPOSITORY_ADMIN_ROLE_ID)
+    }
+
+    fn bypasser(&self) -> Bypasser {
+        if self.is_repository_admin() {
+            return Bypasser::RepositoryAdmin;
+        }
+        match self.actor_id {
+            Some(id) => Bypasser::Other(format!("{} {id}", self.actor_type)),
+            None => Bypasser::Other(self.actor_type.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

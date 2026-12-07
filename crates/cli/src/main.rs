@@ -25,7 +25,7 @@ use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
-    ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind, TriageConfig,
+    ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind,
 };
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
@@ -44,6 +44,7 @@ use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LintDeps, run_lints};
+use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
@@ -143,7 +144,7 @@ enum Commands {
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
-    /// Synchronize forge labels and, for GitHub, the reusable workflow caller stubs.
+    /// Synchronize forge labels and, for GitHub, the review triage merge rule and the reusable workflow caller stubs.
     Sync {
         /// Repository slug (`owner/repo`). Required unless `--workflows-only` is set.
         #[arg(long)]
@@ -154,16 +155,16 @@ enum Commands {
         /// Git ref of `xarillian/egregore` referenced by generated workflow stubs.
         #[arg(long, default_value = "main")]
         egregore_ref: String,
-        /// Synchronize only forge labels without writing workflow stubs.
+        /// Synchronize only forge labels, without the merge rule or the workflow stubs.
         #[arg(long, conflicts_with = "workflows_only")]
         labels_only: bool,
         /// Write only the GitHub workflow stubs without calling the forge.
         #[arg(long)]
         workflows_only: bool,
     },
-    /// Verify `.agents/` configuration, guardrails, protected list, classifiers, and triage secrets.
+    /// Verify `.agents/` configuration, guardrails, protected list, classifiers, triage secrets, and the merge rule.
     Diagnose {
-        /// Repository slug (`owner/repo`) whose triage environment to check. Skips that check when unset.
+        /// Repository slug (`owner/repo`) whose triage environment and merge rule to check. Skips those checks when unset.
         #[arg(long)]
         repo: Option<String>,
         /// Target repository checkout path.
@@ -355,17 +356,13 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
             let mut out = io::stdout().lock();
+            let config = manifest_or_default(&repo_path)?;
             if !workflows_only {
                 let slug = repo.ok_or_else(|| {
                     Error::Validation("--repo <owner/repo> is required unless --workflows-only is set".to_owned())
                 })?;
                 let repo_id = RepoId::parse(&slug)?;
-                let forge: Box<dyn CodeForge> = if repo_path.join(".agents").join("egregore.toml").is_file() {
-                    let config = ProjectConfig::load_from_repo(&repo_path)?;
-                    build_forge(&repo_id, &config)?
-                } else {
-                    Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))
-                };
+                let forge = build_forge(&repo_id, &config)?;
                 let report = sync_labels(forge.as_ref())?;
                 writeln!(
                     out,
@@ -374,9 +371,17 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     report.updated_labels.len(),
                     report.unchanged_labels.len()
                 )?;
+                if !labels_only && config.forge.kind == ForgeKind::GitHub {
+                    let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch)?;
+                    writeln!(
+                        out,
+                        "Merge rule on {repo_id}: {}",
+                        describe_merge_rule(&outcome, &config.default_branch)
+                    )?;
+                }
             }
             if !labels_only {
-                let files = write_workflow_stubs(&repo_path, &egregore_ref, &triage_environment(&repo_path)?)?;
+                let files = write_workflow_stubs(&repo_path, &egregore_ref, &config.triage.environment)?;
                 for path in files {
                     writeln!(out, "Wrote {}", path.display())?;
                 }
@@ -912,18 +917,34 @@ fn doctor_decision_models(machine_config: Option<&Path>, repo_path: &Path) -> Ve
     }
 }
 
-/// Returns the manifest's triage environment, or the default when the repository has no manifest yet.
-fn triage_environment(repo_path: &Path) -> Result<String> {
+/// Returns the repository's manifest, or the defaults a repository without one gets.
+fn manifest_or_default(repo_path: &Path) -> Result<ProjectConfig> {
     if repo_path.join(".agents").join("egregore.toml").is_file() {
-        Ok(ProjectConfig::load_from_repo(repo_path)?.triage.environment)
+        ProjectConfig::load_from_repo(repo_path)
     } else {
-        Ok(TriageConfig::default().environment)
+        ProjectConfig::parse("")
     }
 }
 
-/// Builds the forge `diagnose` reads the triage environment from, or explains why it cannot.
+/// Describes what `egregore sync` did to the rulesets on `branch`.
+fn describe_merge_rule(outcome: &MergeRuleSync, branch: &str) -> String {
+    match outcome {
+        MergeRuleSync::AlreadyRequired { ruleset } => {
+            format!("ruleset `{ruleset}` already requires `{REVIEW_TRIAGE}` on `{branch}`.")
+        }
+        MergeRuleSync::AddedTo { ruleset } => format!(
+            "ruleset `{ruleset}` now requires `{REVIEW_TRIAGE}` on `{branch}`, and the repository admin role can bypass it."
+        ),
+        MergeRuleSync::Created { ruleset } => format!(
+            "created ruleset `{ruleset}`, which requires `{REVIEW_TRIAGE}` on `{branch}` and lets only the repository \
+             admin role bypass it."
+        ),
+    }
+}
+
+/// Builds the forge `diagnose` reads the triage environment and rulesets from, or explains why it cannot.
 fn doctor_forge(repo: Option<&str>, repo_path: &Path) -> std::result::Result<Box<dyn CodeForge>, String> {
-    let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to check the triage environment".to_owned())?;
+    let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to read the repository on the forge".to_owned())?;
     let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;
     let config = ProjectConfig::load_from_repo(repo_path).map_err(|err| err.to_string())?;
     build_forge(&repo_id, &config).map_err(|err| err.to_string())

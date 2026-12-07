@@ -1,4 +1,4 @@
-//! Action-first Markdown summary rendering for review triage check runs.
+//! Action-first Markdown summary rendering for the review triage job summary.
 
 use std::iter;
 
@@ -40,7 +40,7 @@ impl ReviewJudgement {
     }
 }
 
-/// How the check summary names one set of model-judged scores.
+/// How the summary names one set of model-judged scores.
 struct Group {
     noun: &'static str,
     passed: &'static str,
@@ -52,7 +52,7 @@ const LINTS: Group = Group { noun: "lint", passed: "Lints passed", breakdown: "l
 
 const BYPASS_NOTE: &str = "> **Override:** Approve the head commit or add the `egregore:bypass` label to merge anyway.";
 
-/// Renders the action-first Markdown summary posted to the `Review triage` check run.
+/// Renders the action-first Markdown summary review triage writes to its job summary.
 #[must_use]
 pub fn render_summary(verdict: &str, reasons: &[HoldReason], judgement: Option<&ReviewJudgement>) -> String {
     let mut out = String::new();

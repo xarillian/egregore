@@ -12,7 +12,7 @@ use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
 use crate::labels::{LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
-use crate::triage::review_rules::HoldReason;
+use crate::triage::review_rules::{CheckConclusion, HoldReason};
 
 /// Validated `owner/repo` identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -254,21 +254,41 @@ pub struct RemoteLabel {
     pub description: Option<String>,
 }
 
-/// Payload for publishing a check run on a pull request head commit.
-#[derive(Debug, Clone, Serialize)]
-pub struct CheckRunRequest {
-    pub name: String,
-    pub head_sha: String,
-    pub conclusion: String,
-    pub details_url: String,
-    pub output: CheckRunOutput,
+/// Payload for publishing a commit status on a pull request head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStatusRequest {
+    pub context: String,
+    pub sha: String,
+    pub conclusion: CheckConclusion,
+    /// Where the status links for details, or empty when it links nowhere.
+    pub target_url: String,
+    pub description: String,
 }
 
-/// Title and Markdown summary attached to a check run.
-#[derive(Debug, Clone, Serialize)]
-pub struct CheckRunOutput {
-    pub title: String,
-    pub summary: String,
+/// A status check a branch ruleset requires before a pull request merges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredCheck {
+    pub context: String,
+    /// Whether only the forge's own CI can satisfy the check, so a status anyone else posts under the same context
+    /// does not.
+    pub ci_only: bool,
+}
+
+/// Who a branch ruleset lets merge past its rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bypasser {
+    RepositoryAdmin,
+    /// Any other actor, named as the forge names it, such as `Team 42`.
+    Other(String),
+}
+
+/// A repository's branch ruleset, reduced to the parts that block a merge on a status check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchRuleset {
+    pub id: u64,
+    pub name: String,
+    pub required_checks: Vec<RequiredCheck>,
+    pub bypassers: Vec<Bypasser>,
 }
 
 /// Question rubric sent to a [`ClassifierBackend`].
@@ -522,7 +542,7 @@ pub trait IssueTracker {
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId>;
 }
 
-/// Code forge port for pull requests, CI runs, check runs, auto-merge, and labels.
+/// Code forge port for pull requests, CI runs, commit statuses, branch rulesets, auto-merge, and labels.
 pub trait CodeForge {
     /// Returns the `owner/repo` target of this forge adapter.
     fn repo_id(&self) -> &RepoId;
@@ -590,12 +610,35 @@ pub trait CodeForge {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest>;
 
-    /// Publishes a completed check run.
+    /// Publishes a commit status.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn create_check_run(&self, request: &CheckRunRequest) -> Result<()>;
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()>;
+
+    /// Lists the repository's own active rulesets that apply to `branch`, leaving out rulesets it inherits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] when the forge cannot be read or does not support rulesets.
+    fn branch_rulesets(&self, branch: &str) -> Result<Vec<BranchRuleset>>;
+
+    /// Makes ruleset `ruleset_id` require `check`, replacing any check with the same context, and lets the repository
+    /// admin role bypass it. Keeps the ruleset's other rules and bypass actors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()>;
+
+    /// Creates a ruleset named `name` on `branch` that requires `check` and that only the repository admin role can
+    /// bypass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()>;
 
     /// Enables auto-merge on a pull request node ID.
     ///

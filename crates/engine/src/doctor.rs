@@ -11,6 +11,8 @@ use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
 
+use crate::merge_rule::check_merge_rule;
+
 /// Result of one diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
@@ -28,9 +30,10 @@ pub struct DoctorFinding {
     pub detail: String,
 }
 
-/// Checks local repository configuration, guardrails, protected list, classifiers, and triage secrets.
+/// Checks local repository configuration, guardrails, protected list, classifiers, triage secrets, and the merge rule.
 ///
-/// `forge` is the forge to read the triage environment from, or the reason it is unavailable.
+/// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
+/// unavailable.
 #[must_use]
 pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &str>) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
@@ -44,6 +47,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
                 detail: format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
             });
             findings.push(check_triage_secrets(cfg, forge));
+            findings.push(check_merge_rule(forge, &cfg.default_branch));
         }
         Err(err) => findings.push(DoctorFinding {
             check: "manifest".to_owned(),
