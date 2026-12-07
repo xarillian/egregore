@@ -449,3 +449,58 @@ fn jev_server_error_leaves_issue_labels_and_comments_untouched() {
     assert!(result.is_err());
     assert_eq!(github_server.requests().len(), 1);
 }
+
+#[test]
+fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_says_none() {
+    let repo = TempRepo::new("issue-chosen-jev").expect("temp repo");
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
+        .expect("write config");
+    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/graphql") => (
+            200,
+            github_issue_graphql(
+                22,
+                "Wide issue",
+                "# Description\n\nEverything.",
+                &["egregore:triage"],
+                "Feature",
+                &serde_json::json!([]),
+            ),
+        ),
+        ("DELETE", "/repos/xarillian/work/issues/22/labels/egregore%3Atriage") => (204, String::new()),
+        ("POST", "/repos/xarillian/work/issues/22/labels") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/work/issues/22/comments?per_page=100") => (200, "[]".to_owned()),
+        ("POST", "/repos/xarillian/work/issues/22/comments") => (201, "{}".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+    let jev_server = MockServer::start(|_req| {
+        (
+            200,
+            serde_json::json!({
+                "model": "jev-2.0.0",
+                "answers": {
+                    "scope": { "choice": "unbounded", "probabilities": { "bounded": 0.3, "unbounded": 0.7 } }
+                }
+            })
+            .to_string(),
+        )
+    })
+    .expect("jev mock");
+    let tracker = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/work").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key").with_model("jev-2.0.0");
+
+    let outcome = run_issue_triage(&tracker, Some(&jev), "xarillian/work", &IssueId::GitHub(22), &repo.path, None)
+        .expect("triage runs");
+
+    let IssueTriageOutcome::NotReady(reasons) = outcome else { panic!("expected Jev to hold the issue") };
+    assert!(reasons[0].contains("Jev put 0.30"), "{reasons:?}");
+    let sent: serde_json::Value = serde_json::from_str(&jev_server.requests()[0].body).expect("request JSON");
+    assert_eq!(sent["model"], "jev-2.0.0");
+}

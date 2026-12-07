@@ -284,7 +284,6 @@ pub struct ClassifierQuestion {
 /// Request sent to a [`ClassifierBackend`].
 #[derive(Debug, Clone, Serialize)]
 pub struct ClassificationRequest {
-    pub model: String,
     pub state: serde_json::Value,
     pub questions: BTreeMap<String, ClassifierQuestion>,
 }
@@ -643,8 +642,11 @@ pub trait CodeForge {
     fn update_label(&self, spec: LabelSpec) -> Result<()>;
 }
 
-/// Classifier evaluation port implemented by Jev and local CLI harness voting.
+/// Classifier evaluation port implemented by Jev, local CLI harness voting, and local decision models.
 pub trait ClassifierBackend {
+    /// Returns the name triage feedback gives this classifier, such as `Jev`.
+    fn label(&self) -> &str;
+
     /// Evaluates `request.questions` against `request.state`.
     ///
     /// # Errors
