@@ -196,6 +196,54 @@ fn guardrails_need_not_cover_lints_a_repository_does_not_have() {
     assert_eq!(finding.status, CheckStatus::Pass);
 }
 
+const AGENTS_GUARDRAILS: &str = ".agents/protected\n.agents/classifiers/\n.agents/egregore.toml\n";
+
+fn guardrail_coverage(manifest: &str, ci_guardrail: &str) -> Option<DoctorFinding> {
+    let repo = TempRepo::new("doctor-coverage").ok()?;
+    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
+    repo.write(".agents/egregore.toml", manifest).ok()?;
+    repo.write(".agents/guardrails", &format!("{AGENTS_GUARDRAILS}{ci_guardrail}\n")).ok()?;
+    run_doctor(&repo.path, Err("offline")).into_iter().find(|f| f.check == "guardrail-coverage")
+}
+
+#[test]
+fn github_project_must_guard_its_egregore_workflow() {
+    let guarded = guardrail_coverage("", ".github/workflows/").expect("finding");
+    let unguarded = guardrail_coverage("", ".gitlab-ci.yml").expect("finding");
+
+    assert_eq!(guarded.status, CheckStatus::Pass);
+    assert_eq!(
+        guarded.detail,
+        "guardrails cover protected list, classifiers, manifest, and CI entry point .github/workflows/egregore.yml"
+    );
+    assert_eq!(unguarded.status, CheckStatus::Fail);
+    assert_eq!(unguarded.detail, "guardrails do not cover: .github/workflows/egregore.yml");
+}
+
+#[test]
+fn gitlab_project_must_guard_its_gitlab_ci_file_and_not_a_github_workflow() {
+    let gitlab = "[forge]\nkind = \"gitlab\"\n";
+
+    let guarded = guardrail_coverage(gitlab, ".gitlab-ci.yml").expect("finding");
+    let unguarded = guardrail_coverage(gitlab, ".github/workflows/").expect("finding");
+
+    assert_eq!(guarded.status, CheckStatus::Pass);
+    assert_eq!(
+        guarded.detail,
+        "guardrails cover protected list, classifiers, manifest, and CI entry point .gitlab-ci.yml"
+    );
+    assert_eq!(unguarded.status, CheckStatus::Fail);
+    assert_eq!(unguarded.detail, "guardrails do not cover: .gitlab-ci.yml");
+}
+
+#[test]
+fn unreadable_manifest_skips_the_ci_entry_point_instead_of_guessing_a_forge() {
+    let finding = guardrail_coverage("[forge]\nkind = \"bitbucket\"\n", "").expect("finding");
+
+    assert_eq!(finding.status, CheckStatus::Pass);
+    assert_eq!(finding.detail, "guardrails cover protected list, classifiers, and manifest; CI entry point unknown");
+}
+
 const SECRET_VALUE: &str = "sk-live-never-print-me";
 
 /// Serves GitHub environments: `Triage` holds `secrets`, and every other environment is missing.

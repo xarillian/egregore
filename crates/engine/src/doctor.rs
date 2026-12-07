@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
+use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig};
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
@@ -69,34 +69,8 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
                     detail: format!(".agents/guardrails defines {} patterns", patterns.len()),
                 });
             }
-
-            let required_covered = [
-                ".agents/protected",
-                ".agents/classifiers/issues/scope.yml",
-                ".agents/egregore.toml",
-                ".github/workflows/egregore.yml",
-            ];
-            // An agent climbing against a lint must not be able to weaken it.
-            let lints_probe = format!("{LINTS_DIR}/rubric.yml");
-            let lints_required = repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str());
-            let uncovered: Vec<&str> = required_covered
-                .into_iter()
-                .chain(lints_required)
-                .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
-                .collect();
-            if uncovered.is_empty() {
-                findings.push(DoctorFinding {
-                    check: "guardrail-coverage".to_owned(),
-                    status: CheckStatus::Pass,
-                    detail: "guardrails cover protected list, classifiers, manifest, and workflows".to_owned(),
-                });
-            } else {
-                findings.push(DoctorFinding {
-                    check: "guardrail-coverage".to_owned(),
-                    status: CheckStatus::Fail,
-                    detail: format!("guardrails do not cover: {}", uncovered.join(", ")),
-                });
-            }
+            let forge = config.as_ref().ok().map(|cfg| cfg.forge.kind);
+            findings.push(check_guardrail_coverage(&patterns, forge, repo_path.join(LINTS_DIR).is_dir()));
         }
         Err(err) => findings.push(DoctorFinding {
             check: "guardrails".to_owned(),
@@ -178,6 +152,33 @@ fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> Doct
         Ok(Some(lints)) => finding(CheckStatus::Pass, format!("validated {} lint(s)", lints.len())),
         Err(err) => finding(CheckStatus::Fail, err.to_string()),
     }
+}
+
+/// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
+///
+/// `forge` is `None` when the manifest failed to load; the manifest check reports that, and the CI path is skipped
+/// rather than guessed. `has_lints` adds `.agents/lints/`, since an agent climbing against a lint must not be able to
+/// weaken it.
+fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, has_lints: bool) -> DoctorFinding {
+    let ci_entry_point = forge.map(ForgeKind::ci_entry_point);
+    let lints_probe = format!("{LINTS_DIR}/rubric.yml");
+    let required = [".agents/protected", ".agents/classifiers/issues/scope.yml", ".agents/egregore.toml"];
+    let uncovered: Vec<&str> = required
+        .into_iter()
+        .chain(ci_entry_point)
+        .chain(has_lints.then_some(lints_probe.as_str()))
+        .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
+        .collect();
+    let check = "guardrail-coverage".to_owned();
+    if !uncovered.is_empty() {
+        let detail = format!("guardrails do not cover: {}", uncovered.join(", "));
+        return DoctorFinding { check, status: CheckStatus::Fail, detail };
+    }
+    let detail = match ci_entry_point {
+        Some(path) => format!("guardrails cover protected list, classifiers, manifest, and CI entry point {path}"),
+        None => "guardrails cover protected list, classifiers, and manifest; CI entry point unknown".to_owned(),
+    };
+    DoctorFinding { check, status: CheckStatus::Pass, detail }
 }
 
 /// Checks each local decision model in the machine config: its model file exists and its command resolves on
