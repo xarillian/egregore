@@ -14,6 +14,8 @@ min_probability = 0.8
 auto_merge = "squash"
 
 [lint]
+# Benched on 12 past pull requests: no clean one fell below 0.69, and most planted restating comments did.
+min_probability = 0.6
 fallback = "local"
 
 [worktree]
