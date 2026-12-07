@@ -2,10 +2,11 @@
 
 use serde::Deserialize;
 
+use crate::attribution::attribution_lines;
 use crate::config::{TrackerConfig, TrackerKind};
 use crate::error::{Error, Result};
 use crate::labels::EgregoreLabel;
-use crate::ports::{IssueEvent, IssueId, PrReview};
+use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview};
 
 /// Deterministic reason a pull request is held for maintainer review.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -169,6 +170,19 @@ pub fn labelled_after_push(
     latest_labelled.is_some_and(|labelled_at| pushed_at < labelled_at)
 }
 
+/// Holds a change when any of its commits or its description attributes it to a model, naming each line that does.
+///
+/// Catches attribution in commits made with hooks skipped, which the `commit-msg` hook never saw.
+#[must_use]
+pub fn model_attribution_hold(commits: &[CommitMessage], description: &str) -> Option<HoldReason> {
+    let in_commits = commits.iter().flat_map(|commit| {
+        attribution_lines(&commit.message).into_iter().map(|line| format!("commit {}: {line}", commit.sha))
+    });
+    let in_description = attribution_lines(description).into_iter().map(|line| format!("description: {line}"));
+    let findings: Vec<String> = in_commits.chain(in_description).collect();
+    (!findings.is_empty()).then(|| HoldReason { reason: "carries model attribution".to_owned(), findings })
+}
+
 /// Parses JSON-lines output emitted by a project's `review_rules_cmd`.
 ///
 /// # Errors
@@ -191,10 +205,42 @@ pub fn parse_rule_command_output(stdout: &str) -> Result<Vec<HoldReason>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off, parse_rule_command_output,
+        HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off, model_attribution_hold,
+        parse_rule_command_output,
     };
     use crate::config::{TrackerConfig, TrackerKind};
-    use crate::ports::{IssueEvent, IssueId, PrReview};
+    use crate::ports::{CommitMessage, IssueEvent, IssueId, PrReview};
+
+    fn commit(sha: &str, message: &str) -> CommitMessage {
+        CommitMessage { sha: sha.to_owned(), message: message.to_owned() }
+    }
+
+    #[test]
+    fn attribution_in_any_commit_or_the_description_holds_naming_where_it_is() {
+        let commits = [
+            commit("1111111", "feat: add hooks"),
+            commit("2222222", "fix: guard paths\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n"),
+        ];
+        let description = "Closes #53\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n";
+
+        assert_eq!(
+            model_attribution_hold(&commits, description),
+            Some(HoldReason {
+                reason: "carries model attribution".to_owned(),
+                findings: vec![
+                    "commit 2222222: Co-Authored-By: Claude <noreply@anthropic.com>".to_owned(),
+                    "description: 🤖 Generated with [Claude Code](https://claude.com/claude-code)".to_owned(),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn change_without_attribution_is_not_held() {
+        let commits = [commit("1111111", "feat: add hooks\n\nCo-Authored-By: Ada <ada@example.com>\n")];
+
+        assert_eq!(model_attribution_hold(&commits, "Closes #53\n\n# Description\nAdd hooks.\n"), None);
+    }
 
     #[test]
     fn extracts_github_and_linear_issue_ids_from_body_and_branch() {

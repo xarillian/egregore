@@ -22,6 +22,7 @@ use egregore_domain::triage::classifiers::{
 };
 use egregore_domain::triage::review_rules::{
     CheckConclusion, HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off,
+    model_attribution_hold,
 };
 use egregore_domain::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
 
@@ -284,7 +285,13 @@ fn decide_pull_request(
     }
     let merge_base = deps.git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
     let diff = deps.git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
-    let change = Change { repo_path: &input.repo_path, merge_base: &merge_base, head: &pr.head_sha, diff: &diff };
+    let change = Change {
+        repo_path: &input.repo_path,
+        merge_base: &merge_base,
+        head: &pr.head_sha,
+        diff: &diff,
+        description: &pr.body,
+    };
     let mut reasons = pull_request_rules(&input.maintainer, &pr, ci_run.as_ref(), &events);
     reasons.extend(change_rules(config, deps.git, deps.rules, &change)?);
     let issue_id = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
@@ -357,7 +364,13 @@ pub fn review_working_tree(
     let base = review.base.unwrap_or(&config.default_branch);
     let WorkingChange { merge_base, diff } = working_change(deps.git, review.repo_path, base)?;
     let head = deps.git.snapshot_working_tree(review.repo_path)?;
-    let change = Change { repo_path: review.repo_path, merge_base: &merge_base, head: &head, diff: &diff };
+    let change = Change {
+        repo_path: review.repo_path,
+        merge_base: &merge_base,
+        head: &head,
+        diff: &diff,
+        description: review.description,
+    };
     let reasons = change_rules(config, deps.git, deps.rules, &change)?;
     let named_issue =
         review.issue.clone().or_else(|| extract_issue_id(review.description, review.head_ref, &config.tracker));
@@ -430,6 +443,8 @@ struct Change<'a> {
     merge_base: &'a str,
     head: &'a str,
     diff: &'a ChangeDiff,
+    /// The pull request description, or the text standing in for it.
+    description: &'a str,
 }
 
 /// What a change says about itself to the classifiers: the issue it implements, its pull request text, and its diff.
@@ -488,7 +503,8 @@ fn pull_request_rules(
     reasons
 }
 
-/// Checks the rules any change can break: its size, guardrail and protected paths, and `review_rules_cmd`.
+/// Checks the rules any change can break: its size, guardrail and protected paths, model attribution, and
+/// `review_rules_cmd`.
 fn change_rules(
     config: &ProjectConfig,
     git: &dyn GitInspector,
@@ -519,6 +535,9 @@ fn change_rules(
             }
         }
     }
+
+    let commits = git.commit_messages(change.repo_path, change.merge_base, change.head)?;
+    reasons.extend(model_attribution_hold(&commits, change.description));
 
     if let Some(cmd) = &config.review_rules_cmd {
         reasons.extend(rules.run_review_rules(change.repo_path, cmd, change.merge_base, change.head)?);
