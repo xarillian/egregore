@@ -212,6 +212,18 @@ fn report_on_a_linear_project_without_credentials_names_the_team() {
 }
 
 #[test]
+fn report_to_a_linear_project_without_credentials_names_the_project() {
+    let manifest = "[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"\n";
+    let project = ScratchProject::new("snag-linear-project", Some(manifest)).expect("project");
+
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    assert!(output.status.success(), "the snag is still recorded: {output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("No issue filed on Linear project \"Tech Debt\" in team OPS: "), "{stdout}");
+}
+
+#[test]
 fn report_to_a_github_target_without_a_token_says_no_issue_was_filed() {
     let manifest = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
     let project = ScratchProject::new("snag-no-token", Some(manifest)).expect("project");

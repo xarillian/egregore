@@ -10,12 +10,12 @@ use clap::{Subcommand, ValueEnum};
 use egregore_adapters::git::{checkout_root, origin_url};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::ledger::SqliteLedger;
-use egregore_domain::config::{ProjectConfig, SnagTarget, TrackerKind};
+use egregore_domain::config::{ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_engine::snags::{SnagReportOutcome, report_snag};
 
-use crate::{build_linear_tracker, build_tracker, require_github_token};
+use crate::{build_linear_tracker, build_tracker, linear_adapter, require_github_token};
 
 #[derive(Subcommand)]
 pub(crate) enum SnagAction {
@@ -119,6 +119,7 @@ impl SnagProject {
                 require_github_token()
                     .map(|token| -> Box<dyn IssueTracker> { Box::new(GitHubAdapter::new(repo.clone(), token)) }),
             ),
+            SnagTarget::Linear { team_key, project } => linear_filing(team_key, project.as_deref()),
             SnagTarget::Tracker => self.tracker_filing(&config),
         })
     }
@@ -140,6 +141,18 @@ impl SnagProject {
             },
         }
     }
+}
+
+fn linear_filing(team_key: &str, project: Option<&str>) -> SnagFiling {
+    let destination = match project {
+        Some(name) => format!("Linear project \"{name}\" in team {team_key}"),
+        None => format!("Linear team {team_key}"),
+    };
+    let tracker =
+        TrackerConfig { kind: TrackerKind::Linear, team_key: Some(team_key.to_owned()), ..TrackerConfig::default() };
+    let adapter = linear_adapter(&tracker)
+        .map(|adapter| -> Box<dyn IssueTracker> { Box::new(adapter.with_project(project.map(str::to_owned))) });
+    SnagFiling::reach(destination, adapter)
 }
 
 /// Where a snag's issue goes, or why it goes nowhere.

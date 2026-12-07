@@ -826,15 +826,17 @@ fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn Iss
 }
 
 fn build_linear_tracker(tracker: &TrackerConfig) -> Result<Box<dyn IssueTracker>> {
-    Ok(Box::new(
-        LinearAdapter::new(
-            require_linear_auth()?,
-            tracker.queue_state.clone(),
-            tracker.ready_state.clone(),
-            tracker.not_ready_state.clone(),
-        )
-        .with_team_key(tracker.team_key.clone()),
-    ))
+    Ok(Box::new(linear_adapter(tracker)?))
+}
+
+fn linear_adapter(tracker: &TrackerConfig) -> Result<LinearAdapter> {
+    Ok(LinearAdapter::new(
+        require_linear_auth()?,
+        tracker.queue_state.clone(),
+        tracker.ready_state.clone(),
+        tracker.not_ready_state.clone(),
+    )
+    .with_team_key(tracker.team_key.clone()))
 }
 
 fn build_classifier(config: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {

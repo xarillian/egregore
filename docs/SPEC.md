@@ -110,9 +110,12 @@ environment = "Triage"
 
 [snags]
 # Where `egregore snag report` files issues for snags met in this repository.
-target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github"
+target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github" | "linear"
 # When target = "github":
 # repo = "owner/repo"
+# When target = "linear" (project is optional and names a project by its Linear name):
+# team_key = "ENG"
+# project = "Tech Debt"
 ```
 
 ## CLI and daemon subcommands
