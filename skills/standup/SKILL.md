@@ -73,7 +73,7 @@ The `work-log` vault keeps one note per week at `Weekly Log/<YYYY-MM-DD>.md`, na
 1. On the week's first work day, create the note from the weekly log template if it doesn't exist yet: `obsidian vault=work-log create path="Weekly Log/<date>.md" template=_template_weekly_log`. The template can't work out last week's date, so end the Start-up line with a link to the newest earlier note in `Weekly Log/` or `Weekly Log/_archive/`.
 2. Put the standup directly under today's weekday heading, above the section's `---` rule. `append heading=` adds below that rule, so read the note, insert the standup, and write it back with `obsidian vault=work-log create path="Weekly Log/<date>.md" content=... overwrite`. Don't create daily notes.
 3. Read the note back to confirm the standup landed under the right heading.
-4. On the day you create the note, ask me for its Focus, Energy and Synchronicity once the standup is written, then fill them in. Use AskUserQuestion: Energy and Synchronicity are High, Medium or Low; offer the Priority threads as options for Focus.
+4. On the day you create the note, end your report with a one-line reminder that I need to fill in its Focus, Energy and Synchronicity. I write those myself: don't ask for them or fill them in.
 
 ## Guardrails
 - Keep notes concise and skimmable: one line per thread, in whole sentences.
