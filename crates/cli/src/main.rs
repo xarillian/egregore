@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_adapters::email::ResendEmailAdapter;
-use egregore_adapters::git::LocalGit;
+use egregore_adapters::git::{LocalGit, origin_url};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
@@ -42,7 +42,7 @@ use egregore_engine::daemon::{
 };
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
-use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
+use egregore_engine::hooks::{Outbox, run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
@@ -656,12 +656,20 @@ fn handle_hooks(
             if already_sent_back {
                 HookVerdict::Allow
             } else {
-                run_stop(&directory)?
+                run_stop(&directory, &connect_outbox(&directory))?
             }
         }
     };
 
     reply_hook(harness, event, verdict)
+}
+
+/// Returns a connector to the forge and tracker of the repository `origin` points at in `directory`.
+fn connect_outbox(directory: &Path) -> impl Fn(&ProjectConfig) -> Result<Outbox> + '_ {
+    move |config| {
+        let repo_id = RepoId::from_remote_url(&origin_url(directory)?)?;
+        Ok(Outbox { forge: build_forge(&repo_id, config)?, tracker: build_tracker(&repo_id, config)? })
+    }
 }
 
 fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> Result<ExitCode> {
