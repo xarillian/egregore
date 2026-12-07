@@ -92,7 +92,7 @@ kind = "github" # "github" | "linear"
 
 [classifier]
 # Naming a backend here beats the machine's [decision].default; leaving it out lets the machine choose.
-backend = "jev" # "jev" | "harness" | "none"
+backend = "jev" # "jev" | "harness" | "local" | "none"
 model = "jev-1.14.0"
 # When backend = "harness":
 # command = ["claude", "-p", "--output-format", "json"]
@@ -142,6 +142,8 @@ The name `jev` is reserved for Jev, so no local model may take it. A triage run 
 4. The manifest's `[classifier]` defaults, which mean Jev.
 
 A name that is neither `jev` nor a configured model is a configuration error that lists the known names. CI has no machine config, so it always runs the manifest's classifier.
+
+A project whose code must never reach Jev sets `backend = "local"`. Triage then runs `--decision-model <name>` when it names a model under `[decision.models]`, and otherwise the machine's `[decision].default`. A missing `[decision]` table, a missing default, a default of `jev`, `--decision-model jev`, or an unknown name is a configuration error; triage never falls back to Jev. CI has no machine config, so triage of a local project fails there. A local project needs no `TYPESAFE_API_KEY`, and `egregore doctor` fails its `local-backend` check unless the machine's default names a local model.
 
 For each request Egregore runs `<command...> <path>`, writes the request as one JSON line to stdin, and closes stdin. `chorus-decide` loads the model, answers with one line, either `{"answers": {...}, "usage": {...}}` or `{"error": {"code": "...", "message": "..."}}`, and exits 0. A model that fails to load exits non-zero with the reason on stderr. An error line, a non-zero exit, output that is not a decision line, or a run longer than 300 seconds fails triage with a message naming the model. Triage feedback names the local model, and the review check reports it as `chorus:<name>`.
 

@@ -423,7 +423,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 Ok(forge) => run_doctor(&repo_path, Ok(forge.as_ref())),
                 Err(reason) => run_doctor(&repo_path, Err(reason)),
             };
-            findings.extend(doctor_decision_models(config.as_deref()));
+            findings.extend(doctor_decision_models(config.as_deref(), &repo_path));
             let mut out = io::stdout().lock();
             let mut all_passed = true;
             for finding in &findings {
@@ -894,18 +894,27 @@ fn build_manifest_classifier(classifier: &ClassifierConfig) -> Result<Option<Box
             )?;
             Ok(Some(Box::new(adapter)))
         }
+        // choose_decision_model resolves a local project to a machine model, so this backend never reaches here.
+        ClassifierBackendKind::Local => {
+            Err(Error::Config("[classifier].backend = \"local\" runs only a machine decision model".to_owned()))
+        }
         ClassifierBackendKind::None => Ok(None),
     }
 }
 
-/// Checks the local decision models in the machine config, or reports why the machine config could not be read.
-fn doctor_decision_models(machine_config: Option<&Path>) -> Vec<DoctorFinding> {
+/// Checks the local decision models in the machine config against the project's classifier backend, or reports why the
+/// machine config could not be read.
+fn doctor_decision_models(machine_config: Option<&Path>, repo_path: &Path) -> Vec<DoctorFinding> {
     let search_path = env::var_os("PATH");
+    // run_doctor already reports a manifest that fails to load; here it only leaves no backend to check.
+    let backend = ProjectConfig::load_from_repo(repo_path).ok().map(|project| project.classifier.backend);
     match load_optional_daemon_config(machine_config) {
-        Ok(machine) => {
-            check_decision_models(Ok(machine.as_ref().and_then(|m| m.decision.as_ref())), search_path.as_deref())
-        }
-        Err(err) => check_decision_models(Err(&err.to_string()), search_path.as_deref()),
+        Ok(machine) => check_decision_models(
+            Ok(machine.as_ref().and_then(|m| m.decision.as_ref())),
+            backend,
+            search_path.as_deref(),
+        ),
+        Err(err) => check_decision_models(Err(&err.to_string()), backend, search_path.as_deref()),
     }
 }
 

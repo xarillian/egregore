@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::config::ClassifierConfig;
+use crate::config::{ClassifierBackendKind, ClassifierConfig};
 use crate::error::{Error, Result};
 
 /// Names Jev wherever a decision model name is accepted, so no local model may take it.
@@ -59,16 +59,21 @@ impl DecisionConfig {
 ///
 /// The `--decision-model` flag wins, then a project manifest whose `[classifier]` names a backend, then the machine's
 /// `[decision].default`, then the manifest's defaults (Jev). CI has no machine config, so without the flag it always
-/// runs the project's `[classifier]`.
+/// runs the project's `[classifier]`. A project whose backend is `local` goes to [`choose_local_model`] instead.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when the chosen name is neither `jev` nor a model under `[decision.models]`.
+/// Returns [`Error::Config`] when the chosen name is neither `jev` nor a model under `[decision.models]`, or when a
+/// `local` project has no local model to run.
 pub fn choose_decision_model(
     flag: Option<&str>,
     project: &ClassifierConfig,
     machine: Option<&DecisionConfig>,
 ) -> Result<DecisionChoice> {
+    if project.backend == ClassifierBackendKind::Local {
+        let (name, model) = choose_local_model(flag, machine)?;
+        return Ok(DecisionChoice::Local { name: name.to_owned(), model: model.clone() });
+    }
     if let Some(name) = flag {
         return choice_named(name, project, machine);
     }
@@ -79,6 +84,39 @@ pub fn choose_decision_model(
         Some(name) => choice_named(name, project, machine),
         None => Ok(DecisionChoice::Classifier(project.clone())),
     }
+}
+
+/// Chooses the machine model for a project whose `[classifier].backend` is `local`: the `--decision-model` flag, else
+/// the machine's `[decision].default`.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the machine has no `[decision]` table or default, when the chosen name is `jev`, or
+/// when it names no model under `[decision.models]`. Never falls back to Jev.
+pub fn choose_local_model<'a>(
+    flag: Option<&'a str>,
+    machine: Option<&'a DecisionConfig>,
+) -> Result<(&'a str, &'a LocalDecisionModel)> {
+    let Some(decision) = machine else {
+        return Err(local_only("the machine config has no [decision] table"));
+    };
+    let name = match flag {
+        Some(JEV) => return Err(local_only("--decision-model jev is refused")),
+        Some(name) => name,
+        None => match decision.default.as_deref() {
+            None => return Err(local_only("the machine config has no [decision].default")),
+            Some(JEV) => return Err(local_only("the machine's [decision].default is `jev`")),
+            Some(name) => name,
+        },
+    };
+    decision.models.get_key_value(name).map(|(name, model)| (name.as_str(), model)).ok_or_else(|| {
+        let known: Vec<&str> = decision.models.keys().map(String::as_str).collect();
+        local_only(&format!("unknown local decision model `{name}`; local models: {}", known.join(", ")))
+    })
+}
+
+fn local_only(problem: &str) -> Error {
+    Error::Config(format!("[classifier].backend = \"local\" runs only local decision models, but {problem}"))
 }
 
 fn choice_named(name: &str, project: &ClassifierConfig, machine: Option<&DecisionConfig>) -> Result<DecisionChoice> {
@@ -241,6 +279,82 @@ command = ["/opt/chorus/bin/chorus-decide", "--context-size", "8192"]
 
         let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
         assert_eq!(message, "unknown decision model `t-decision`; known models: jev");
+    }
+
+    fn local_only_error(flag: Option<&str>, machine: Option<&DecisionConfig>) -> String {
+        match choose_decision_model(flag, &project("[classifier]\nbackend = \"local\""), machine) {
+            Err(Error::Config(message)) => message,
+            other => panic!("expected a config error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn local_project_runs_the_machine_default() {
+        let local_project = project("[classifier]\nbackend = \"local\"");
+
+        let choice = choose_decision_model(None, &local_project, Some(&machine())).expect("choice");
+
+        assert_eq!(choice, local("t-decision", "/models/t-decision.gguf"));
+    }
+
+    #[test]
+    fn local_project_flag_picks_another_local_model() {
+        let local_project = project("[classifier]\nbackend = \"local\"");
+
+        let choice = choose_decision_model(Some("clef"), &local_project, Some(&machine())).expect("choice");
+
+        let DecisionChoice::Local { name, model } = choice else { panic!("expected a local model, got {choice:?}") };
+        assert_eq!(name, "clef");
+        assert_eq!(model.path, PathBuf::from("/models/clef.gguf"));
+    }
+
+    #[test]
+    fn local_project_without_machine_config_is_refused() {
+        let message = local_only_error(None, None);
+
+        assert_eq!(
+            message,
+            "[classifier].backend = \"local\" runs only local decision models, but the machine config has no [decision] \
+             table"
+        );
+    }
+
+    #[test]
+    fn local_project_without_machine_default_is_refused() {
+        let no_default = DaemonConfig::parse("[decision.models.clef]\npath = \"/m.gguf\"").expect("config").decision;
+
+        let message = local_only_error(None, no_default.as_ref());
+
+        assert!(message.ends_with("but the machine config has no [decision].default"), "{message}");
+    }
+
+    #[test]
+    fn local_project_refuses_a_jev_machine_default() {
+        let jev_default =
+            DaemonConfig::parse("[decision]\ndefault = \"jev\"\n[decision.models.clef]\npath = \"/m.gguf\"")
+                .expect("config")
+                .decision;
+
+        let message = local_only_error(None, jev_default.as_ref());
+
+        assert!(message.ends_with("but the machine's [decision].default is `jev`"), "{message}");
+    }
+
+    #[test]
+    fn local_project_refuses_the_jev_flag() {
+        let message = local_only_error(Some("jev"), Some(&machine()));
+
+        assert!(message.ends_with("but --decision-model jev is refused"), "{message}");
+    }
+
+    #[test]
+    fn local_project_flag_naming_an_unknown_model_lists_only_local_models() {
+        let message = local_only_error(Some("t-decison"), Some(&machine()));
+
+        assert!(
+            message.ends_with("but unknown local decision model `t-decison`; local models: clef, t-decision"),
+            "{message}"
+        );
     }
 
     #[test]
