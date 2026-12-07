@@ -8,7 +8,7 @@ See [the full specification](docs/SPEC.md) for the workspace architecture, plugg
 
 - `crates/domain`: Pure domain types, config validation, guardrail matching, fixed triage rules, classifier scoring, Markdown summary rendering, and port traits.
 - `crates/engine`: Orchestration workflows (`triage`, `sync`, `doctor`) depending only on `egregore-domain`.
-- `crates/adapters`: Concrete adapters for GitHub (`CodeForge` and `IssueTracker`), Linear (`IssueTracker`), Jev (`ClassifierBackend`), CLI harness voting (`ClassifierBackend`), local git/rule commands, and SQLite ledger storage.
+- `crates/adapters`: Concrete adapters for GitHub (`CodeForge` and `IssueTracker`), Linear (`IssueTracker`), Jev (`ClassifierBackend`), CLI harness voting (`ClassifierBackend`), local decision models through `chorus-decide` (`ClassifierBackend`), local git/rule commands, and SQLite ledger storage.
 - `crates/cli`: The `egregore` CLI binary.
 - `crates/integration`: Workspace walking-skeleton tests against local HTTP servers, throwaway git repositories, and SQLite.
 

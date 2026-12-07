@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassificationRequest, ClassifierBackend, ClassifierQuestion, CommentAuthorKind, IssueId, IssueTracker,
@@ -42,7 +42,6 @@ pub fn run_issue_triage(
 
     if reasons.is_empty()
         && let Some(backend) = classifier
-        && config.classifier.backend != ClassifierBackendKind::None
     {
         let classifiers = load_issue_classifiers(repo_path)?;
         let questions: BTreeMap<String, ClassifierQuestion> = classifiers
@@ -75,15 +74,9 @@ pub fn run_issue_triage(
             }
         });
 
-        let response =
-            backend.evaluate(&ClassificationRequest { model: config.classifier.model.clone(), state, questions })?;
-        let backend_label = match config.classifier.backend {
-            ClassifierBackendKind::Jev => "Jev",
-            ClassifierBackendKind::Harness => "Harness",
-            ClassifierBackendKind::None => "Classifier",
-        };
+        let response = backend.evaluate(&ClassificationRequest { state, questions })?;
         let refusals =
-            score_issue_answers(&classifiers, &response.answers, config.review.min_probability, backend_label);
+            score_issue_answers(&classifiers, &response.answers, config.review.min_probability, backend.label());
         for refusal in &refusals {
             if let Some((name, _)) = refusal.split_once(':') {
                 held_classifiers.push(name.to_owned());

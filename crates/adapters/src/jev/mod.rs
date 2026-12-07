@@ -3,22 +3,38 @@
 use std::fmt;
 use std::time::Duration;
 
+use serde::Serialize;
+
+use egregore_domain::config::DEFAULT_JEV_MODEL;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{ClassificationRequest, ClassificationResponse, ClassifierBackend};
 
 const DEFAULT_JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Jev request body: the shared classification request plus the Jev model to ask.
+#[derive(Serialize)]
+struct JevRequest<'a> {
+    model: &'a str,
+    #[serde(flatten)]
+    request: &'a ClassificationRequest,
+}
+
 /// Blocking HTTP client for the Typesafe Jev classifier API.
 pub struct JevAdapter {
     endpoint_url: String,
     api_key: String,
+    model: String,
     agent: ureq::Agent,
 }
 
 impl fmt::Debug for JevAdapter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JevAdapter").field("endpoint_url", &self.endpoint_url).field("api_key", &"[REDACTED]").finish()
+        f.debug_struct("JevAdapter")
+            .field("endpoint_url", &self.endpoint_url)
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .finish()
     }
 }
 
@@ -34,7 +50,19 @@ impl JevAdapter {
     pub fn with_endpoint_url(endpoint_url: impl Into<String>, api_key: impl Into<String>) -> Self {
         let config =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
-        Self { endpoint_url: endpoint_url.into(), api_key: api_key.into(), agent: config.into() }
+        Self {
+            endpoint_url: endpoint_url.into(),
+            api_key: api_key.into(),
+            model: DEFAULT_JEV_MODEL.to_owned(),
+            agent: config.into(),
+        }
+    }
+
+    /// Returns this adapter asking for `model` instead of the default Jev model.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = model.into();
+        self
     }
 
     /// Removes the API key from text that may reach a published check, since some APIs echo a rejected key.
@@ -44,13 +72,17 @@ impl JevAdapter {
 }
 
 impl ClassifierBackend for JevAdapter {
+    fn label(&self) -> &str {
+        "Jev"
+    }
+
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
         let mut response = self
             .agent
             .post(&self.endpoint_url)
             .header("Authorization", &format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
-            .send_json(request)
+            .send_json(JevRequest { model: &self.model, request })
             .map_err(|err| Error::Http(err.to_string()))?;
 
         let status = response.status().as_u16();
@@ -63,5 +95,21 @@ impl ClassifierBackend for JevAdapter {
             .body_mut()
             .read_json::<ClassificationResponse>()
             .map_err(|err| Error::Classifier(format!("invalid Jev JSON response: {err}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JevAdapter;
+
+    #[test]
+    fn debug_output_names_the_model_and_hides_the_api_key() {
+        let jev = JevAdapter::new("sk-secret").with_model("jev-2.0.0");
+
+        let shown = format!("{jev:?}");
+
+        assert!(shown.contains("jev-2.0.0"), "{shown}");
+        assert!(shown.contains("[REDACTED]"), "{shown}");
+        assert!(!shown.contains("sk-secret"), "{shown}");
     }
 }

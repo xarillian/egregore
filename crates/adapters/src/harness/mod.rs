@@ -68,6 +68,10 @@ impl HarnessClassifierAdapter {
 }
 
 impl ClassifierBackend for HarnessClassifierAdapter {
+    fn label(&self) -> &str {
+        "Harness"
+    }
+
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
         let prompt = build_classification_prompt(request)?;
         let sample_count = self.samples.get();

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::decision::DecisionConfig;
 use crate::error::{Error, Result};
 use crate::labels::Priority;
 use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
@@ -119,6 +120,7 @@ pub struct DaemonConfig {
     #[serde(default)]
     pub digest: DigestConfig,
     pub worktree_base_dir: Option<PathBuf>,
+    pub decision: Option<DecisionConfig>,
 }
 
 impl DaemonConfig {
@@ -167,6 +169,9 @@ impl DaemonConfig {
             && hour >= 24
         {
             return Err(Error::Config(format!("digest_hour must be in 0..24, got {hour}")));
+        }
+        if let Some(decision) = &config.decision {
+            decision.validate()?;
         }
         Ok(config)
     }
