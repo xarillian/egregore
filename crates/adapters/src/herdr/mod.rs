@@ -165,7 +165,7 @@ impl HarnessLauncher for HerdrAdapter {
                 let state = detail.status.as_ref().map_or("", HcStatusField::state);
                 let msg = detail.status.as_ref().and_then(HcStatusField::msg).unwrap_or("");
                 if state == "working" {
-                    return Ok(LaunchOutcome::Launched { terminal_address: spec.name.clone() });
+                    return Ok(LaunchOutcome::Launched { terminal_address: detail.address });
                 }
                 if state == "error" && looks_rate_limited(msg) {
                     return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
@@ -213,6 +213,7 @@ struct HcTerminalEntry {
 
 #[derive(Debug, Deserialize)]
 struct HcTerminalDetail {
+    address: String,
     parent: Option<String>,
     #[serde(default)]
     status: Option<HcStatusField>,

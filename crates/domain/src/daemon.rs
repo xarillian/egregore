@@ -233,6 +233,7 @@ pub struct CiRepairCandidate {
     pub head_sha: String,
     pub head_ref: String,
     pub workflow_name: String,
+    pub run_url: String,
     pub failed_at_epoch_secs: u64,
 }
 
@@ -265,6 +266,7 @@ pub fn select_ci_repairs(
             head_sha: status.head_sha.clone(),
             head_ref: status.head_ref.clone(),
             workflow_name: status.workflow_name.clone(),
+            run_url: status.run_url.clone(),
             failed_at_epoch_secs: status.failed_at_epoch_secs,
         });
     }
@@ -545,6 +547,7 @@ effort = "low"
             head_sha: format!("sha-{pr}"),
             head_ref: branch.to_owned(),
             workflow_name: wf.to_owned(),
+            run_url: format!("https://ci.example/runs/{pr}"),
             failed_at_epoch_secs: failed_at,
             has_newer_run: newer,
         };

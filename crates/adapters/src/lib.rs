@@ -4,6 +4,7 @@
 //! harnesses, git, and SQLite.
 
 pub mod chorus;
+pub mod daemon_log;
 pub mod email;
 pub mod git;
 pub mod github;

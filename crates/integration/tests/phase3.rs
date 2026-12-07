@@ -18,7 +18,10 @@ use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_engine::digest::send_digest;
 use egregore_engine::snags::report_snag;
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+use support::{
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    write_standard_classifiers,
+};
 
 #[test]
 fn closed_loop_ci_repair_ignores_review_triage_waits_grace_period_and_caps_attempts() {
@@ -51,7 +54,7 @@ set -eu
 case "$1" in
   ls) echo '{"terminals":[]}' ;;
   run) exit 0 ;;
-  get) echo '{"parent":null,"status":{"state":"working","msg":"repairing"},"labels":{}}' ;;
+  get) echo '{"address":"t7r","parent":null,"status":{"state":"working","msg":"repairing"},"labels":{}}' ;;
   kill|rm) exit 0 ;;
 esac
 "#,
@@ -66,7 +69,7 @@ esac
     let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
             200,
-            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?head=") => (
             200,
@@ -86,8 +89,8 @@ esac
             200,
             serde_json::json!({
                 "workflow_runs": [
-                    { "name": "Review triage", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" },
-                    { "name": "CI", "conclusion": "success", "created_at": "2026-12-04T11:25:00Z" }
+                    { "name": "Review triage", "html_url": "https://github.example/runs/2", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" },
+                    { "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "success", "created_at": "2026-12-04T11:25:00Z" }
                 ]
             })
             .to_string(),
@@ -96,8 +99,8 @@ esac
             200,
             serde_json::json!({
                 "workflow_runs": [
-                    { "name": "Review triage", "conclusion": "action_required", "created_at": "2026-12-04T11:41:00Z" },
-                    { "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T11:39:00Z", "updated_at": "2026-12-04T11:40:00Z" }
+                    { "name": "Review triage", "html_url": "https://github.example/runs/4", "conclusion": "action_required", "created_at": "2026-12-04T11:41:00Z" },
+                    { "name": "CI", "html_url": "https://github.com/xarillian/app/actions/runs/22", "conclusion": "failure", "created_at": "2026-12-04T11:39:00Z", "updated_at": "2026-12-04T11:40:00Z" }
                 ]
             })
             .to_string(),
@@ -106,7 +109,7 @@ esac
             200,
             serde_json::json!({
                 "workflow_runs": [
-                    { "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T11:54:00Z", "updated_at": "2026-12-04T11:55:00Z" }
+                    { "name": "CI", "html_url": "https://github.example/runs/6", "conclusion": "failure", "created_at": "2026-12-04T11:54:00Z", "updated_at": "2026-12-04T11:55:00Z" }
                 ]
             })
             .to_string(),
@@ -115,8 +118,8 @@ esac
             200,
             serde_json::json!({
                 "workflow_runs": [
-                    { "name": "CI", "conclusion": null, "created_at": "2026-12-04T11:59:00Z" },
-                    { "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" }
+                    { "name": "CI", "html_url": "https://github.example/runs/7", "conclusion": null, "created_at": "2026-12-04T11:59:00Z" },
+                    { "name": "CI", "html_url": "https://github.example/runs/8", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" }
                 ]
             })
             .to_string(),
@@ -168,13 +171,23 @@ default_effort = "high"
     let launcher =
         HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger };
+    let log = daemon_log_in(&work_repo.path).expect("daemon log");
+    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
 
     // Pass 1 repairs PR #22 and leaves PR #21/#23/#24 alone.
     let first = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch).expect("pass 1");
     assert_eq!(first.repaired_prs, vec![22]);
     assert_eq!(first.active_runs, 1);
     assert_eq!(ledger.ci_repair_attempts("xarillian/app", 22, "sha-stale").expect("attempts"), 1);
+    let stdout = std::fs::read_to_string(work_repo.path.join("stdout")).expect("stdout");
+    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
+    assert!(
+        messages.iter().any(|m| m
+            == "Repairing xarillian/app pull request #22, whose CI failed in \
+                https://github.com/xarillian/app/actions/runs/22, in terminal t7r (pr-22) with claude, model \
+                claude-sonnet, effort high, on branch fix/stale-ci."),
+        "{stdout}"
+    );
 
     // Pass 2 (+60s): PR #22 is capped at max_ci_repair_attempts=1, and PR #23 is still inside the 10m grace window.
     let second = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 60).expect("pass 2");

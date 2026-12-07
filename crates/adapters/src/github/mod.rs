@@ -11,8 +11,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     BranchRuleset, Bypasser, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest,
-    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview,
-    PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
+    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPrCiStatus,
+    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::CheckConclusion;
@@ -357,10 +357,12 @@ impl IssueTracker for GitHubAdapter {
             .collect())
     }
 
-    fn claim_issue(&self, id: &IssueId) -> Result<()> {
+    fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
-        self.remove_label(number, EgregoreLabel::Implementation.name())?;
-        self.add_labels(number, &[EgregoreLabel::InProgress.name()])
+        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
+        self.remove_label(number, removed)?;
+        self.add_labels(number, &[added])?;
+        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
@@ -457,15 +459,12 @@ impl CodeForge for GitHubAdapter {
             .map(|run| CiRun { conclusion: run.conclusion, created_at: run.created_at }))
     }
 
-    fn default_branch_ci_green(&self, branch: &str) -> Result<bool> {
+    fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = encode_path_segment(branch);
         let path = format!("/repos/{}/{}/actions/runs?branch={encoded}&per_page=20", self.repo.owner, self.repo.name);
         let raw: RestWorkflowRuns = self.rest_json("GET", &path, Option::<&()>::None)?;
         let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.conclusion.is_some());
-        Ok(match latest_ci {
-            Some(run) => run.conclusion.as_deref() == Some("success"),
-            None => true,
-        })
+        Ok(latest_ci.filter(|run| run.conclusion.as_deref() != Some("success")).map(|run| run.html_url))
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
@@ -512,6 +511,7 @@ impl CodeForge for GitHubAdapter {
                 head_sha: pr.head.sha,
                 head_ref: pr.head.ref_name,
                 workflow_name: latest_completed.name,
+                run_url: latest_completed.html_url,
                 failed_at_epoch_secs,
                 has_newer_run,
             });
@@ -859,6 +859,7 @@ struct RestWorkflowRuns {
 #[derive(Debug, Deserialize)]
 struct RestWorkflowRun {
     name: String,
+    html_url: String,
     conclusion: Option<String>,
     created_at: String,
     updated_at: Option<String>,
