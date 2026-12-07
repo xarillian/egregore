@@ -26,6 +26,7 @@ impl Checkout {
         checkout.git(&["init", "--quiet", "--initial-branch=main"])?;
         checkout.git(&["add", "--all"])?;
         checkout.git(&["commit", "--quiet", "-m", "base"])?;
+        checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"])?;
         checkout.write("repo/src/lib.rs", "pub fn base() {}\n// returns nothing\n")?;
         checkout.write("model.gguf", "weights")?;
         checkout.write("chorus-decide", &format!("#!/bin/sh\ncat > /dev/null\n{decide}\n"))?;
@@ -36,6 +37,7 @@ impl Checkout {
             checkout.root.join("chorus-decide").display()
         );
         checkout.write("config.toml", &machine)?;
+        checkout.write("xdg/egregore/config.toml", &machine)?;
         Ok(checkout)
     }
 
@@ -73,6 +75,25 @@ impl Checkout {
             .arg("--config")
             .arg(self.root.join("config.toml"))
             .args(extra)
+            .env_remove("TYPESAFE_API_KEY")
+            .output()
+    }
+}
+
+impl Checkout {
+    /// Runs the Claude `pre-pr` hook on a valid body, with the fake model as the machine default, since the hook
+    /// takes no `--config`.
+    fn pre_pr_hook(&self) -> io::Result<Output> {
+        let payload = serde_json::json!({
+            "cwd": self.root.join("repo"),
+            "head_ref": "egregore/9-feature",
+            "body": "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n",
+        });
+        Command::new(env!("CARGO_BIN_EXE_egregore"))
+            .args(["hooks", "claude", "pre-pr"])
+            .arg(payload.to_string())
+            .env("XDG_CONFIG_HOME", self.root.join("xdg"))
+            .env("HOME", &self.root)
             .env_remove("TYPESAFE_API_KEY")
             .output()
     }
@@ -156,4 +177,23 @@ fn checkout_without_lints_exits_zero_saying_so() {
 
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
     assert!(stdout(&output).contains("no .agents/lints/ directory"), "{}", stdout(&output));
+}
+
+#[test]
+fn pre_pr_hook_refuses_a_pull_request_whose_lint_fails() {
+    let checkout = Checkout::new("hook-fail", &answering(0.2)).expect("checkout");
+
+    let output = checkout.pre_pr_hook().expect("run pre-pr hook");
+
+    assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
+    assert!(stderr(&output).contains("[FAIL] comments             clean 0.20 (needs 0.80)"), "{}", stderr(&output));
+}
+
+#[test]
+fn pre_pr_hook_allows_a_pull_request_whose_lints_pass() {
+    let checkout = Checkout::new("hook-pass", &answering(0.9)).expect("checkout");
+
+    let output = checkout.pre_pr_hook().expect("run pre-pr hook");
+
+    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
 }
