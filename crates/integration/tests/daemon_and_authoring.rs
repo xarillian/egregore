@@ -26,7 +26,7 @@ use egregore_engine::daemon::{
 use egregore_engine::lint::LintDeps;
 use support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, lint_deps_without_model,
-    linted_repo_with_change, write_standard_classifiers,
+    linted_repo_with_change, no_fallback, write_standard_classifiers,
 };
 
 #[test]
@@ -71,12 +71,13 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
         &lints,
     )
     .expect("opens valid PR");
-    assert_eq!(ok.number, 9);
+    assert_eq!(ok.pull_request.number, 9);
+    assert_eq!(ok.notice, None);
     assert_eq!(github_server.requests().len(), 1);
 }
 
 #[test]
-fn create_pr_refuses_a_failing_lint_before_calling_github() {
+fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
     let github_server =
         MockServer::start(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
             .expect("mock");
@@ -91,7 +92,7 @@ fn create_pr_refuses_a_failing_lint_before_calling_github() {
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
 
-    let refused = create_pr(
+    let opened = create_pr(
         &forge,
         &checkout.path,
         &PullRequestDraft {
@@ -100,15 +101,15 @@ fn create_pr_refuses_a_failing_lint_before_calling_github() {
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },
-        &LintDeps { git: &LocalGit::default(), connect: &connect },
-    );
+        &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
+    )
+    .expect("lints never refuse");
 
-    let Err(err) = refused else { panic!("a failing lint must refuse the pull request") };
-    assert!(
-        err.to_string().contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"),
-        "{err}"
-    );
-    assert!(github_server.requests().is_empty());
+    assert_eq!(opened.pull_request.number, 9);
+    let notice = opened.notice.expect("failing lint notice");
+    assert!(notice.starts_with("Lints failed. Lints are advisory here"), "{notice}");
+    assert!(notice.contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"), "{notice}");
+    assert_eq!(github_server.requests().len(), 1);
 }
 
 #[test]

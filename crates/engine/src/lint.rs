@@ -13,14 +13,18 @@ use egregore_domain::triage::summary::ReviewClassifierSummary;
 use crate::change::{WorkingChange, working_change};
 use crate::triage::review::{judge, score_line};
 
-/// Builds the project's decision model, or returns `None` when its `[classifier].backend` is `none`.
+/// Builds a decision model for a project, or returns `None` when there is none to build.
 pub type ModelConnector<'a> = dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a;
 
 /// Port dependencies injected into [`run_lints`].
 pub struct LintDeps<'a> {
     pub git: &'a dyn GitInspector,
-    /// Runs only when there are lints and a diff to judge, so nothing to judge needs no model credentials.
+    /// Builds the project's decision model, or returns `None` when its `[classifier].backend` is `none`. Runs only when
+    /// there are lints and a diff to judge, so nothing to judge needs no model credentials.
     pub connect: &'a ModelConnector<'a>,
+    /// Builds the model that judges when the project's model cannot be built or fails a call, or returns `None` when the
+    /// project has no fallback. Runs only then.
+    pub fallback: &'a ModelConnector<'a>,
 }
 
 impl fmt::Debug for LintDeps<'_> {
@@ -36,8 +40,9 @@ pub enum LintOutcome {
     NoLints,
     /// The working tree matches its merge base with `base`.
     EmptyDiff { base: String },
-    /// The decision model judged every lint against the diff.
-    Judged { summary: ReviewClassifierSummary, floor: ProbabilityFloor },
+    /// The decision model judged every lint against the diff. `fallback_cause` says why the fallback model judged
+    /// instead of the project's own, when it did.
+    Judged { summary: ReviewClassifierSummary, floor: ProbabilityFloor, fallback_cause: Option<String> },
 }
 
 impl LintOutcome {
@@ -56,9 +61,16 @@ impl LintOutcome {
         match self {
             Self::NoLints => vec![nothing_to_judge(&format!("no {LINTS_DIR}/ directory"))],
             Self::EmptyDiff { base } => vec![nothing_to_judge(&format!("no changes since the merge base with {base}"))],
-            Self::Judged { summary, floor } => {
+            Self::Judged { summary, floor, fallback_cause } => {
                 let passing = summary.answers.iter().filter(|score| score.allowed).count();
-                let tally = format!("{passing} of {} lints pass, judged by {}", summary.answers.len(), summary.model);
+                let judge = match fallback_cause {
+                    None => summary.model.clone(),
+                    Some(cause) => format!(
+                        "{} as the [lint] fallback, because the project's decision model failed: {cause}",
+                        summary.model
+                    ),
+                };
+                let tally = format!("{passing} of {} lints pass, judged by {judge}", summary.answers.len());
                 summary.answers.iter().map(|score| score_line(score, *floor)).chain([tally]).collect()
             }
         }
@@ -70,7 +82,8 @@ impl LintOutcome {
 ///
 /// # Errors
 ///
-/// Returns an error when a lint is invalid, git fails, the project has no decision model, or the model fails.
+/// Returns an error when a lint is invalid, git fails, the project has no decision model, or the model fails with no
+/// fallback to judge instead.
 pub fn run_lints(
     deps: &LintDeps<'_>,
     config: &ProjectConfig,
@@ -85,25 +98,61 @@ pub fn run_lints(
     if diff.is_empty() {
         return Ok(LintOutcome::EmptyDiff { base: base.to_owned() });
     }
-    let backend = (deps.connect)(config)?
-        .ok_or_else(|| Error::Config("lints need a decision model, but [classifier].backend is `none`".to_owned()))?;
     let floor = config.lint.min_probability;
-    let summary = judge(backend.as_ref(), &lints, serde_json::json!({ "diff": diff }), floor)?;
-    Ok(LintOutcome::Judged { summary, floor })
+    let ask = |model: &dyn ClassifierBackend| judge(model, &lints, serde_json::json!({ "diff": diff }), floor);
+    let (summary, fallback_cause) = judge_with_fallback(deps, config, &ask)?;
+    Ok(LintOutcome::Judged { summary, floor, fallback_cause })
 }
 
-/// Allows a pull request against `base` only when every lint passes. Lints that cannot run refuse it too, since an
-/// agent must not open a pull request its lints never judged.
+/// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing
+/// the pull request: lints are advisory locally, and CI blocks a failing lint. Nothing to judge allows without a notice.
 #[must_use]
-pub fn require_passing_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &Path, base: &str) -> HookVerdict {
+pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &Path, base: &str) -> HookVerdict {
+    let advisory = format!(
+        "Lints are advisory here and do not block the pull request, but CI blocks it until \
+         `egregore lint --base {base}` passes."
+    );
     match run_lints(deps, config, repo_path, Some(base)) {
-        Ok(outcome) if outcome.passed() => HookVerdict::Allow,
-        Ok(outcome) => HookVerdict::Refuse(format!(
-            "Lints failed. Change the code until `egregore lint --base {base}` passes:\n{}",
-            outcome.lines().join("\n")
-        )),
-        Err(err) => HookVerdict::Refuse(format!("Lints could not run, so they block the pull request: {err}")),
+        Ok(LintOutcome::NoLints | LintOutcome::EmptyDiff { .. }) => HookVerdict::Allow,
+        Ok(outcome) => {
+            let verdict = if outcome.passed() { "Lints passed." } else { "Lints failed." };
+            HookVerdict::AllowWithNotice(format!("{verdict} {advisory}\n{}", outcome.lines().join("\n")))
+        }
+        Err(err) => HookVerdict::AllowWithNotice(format!("Lints could not run: {err}\n{advisory}")),
     }
+}
+
+/// Judges with the project's model, or with the fallback when that model cannot be built or fails a call, returning why
+/// it fell back. A model that answers is final, so a failing lint never reaches the fallback.
+fn judge_with_fallback(
+    deps: &LintDeps<'_>,
+    config: &ProjectConfig,
+    ask: &dyn Fn(&dyn ClassifierBackend) -> Result<ReviewClassifierSummary>,
+) -> Result<(ReviewClassifierSummary, Option<String>)> {
+    let judged = match (deps.connect)(config) {
+        Ok(Some(model)) => ask(model.as_ref()),
+        Ok(None) => {
+            return Err(Error::Config("lints need a decision model, but [classifier].backend is `none`".to_owned()));
+        }
+        Err(err) => Err(err),
+    };
+    let cause = match judged {
+        Ok(summary) => return Ok((summary, None)),
+        Err(cause) => cause,
+    };
+    let fallback = match (deps.fallback)(config) {
+        Ok(Some(model)) => model,
+        Ok(None) => return Err(cause),
+        Err(err) => return Err(both_failed(&cause, &err)),
+    };
+    let summary = ask(fallback.as_ref()).map_err(|err| both_failed(&cause, &err))?;
+    Ok((summary, Some(cause.to_string())))
+}
+
+fn both_failed(cause: &Error, fallback: &Error) -> Error {
+    Error::Classifier(format!(
+        "the project's decision model failed ({cause}), and so did the [lint] fallback ({fallback})"
+    ))
 }
 
 fn nothing_to_judge(reason: &str) -> String {
@@ -128,19 +177,25 @@ mod tests {
 
     use egregore_domain::hooks::HookVerdict;
 
-    use super::{LintDeps, LintOutcome, require_passing_lints, run_lints};
+    use super::{LintDeps, LintOutcome, ModelConnector, advise_on_lints, run_lints};
 
     const COMMENTS: &str = "instructions: Does a comment restate the code?\ncriteria:\n  clean: No comment restates code.\n  restates: A comment restates code.\nmerges_on: [clean]\n";
     const NAMES: &str =
         "instructions: Do names say what things are?\ncriteria:\n  clear: Yes.\n  vague: No.\nmerges_on: [clear]\n";
     const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n+// adds one to x\n+x += 1;\n";
 
+    static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     struct Repo(PathBuf);
 
     impl Repo {
         fn with_lints(lints: &[(&str, &str)]) -> Self {
             let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-            let path = std::env::temp_dir().join(format!("egregore-lint-{nanos}-{}", lints.len()));
+            let path = std::env::temp_dir().join(format!(
+                "egregore-lint-{nanos}-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
             fs::create_dir_all(&path).expect("create temp dir");
             for (name, yaml) in lints {
                 let file = path.join(".agents/lints").join(format!("{name}.yml"));
@@ -205,6 +260,7 @@ mod tests {
     /// of the requests they were sent.
     #[derive(Clone)]
     struct FakeModel {
+        name: &'static str,
         answers: Option<BTreeMap<String, ClassifierAnswer>>,
         requests: Rc<RefCell<Vec<ClassificationRequest>>>,
     }
@@ -218,11 +274,15 @@ mod tests {
                     ((*lint).to_owned(), ClassifierAnswer { choice: (*choice).to_owned(), probabilities })
                 })
                 .collect();
-            Self { answers: Some(answers), requests: Rc::default() }
+            Self { name: "fake-model", answers: Some(answers), requests: Rc::default() }
         }
 
         fn failing() -> Self {
-            Self { answers: None, requests: Rc::default() }
+            Self { name: "fake-model", answers: None, requests: Rc::default() }
+        }
+
+        fn named(self, name: &'static str) -> Self {
+            Self { name, ..self }
         }
     }
 
@@ -234,7 +294,7 @@ mod tests {
         fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
             self.requests.borrow_mut().push(request.clone());
             let answers = self.answers.clone().ok_or_else(|| Error::Classifier("model unreachable".to_owned()))?;
-            Ok(ClassificationResponse { model: "fake-model".to_owned(), usage: ClassifierUsage::default(), answers })
+            Ok(ClassificationResponse { model: self.name.to_owned(), usage: ClassifierUsage::default(), answers })
         }
     }
 
@@ -242,10 +302,27 @@ mod tests {
         ProjectConfig::parse(toml).expect("manifest")
     }
 
+    fn serving(model: &FakeModel) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + '_ {
+        move |_| Ok(Some(Box::new(model.clone())))
+    }
+
+    fn no_fallback(_: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
+        Ok(None)
+    }
+
+    fn unbuildable(_: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
+        Err(Error::Config("TYPESAFE_API_KEY must be set".to_owned()))
+    }
+
     fn lint_from(model: &FakeModel, repo: &Repo, git: &FakeGit, toml: &str, base: Option<&str>) -> Result<LintOutcome> {
-        let connect =
-            |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
-        run_lints(&LintDeps { git, connect: &connect }, &manifest(toml), &repo.0, base)
+        run_lints(&LintDeps { git, connect: &serving(model), fallback: &no_fallback }, &manifest(toml), &repo.0, base)
+    }
+
+    /// Lints the default diff with `connect` building the project's model and `fallback` the model behind it.
+    fn lint_falling_back(connect: &ModelConnector<'_>, fallback: &ModelConnector<'_>) -> Result<LintOutcome> {
+        let repo = Repo::with_lints(&[("comments", COMMENTS)]);
+        let git = FakeGit::serving(DIFF);
+        run_lints(&LintDeps { git: &git, connect, fallback }, &manifest(""), &repo.0, None)
     }
 
     fn lint_with(model: &FakeModel, repo: &Repo, git: &FakeGit, toml: &str) -> Result<LintOutcome> {
@@ -263,7 +340,8 @@ mod tests {
             connected.set(true);
             Ok(None)
         };
-        let outcome = run_lints(&LintDeps { git, connect: &connect }, &manifest(toml), &repo.0, None);
+        let outcome =
+            run_lints(&LintDeps { git, connect: &connect, fallback: &no_fallback }, &manifest(toml), &repo.0, None);
         (outcome, connected.get())
     }
 
@@ -415,30 +493,138 @@ mod tests {
         assert!(message.contains("backend is `none`"), "{message}");
     }
 
-    fn gate(model: &FakeModel, repo: &Repo) -> HookVerdict {
-        let connect =
-            |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
+    #[test]
+    fn unbuildable_model_falls_back_naming_the_fallback_model_and_why() {
+        let local = clean_at(0.9).named("chorus:clef");
+
+        let outcome = lint_falling_back(&unbuildable, &serving(&local)).expect("fallback judges");
+
+        assert!(outcome.passed());
+        assert_eq!(
+            outcome.lines(),
+            [
+                "[PASS] comments             clean; passing choices 0.90",
+                "1 of 1 lints pass, judged by chorus:clef as the [lint] fallback, because the project's decision model \
+                 failed: Configuration error: TYPESAFE_API_KEY must be set",
+            ]
+        );
+    }
+
+    #[test]
+    fn model_failing_mid_call_falls_back_after_asking_it_once() {
+        let primary = FakeModel::failing();
+        let local = clean_at(0.3).named("chorus:clef");
+
+        let outcome = lint_falling_back(&serving(&primary), &serving(&local)).expect("fallback judges");
+
+        assert!(!outcome.passed());
+        assert_eq!(
+            outcome.lines()[1],
+            "0 of 1 lints pass, judged by chorus:clef as the [lint] fallback, because the project's decision model \
+             failed: Classifier error: model unreachable"
+        );
+        assert_eq!(primary.requests.borrow().len(), 1);
+        assert_eq!(local.requests.borrow().len(), 1);
+    }
+
+    /// Fallback connector that records whether it ran and has a model to give.
+    fn recorded_fallback<'a>(
+        consulted: &'a Cell<bool>,
+        model: &'a FakeModel,
+    ) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
+        move |_| {
+            consulted.set(true);
+            Ok(Some(Box::new(model.clone())))
+        }
+    }
+
+    #[test]
+    fn failing_lint_is_final_and_never_reaches_the_fallback() {
+        let consulted = Cell::new(false);
+        let local = clean_at(0.9).named("chorus:clef");
+
+        let outcome = lint_falling_back(&serving(&clean_at(0.3)), &recorded_fallback(&consulted, &local))
+            .expect("primary judges");
+
+        assert!(!outcome.passed());
+        assert_eq!(outcome.lines()[1], "0 of 1 lints pass, judged by fake-model");
+        assert!(!consulted.get());
+    }
+
+    #[test]
+    fn project_without_a_decision_model_never_reaches_the_fallback() {
+        let consulted = Cell::new(false);
+        let local = clean_at(0.9);
+        let no_model = |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(None) };
+
+        let result = lint_falling_back(&no_model, &recorded_fallback(&consulted, &local));
+
+        let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
+        assert!(message.contains("backend is `none`"), "{message}");
+        assert!(!consulted.get());
+    }
+
+    #[test]
+    fn model_failure_without_a_fallback_keeps_its_own_error() {
+        let result = lint_falling_back(&unbuildable, &no_fallback);
+
+        let Err(Error::Config(message)) = result else { panic!("expected the model's config error, got {result:?}") };
+        assert_eq!(message, "TYPESAFE_API_KEY must be set");
+    }
+
+    #[test]
+    fn fallback_that_fails_its_call_reports_both_failures() {
+        let local = FakeModel::failing();
+
+        let result = lint_falling_back(&unbuildable, &serving(&local));
+
+        let Err(Error::Classifier(message)) = result else { panic!("expected a classifier error, got {result:?}") };
+        assert_eq!(
+            message,
+            "the project's decision model failed (Configuration error: TYPESAFE_API_KEY must be set), and so did the \
+             [lint] fallback (Classifier error: model unreachable)"
+        );
+    }
+
+    #[test]
+    fn fallback_that_cannot_be_built_reports_both_failures() {
+        let result = lint_falling_back(&unbuildable, &unbuildable);
+
+        let Err(Error::Classifier(message)) = result else { panic!("expected a classifier error, got {result:?}") };
+        assert!(message.ends_with("[lint] fallback (Configuration error: TYPESAFE_API_KEY must be set)"), "{message}");
+    }
+
+    fn advise(model: &FakeModel, repo: &Repo) -> HookVerdict {
         let git = FakeGit::serving(DIFF);
-        require_passing_lints(&LintDeps { git: &git, connect: &connect }, &manifest(""), &repo.0, "origin/main")
+        let deps = LintDeps { git: &git, connect: &serving(model), fallback: &no_fallback };
+        advise_on_lints(&deps, &manifest(""), &repo.0, "origin/main")
     }
 
     #[test]
-    fn passing_lints_let_the_pull_request_through() {
+    fn passing_lints_allow_the_pull_request_showing_their_lines() {
         let repo = Repo::with_lints(&[("comments", COMMENTS)]);
-
-        assert_eq!(gate(&clean_at(0.9), &repo), HookVerdict::Allow);
-    }
-
-    #[test]
-    fn failing_lint_refuses_the_pull_request_naming_the_lint_and_its_probability() {
-        let repo = Repo::with_lints(&[("comments", COMMENTS)]);
-
-        let verdict = gate(&clean_at(0.3), &repo);
 
         assert_eq!(
-            verdict,
-            HookVerdict::Refuse(
-                "Lints failed. Change the code until `egregore lint --base origin/main` passes:\n\
+            advise(&clean_at(0.9), &repo),
+            HookVerdict::AllowWithNotice(
+                "Lints passed. Lints are advisory here and do not block the pull request, but CI blocks it until \
+                 `egregore lint --base origin/main` passes.\n\
+                 [PASS] comments             clean; passing choices 0.90\n\
+                 1 of 1 lints pass, judged by fake-model"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn failing_lint_allows_the_pull_request_with_an_advisory_naming_the_lint() {
+        let repo = Repo::with_lints(&[("comments", COMMENTS)]);
+
+        assert_eq!(
+            advise(&clean_at(0.3), &repo),
+            HookVerdict::AllowWithNotice(
+                "Lints failed. Lints are advisory here and do not block the pull request, but CI blocks it until \
+                 `egregore lint --base origin/main` passes.\n\
                  [FAIL] comments             clean; passing choices 0.30, needs 0.80\n\
                  0 of 1 lints pass, judged by fake-model"
                     .to_owned()
@@ -447,13 +633,24 @@ mod tests {
     }
 
     #[test]
-    fn lints_that_cannot_run_refuse_the_pull_request() {
+    fn lints_that_cannot_run_allow_the_pull_request_saying_why() {
         let repo = Repo::with_lints(&[("comments", COMMENTS)]);
 
-        let verdict = gate(&FakeModel::failing(), &repo);
+        assert_eq!(
+            advise(&FakeModel::failing(), &repo),
+            HookVerdict::AllowWithNotice(
+                "Lints could not run: Classifier error: model unreachable\n\
+                 Lints are advisory here and do not block the pull request, but CI blocks it until \
+                 `egregore lint --base origin/main` passes."
+                    .to_owned()
+            )
+        );
+    }
 
-        let HookVerdict::Refuse(reason) = verdict else { panic!("expected a refusal, got {verdict:?}") };
-        assert!(reason.starts_with("Lints could not run, so they block the pull request: "), "{reason}");
-        assert!(reason.contains("model unreachable"), "{reason}");
+    #[test]
+    fn nothing_to_judge_allows_without_a_notice() {
+        let repo = Repo::with_lints(&[]);
+
+        assert_eq!(advise(&FakeModel::failing(), &repo), HookVerdict::Allow);
     }
 }

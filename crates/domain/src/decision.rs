@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::config::{ClassifierBackendKind, ClassifierConfig};
+use crate::config::{ClassifierBackendKind, ClassifierConfig, LintFallback};
 use crate::error::{Error, Result};
 
 /// Names Jev wherever a decision model name is accepted, so no local model may take it.
@@ -86,6 +86,31 @@ pub fn choose_decision_model(
     }
 }
 
+/// Chooses the local model that judges a project's lints when its chosen decision model cannot be built or fails a
+/// call, or returns `None` when the lints have no fallback.
+///
+/// Only `[lint] fallback = "local"` falls back, to the machine's `[decision].default` when it names a local model. An
+/// explicit `--decision-model` gets no fallback, since the caller chose. A project that names no backend already runs
+/// the machine's default, and a `local` project runs only local models, so neither has another model to fall back to.
+#[must_use]
+pub fn choose_lint_fallback(
+    fallback: LintFallback,
+    flag: Option<&str>,
+    project: &ClassifierConfig,
+    machine: Option<&DecisionConfig>,
+) -> Option<DecisionChoice> {
+    if fallback == LintFallback::None
+        || flag.is_some()
+        || !project.explicit_backend
+        || project.backend == ClassifierBackendKind::Local
+    {
+        return None;
+    }
+    let decision = machine?;
+    let name = decision.default.as_deref()?;
+    decision.models.get(name).map(|model| DecisionChoice::Local { name: name.to_owned(), model: model.clone() })
+}
+
 /// Chooses the machine model for a project whose `[classifier].backend` is `local`: the `--decision-model` flag, else
 /// the machine's `[decision].default`.
 ///
@@ -163,8 +188,8 @@ fn default_decide_command() -> Vec<String> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{DecisionChoice, DecisionConfig, LocalDecisionModel, choose_decision_model};
-    use crate::config::{ClassifierBackendKind, ClassifierConfig, ProjectConfig};
+    use super::{DecisionChoice, DecisionConfig, LocalDecisionModel, choose_decision_model, choose_lint_fallback};
+    use crate::config::{ClassifierBackendKind, ClassifierConfig, LintFallback, ProjectConfig};
     use crate::daemon::DaemonConfig;
     use crate::error::Error;
 
@@ -355,6 +380,60 @@ command = ["/opt/chorus/bin/chorus-decide", "--context-size", "8192"]
             message.ends_with("but unknown local decision model `t-decison`; local models: clef, t-decision"),
             "{message}"
         );
+    }
+
+    fn jev_project() -> ClassifierConfig {
+        project("[classifier]\nbackend = \"jev\"")
+    }
+
+    #[test]
+    fn local_lint_fallback_is_the_machine_default_for_a_project_that_names_its_backend() {
+        let fallback = choose_lint_fallback(LintFallback::Local, None, &jev_project(), Some(&machine()));
+
+        assert_eq!(fallback, Some(local("t-decision", "/models/t-decision.gguf")));
+    }
+
+    #[test]
+    fn lints_never_fall_back_by_default() {
+        let fallback = choose_lint_fallback(LintFallback::None, None, &jev_project(), Some(&machine()));
+
+        assert_eq!(fallback, None);
+    }
+
+    #[test]
+    fn explicit_decision_model_has_no_lint_fallback() {
+        let fallback = choose_lint_fallback(LintFallback::Local, Some("jev"), &jev_project(), Some(&machine()));
+
+        assert_eq!(fallback, None);
+    }
+
+    #[test]
+    fn project_without_a_named_backend_has_no_lint_fallback_since_it_already_runs_the_machine_default() {
+        let fallback = choose_lint_fallback(LintFallback::Local, None, &project(""), Some(&machine()));
+
+        assert_eq!(fallback, None);
+    }
+
+    #[test]
+    fn local_project_has_no_lint_fallback() {
+        let local_project = project("[classifier]\nbackend = \"local\"");
+
+        let fallback = choose_lint_fallback(LintFallback::Local, None, &local_project, Some(&machine()));
+
+        assert_eq!(fallback, None);
+    }
+
+    #[test]
+    fn machine_without_a_local_default_has_no_lint_fallback() {
+        let jev_default =
+            DaemonConfig::parse("[decision]\ndefault = \"jev\"\n[decision.models.clef]\npath = \"/m.gguf\"")
+                .expect("config")
+                .decision;
+        let no_default = DaemonConfig::parse("[decision.models.clef]\npath = \"/m.gguf\"").expect("config").decision;
+
+        assert_eq!(choose_lint_fallback(LintFallback::Local, None, &jev_project(), jev_default.as_ref()), None);
+        assert_eq!(choose_lint_fallback(LintFallback::Local, None, &jev_project(), no_default.as_ref()), None);
+        assert_eq!(choose_lint_fallback(LintFallback::Local, None, &jev_project(), None), None);
     }
 
     #[test]

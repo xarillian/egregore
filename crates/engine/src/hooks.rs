@@ -10,7 +10,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::hooks::{HookVerdict, validate_commit_message, validate_pr_body};
 
-use crate::lint::{LintDeps, require_passing_lints};
+use crate::lint::{LintDeps, advise_on_lints};
 
 const MAX_OUTPUT_CHARS: usize = 4000;
 
@@ -81,8 +81,9 @@ pub fn run_commit_msg(message: &str) -> HookVerdict {
     validate_commit_message(message)
 }
 
-/// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules, then requires every lint to
-/// pass against `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base CI lints against.
+/// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules, then runs the lints against
+/// `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base CI lints against. Only the body can
+/// refuse; the lints come back as an advisory notice.
 ///
 /// # Errors
 ///
@@ -102,7 +103,7 @@ pub fn run_preflight(
         return Ok(body_verdict);
     }
     let base = format!("origin/{}", base_branch.unwrap_or(&config.default_branch));
-    Ok(require_passing_lints(lints, &config, repo_path, &base))
+    Ok(advise_on_lints(lints, &config, repo_path, &base))
 }
 
 /// Runs the repository's `verify_cmd` when the worktree changed since the last passing check.
@@ -194,11 +195,15 @@ fn worktree_changed_against_default(repo_path: &Path, default_branch: &str) -> b
         .map_or(true, |st| !st.success())
 }
 
+static NEXT_INDEX_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn worktree_tree_hash(repo_path: &Path, git_dir: &Path) -> Result<String> {
     let real_index = git_dir.join("index");
     let scratch_dir = env::temp_dir().join(format!(
-        "egregore-index-{}",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        "egregore-index-{}-{}-{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
+        std::process::id(),
+        NEXT_INDEX_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     fs::create_dir_all(&scratch_dir)?;
     let scratch_index = scratch_dir.join("index");

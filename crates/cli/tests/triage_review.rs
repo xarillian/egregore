@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A git checkout with a change for issue 12 on a feature branch, plus a machine config whose default model is a
 /// `chorus-decide` that always fails, so a run that reached a classifier could not exit 0 or 1.
+static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct Checkout {
     root: PathBuf,
 }
@@ -15,7 +17,13 @@ struct Checkout {
 impl Checkout {
     fn new(name: &str, manifest: &str) -> io::Result<Self> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let checkout = Self { root: std::env::temp_dir().join(format!("egregore-cli-review-{name}-{nanos}")) };
+        let checkout = Self {
+            root: std::env::temp_dir().join(format!(
+                "egregore-cli-review-{name}-{nanos}-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            )),
+        };
         checkout.write("repo/.agents/egregore.toml", manifest)?;
         checkout.write("repo/.agents/protected", "Cargo.toml\n")?;
         checkout.write("repo/Cargo.toml", "[package]\nname = \"demo\"\n")?;

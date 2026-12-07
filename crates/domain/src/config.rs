@@ -242,6 +242,18 @@ impl Default for ReviewConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LintConfig {
     pub min_probability: ProbabilityFloor,
+    pub fallback: LintFallback,
+}
+
+/// Model that judges a project's lints when its own decision model cannot be built or fails a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LintFallback {
+    /// Leaves the lints unable to run.
+    #[default]
+    None,
+    /// Falls back to the machine's `[decision].default` local model, when the machine names one.
+    Local,
 }
 
 /// Worktree configuration from `[worktree]` in `.agents/egregore.toml`.
@@ -356,6 +368,7 @@ struct RawReviewConfig {
 #[serde(deny_unknown_fields)]
 struct RawLintConfig {
     min_probability: Option<f64>,
+    fallback: Option<LintFallback>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -529,10 +542,14 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
 }
 
 fn parse_lint(raw: Option<RawLintConfig>) -> Result<LintConfig> {
-    match raw.and_then(|l| l.min_probability) {
-        Some(value) => Ok(LintConfig { min_probability: ProbabilityFloor::new(value)? }),
-        None => Ok(LintConfig::default()),
-    }
+    let Some(l) = raw else {
+        return Ok(LintConfig::default());
+    };
+    let min_probability = match l.min_probability {
+        Some(value) => ProbabilityFloor::new(value)?,
+        None => ProbabilityFloor::default(),
+    };
+    Ok(LintConfig { min_probability, fallback: l.fallback.unwrap_or_default() })
 }
 
 fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
@@ -607,8 +624,10 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AutoMergeMode, ClassifierBackendKind, ForgeKind, ProbabilityFloor, ProjectConfig, SnagTarget, TrackerKind,
+        AutoMergeMode, ClassifierBackendKind, ForgeKind, LintFallback, ProbabilityFloor, ProjectConfig, SnagTarget,
+        TrackerKind,
     };
+    use crate::error::Error;
     use crate::ports::RepoId;
 
     #[test]
@@ -725,6 +744,25 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.5").is_err());
         assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.0").is_ok());
         assert!(ProjectConfig::parse("[lint]\nfloor = 0.9").is_err());
+    }
+
+    #[test]
+    fn lint_fallback_defaults_to_none_and_reads_local() {
+        let silent = ProjectConfig::parse("[lint]\nmin_probability = 0.9").expect("lint table");
+        let local = ProjectConfig::parse("[lint]\nfallback = \"local\"").expect("local fallback");
+
+        assert_eq!(ProjectConfig::parse("").expect("empty").lint.fallback, LintFallback::None);
+        assert_eq!(silent.lint.fallback, LintFallback::None);
+        assert_eq!(local.lint.fallback, LintFallback::Local);
+        assert_eq!(local.lint.min_probability.get(), 0.8);
+    }
+
+    #[test]
+    fn unknown_lint_fallback_is_a_config_error() {
+        let result = ProjectConfig::parse("[lint]\nfallback = \"jev\"");
+
+        let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
+        assert!(message.contains("unknown variant `jev`"), "{message}");
     }
 
     #[test]

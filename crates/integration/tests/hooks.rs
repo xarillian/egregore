@@ -11,7 +11,7 @@ use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_stop}
 use egregore_engine::lint::LintDeps;
 use support::{
     ClassifierSet, FixedModel, TempRepo, create_executable_script, lint_deps_without_model, linted_repo_with_change,
-    write_standard_classifiers,
+    no_fallback, write_standard_classifiers,
 };
 
 #[test]
@@ -63,24 +63,40 @@ Revert the merge commit.
 
 const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n";
 
-/// Runs `preflight` on a valid body in `repo` with `model` judging its lints.
-fn preflight_judged_by(repo: &TempRepo, model: &FixedModel) -> Result<HookVerdict> {
+/// Runs `preflight` on `body` in `repo` with `model` judging its lints.
+fn preflight_judged_by(repo: &TempRepo, model: &FixedModel, body: &str) -> Result<HookVerdict> {
     let connect =
         |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
-    let lints = LintDeps { git: &LocalGit::default(), connect: &connect };
-    run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lints)
+    let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback };
+    run_preflight(&repo.path, body, "egregore/9-feature", None, &lints)
 }
 
 #[test]
-fn preflight_refuses_a_failing_lint_naming_it_and_its_probability() {
+fn preflight_allows_a_failing_lint_with_an_advisory_naming_it_and_its_probability() {
     let repo = linted_repo_with_change("preflight-lint-fail").expect("linted repo");
     let model = FixedModel::answering("comments", "restates", 0.9, "clean");
 
-    let verdict = preflight_judged_by(&repo, &model).expect("preflight");
+    let verdict = preflight_judged_by(&repo, &model, VALID_PR).expect("preflight");
 
-    let HookVerdict::Refuse(reason) = verdict else { panic!("a failing lint must refuse, got {verdict:?}") };
-    assert!(reason.contains("egregore lint --base origin/main"), "{reason}");
-    assert!(reason.contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"), "{reason}");
+    let HookVerdict::AllowWithNotice(notice) = verdict else {
+        panic!("a failing lint must only advise, got {verdict:?}")
+    };
+    assert!(notice.starts_with("Lints failed. Lints are advisory here"), "{notice}");
+    assert!(notice.contains("CI blocks it until `egregore lint --base origin/main` passes"), "{notice}");
+    assert!(notice.contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"), "{notice}");
+}
+
+#[test]
+fn preflight_still_refuses_a_bad_body_before_judging_lints() {
+    let repo = linted_repo_with_change("preflight-bad-body").expect("linted repo");
+    let model = FixedModel::answering("comments", "restates", 0.9, "clean");
+
+    let verdict =
+        preflight_judged_by(&repo, &model, &VALID_PR.replace("# Reversion", "# Rollback")).expect("preflight");
+
+    let HookVerdict::Refuse(reason) = verdict else { panic!("a bad body must refuse, got {verdict:?}") };
+    assert!(reason.contains("missing required `reversion` section heading"), "{reason}");
+    assert!(model.diffs_seen().is_empty());
 }
 
 #[test]
@@ -88,7 +104,10 @@ fn preflight_allows_a_change_every_lint_passes() {
     let repo = linted_repo_with_change("preflight-lint-pass").expect("linted repo");
     let model = FixedModel::answering("comments", "clean", 0.95, "restates");
 
-    assert_eq!(preflight_judged_by(&repo, &model).expect("preflight"), HookVerdict::Allow);
+    let verdict = preflight_judged_by(&repo, &model, VALID_PR).expect("preflight");
+
+    let HookVerdict::AllowWithNotice(notice) = verdict else { panic!("passing lints must allow, got {verdict:?}") };
+    assert!(notice.starts_with("Lints passed."), "{notice}");
 }
 
 #[test]
@@ -103,15 +122,20 @@ fn preflight_without_lints_never_reaches_a_decision_model() {
 }
 
 #[test]
-fn preflight_refuses_when_its_lints_cannot_run() {
+fn preflight_allows_when_its_lints_cannot_run_saying_why() {
     let repo = linted_repo_with_change("preflight-lint-error").expect("linted repo");
 
     let verdict =
         run_preflight(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
 
-    let HookVerdict::Refuse(reason) = verdict.expect("preflight") else { panic!("lints that cannot run must refuse") };
-    assert!(reason.contains("Lints could not run"), "{reason}");
-    assert!(reason.contains("this test has no decision model"), "{reason}");
+    let HookVerdict::AllowWithNotice(notice) = verdict.expect("preflight") else {
+        panic!("lints that cannot run must only advise")
+    };
+    assert!(
+        notice.starts_with("Lints could not run: Configuration error: this test has no decision model"),
+        "{notice}"
+    );
+    assert!(notice.contains("Lints are advisory here"), "{notice}");
 }
 
 #[test]
