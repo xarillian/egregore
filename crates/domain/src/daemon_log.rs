@@ -1,0 +1,338 @@
+//! Events the daemon writes to its log as it acts, so a maintainer can follow the factory from one terminal.
+
+use std::path::Path;
+
+use crate::error::Error;
+use crate::labels::Priority;
+use crate::ports::{IssueId, IssueTransition, RepoId};
+
+/// One action or outcome of a daemon pass, written as one line of the daemon log.
+#[derive(Debug)]
+pub enum DaemonEvent<'a> {
+    PassStarted {
+        projects: &'a [RepoId],
+    },
+    PassFinished {
+        tally: PassTally,
+        took_secs: u64,
+        next_pass_at: Option<u64>,
+    },
+    AgentLaunched {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        title: &'a str,
+        priority: Priority,
+        agent: &'a AgentTerminal,
+    },
+    RepairLaunched {
+        repo: &'a RepoId,
+        pr_number: u64,
+        failed_run_url: &'a str,
+        agent: &'a AgentTerminal,
+    },
+    WorktreeRemoved {
+        worktree: &'a Path,
+        branch: &'a str,
+        reason: CleanupReason,
+    },
+    IssueClaimed {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        transition: &'a IssueTransition,
+    },
+    ProjectPaused {
+        repo: &'a RepoId,
+        failed_run_url: &'a str,
+    },
+    HarnessRateLimited {
+        harness: &'a str,
+        cooldown_ends_at: u64,
+        reason: &'a str,
+    },
+    CallFailed {
+        repo: Option<&'a RepoId>,
+        call: &'a str,
+        error: &'a Error,
+    },
+}
+
+/// Counts of what one pass did, closing the pass in the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassTally {
+    pub launched: usize,
+    pub repaired: usize,
+    pub cleaned: usize,
+    pub paused: usize,
+    pub rate_limited: usize,
+    pub active: usize,
+}
+
+/// Terminal and harness settings of an agent the daemon launched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTerminal {
+    pub address: String,
+    pub name: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub branch: String,
+}
+
+/// Why the daemon removed a worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupReason {
+    PullRequestMerged,
+    PullRequestClosed,
+}
+
+impl DaemonEvent<'_> {
+    /// Returns the event as one line of text, writing each time in it with `local_time` from Unix epoch seconds.
+    #[must_use]
+    pub fn describe(&self, local_time: &dyn Fn(u64) -> String) -> String {
+        let text = match self {
+            Self::PassStarted { projects } => describe_pass_start(projects),
+            Self::PassFinished { tally, took_secs, next_pass_at } => {
+                describe_pass_end(*tally, *took_secs, next_pass_at.map(local_time))
+            }
+            Self::AgentLaunched { repo, issue_id, title, priority, agent } => format!(
+                "Launched {} \"{title}\" ({}) {}.",
+                issue_ref(repo, issue_id),
+                priority.name().unwrap_or("no priority"),
+                describe_agent(agent)
+            ),
+            Self::RepairLaunched { repo, pr_number, failed_run_url, agent } => format!(
+                "Repairing {repo} pull request #{pr_number}, whose CI failed in {failed_run_url}, {}.",
+                describe_agent(agent)
+            ),
+            Self::WorktreeRemoved { worktree, branch, reason } => {
+                format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
+            }
+            Self::IssueClaimed { repo, issue_id, transition } => describe_claim(&issue_ref(repo, issue_id), transition),
+            Self::ProjectPaused { repo, failed_run_url } => {
+                format!("Paused dispatch to {repo} because its default branch CI failed in {failed_run_url}.")
+            }
+            Self::HarnessRateLimited { harness, cooldown_ends_at, reason } => {
+                format!("Rate-limited {harness} until {}: {reason}", local_time(*cooldown_ends_at))
+            }
+            Self::CallFailed { repo, call, error } => match repo {
+                Some(repo) => format!("Stopping: {call} failed for {repo}: {error}"),
+                None => format!("Stopping: {call} failed: {error}"),
+            },
+        };
+        one_line(&text)
+    }
+}
+
+impl CleanupReason {
+    const fn describe(self) -> &'static str {
+        match self {
+            Self::PullRequestMerged => "its pull request merged",
+            Self::PullRequestClosed => "its pull request was closed",
+        }
+    }
+}
+
+fn describe_pass_start(projects: &[RepoId]) -> String {
+    if projects.is_empty() {
+        return "Pass started with no projects to poll.".to_owned();
+    }
+    let names: Vec<String> = projects.iter().map(ToString::to_string).collect();
+    format!("Pass started, polling {}.", names.join(", "))
+}
+
+fn describe_pass_end(tally: PassTally, took_secs: u64, next_pass_at: Option<String>) -> String {
+    let PassTally { launched, repaired, cleaned, paused, rate_limited, active } = tally;
+    let next = next_pass_at.map_or_else(|| "No next pass.".to_owned(), |at| format!("Next pass by {at}."));
+    format!(
+        "Pass complete in {took_secs}s: {launched} launched, {repaired} repaired, {cleaned} cleaned, {paused} paused \
+         (default branch red), {rate_limited} rate-limited, {active} active. {next}"
+    )
+}
+
+fn describe_agent(agent: &AgentTerminal) -> String {
+    let AgentTerminal { address, name, harness, model, effort, branch } = agent;
+    format!("in terminal {address} ({name}) with {harness}, model {model}, effort {effort}, on branch {branch}")
+}
+
+fn describe_claim(issue: &str, transition: &IssueTransition) -> String {
+    match transition {
+        IssueTransition::Labels { removed, added } => {
+            format!("Relabelled {issue}: removed {}, added {}.", removed.join(", "), added.join(", "))
+        }
+        IssueTransition::State { to } => format!("Moved {issue} to {to}."),
+    }
+}
+
+/// Joins a GitHub or GitLab number to its repository as `owner/repo#12`, and a Linear identifier as `owner/repo OPS-7`.
+fn issue_ref(repo: &RepoId, issue_id: &IssueId) -> String {
+    match issue_id {
+        IssueId::GitHub(_) | IssueId::GitLab(_) => format!("{repo}{issue_id}"),
+        IssueId::Linear(_) => format!("{repo} {issue_id}"),
+    }
+}
+
+/// Keeps one event per line when an error or a harness reason spans several.
+fn one_line(text: &str) -> String {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally};
+    use crate::error::Error;
+    use crate::labels::Priority;
+    use crate::ports::{IssueId, IssueTransition, RepoId};
+
+    fn repo(slug: &str) -> RepoId {
+        RepoId::parse(slug).expect("slug")
+    }
+
+    fn describe(event: &DaemonEvent<'_>) -> String {
+        event.describe(&|secs| format!("<{secs}>"))
+    }
+
+    fn agent() -> AgentTerminal {
+        AgentTerminal {
+            address: "t42".to_owned(),
+            name: "issue-11".to_owned(),
+            harness: "claude".to_owned(),
+            model: "opus".to_owned(),
+            effort: "high".to_owned(),
+            branch: "egregore/issue-11".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_pass_start_names_each_project_it_polls() {
+        let projects = [repo("acme/green"), repo("acme/red")];
+
+        assert_eq!(
+            describe(&DaemonEvent::PassStarted { projects: &projects }),
+            "Pass started, polling acme/green, acme/red."
+        );
+        assert_eq!(describe(&DaemonEvent::PassStarted { projects: &[] }), "Pass started with no projects to poll.");
+    }
+
+    #[test]
+    fn a_pass_end_keeps_the_counts_and_adds_its_duration_and_the_next_pass() {
+        let tally = PassTally { launched: 1, repaired: 2, cleaned: 3, paused: 4, rate_limited: 5, active: 6 };
+
+        let looping = DaemonEvent::PassFinished { tally, took_secs: 7, next_pass_at: Some(300) };
+        let once = DaemonEvent::PassFinished { tally, took_secs: 0, next_pass_at: None };
+
+        assert_eq!(
+            describe(&looping),
+            "Pass complete in 7s: 1 launched, 2 repaired, 3 cleaned, 4 paused (default branch red), 5 rate-limited, 6 \
+             active. Next pass by <300>."
+        );
+        assert!(describe(&once).ends_with("6 active. No next pass."), "{}", describe(&once));
+    }
+
+    #[test]
+    fn a_launch_names_the_issue_its_priority_and_the_agent_terminal() {
+        let (green, agent) = (repo("acme/green"), agent());
+        let launched = |issue_id: &IssueId, priority| {
+            describe(&DaemonEvent::AgentLaunched {
+                repo: &green,
+                issue_id,
+                title: "Add a flag",
+                priority,
+                agent: &agent,
+            })
+        };
+
+        assert_eq!(
+            launched(&IssueId::GitHub(11), Priority::P1),
+            "Launched acme/green#11 \"Add a flag\" (p1) in terminal t42 (issue-11) with claude, model opus, effort \
+             high, on branch egregore/issue-11."
+        );
+        assert!(
+            launched(&IssueId::Linear("OPS-7".to_owned()), Priority::Unset)
+                .starts_with("Launched acme/green OPS-7 \"Add a flag\" (no priority) in terminal t42")
+        );
+    }
+
+    #[test]
+    fn a_repair_names_the_pull_request_its_failed_run_and_the_agent_terminal() {
+        let (green, agent) = (repo("acme/green"), agent());
+
+        let line = describe(&DaemonEvent::RepairLaunched {
+            repo: &green,
+            pr_number: 9,
+            failed_run_url: "https://ci.example/runs/3",
+            agent: &agent,
+        });
+
+        assert_eq!(
+            line,
+            "Repairing acme/green pull request #9, whose CI failed in https://ci.example/runs/3, in terminal t42 \
+             (issue-11) with claude, model opus, effort high, on branch egregore/issue-11."
+        );
+    }
+
+    #[test]
+    fn a_cleanup_names_the_worktree_its_branch_and_why() {
+        let removed = |reason| {
+            describe(&DaemonEvent::WorktreeRemoved {
+                worktree: Path::new("/wt/issue-1"),
+                branch: "egregore/issue-1",
+                reason,
+            })
+        };
+
+        assert_eq!(
+            removed(CleanupReason::PullRequestMerged),
+            "Removed worktree /wt/issue-1 (branch egregore/issue-1) because its pull request merged."
+        );
+        assert!(removed(CleanupReason::PullRequestClosed).ends_with("because its pull request was closed."));
+    }
+
+    #[test]
+    fn a_claim_names_the_labels_it_swapped_or_the_state_it_moved_to() {
+        let green = repo("acme/green");
+        let labels = IssueTransition::Labels {
+            removed: vec!["ready".to_owned()],
+            added: vec!["busy".to_owned(), "mine".to_owned()],
+        };
+        let state = IssueTransition::State { to: "In Progress".to_owned() };
+        let claimed = |issue_id: &IssueId, transition| {
+            describe(&DaemonEvent::IssueClaimed { repo: &green, issue_id, transition })
+        };
+
+        assert_eq!(claimed(&IssueId::GitLab(4), &labels), "Relabelled acme/green#4: removed ready, added busy, mine.");
+        assert_eq!(claimed(&IssueId::Linear("OPS-7".to_owned()), &state), "Moved acme/green OPS-7 to In Progress.");
+    }
+
+    #[test]
+    fn a_pause_names_the_failed_run_and_a_rate_limit_names_when_its_cooldown_ends() {
+        let red = repo("acme/red");
+
+        let paused = describe(&DaemonEvent::ProjectPaused { repo: &red, failed_run_url: "https://ci.example/runs/8" });
+        let limited = describe(&DaemonEvent::HarnessRateLimited {
+            harness: "claude",
+            cooldown_ends_at: 1_800,
+            reason: "429 Too Many Requests\n  retry later",
+        });
+
+        assert_eq!(
+            paused,
+            "Paused dispatch to acme/red because its default branch CI failed in https://ci.example/runs/8."
+        );
+        assert_eq!(limited, "Rate-limited claude until <1800>: 429 Too Many Requests retry later");
+    }
+
+    #[test]
+    fn a_failed_call_names_the_project_the_call_and_the_error() {
+        let green = repo("acme/green");
+        let error = Error::Forge("502 Bad Gateway".to_owned());
+
+        let for_project =
+            describe(&DaemonEvent::CallFailed { repo: Some(&green), call: "list ready issues", error: &error });
+        let for_daemon = describe(&DaemonEvent::CallFailed { repo: None, call: "list terminals", error: &error });
+
+        assert_eq!(for_project, "Stopping: list ready issues failed for acme/green: Code forge error: 502 Bad Gateway");
+        assert_eq!(for_daemon, "Stopping: list terminals failed: Code forge error: 502 Bad Gateway");
+    }
+}

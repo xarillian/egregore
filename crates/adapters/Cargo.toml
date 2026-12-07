@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 egregore-domain = { workspace = true }
+jiff = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

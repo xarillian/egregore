@@ -225,6 +225,8 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
    After each pass, the daemon holds a sleep inhibitor while agent runs are active and sends the morning digest when it is due. Between passes it waits `poll_interval_secs` (default `300`).
 
+   The daemon writes each action as one line to stdout and appends the line to `$XDG_STATE_HOME/egregore/daemon.log`, or `~/.local/state/egregore/daemon.log` when `XDG_STATE_HOME` is unset. Each line starts with the local time in RFC 3339 form with its UTC offset. A pass opens with a line naming the projects it polls and closes with its counts, its duration, and the latest time of the next pass. Between them, each agent launch, CI repair, worktree removal, issue claim, red-branch pause, and rate limit gets a line naming what it acted on and why. A failed forge, tracker, launcher, or ledger call writes the project, the call, and the error before the daemon stops. Egregore never rotates the log.
+
 4. **`egregore hook <claude|antigravity|pi> <start|guard|preflight|commit-msg|stop>`**
    Uniform hook handler for supported agent harnesses:
    - `start` points `core.hooksPath` at `.githooks` when that directory exists.
