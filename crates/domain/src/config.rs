@@ -85,6 +85,17 @@ pub enum ForgeKind {
     GitLab,
 }
 
+impl ForgeKind {
+    /// Returns the repository path of the CI file that runs Egregore on this forge.
+    #[must_use]
+    pub const fn ci_entry_point(self) -> &'static str {
+        match self {
+            Self::GitHub => ".github/workflows/egregore.yml",
+            Self::GitLab => ".gitlab-ci.yml",
+        }
+    }
+}
+
 /// Code forge configuration from `[forge]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ForgeConfig {
