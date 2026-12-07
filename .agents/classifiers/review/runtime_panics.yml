@@ -4,5 +4,7 @@ instructions: >-
 criteria:
   "yes": >-
     Adds `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, or `unreachable!` outside test code.
-  "no": Adds none of them outside test code.
+  "no": >-
+    Adds none of them outside test code. Variants that cannot panic, such as `unwrap_or`, `unwrap_or_else`, and
+    `unwrap_or_default`, do not count.
 merges_on: ["no"]
