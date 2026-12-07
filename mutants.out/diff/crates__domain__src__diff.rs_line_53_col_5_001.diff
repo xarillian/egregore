@@ -1,0 +1,32 @@
+--- crates/domain/src/diff.rs
++++ replace changed_lines -> usize with 1
+@@ -45,28 +45,17 @@
+     }
+ }
+ 
+ /// Counts the lines a unified diff adds or removes, as a forge counts a pull request's additions and deletions.
+ ///
+ /// Only lines inside hunks count, so a file header never does, even when a removed line itself starts with `--`.
+ #[must_use]
+ pub fn changed_lines(diff: &str) -> usize {
+-    let mut in_hunk = false;
+-    let mut count = 0;
+-    for line in diff.lines() {
+-        if line.starts_with("diff --git ") {
+-            in_hunk = false;
+-        } else if line.starts_with("@@") {
+-            in_hunk = true;
+-        } else if in_hunk && (line.starts_with('+') || line.starts_with('-')) {
+-            count += 1;
+-        }
+-    }
+-    count
++    1 /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use std::path::PathBuf;
+ 
+     use super::{ChangeDiff, changed_lines};
+ 

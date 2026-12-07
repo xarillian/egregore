@@ -1,0 +1,96 @@
+
+*** crates/engine/src/triage/review.rs:271:5: replace decide_pull_request -> Result<ReviewDecision> with Ok(Default::default())
+
+*** mutation diff:
+--- crates/engine/src/triage/review.rs
++++ replace decide_pull_request -> Result<ReviewDecision> with Ok(Default::default())
+@@ -263,55 +263,17 @@
+ }
+ 
+ fn decide_pull_request(
+     deps: &ReviewDeps<'_>,
+     input: &ReviewTriageInput,
+     config: &ProjectConfig,
+     pr: Box<PullRequest>,
+ ) -> Result<ReviewDecision> {
+-    let ci_run = deps.forge.latest_ci_run(&pr.head_sha)?;
+-    let reviews = deps.forge.list_pr_reviews(pr.number)?;
+-    let events = deps.forge.list_issue_events(pr.number)?;
+-    let ci_created_at = ci_run.as_ref().map(|run| run.created_at.as_str());
+-
+-    if let Some(sign_off) =
+-        maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews, &events, &pr.labels, ci_created_at)
+-    {
+-        return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::SignedOff(sign_off) });
+-    }
+-
+-    if input.commit_source == CommitSource::FetchOrigin {
+-        deps.git.fetch_pr_refs(&input.repo_path, &pr.base_ref, pr.number)?;
+-    }
+-    let merge_base = deps.git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
+-    let diff = deps.git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
+-    let change = Change { repo_path: &input.repo_path, merge_base: &merge_base, head: &pr.head_sha, diff: &diff };
+-    let mut reasons = pull_request_rules(&input.maintainer, &pr, ci_run.as_ref(), &events);
+-    reasons.extend(change_rules(config, deps.git, deps.rules, &change)?);
+-    let issue_id = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
+-        FixedRules::Held(reasons) => return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::Held(reasons) }),
+-        FixedRules::Passed(issue_id) => issue_id,
+-    };
+-
+-    let model = match deps.classifier {
+-        Ok(model) => model,
+-        Err(err) => return Ok(ReviewDecision::Unclassified { pr, failure: Error::Classifier(err.to_string()) }),
+-    };
+-    let judges = match ModelJudges::load(model, &input.repo_path) {
+-        Ok(Some(judges)) => judges,
+-        Ok(None) => return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::FixedRulesOnly }),
+-        Err(failure) => return Ok(ReviewDecision::Unclassified { pr, failure }),
+-    };
+-    let model_diff = diff.for_model();
+-    let proposal = Proposal { issue_id: &issue_id, title: &pr.title, description: &pr.body, diff: &model_diff };
+-    Ok(match judges.judge(deps.tracker, &input.repo_path, config, &proposal) {
+-        Ok(judgement) => ReviewDecision::Decided { pr, verdict: ReviewVerdict::Classified(judgement) },
+-        Err(failure) => ReviewDecision::Unclassified { pr, failure },
+-    })
++    Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ /// A working tree to review as if a pull request carried its change.
+ #[derive(Debug)]
+ pub struct WorkingTreeReview<'a> {
+     pub repo_path: &'a Path,
+     /// Ref the change branches from; the manifest's `default_branch` when absent.
+     pub base: Option<&'a str>,
+
+
+*** /Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo nextest run --no-run --verbose --workspace
+   Compiling egregore-engine v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-PkgBQz.tmp/crates/engine)
+warning: unused import: `maintainer_sign_off`
+  --> crates/engine/src/triage/review.rs:24:82
+   |
+24 |     CheckConclusion, HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off,
+   |                                                                                  ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+error[E0277]: the trait bound `ReviewDecision: Default` is not satisfied
+   --> crates/engine/src/triage/review.rs:271:8
+    |
+271 |     Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+    |        ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `Default` is not implemented for `ReviewDecision`
+   --> crates/engine/src/triage/review.rs:73:1
+    |
+ 73 | pub enum ReviewDecision {
+    | ^^^^^^^^^^^^^^^^^^^^^^^
+
+For more information about this error, try `rustc --explain E0277`.
+warning: `egregore-engine` (lib) generated 1 warning (1 duplicate)
+error: could not compile `egregore-engine` (lib) due to 1 previous error; 1 warning emitted
+warning: build failed, waiting for other jobs to finish...
+warning: `egregore-engine` (lib test) generated 1 warning
+error: could not compile `egregore-engine` (lib test) due to 1 previous error; 1 warning emitted
+error: command `/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo '--color=auto' test --no-run '--message-format=json-render-diagnostics' --workspace` exited with code 101
+
+*** result: Failure(101)

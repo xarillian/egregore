@@ -60,13 +60,6 @@ auto_merge = "squash"
             })
             .to_string(),
         ),
-        ("GET", "/projects/acme%2Fplatform%2Fpayments/merge_requests/14/changes") => (
-            200,
-            serde_json::json!({
-                "changes": [{ "diff": "@@ -1 +1 @@\n-old\n+new\n" }]
-            })
-            .to_string(),
-        ),
         ("GET", "/projects/acme%2Fplatform%2Fpayments/merge_requests/14/approvals") => {
             (200, serde_json::json!({ "approved_by": [] }).to_string())
         }

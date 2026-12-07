@@ -1,0 +1,35 @@
+--- crates/adapters/src/github/mod.rs
++++ replace <impl CodeForge for GitHubAdapter>::get_pull_request -> Result<PullRequest> with Ok(Default::default())
+@@ -378,31 +378,17 @@
+ }
+ 
+ impl CodeForge for GitHubAdapter {
+     fn repo_id(&self) -> &RepoId {
+         &self.repo
+     }
+ 
+     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
+-        let path = format!("/repos/{}/{}/pulls/{number}", self.repo.owner, self.repo.name);
+-        let raw: RestPullRequest = self.rest_json("GET", &path, Option::<&()>::None)?;
+-        Ok(PullRequest {
+-            node_id: raw.node_id,
+-            number: raw.number,
+-            title: raw.title,
+-            body: raw.body.unwrap_or_default(),
+-            head_sha: raw.head.sha,
+-            head_ref: raw.head.ref_name,
+-            base_ref: raw.base.ref_name,
+-            base_sha: raw.base.sha,
+-            author: raw.user.login,
+-            labels: raw.labels.into_iter().map(|l| l.name).collect(),
+-            auto_merge_enabled: raw.auto_merge.is_some(),
+-        })
++        Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
+         let commit_path = format!("/repos/{}/{}/commits/{sha}/pulls", self.repo.owner, self.repo.name);
+         let associated: Result<Vec<RestPrSummary>> = self.rest_json("GET", &commit_path, Option::<&()>::None);
+         if let Ok(prs) = associated
+             && let Some(found) = prs.into_iter().find(|pr| pr.state == "open" && pr.head.sha == sha)
+         {

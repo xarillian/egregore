@@ -1,0 +1,27 @@
+crates/adapters/src/git/mod.rs:90:9: replace <impl GitInspector for LocalGit>::working_tree_diff -> Result<ChangeDiff> with Ok(Default::default())
+crates/adapters/src/git/mod.rs:86:9: replace <impl GitInspector for LocalGit>::diff -> Result<ChangeDiff> with Ok(Default::default())
+crates/adapters/src/git/mod.rs:124:5: replace split_generated -> Result<ChangeDiff> with Ok(Default::default())
+crates/adapters/src/git/mod.rs:129:53: delete ! in split_generated
+crates/domain/src/diff.rs:21:9: replace ChangeDiff::changed_lines -> usize with 0
+crates/domain/src/diff.rs:21:9: replace ChangeDiff::changed_lines -> usize with 1
+crates/domain/src/diff.rs:27:9: replace ChangeDiff::generated_files -> Option<String> with None
+crates/domain/src/diff.rs:27:9: replace ChangeDiff::generated_files -> Option<String> with Some(String::new())
+crates/domain/src/diff.rs:27:9: replace ChangeDiff::generated_files -> Option<String> with Some("xyzzy".into())
+crates/domain/src/diff.rs:37:9: replace ChangeDiff::for_model -> String with String::new()
+crates/domain/src/diff.rs:37:9: replace ChangeDiff::for_model -> String with "xyzzy".into()
+crates/domain/src/diff.rs:42:29: replace > with == in ChangeDiff::for_model
+crates/domain/src/diff.rs:42:29: replace > with < in ChangeDiff::for_model
+crates/domain/src/diff.rs:42:29: replace > with >= in ChangeDiff::for_model
+crates/domain/src/diff.rs:53:5: replace changed_lines -> usize with 0
+crates/domain/src/diff.rs:53:5: replace changed_lines -> usize with 1
+crates/domain/src/diff.rs:60:27: replace && with || in changed_lines
+crates/domain/src/diff.rs:60:53: replace || with && in changed_lines
+crates/domain/src/diff.rs:61:19: replace += with -= in changed_lines
+crates/domain/src/diff.rs:61:19: replace += with *= in changed_lines
+crates/engine/src/lint.rs:63:9: replace LintOutcome::lines -> Vec<String> with vec![]
+crates/engine/src/lint.rs:63:9: replace LintOutcome::lines -> Vec<String> with vec![String::new()]
+crates/engine/src/lint.rs:63:9: replace LintOutcome::lines -> Vec<String> with vec!["xyzzy".into()]
+crates/engine/src/triage/review.rs:498:5: replace change_rules -> Result<Vec<HoldReason>> with Ok(vec![])
+crates/engine/src/triage/review.rs:501:22: replace > with == in change_rules
+crates/engine/src/triage/review.rs:501:22: replace > with < in change_rules
+crates/engine/src/triage/review.rs:501:22: replace > with >= in change_rules

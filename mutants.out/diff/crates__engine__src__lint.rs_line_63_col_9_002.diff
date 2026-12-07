@@ -1,0 +1,39 @@
+--- crates/engine/src/lint.rs
++++ replace LintOutcome::lines -> Vec<String> with vec!["xyzzy".into()]
+@@ -55,35 +55,17 @@
+             Self::NoLints | Self::EmptyDiff { .. } => true,
+             Self::Judged { summary, .. } => summary.answers.iter().all(|score| score.allowed),
+         }
+     }
+ 
+     /// Renders one doctor-style line per lint, then a tally naming the model.
+     #[must_use]
+     pub fn lines(&self) -> Vec<String> {
+-        match self {
+-            Self::NoLints => vec![nothing_to_judge(&format!("no {LINTS_DIR}/ directory"))],
+-            Self::EmptyDiff { base, generated } => {
+-                let apart = generated.as_ref().map_or_else(String::new, |files| format!(", apart from {files}"));
+-                vec![nothing_to_judge(&format!("no changes since the merge base with {base}{apart}"))]
+-            }
+-            Self::Judged { summary, fallback_cause } => {
+-                let passing = summary.answers.iter().filter(|score| score.allowed).count();
+-                let judge = match fallback_cause {
+-                    None => summary.model.clone(),
+-                    Some(cause) => format!(
+-                        "{} as the [lint] fallback, because the project's decision model failed: {cause}",
+-                        summary.model
+-                    ),
+-                };
+-                let tally = format!("{passing} of {} lints pass, judged by {judge}", summary.answers.len());
+-                summary.answers.iter().map(|score| score_line(score, summary.floor)).chain([tally]).collect()
+-            }
+-        }
++        vec!["xyzzy".into()] /* ~ changed by cargo-mutants ~ */
+     }
+ }
+ 
+ /// Judges the diff from the merge base of `base` (the manifest's `default_branch` when `None`) and `HEAD` to the
+ /// working tree against each lint in `.agents/lints/`.
+ ///
+ /// # Errors
+ ///

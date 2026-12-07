@@ -1,0 +1,596 @@
+
+*** crates/adapters/src/git/mod.rs:90:9: replace <impl GitInspector for LocalGit>::working_tree_diff -> Result<ChangeDiff> with Ok(Default::default())
+
+*** mutation diff:
+--- crates/adapters/src/git/mod.rs
++++ replace <impl GitInspector for LocalGit>::working_tree_diff -> Result<ChangeDiff> with Ok(Default::default())
+@@ -82,17 +82,17 @@
+         Ok(paths)
+     }
+ 
+     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<ChangeDiff> {
+         split_generated(repo_path, base, &[base, head])
+     }
+ 
+     fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff> {
+-        split_generated(repo_path, base, &[base])
++        Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     fn snapshot_working_tree(&self, repo_path: &Path) -> Result<String> {
+         // Name the snapshot's author, since a CI checkout may have no git identity and the commit is never shared.
+         let identity = ["-c", "user.name=egregore", "-c", "user.email=egregore@localhost"];
+         let snapshot = run_git(repo_path, &[identity.as_slice(), &["stash", "create"]].concat())?;
+         match snapshot.trim() {
+             "" => Ok(run_git(repo_path, &["rev-parse", "HEAD"])?.trim().to_owned()),
+
+
+*** /Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo nextest run --no-run --verbose --workspace
+   Compiling proc-macro2 v1.0.107
+   Compiling serde_core v1.0.229
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.17
+   Compiling itoa v1.0.19
+   Compiling foldhash v0.2.0
+   Compiling hashbrown v0.17.2
+   Compiling cc v1.13.0
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling memchr v2.8.3
+   Compiling vcpkg v0.2.15
+   Compiling pkg-config v0.3.34
+   Compiling equivalent v1.0.3
+   Compiling winnow v1.0.5
+   Compiling indexmap v2.14.2
+   Compiling hashlink v0.12.2
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling libsqlite3-sys v0.40.0
+   Compiling bitflags v2.13.2
+   Compiling cfg-if v1.0.5
+   Compiling ryu v1.0.23
+   Compiling libc v0.2.191
+   Compiling fallible-iterator v0.3.0
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling syn v3.0.10
+   Compiling unsafe-libyaml v0.2.11
+   Compiling smallvec v1.16.6
+   Compiling ring v0.17.14
+   Compiling zeroize v1.9.2
+   Compiling crc32fast v1.5.6
+   Compiling rustls-pki-types v1.16.0
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling httparse v1.10.1
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling untrusted v0.9.0
+   Compiling simd-adler32 v0.3.10
+   Compiling rustls v0.23.48
+   Compiling log v0.4.35
+   Compiling adler2 v2.0.1
+   Compiling bytes v1.12.2
+   Compiling miniz_oxide v0.9.1
+   Compiling getrandom v0.2.17
+   Compiling once_cell v1.21.4
+   Compiling http v1.6.0
+   Compiling base64 v0.23.1
+   Compiling subtle v2.6.1
+   Compiling webpki-roots v1.0.12
+   Compiling percent-encoding v2.3.2
+   Compiling utf8-zero v0.8.1
+   Compiling utf8parse v0.2.2
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-parse v1.0.1
+   Compiling anstyle-query v1.1.6
+   Compiling colorchoice v1.0.6
+   Compiling anstyle v1.0.15
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.2
+   Compiling ureq-proto v0.7.1
+   Compiling flate2 v1.1.11
+   Compiling anstream v1.0.1
+   Compiling strsim v0.11.1
+   Compiling egregore-integration v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/integration)
+   Compiling clap_builder v4.6.10
+   Compiling serde_derive v1.0.229
+   Compiling clap_derive v4.6.9
+   Compiling clap v4.6.10
+   Compiling rusqlite v0.43.0
+   Compiling rustls-webpki v0.103.17
+   Compiling serde_yaml_ng v0.10.0
+   Compiling oneironautics v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/oneironautics)
+   Compiling egregore-domain v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/domain)
+   Compiling ureq v3.5.2
+   Compiling egregore-engine v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/engine)
+   Compiling egregore-adapters v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/adapters)
+warning: unused variable: `repo_path`
+  --> crates/adapters/src/git/mod.rs:89:33
+   |
+89 |     fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff> {
+   |                                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_repo_path`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `base`
+  --> crates/adapters/src/git/mod.rs:89:51
+   |
+89 |     fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff> {
+   |                                                   ^^^^ help: if this is intentional, prefix it with an underscore: `_base`
+
+warning: `egregore-adapters` (lib test) generated 2 warnings (2 duplicates)
+warning: `egregore-adapters` (lib) generated 2 warnings (run `cargo fix --lib -p egregore-adapters` to apply 2 suggestions)
+   Compiling egregore v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.11s
+
+*** result: Success
+
+*** /Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo nextest run --verbose --workspace --profile=mutants
+warning: unused variable: `repo_path`
+  --> crates/adapters/src/git/mod.rs:89:33
+   |
+89 |     fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff> {
+   |                                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_repo_path`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `base`
+  --> crates/adapters/src/git/mod.rs:89:51
+   |
+89 |     fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff> {
+   |                                                   ^^^^ help: if this is intentional, prefix it with an underscore: `_base`
+
+warning: `egregore-adapters` (lib) generated 2 warnings (run `cargo fix --lib -p egregore-adapters` to apply 2 suggestions)
+warning: `egregore-adapters` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+────────────
+ Nextest run ID 2f1791e4-f61e-4b2e-9fd4-ea3fae4db3c2 with nextest profile: mutants
+    Starting 281 tests across 22 binaries
+       START [         ] (  1/281) egregore::decision_model project_that_names_its_backend_beats_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact project_that_names_its_backend_beats_the_machine_default --nocapture
+       START [         ] (  1/281) egregore::decision_model doctor_fails_a_local_model_whose_file_is_missing
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact doctor_fails_a_local_model_whose_file_is_missing --nocapture
+       START [         ] (  1/281) egregore::decision_model decision_model_flag_beats_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact decision_model_flag_beats_the_machine_default --nocapture
+       START [         ] (  1/281) egregore::decision_model machine_default_picks_the_local_model_for_a_silent_project
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact machine_default_picks_the_local_model_for_a_silent_project --nocapture
+       START [         ] (  1/281) egregore::lint failing_lint_exits_one
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact failing_lint_exits_one --nocapture
+       START [         ] (  1/281) egregore::decision_model unknown_decision_model_names_the_known_ones
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact unknown_decision_model_names_the_known_ones --nocapture
+       START [         ] (  1/281) egregore::lint checkout_without_lints_exits_zero_saying_so
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact checkout_without_lints_exits_zero_saying_so --nocapture
+       START [         ] (  1/281) egregore::lint explicit_decision_model_never_falls_back
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact explicit_decision_model_never_falls_back --nocapture
+        PASS [   1.934s] (  1/281) egregore::decision_model machine_default_picks_the_local_model_for_a_silent_project
+       START [         ] (  2/281) egregore::lint failing_lint_from_the_project_model_never_falls_back
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact failing_lint_from_the_project_model_never_falls_back --nocapture
+        PASS [   1.934s] (  2/281) egregore::decision_model project_that_names_its_backend_beats_the_machine_default
+        PASS [   1.934s] (  3/281) egregore::decision_model doctor_fails_a_local_model_whose_file_is_missing
+        PASS [   1.934s] (  4/281) egregore::decision_model unknown_decision_model_names_the_known_ones
+        PASS [   1.934s] (  5/281) egregore::decision_model decision_model_flag_beats_the_machine_default
+       START [         ] (  6/281) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact machine_without_a_default_model_leaves_nothing_to_fall_back_to --nocapture
+       START [         ] (  6/281) egregore::lint local_project_refuses_jev_with_an_error_exit
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact local_project_refuses_jev_with_an_error_exit --nocapture
+       START [         ] (  6/281) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built --nocapture
+       START [         ] (  6/281) egregore::lint local_project_whose_model_fails_never_reaches_jev
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact local_project_whose_model_fails_never_reaches_jev --nocapture
+        PASS [   1.939s] (  6/281) egregore::lint checkout_without_lints_exits_zero_saying_so
+       START [         ] (  7/281) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact model_failure_exits_two_rather_than_failing_a_lint --nocapture
+  TRY 1 FAIL [   1.985s] (───────) egregore::lint failing_lint_exits_one
+  stdout ───
+
+    running 1 test
+    test failing_lint_exits_one ... FAILED
+
+    failures:
+
+    failures:
+        failing_lint_exits_one
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 1.97s
+
+  stderr ───
+
+    thread 'failing_lint_exits_one' (30688058) panicked at crates/cli/tests/lint.rs:176:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.896s (───────) egregore::lint failing_lint_exits_one
+  TRY 1 FAIL [   1.991s] (───────) egregore::lint explicit_decision_model_never_falls_back
+  stdout ───
+
+    running 1 test
+    test explicit_decision_model_never_falls_back ... FAILED
+
+    failures:
+
+    failures:
+        explicit_decision_model_never_falls_back
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 1.97s
+
+  stderr ───
+
+    thread 'explicit_decision_model_never_falls_back' (30688066) panicked at crates/cli/tests/lint.rs:287:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.686s (───────) egregore::lint explicit_decision_model_never_falls_back
+  TRY 1 FAIL [   0.134s] (───────) egregore::lint local_project_refuses_jev_with_an_error_exit
+  stdout ───
+
+    running 1 test
+    test local_project_refuses_jev_with_an_error_exit ... FAILED
+
+    failures:
+
+    failures:
+        local_project_refuses_jev_with_an_error_exit
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.11s
+
+  stderr ───
+
+    thread 'local_project_refuses_jev_with_an_error_exit' (30689732) panicked at crates/cli/tests/lint.rs:201:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.544s (───────) egregore::lint local_project_refuses_jev_with_an_error_exit
+  TRY 1 FAIL [   0.141s] (───────) egregore::lint local_project_whose_model_fails_never_reaches_jev
+  stdout ───
+
+    running 1 test
+    test local_project_whose_model_fails_never_reaches_jev ... FAILED
+
+    failures:
+
+    failures:
+        local_project_whose_model_fails_never_reaches_jev
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.11s
+
+  stderr ───
+
+    thread 'local_project_whose_model_fails_never_reaches_jev' (30689731) panicked at crates/cli/tests/lint.rs:299:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.906s (───────) egregore::lint local_project_whose_model_fails_never_reaches_jev
+  TRY 1 FAIL [   0.152s] (───────) egregore::lint failing_lint_from_the_project_model_never_falls_back
+  stdout ───
+
+    running 1 test
+    test failing_lint_from_the_project_model_never_falls_back ... FAILED
+
+    failures:
+
+    failures:
+        failing_lint_from_the_project_model_never_falls_back
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.12s
+
+  stderr ───
+
+    thread 'failing_lint_from_the_project_model_never_falls_back' (30689754) panicked at crates/cli/tests/lint.rs:255:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.658s (───────) egregore::lint failing_lint_from_the_project_model_never_falls_back
+  TRY 1 FAIL [   0.148s] (───────) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+  stdout ───
+
+    running 1 test
+    test model_failure_exits_two_rather_than_failing_a_lint ... FAILED
+
+    failures:
+
+    failures:
+        model_failure_exits_two_rather_than_failing_a_lint
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.13s
+
+  stderr ───
+
+    thread 'model_failure_exits_two_rather_than_failing_a_lint' (30689727) panicked at crates/cli/tests/lint.rs:190:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.652s (───────) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+  TRY 1 FAIL [   0.149s] (───────) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+  stdout ───
+
+    running 1 test
+    test jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built ... FAILED
+
+    failures:
+
+    failures:
+        jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.12s
+
+  stderr ───
+
+    thread 'jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built' (30689756) panicked at crates/cli/tests/lint.rs:225:5:
+    [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.506s (───────) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+  TRY 1 FAIL [   0.149s] (───────) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+  stdout ───
+
+    running 1 test
+    test machine_without_a_default_model_leaves_nothing_to_fall_back_to ... FAILED
+
+    failures:
+
+    failures:
+        machine_without_a_default_model_leaves_nothing_to_fall_back_to
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.12s
+
+  stderr ───
+
+    thread 'machine_without_a_default_model_leaves_nothing_to_fall_back_to' (30689755) panicked at crates/cli/tests/lint.rs:277:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.775s (───────) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+ TRY 2 START [         ] (───────) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built --nocapture
+ TRY 2 START [         ] (───────) egregore::lint local_project_refuses_jev_with_an_error_exit
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact local_project_refuses_jev_with_an_error_exit --nocapture
+  TRY 2 FAIL [   0.076s] (───────) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+  stdout ───
+
+    running 1 test
+    test jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built ... FAILED
+
+    failures:
+
+    failures:
+        jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built' (30689989) panicked at crates/cli/tests/lint.rs:225:5:
+    [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.560s (───────) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+ TRY 2 START [         ] (───────) egregore::lint explicit_decision_model_never_falls_back
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact explicit_decision_model_never_falls_back --nocapture
+  TRY 2 FAIL [   0.076s] (───────) egregore::lint local_project_refuses_jev_with_an_error_exit
+  stdout ───
+
+    running 1 test
+    test local_project_refuses_jev_with_an_error_exit ... FAILED
+
+    failures:
+
+    failures:
+        local_project_refuses_jev_with_an_error_exit
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'local_project_refuses_jev_with_an_error_exit' (30690008) panicked at crates/cli/tests/lint.rs:201:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.939s (───────) egregore::lint local_project_refuses_jev_with_an_error_exit
+ TRY 2 START [         ] (───────) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact model_failure_exits_two_rather_than_failing_a_lint --nocapture
+ TRY 2 START [         ] (───────) egregore::lint failing_lint_from_the_project_model_never_falls_back
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact failing_lint_from_the_project_model_never_falls_back --nocapture
+  TRY 2 FAIL [   0.076s] (───────) egregore::lint explicit_decision_model_never_falls_back
+  stdout ───
+
+    running 1 test
+    test explicit_decision_model_never_falls_back ... FAILED
+
+    failures:
+
+    failures:
+        explicit_decision_model_never_falls_back
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'explicit_decision_model_never_falls_back' (30690080) panicked at crates/cli/tests/lint.rs:287:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.086s (───────) egregore::lint explicit_decision_model_never_falls_back
+  TRY 2 FAIL [   0.076s] (───────) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+  stdout ───
+
+    running 1 test
+    test model_failure_exits_two_rather_than_failing_a_lint ... FAILED
+
+    failures:
+
+    failures:
+        model_failure_exits_two_rather_than_failing_a_lint
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'model_failure_exits_two_rather_than_failing_a_lint' (30690123) panicked at crates/cli/tests/lint.rs:190:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.952s (───────) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+  TRY 2 FAIL [   0.077s] (───────) egregore::lint failing_lint_from_the_project_model_never_falls_back
+  stdout ───
+
+    running 1 test
+    test failing_lint_from_the_project_model_never_falls_back ... FAILED
+
+    failures:
+
+    failures:
+        failing_lint_from_the_project_model_never_falls_back
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'failing_lint_from_the_project_model_never_falls_back' (30690132) panicked at crates/cli/tests/lint.rs:255:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.986s (───────) egregore::lint failing_lint_from_the_project_model_never_falls_back
+ TRY 2 START [         ] (───────) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact machine_without_a_default_model_leaves_nothing_to_fall_back_to --nocapture
+ TRY 2 START [         ] (───────) egregore::lint failing_lint_exits_one
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact failing_lint_exits_one --nocapture
+  TRY 2 FAIL [   0.077s] (───────) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+  stdout ───
+
+    running 1 test
+    test machine_without_a_default_model_leaves_nothing_to_fall_back_to ... FAILED
+
+    failures:
+
+    failures:
+        machine_without_a_default_model_leaves_nothing_to_fall_back_to
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'machine_without_a_default_model_leaves_nothing_to_fall_back_to' (30690217) panicked at crates/cli/tests/lint.rs:277:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.358s (───────) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+  TRY 2 FAIL [   0.077s] (───────) egregore::lint failing_lint_exits_one
+  stdout ───
+
+    running 1 test
+    test failing_lint_exits_one ... FAILED
+
+    failures:
+
+    failures:
+        failing_lint_exits_one
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'failing_lint_exits_one' (30690234) panicked at crates/cli/tests/lint.rs:176:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.624s (───────) egregore::lint failing_lint_exits_one
+ TRY 2 START [         ] (───────) egregore::lint local_project_whose_model_fails_never_reaches_jev
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact local_project_whose_model_fails_never_reaches_jev --nocapture
+  TRY 2 FAIL [   0.080s] (───────) egregore::lint local_project_whose_model_fails_never_reaches_jev
+  stdout ───
+
+    running 1 test
+    test local_project_whose_model_fails_never_reaches_jev ... FAILED
+
+    failures:
+
+    failures:
+        local_project_whose_model_fails_never_reaches_jev
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'local_project_whose_model_fails_never_reaches_jev' (30690304) panicked at crates/cli/tests/lint.rs:299:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.711s (───────) egregore::lint local_project_whose_model_fails_never_reaches_jev
+ TRY 3 START [         ] (───────) egregore::lint explicit_decision_model_never_falls_back
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact explicit_decision_model_never_falls_back --nocapture
+  TRY 3 FAIL [   0.078s] (  7/281) egregore::lint explicit_decision_model_never_falls_back
+  stdout ───
+
+    running 1 test
+    test explicit_decision_model_never_falls_back ... FAILED
+
+    failures:
+
+    failures:
+        explicit_decision_model_never_falls_back
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.07s
+
+  stderr ───
+
+    thread 'explicit_decision_model_never_falls_back' (30690888) panicked at crates/cli/tests/lint.rs:287:5:
+    assertion `left == right` failed: [PASS] lints                no changes since the merge base with main, so there is nothing to judge
+
+      left: Some(0)
+     right: Some(2)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 7 tests still running
+────────────
+     Summary [   3.923s] 7/281 tests run: 6 passed, 1 failed, 0 skipped
+  TRY 3 FAIL [   0.078s] (  7/281) egregore::lint explicit_decision_model_never_falls_back
+warning: 274/281 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+error: test run failed
+
+*** result: Failure(100)

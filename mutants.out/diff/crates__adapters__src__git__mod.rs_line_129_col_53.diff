@@ -1,0 +1,21 @@
+--- crates/adapters/src/git/mod.rs
++++ delete ! in split_generated
+@@ -121,17 +121,17 @@
+ 
+ /// Diffs `revisions` into the authored diff and the generated files, reading attributes from `attr_source`.
+ fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> Result<ChangeDiff> {
+     let attr_source = format!("--attr-source={attr_source}");
+     let diff = [attr_source.as_str(), "diff"];
+     let authored = run_git(repo_path, &[diff.as_slice(), revisions, &["--"], &AUTHORED].concat())?;
+     let names =
+         run_git(repo_path, &[diff.as_slice(), &["-z", "--name-only"], revisions, &["--"], &GENERATED].concat())?;
+-    let generated = names.split('\0').filter(|name| !name.is_empty()).map(PathBuf::from).collect();
++    let generated = names.split('\0').filter(|name|  /* ~ changed by cargo-mutants ~ */name.is_empty()).map(PathBuf::from).collect();
+     Ok(ChangeDiff { authored, generated })
+ }
+ 
+ /// Executes project-defined deterministic review rule commands.
+ #[derive(Debug, Clone, Copy, Default)]
+ pub struct LocalRuleRunner;
+ 
+ impl RuleRunner for LocalRuleRunner {

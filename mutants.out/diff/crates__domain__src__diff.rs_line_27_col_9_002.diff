@@ -1,0 +1,25 @@
+--- crates/domain/src/diff.rs
++++ replace ChangeDiff::generated_files -> Option<String> with Some("xyzzy".into())
+@@ -19,21 +19,17 @@
+     #[must_use]
+     pub fn changed_lines(&self) -> usize {
+         changed_lines(&self.authored)
+     }
+ 
+     /// Names how many generated files the change touches, such as `3 generated files`, or `None` when it touches none.
+     #[must_use]
+     pub fn generated_files(&self) -> Option<String> {
+-        match self.generated.len() {
+-            0 => None,
+-            1 => Some("1 generated file".to_owned()),
+-            n => Some(format!("{n} generated files")),
+-        }
++        Some("xyzzy".into()) /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     /// Renders what the decision model judges: the authored diff, then a note naming the generated files left out.
+     #[must_use]
+     pub fn for_model(&self) -> String {
+         if self.generated.is_empty() {
+             return self.authored.clone();
+         }

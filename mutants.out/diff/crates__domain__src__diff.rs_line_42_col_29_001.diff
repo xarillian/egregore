@@ -1,0 +1,21 @@
+--- crates/domain/src/diff.rs
++++ replace > with < in ChangeDiff::for_model
+@@ -34,17 +34,17 @@
+     /// Renders what the decision model judges: the authored diff, then a note naming the generated files left out.
+     #[must_use]
+     pub fn for_model(&self) -> String {
+         if self.generated.is_empty() {
+             return self.authored.clone();
+         }
+         let named = self.generated.iter().take(NAMED_GENERATED_FILES).map(|path| format!("# {}\n", path.display()));
+         let unnamed = self.generated.len().saturating_sub(NAMED_GENERATED_FILES);
+-        let rest = (unnamed > 0).then(|| format!("# and {unnamed} more\n"));
++        let rest = (unnamed < /* ~ changed by cargo-mutants ~ */ 0).then(|| format!("# and {unnamed} more\n"));
+         let header = "# Generated files left out of this diff, as .gitattributes marks them:\n".to_owned();
+         [self.authored.clone(), header].into_iter().chain(named).chain(rest).collect()
+     }
+ }
+ 
+ /// Counts the lines a unified diff adds or removes, as a forge counts a pull request's additions and deletions.
+ ///
+ /// Only lines inside hunks count, so a file header never does, even when a removed line itself starts with `--`.

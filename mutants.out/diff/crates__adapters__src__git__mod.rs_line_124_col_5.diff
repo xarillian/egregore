@@ -1,0 +1,27 @@
+--- crates/adapters/src/git/mod.rs
++++ replace split_generated -> Result<ChangeDiff> with Ok(Default::default())
+@@ -116,23 +116,17 @@
+     ":(top,exclude,attr:gitlab-generated)",
+     ":(top,exclude,attr:gitlab-generated=true)",
+     ":(top,exclude,attr:linguist-generated)",
+     ":(top,exclude,attr:linguist-generated=true)",
+ ];
+ 
+ /// Diffs `revisions` into the authored diff and the generated files, reading attributes from `attr_source`.
+ fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> Result<ChangeDiff> {
+-    let attr_source = format!("--attr-source={attr_source}");
+-    let diff = [attr_source.as_str(), "diff"];
+-    let authored = run_git(repo_path, &[diff.as_slice(), revisions, &["--"], &AUTHORED].concat())?;
+-    let names =
+-        run_git(repo_path, &[diff.as_slice(), &["-z", "--name-only"], revisions, &["--"], &GENERATED].concat())?;
+-    let generated = names.split('\0').filter(|name| !name.is_empty()).map(PathBuf::from).collect();
+-    Ok(ChangeDiff { authored, generated })
++    Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ /// Executes project-defined deterministic review rule commands.
+ #[derive(Debug, Clone, Copy, Default)]
+ pub struct LocalRuleRunner;
+ 
+ impl RuleRunner for LocalRuleRunner {
+     fn run_review_rules(&self, repo_path: &Path, cmd: &[String], base: &str, head: &str) -> Result<Vec<HoldReason>> {

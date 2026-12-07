@@ -1,0 +1,56 @@
+
+*** crates/adapters/src/github/mod.rs:386:9: replace <impl CodeForge for GitHubAdapter>::get_pull_request -> Result<PullRequest> with Ok(Default::default())
+
+*** mutation diff:
+--- crates/adapters/src/github/mod.rs
++++ replace <impl CodeForge for GitHubAdapter>::get_pull_request -> Result<PullRequest> with Ok(Default::default())
+@@ -378,31 +378,17 @@
+ }
+ 
+ impl CodeForge for GitHubAdapter {
+     fn repo_id(&self) -> &RepoId {
+         &self.repo
+     }
+ 
+     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
+-        let path = format!("/repos/{}/{}/pulls/{number}", self.repo.owner, self.repo.name);
+-        let raw: RestPullRequest = self.rest_json("GET", &path, Option::<&()>::None)?;
+-        Ok(PullRequest {
+-            node_id: raw.node_id,
+-            number: raw.number,
+-            title: raw.title,
+-            body: raw.body.unwrap_or_default(),
+-            head_sha: raw.head.sha,
+-            head_ref: raw.head.ref_name,
+-            base_ref: raw.base.ref_name,
+-            base_sha: raw.base.sha,
+-            author: raw.user.login,
+-            labels: raw.labels.into_iter().map(|l| l.name).collect(),
+-            auto_merge_enabled: raw.auto_merge.is_some(),
+-        })
++        Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
+         let commit_path = format!("/repos/{}/{}/commits/{sha}/pulls", self.repo.owner, self.repo.name);
+         let associated: Result<Vec<RestPrSummary>> = self.rest_json("GET", &commit_path, Option::<&()>::None);
+         if let Ok(prs) = associated
+             && let Some(found) = prs.into_iter().find(|pr| pr.state == "open" && pr.head.sha == sha)
+         {
+
+
+*** /Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo nextest run --no-run --verbose --workspace
+   Compiling egregore-adapters v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/adapters)
+error[E0277]: the trait bound `PullRequest: std::default::Default` is not satisfied
+   --> crates/adapters/src/github/mod.rs:386:12
+    |
+386 |         Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+    |            ^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `PullRequest`
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `egregore-adapters` (lib test) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `egregore-adapters` (lib) due to 1 previous error
+error: command `/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo '--color=auto' test --no-run '--message-format=json-render-diagnostics' --workspace` exited with code 101
+
+*** result: Failure(101)

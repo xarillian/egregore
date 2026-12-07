@@ -1,0 +1,32 @@
+--- crates/engine/src/lint.rs
++++ replace run_lints -> Result<LintOutcome> with Ok(Default::default())
+@@ -90,28 +90,17 @@
+ /// Returns an error when a lint is invalid, git fails, the project has no decision model, or the model fails with no
+ /// fallback to judge instead.
+ pub fn run_lints(
+     deps: &LintDeps<'_>,
+     config: &ProjectConfig,
+     repo_path: &Path,
+     base: Option<&str>,
+ ) -> Result<LintOutcome> {
+-    let Some(lints) = load_lints(repo_path)? else {
+-        return Ok(LintOutcome::NoLints);
+-    };
+-    let base = base.unwrap_or(&config.default_branch);
+-    let WorkingChange { diff, .. } = working_change(deps.git, repo_path, base)?;
+-    if diff.authored.is_empty() {
+-        return Ok(LintOutcome::EmptyDiff { base: base.to_owned(), generated: diff.generated_files() });
+-    }
+-    let model_diff = diff.for_model();
+-    let ask = |model: &dyn ClassifierBackend| judge_lints(model, &lints, &model_diff, config);
+-    let (summary, fallback_cause) = judge_with_fallback(deps, config, &ask)?;
+-    Ok(LintOutcome::Judged { summary, fallback_cause })
++    Ok(Default::default()) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ /// Asks `model` to judge `diff`, and nothing else about the change, against each lint, scoring the answers against
+ /// `[lint].min_probability`.
+ pub(crate) fn judge_lints(
+     model: &dyn ClassifierBackend,
+     lints: &BTreeMap<String, ReviewClassifier>,
+     diff: &str,

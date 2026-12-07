@@ -111,7 +111,7 @@ model = "jev-1.14.0"
 # samples = 3
 
 [review]
-max_diff_lines = 500
+max_diff_lines = 500 # generated files do not count
 min_probability = 0.8
 auto_merge = "squash" # "off" | "merge" | "squash" | "rebase"
 
@@ -171,7 +171,7 @@ A lint is a rubric the decision model judges against the diff an agent's change 
 
 - **Where they live:** `.agents/lints/*.yml`, one lint per file, named by its file stem. A lint has the shape of a review classifier (`instructions`, `criteria`, `merges_on`), and the review classifier loader validates it. A repository without the directory has no lints; a directory with no `.yml` files is a configuration error.
 - **Verdict:** a lint passes when the probabilities of its `merges_on` choices sum to at least `[lint].min_probability` (default `0.8`), as review triage decides a classifier.
-- **What the model sees:** only `{"diff": ...}`, the unified diff from the merge base of the base ref and `HEAD` to the working tree's tracked files. Staged and unstaged edits count locally; review triage judges the pull request's diff from its merge base to its head. Untracked files do not count.
+- **What the model sees:** only `{"diff": ...}`, the unified diff from the merge base of the base ref and `HEAD` to the working tree's tracked files, without [generated files](#generated-files). Staged and unstaged edits count locally; review triage judges the pull request's diff from its merge base to its head. Untracked files do not count.
 - **How lints differ from review classifiers:** lints judge the diff alone, so they need no issue, pull request, or forge access, and they run before a pull request exists. Review classifiers judge a pull request against its linked issue at the end.
 - **Model choice:** lints pick their decision model as triage does (`--decision-model`, then the manifest's `[classifier]`, then the machine's `[decision].default`), so a `backend = "local"` project never reaches Jev. A project whose backend is `none` cannot run lints. The model is only connected when there are lints and a non-empty diff, so a run with nothing to judge needs no credentials.
 - **Fallback:** `[lint] fallback` decides what judges when the project's model cannot be built (a missing `TYPESAFE_API_KEY`, say) or a call to it fails (a network or server error). With `"none"`, the default, the lints cannot run. With `"local"`, the machine's `[decision].default` judges instead when it names a local model, and the tally names that model and the project model's error. A model that answers is final, so a failing lint never falls back. Nothing falls back when `--decision-model` names a model, when the manifest names no backend (the machine's default already judges), or when the backend is `local`, so a local project never reaches Jev. Fallback applies to `egregore lint` and preflight only: review triage judges lints with the model it chose for its classifiers and never falls back.
@@ -188,13 +188,23 @@ A lint is a rubric the decision model judges against the diff an agent's change 
 
 The `preflight` hook and `egregore open` run the same lints against `origin/<base branch>`, the base a pull request's review triage diffs from, after the PR body checks pass. Locally the lints are advisory: they never refuse the pull request, whether a lint fails or the lints cannot run. Preflight allows it and prints a notice marked advisory, carrying each lint's line and the tally when the model judged, or the reason when the lints could not run, with the pointer that review triage holds the pull request while a lint fails. Only the PR body checks refuse. No CI job runs the lints: a `pull_request` job would expose the decision-model key to workflow edits in the pull request, so review triage, which runs from the default branch's workflow definition and already holds the key, enforces them instead.
 
+## Generated files
+
+A file is generated when `.gitattributes` marks it `gitlab-generated` or `linguist-generated`, set bare or to `true`. GitLab collapses such files in merge request diffs and GitHub's Linguist leaves them out of language statistics; review triage and lints set them aside too.
+
+- **Size:** generated files do not count toward `max_diff_lines`. When a change is over the limit anyway, the hold says how many generated files it left out, such as `changes 612 lines, over the limit of 500 (3 generated files not counted)`.
+- **What the model sees:** review classifiers and lints judge the diff without generated files. A note after the diff names up to 20 of them and counts the rest, so the model knows the change regenerated code.
+- **What still sees them:** guardrail and protected paths and `review_rules_cmd` judge every changed file, generated or not.
+- **Whose attributes:** Egregore reads `.gitattributes` from the change's merge base, never from the change, so a change cannot mark its own files generated. GitLab likewise reads them from the default branch. Reading attributes from a commit needs git 2.40 or later.
+- **Nothing to judge:** a working tree that changes only generated files gives `egregore lint` nothing to judge, and it passes.
+
 ## CLI and daemon subcommands
 
 1. **`egregore triage issue <owner/repo> <number> [--decision-model <name>] [--config <path>]`**
    Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with the chosen decision model, Jev by default (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and the model's top concern.
 
 2. **`egregore triage review <owner/repo> --pr <number> [--dry-run] [--decision-model <name>] [--config <path>]`**
-   Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, lints, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA or applied `egregore:bypass` after the head commit's CI run was created. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, linked tracker issue present, and optional `review_rules_cmd` passes), runs the chosen decision model, Jev by default, against `.agents/classifiers/review/*.yml` and the [lints](#decision-model-lints) in `.agents/lints/*.yml`, posts the `Review triage` check run with an action-first summary, and enables auto-merge when `success` and `auto_merge != "off"`.
+   Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, lints, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA or applied `egregore:bypass` after the head commit's CI run was created. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines outside [generated files](#generated-files) within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, linked tracker issue present, and optional `review_rules_cmd` passes), runs the chosen decision model, Jev by default, against `.agents/classifiers/review/*.yml` and the [lints](#decision-model-lints) in `.agents/lints/*.yml`, posts the `Review triage` check run with an action-first summary, and enables auto-merge when `success` and `auto_merge != "off"`.
 
    `--dry-run` decides the same verdict and prints it in the lint format instead of publishing it: no check run, comment, label, auto-merge change, or ledger row. It still fetches the pull request's refs into the checkout. It exits `0` when the change may merge on its own, `1` when triage holds it, and `2` when triage cannot run.
 

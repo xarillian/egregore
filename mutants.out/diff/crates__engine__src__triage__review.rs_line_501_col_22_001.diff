@@ -1,0 +1,21 @@
+--- crates/engine/src/triage/review.rs
++++ replace > with < in change_rules
+@@ -493,17 +493,17 @@
+     config: &ProjectConfig,
+     git: &dyn GitInspector,
+     rules: &dyn RuleRunner,
+     change: &Change<'_>,
+ ) -> Result<Vec<HoldReason>> {
+     let mut reasons = Vec::new();
+     let max_lines = config.review.max_diff_lines.get();
+     let changed_lines = change.diff.changed_lines();
+-    if changed_lines > max_lines {
++    if changed_lines < /* ~ changed by cargo-mutants ~ */ max_lines {
+         let uncounted =
+             change.diff.generated_files().map_or_else(String::new, |files| format!(" ({files} not counted)"));
+         reasons.push(HoldReason {
+             reason: format!("changes {changed_lines} lines, over the limit of {max_lines}{uncounted}"),
+             findings: Vec::new(),
+         });
+     }
+ 

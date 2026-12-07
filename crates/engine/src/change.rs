@@ -2,14 +2,15 @@
 
 use std::path::Path;
 
+use egregore_domain::diff::ChangeDiff;
 use egregore_domain::error::Result;
 use egregore_domain::ports::GitInspector;
 
-/// Diff from the merge base of a base ref and `HEAD` to the working tree's tracked files.
+/// Diff from the merge base of a base ref and `HEAD` to the working tree's tracked files, generated files set aside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkingChange {
     pub(crate) merge_base: String,
-    pub(crate) diff: String,
+    pub(crate) diff: ChangeDiff,
 }
 
 /// Reads the change the working tree at `repo_path` makes against `base`.

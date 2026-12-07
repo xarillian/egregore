@@ -17,6 +17,9 @@ use support::{COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempRepo, wr
 
 const BRANCH: &str = "egregore/12-update-ok";
 
+/// Marks protobuf output generated, as regenerated Go code usually is.
+const GENERATED_PROTOBUF: &str = "*.pb.go linguist-generated=true\n";
+
 /// Commits the standard review setup on `main`, then commits a change for issue 12 on a feature branch.
 fn repo_with_change(prefix: &str) -> io::Result<TempRepo> {
     repo_with_files_and_change(prefix, &[])
@@ -172,6 +175,51 @@ fn uncommitted_lines_count_toward_the_size_limit() {
     assert_eq!(
         lines(&verdict),
         ["[FAIL] fixed rules          changes 501 lines, over the limit of 500", "Verdict: Requires maintainer review"]
+    );
+}
+
+#[test]
+fn generated_files_do_not_count_toward_the_size_limit_and_reach_the_model_by_name() {
+    let repo =
+        repo_with_files_and_change("review-wt-generated", &[(".gitattributes", GENERATED_PROTOBUF)]).expect("repo");
+    repo.write("api/service.pb.go", &"// generated\n".repeat(600)).expect("generated file");
+    repo.git(&["add", "api/service.pb.go"]).expect("track the generated file");
+    let model = passing_model();
+
+    let verdict = review(&repo, &model, BRANCH, "").expect("review");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", lines(&verdict));
+    let diffs = model.diffs_seen();
+    assert!(diffs[0].contains("+pub fn ok() -> u8 { 2 }"), "{}", diffs[0]);
+    assert!(diffs[0].contains("\n# api/service.pb.go\n"), "{}", diffs[0]);
+    assert!(!diffs[0].contains("+// generated"), "{}", diffs[0]);
+}
+
+#[test]
+fn a_change_cannot_mark_its_own_files_generated() {
+    let repo = repo_with_change("review-wt-own-attributes").expect("repo");
+    repo.write(".gitattributes", "*.rs linguist-generated\n").expect("attributes in the change");
+    repo.write("src/lib.rs", &"// filler\n".repeat(500)).expect("large edit");
+    repo.git(&["add", ".gitattributes"]).expect("track the attributes");
+
+    let verdict = review(&repo, &passing_model(), BRANCH, "").expect("review");
+
+    assert_eq!(lines(&verdict)[0], "[FAIL] fixed rules          changes 502 lines, over the limit of 500");
+}
+
+#[test]
+fn the_size_hold_says_how_many_generated_files_it_left_uncounted() {
+    let repo =
+        repo_with_files_and_change("review-wt-uncounted", &[(".gitattributes", GENERATED_PROTOBUF)]).expect("repo");
+    repo.write("src/lib.rs", &"// filler\n".repeat(500)).expect("large edit");
+    repo.write("api/service.pb.go", "// generated\n").expect("generated file");
+    repo.git(&["add", "api/service.pb.go"]).expect("track the generated file");
+
+    let verdict = review(&repo, &passing_model(), BRANCH, "").expect("review");
+
+    assert_eq!(
+        lines(&verdict)[0],
+        "[FAIL] fixed rules          changes 501 lines, over the limit of 500 (1 generated file not counted)"
     );
 }
 

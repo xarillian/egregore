@@ -1,0 +1,2217 @@
+{
+  "outcomes": [
+    {
+      "scenario": "Baseline",
+      "summary": "Success",
+      "log_path": "log/baseline.log",
+      "diff_path": null,
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 12.135642583,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--package=egregore-adapters@0.1.0",
+            "--package=egregore-domain@0.1.0",
+            "--package=egregore-engine@0.1.0"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.461654375,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--package=egregore-adapters@0.1.0",
+            "--package=egregore-domain@0.1.0",
+            "--package=egregore-engine@0.1.0",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/adapters/src/git/mod.rs:90:9: replace <impl GitInspector for LocalGit>::working_tree_diff -> Result<ChangeDiff> with Ok(Default::default())",
+          "package": "egregore-adapters",
+          "file": "crates/adapters/src/git/mod.rs",
+          "function": {
+            "function_name": "<impl GitInspector for LocalGit>::working_tree_diff",
+            "return_type": "-> Result<ChangeDiff>",
+            "span": {
+              "start": {
+                "line": 89,
+                "column": 5
+              },
+              "end": {
+                "line": 91,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 90,
+              "column": 9
+            },
+            "end": {
+              "line": 90,
+              "column": 50
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__adapters__src__git__mod.rs_line_90_col_9.log",
+      "diff_path": "diff/crates__adapters__src__git__mod.rs_line_90_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 34.899542,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 4.442623708,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/adapters/src/git/mod.rs:86:9: replace <impl GitInspector for LocalGit>::diff -> Result<ChangeDiff> with Ok(Default::default())",
+          "package": "egregore-adapters",
+          "file": "crates/adapters/src/git/mod.rs",
+          "function": {
+            "function_name": "<impl GitInspector for LocalGit>::diff",
+            "return_type": "-> Result<ChangeDiff>",
+            "span": {
+              "start": {
+                "line": 85,
+                "column": 5
+              },
+              "end": {
+                "line": 87,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 86,
+              "column": 9
+            },
+            "end": {
+              "line": 86,
+              "column": 56
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__adapters__src__git__mod.rs_line_86_col_9.log",
+      "diff_path": "diff/crates__adapters__src__git__mod.rs_line_86_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 28.939428875,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 20.35348375,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/adapters/src/git/mod.rs:124:5: replace split_generated -> Result<ChangeDiff> with Ok(Default::default())",
+          "package": "egregore-adapters",
+          "file": "crates/adapters/src/git/mod.rs",
+          "function": {
+            "function_name": "split_generated",
+            "return_type": "-> Result<ChangeDiff>",
+            "span": {
+              "start": {
+                "line": 122,
+                "column": 1
+              },
+              "end": {
+                "line": 131,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 124,
+              "column": 5
+            },
+            "end": {
+              "line": 130,
+              "column": 43
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__adapters__src__git__mod.rs_line_124_col_5.log",
+      "diff_path": "diff/crates__adapters__src__git__mod.rs_line_124_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 13.811763292,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 4.832560667,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/adapters/src/github/mod.rs:386:9: replace <impl CodeForge for GitHubAdapter>::get_pull_request -> Result<PullRequest> with Ok(Default::default())",
+          "package": "egregore-adapters",
+          "file": "crates/adapters/src/github/mod.rs",
+          "function": {
+            "function_name": "<impl CodeForge for GitHubAdapter>::get_pull_request",
+            "return_type": "-> Result<PullRequest>",
+            "span": {
+              "start": {
+                "line": 385,
+                "column": 5
+              },
+              "end": {
+                "line": 401,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 386,
+              "column": 9
+            },
+            "end": {
+              "line": 400,
+              "column": 11
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/crates__adapters__src__github__mod.rs_line_386_col_9.log",
+      "diff_path": "diff/crates__adapters__src__github__mod.rs_line_386_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 3.32363,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/adapters/src/gitlab/mod.rs:306:9: replace <impl CodeForge for GitLabAdapter>::get_pull_request -> Result<PullRequest> with Ok(Default::default())",
+          "package": "egregore-adapters",
+          "file": "crates/adapters/src/gitlab/mod.rs",
+          "function": {
+            "function_name": "<impl CodeForge for GitLabAdapter>::get_pull_request",
+            "return_type": "-> Result<PullRequest>",
+            "span": {
+              "start": {
+                "line": 305,
+                "column": 5
+              },
+              "end": {
+                "line": 326,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 306,
+              "column": 9
+            },
+            "end": {
+              "line": 325,
+              "column": 11
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/crates__adapters__src__gitlab__mod.rs_line_306_col_9.log",
+      "diff_path": "diff/crates__adapters__src__gitlab__mod.rs_line_306_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.947924375,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/adapters/src/git/mod.rs:129:53: delete ! in split_generated",
+          "package": "egregore-adapters",
+          "file": "crates/adapters/src/git/mod.rs",
+          "function": {
+            "function_name": "split_generated",
+            "return_type": "-> Result<ChangeDiff>",
+            "span": {
+              "start": {
+                "line": 122,
+                "column": 1
+              },
+              "end": {
+                "line": 131,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 129,
+              "column": 53
+            },
+            "end": {
+              "line": 129,
+              "column": 54
+            }
+          },
+          "replacement": "",
+          "genre": "UnaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__adapters__src__git__mod.rs_line_129_col_53.log",
+      "diff_path": "diff/crates__adapters__src__git__mod.rs_line_129_col_53.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 13.253628625,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 11.503195459,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:21:9: replace ChangeDiff::changed_lines -> usize with 0",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 18,
+                "column": 5
+              },
+              "end": {
+                "line": 22,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 21,
+              "column": 9
+            },
+            "end": {
+              "line": 21,
+              "column": 38
+            }
+          },
+          "replacement": "0",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_21_col_9.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_21_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 14.578624334,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 7.954575084,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:21:9: replace ChangeDiff::changed_lines -> usize with 1",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 18,
+                "column": 5
+              },
+              "end": {
+                "line": 22,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 21,
+              "column": 9
+            },
+            "end": {
+              "line": 21,
+              "column": 38
+            }
+          },
+          "replacement": "1",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_21_col_9_001.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_21_col_9_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 15.0948865,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 13.866600875,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:27:9: replace ChangeDiff::generated_files -> Option<String> with None",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::generated_files",
+            "return_type": "-> Option<String>",
+            "span": {
+              "start": {
+                "line": 24,
+                "column": 5
+              },
+              "end": {
+                "line": 32,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 27,
+              "column": 9
+            },
+            "end": {
+              "line": 31,
+              "column": 10
+            }
+          },
+          "replacement": "None",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_27_col_9.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_27_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 14.7842285,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 8.2132825,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:27:9: replace ChangeDiff::generated_files -> Option<String> with Some(String::new())",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::generated_files",
+            "return_type": "-> Option<String>",
+            "span": {
+              "start": {
+                "line": 24,
+                "column": 5
+              },
+              "end": {
+                "line": 32,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 27,
+              "column": 9
+            },
+            "end": {
+              "line": 31,
+              "column": 10
+            }
+          },
+          "replacement": "Some(String::new())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_27_col_9_001.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_27_col_9_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 12.810598375,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 12.582833208,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:27:9: replace ChangeDiff::generated_files -> Option<String> with Some(\"xyzzy\".into())",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::generated_files",
+            "return_type": "-> Option<String>",
+            "span": {
+              "start": {
+                "line": 24,
+                "column": 5
+              },
+              "end": {
+                "line": 32,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 27,
+              "column": 9
+            },
+            "end": {
+              "line": 31,
+              "column": 10
+            }
+          },
+          "replacement": "Some(\"xyzzy\".into())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_27_col_9_002.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_27_col_9_002.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 18.939171041,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 8.449447040999999,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:37:9: replace ChangeDiff::for_model -> String with String::new()",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::for_model",
+            "return_type": "-> String",
+            "span": {
+              "start": {
+                "line": 34,
+                "column": 5
+              },
+              "end": {
+                "line": 45,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 37,
+              "column": 9
+            },
+            "end": {
+              "line": 44,
+              "column": 87
+            }
+          },
+          "replacement": "String::new()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_37_col_9.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_37_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 13.340297209,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 15.052452041,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:37:9: replace ChangeDiff::for_model -> String with \"xyzzy\".into()",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::for_model",
+            "return_type": "-> String",
+            "span": {
+              "start": {
+                "line": 34,
+                "column": 5
+              },
+              "end": {
+                "line": 45,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 37,
+              "column": 9
+            },
+            "end": {
+              "line": 44,
+              "column": 87
+            }
+          },
+          "replacement": "\"xyzzy\".into()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_37_col_9_001.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_37_col_9_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 17.205082625,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 18.772314041,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:42:29: replace > with == in ChangeDiff::for_model",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::for_model",
+            "return_type": "-> String",
+            "span": {
+              "start": {
+                "line": 34,
+                "column": 5
+              },
+              "end": {
+                "line": 45,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 42,
+              "column": 29
+            },
+            "end": {
+              "line": 42,
+              "column": 30
+            }
+          },
+          "replacement": "==",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_42_col_29.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_42_col_29.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 23.181573333,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 24.735308625000002,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:42:29: replace > with < in ChangeDiff::for_model",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::for_model",
+            "return_type": "-> String",
+            "span": {
+              "start": {
+                "line": 34,
+                "column": 5
+              },
+              "end": {
+                "line": 45,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 42,
+              "column": 29
+            },
+            "end": {
+              "line": 42,
+              "column": 30
+            }
+          },
+          "replacement": "<",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_42_col_29_001.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_42_col_29_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 24.672395167,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 23.549265083,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:42:29: replace > with >= in ChangeDiff::for_model",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "ChangeDiff::for_model",
+            "return_type": "-> String",
+            "span": {
+              "start": {
+                "line": 34,
+                "column": 5
+              },
+              "end": {
+                "line": 45,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 42,
+              "column": 29
+            },
+            "end": {
+              "line": 42,
+              "column": 30
+            }
+          },
+          "replacement": ">=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_42_col_29_002.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_42_col_29_002.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 23.723147791,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 29.34037475,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:53:5: replace changed_lines -> usize with 0",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 48,
+                "column": 1
+              },
+              "end": {
+                "line": 65,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 53,
+              "column": 5
+            },
+            "end": {
+              "line": 64,
+              "column": 10
+            }
+          },
+          "replacement": "0",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_53_col_5.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_53_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 30.209869833,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 21.441039666,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:53:5: replace changed_lines -> usize with 1",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 48,
+                "column": 1
+              },
+              "end": {
+                "line": 65,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 53,
+              "column": 5
+            },
+            "end": {
+              "line": 64,
+              "column": 10
+            }
+          },
+          "replacement": "1",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_53_col_5_001.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_53_col_5_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 29.937231125,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 15.320276958000001,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:60:27: replace && with || in changed_lines",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 48,
+                "column": 1
+              },
+              "end": {
+                "line": 65,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 60,
+              "column": 27
+            },
+            "end": {
+              "line": 60,
+              "column": 29
+            }
+          },
+          "replacement": "||",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_60_col_27.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_60_col_27.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 26.448969916,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 7.759317209,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:60:53: replace || with && in changed_lines",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 48,
+                "column": 1
+              },
+              "end": {
+                "line": 65,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 60,
+              "column": 53
+            },
+            "end": {
+              "line": 60,
+              "column": 55
+            }
+          },
+          "replacement": "&&",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_60_col_53.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_60_col_53.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 16.033499625,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 11.504239042,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:61:19: replace += with -= in changed_lines",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 48,
+                "column": 1
+              },
+              "end": {
+                "line": 65,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 61,
+              "column": 19
+            },
+            "end": {
+              "line": 61,
+              "column": 21
+            }
+          },
+          "replacement": "-=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_61_col_19.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_61_col_19.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 19.109577083,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 8.081241458,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/domain/src/diff.rs:61:19: replace += with *= in changed_lines",
+          "package": "egregore-domain",
+          "file": "crates/domain/src/diff.rs",
+          "function": {
+            "function_name": "changed_lines",
+            "return_type": "-> usize",
+            "span": {
+              "start": {
+                "line": 48,
+                "column": 1
+              },
+              "end": {
+                "line": 65,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 61,
+              "column": 19
+            },
+            "end": {
+              "line": 61,
+              "column": 21
+            }
+          },
+          "replacement": "*=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__domain__src__diff.rs_line_61_col_19_001.log",
+      "diff_path": "diff/crates__domain__src__diff.rs_line_61_col_19_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 17.744941042,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 11.532550834,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/lint.rs:63:9: replace LintOutcome::lines -> Vec<String> with vec![]",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/lint.rs",
+          "function": {
+            "function_name": "LintOutcome::lines",
+            "return_type": "-> Vec<String>",
+            "span": {
+              "start": {
+                "line": 60,
+                "column": 5
+              },
+              "end": {
+                "line": 82,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 63,
+              "column": 9
+            },
+            "end": {
+              "line": 81,
+              "column": 10
+            }
+          },
+          "replacement": "vec![]",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__engine__src__lint.rs_line_63_col_9.log",
+      "diff_path": "diff/crates__engine__src__lint.rs_line_63_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 21.46464175,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 8.750515459,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/lint.rs:63:9: replace LintOutcome::lines -> Vec<String> with vec![String::new()]",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/lint.rs",
+          "function": {
+            "function_name": "LintOutcome::lines",
+            "return_type": "-> Vec<String>",
+            "span": {
+              "start": {
+                "line": 60,
+                "column": 5
+              },
+              "end": {
+                "line": 82,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 63,
+              "column": 9
+            },
+            "end": {
+              "line": 81,
+              "column": 10
+            }
+          },
+          "replacement": "vec![String::new()]",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__engine__src__lint.rs_line_63_col_9_001.log",
+      "diff_path": "diff/crates__engine__src__lint.rs_line_63_col_9_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 18.098704917,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 10.245716666,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/lint.rs:98:5: replace run_lints -> Result<LintOutcome> with Ok(Default::default())",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/lint.rs",
+          "function": {
+            "function_name": "run_lints",
+            "return_type": "-> Result<LintOutcome>",
+            "span": {
+              "start": {
+                "line": 85,
+                "column": 1
+              },
+              "end": {
+                "line": 110,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 98,
+              "column": 5
+            },
+            "end": {
+              "line": 109,
+              "column": 56
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/crates__engine__src__lint.rs_line_98_col_5.log",
+      "diff_path": "diff/crates__engine__src__lint.rs_line_98_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.533257375,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/triage/review.rs:271:5: replace decide_pull_request -> Result<ReviewDecision> with Ok(Default::default())",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/triage/review.rs",
+          "function": {
+            "function_name": "decide_pull_request",
+            "return_type": "-> Result<ReviewDecision>",
+            "span": {
+              "start": {
+                "line": 265,
+                "column": 1
+              },
+              "end": {
+                "line": 310,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 271,
+              "column": 5
+            },
+            "end": {
+              "line": 309,
+              "column": 7
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/crates__engine__src__triage__review.rs_line_271_col_5.log",
+      "diff_path": "diff/crates__engine__src__triage__review.rs_line_271_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.530236541,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/lint.rs:63:9: replace LintOutcome::lines -> Vec<String> with vec![\"xyzzy\".into()]",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/lint.rs",
+          "function": {
+            "function_name": "LintOutcome::lines",
+            "return_type": "-> Vec<String>",
+            "span": {
+              "start": {
+                "line": 60,
+                "column": 5
+              },
+              "end": {
+                "line": 82,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 63,
+              "column": 9
+            },
+            "end": {
+              "line": 81,
+              "column": 10
+            }
+          },
+          "replacement": "vec![\"xyzzy\".into()]",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__engine__src__lint.rs_line_63_col_9_002.log",
+      "diff_path": "diff/crates__engine__src__lint.rs_line_63_col_9_002.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 20.040498583,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 6.853092333,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/triage/review.rs:357:5: replace review_working_tree -> Result<ReviewVerdict> with Ok(Default::default())",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/triage/review.rs",
+          "function": {
+            "function_name": "review_working_tree",
+            "return_type": "-> Result<ReviewVerdict>",
+            "span": {
+              "start": {
+                "line": 343,
+                "column": 1
+              },
+              "end": {
+                "line": 375,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 357,
+              "column": 5
+            },
+            "end": {
+              "line": 374,
+              "column": 103
+            }
+          },
+          "replacement": "Ok(Default::default())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/crates__engine__src__triage__review.rs_line_357_col_5.log",
+      "diff_path": "diff/crates__engine__src__triage__review.rs_line_357_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.541064791,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/triage/review.rs:498:5: replace change_rules -> Result<Vec<HoldReason>> with Ok(vec![Default::default()])",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/triage/review.rs",
+          "function": {
+            "function_name": "change_rules",
+            "return_type": "-> Result<Vec<HoldReason>>",
+            "span": {
+              "start": {
+                "line": 491,
+                "column": 1
+              },
+              "end": {
+                "line": 527,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 498,
+              "column": 5
+            },
+            "end": {
+              "line": 526,
+              "column": 16
+            }
+          },
+          "replacement": "Ok(vec![Default::default()])",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/crates__engine__src__triage__review.rs_line_498_col_5_001.log",
+      "diff_path": "diff/crates__engine__src__triage__review.rs_line_498_col_5_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.632804,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/triage/review.rs:498:5: replace change_rules -> Result<Vec<HoldReason>> with Ok(vec![])",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/triage/review.rs",
+          "function": {
+            "function_name": "change_rules",
+            "return_type": "-> Result<Vec<HoldReason>>",
+            "span": {
+              "start": {
+                "line": 491,
+                "column": 1
+              },
+              "end": {
+                "line": 527,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 498,
+              "column": 5
+            },
+            "end": {
+              "line": 526,
+              "column": 16
+            }
+          },
+          "replacement": "Ok(vec![])",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__engine__src__triage__review.rs_line_498_col_5.log",
+      "diff_path": "diff/crates__engine__src__triage__review.rs_line_498_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 15.920423292,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 12.329778208,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/triage/review.rs:501:22: replace > with == in change_rules",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/triage/review.rs",
+          "function": {
+            "function_name": "change_rules",
+            "return_type": "-> Result<Vec<HoldReason>>",
+            "span": {
+              "start": {
+                "line": 491,
+                "column": 1
+              },
+              "end": {
+                "line": 527,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 501,
+              "column": 22
+            },
+            "end": {
+              "line": 501,
+              "column": 23
+            }
+          },
+          "replacement": "==",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__engine__src__triage__review.rs_line_501_col_22.log",
+      "diff_path": "diff/crates__engine__src__triage__review.rs_line_501_col_22.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 20.685708209,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 17.235577458,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/triage/review.rs:501:22: replace > with < in change_rules",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/triage/review.rs",
+          "function": {
+            "function_name": "change_rules",
+            "return_type": "-> Result<Vec<HoldReason>>",
+            "span": {
+              "start": {
+                "line": 491,
+                "column": 1
+              },
+              "end": {
+                "line": 527,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 501,
+              "column": 22
+            },
+            "end": {
+              "line": 501,
+              "column": 23
+            }
+          },
+          "replacement": "<",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__engine__src__triage__review.rs_line_501_col_22_001.log",
+      "diff_path": "diff/crates__engine__src__triage__review.rs_line_501_col_22_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 14.340843958,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 14.279178958,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "crates/engine/src/triage/review.rs:501:22: replace > with >= in change_rules",
+          "package": "egregore-engine",
+          "file": "crates/engine/src/triage/review.rs",
+          "function": {
+            "function_name": "change_rules",
+            "return_type": "-> Result<Vec<HoldReason>>",
+            "span": {
+              "start": {
+                "line": 491,
+                "column": 1
+              },
+              "end": {
+                "line": 527,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 501,
+              "column": 22
+            },
+            "end": {
+              "line": 501,
+              "column": 23
+            }
+          },
+          "replacement": ">=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/crates__engine__src__triage__review.rs_line_501_col_22_002.log",
+      "diff_path": "diff/crates__engine__src__triage__review.rs_line_501_col_22_002.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 13.829629125,
+          "process_status": "Success",
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--no-run",
+            "--verbose",
+            "--workspace"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 13.704266792,
+          "process_status": {
+            "Failure": 100
+          },
+          "argv": [
+            "/Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo",
+            "nextest",
+            "run",
+            "--verbose",
+            "--workspace",
+            "--profile=mutants"
+          ]
+        }
+      ]
+    }
+  ],
+  "total_mutants": 33,
+  "missed": 0,
+  "caught": 27,
+  "timeout": 0,
+  "unviable": 6,
+  "success": 0,
+  "start_time": "2026-12-07T19:32:25.771826Z",
+  "end_time": "2026-12-07T19:40:18.041627Z",
+  "cargo_mutants_version": "27.1.0"
+}

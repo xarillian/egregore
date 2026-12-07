@@ -1,0 +1,21 @@
+--- crates/domain/src/diff.rs
++++ replace += with *= in changed_lines
+@@ -53,17 +53,17 @@
+     let mut in_hunk = false;
+     let mut count = 0;
+     for line in diff.lines() {
+         if line.starts_with("diff --git ") {
+             in_hunk = false;
+         } else if line.starts_with("@@") {
+             in_hunk = true;
+         } else if in_hunk && (line.starts_with('+') || line.starts_with('-')) {
+-            count += 1;
++            count *= /* ~ changed by cargo-mutants ~ */ 1;
+         }
+     }
+     count
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use std::path::PathBuf;

@@ -1,0 +1,835 @@
+
+*** crates/domain/src/diff.rs:61:19: replace += with -= in changed_lines
+
+*** mutation diff:
+--- crates/domain/src/diff.rs
++++ replace += with -= in changed_lines
+@@ -53,17 +53,17 @@
+     let mut in_hunk = false;
+     let mut count = 0;
+     for line in diff.lines() {
+         if line.starts_with("diff --git ") {
+             in_hunk = false;
+         } else if line.starts_with("@@") {
+             in_hunk = true;
+         } else if in_hunk && (line.starts_with('+') || line.starts_with('-')) {
+-            count += 1;
++            count -= /* ~ changed by cargo-mutants ~ */ 1;
+         }
+     }
+     count
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use std::path::PathBuf;
+
+
+*** /Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo nextest run --no-run --verbose --workspace
+   Compiling egregore-domain v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/domain)
+   Compiling egregore-engine v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/engine)
+   Compiling egregore-adapters v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/adapters)
+   Compiling egregore-integration v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/integration)
+   Compiling egregore v0.1.0 (/private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/crates/cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.76s
+
+*** result: Success
+
+*** /Users/austin.wayne/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo nextest run --verbose --workspace --profile=mutants
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+────────────
+ Nextest run ID a553c067-d471-4205-b49c-87d5935a503d with nextest profile: mutants
+    Starting 281 tests across 22 binaries
+       START [         ] (  1/281) egregore::decision_model decision_model_flag_beats_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact decision_model_flag_beats_the_machine_default --nocapture
+       START [         ] (  1/281) egregore::decision_model project_that_names_its_backend_beats_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact project_that_names_its_backend_beats_the_machine_default --nocapture
+       START [         ] (  1/281) egregore::decision_model machine_default_picks_the_local_model_for_a_silent_project
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact machine_default_picks_the_local_model_for_a_silent_project --nocapture
+       START [         ] (  1/281) egregore::decision_model doctor_fails_a_local_model_whose_file_is_missing
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact doctor_fails_a_local_model_whose_file_is_missing --nocapture
+       START [         ] (  1/281) egregore::lint failing_lint_exits_one
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact failing_lint_exits_one --nocapture
+       START [         ] (  1/281) egregore::lint explicit_decision_model_never_falls_back
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact explicit_decision_model_never_falls_back --nocapture
+       START [         ] (  1/281) egregore::decision_model unknown_decision_model_names_the_known_ones
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/decision_model-100e5e95010c6c41 --exact unknown_decision_model_names_the_known_ones --nocapture
+       START [         ] (  1/281) egregore::lint checkout_without_lints_exits_zero_saying_so
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact checkout_without_lints_exits_zero_saying_so --nocapture
+        PASS [   2.337s] (  1/281) egregore::decision_model machine_default_picks_the_local_model_for_a_silent_project
+        PASS [   2.337s] (  2/281) egregore::decision_model project_that_names_its_backend_beats_the_machine_default
+       START [         ] (  3/281) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built --nocapture
+       START [         ] (  3/281) egregore::lint failing_lint_from_the_project_model_never_falls_back
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact failing_lint_from_the_project_model_never_falls_back --nocapture
+        PASS [   2.337s] (  3/281) egregore::decision_model unknown_decision_model_names_the_known_ones
+       START [         ] (  4/281) egregore::lint local_project_refuses_jev_with_an_error_exit
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact local_project_refuses_jev_with_an_error_exit --nocapture
+        PASS [   2.337s] (  4/281) egregore::decision_model decision_model_flag_beats_the_machine_default
+       START [         ] (  5/281) egregore::lint local_project_whose_model_fails_never_reaches_jev
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact local_project_whose_model_fails_never_reaches_jev --nocapture
+        PASS [   2.338s] (  5/281) egregore::decision_model doctor_fails_a_local_model_whose_file_is_missing
+       START [         ] (  6/281) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact machine_without_a_default_model_leaves_nothing_to_fall_back_to --nocapture
+        PASS [   2.493s] (  6/281) egregore::lint checkout_without_lints_exits_zero_saying_so
+       START [         ] (  7/281) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact model_failure_exits_two_rather_than_failing_a_lint --nocapture
+        PASS [   2.563s] (  7/281) egregore::lint explicit_decision_model_never_falls_back
+       START [         ] (  8/281) egregore::lint passing_lints_exit_zero_judged_by_the_local_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact passing_lints_exit_zero_judged_by_the_local_model --nocapture
+        PASS [   0.313s] (  8/281) egregore::lint machine_without_a_default_model_leaves_nothing_to_fall_back_to
+       START [         ] (  9/281) egregore::lint preflight_hook_allows_a_pull_request_whose_lint_fails_showing_the_advisory
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact preflight_hook_allows_a_pull_request_whose_lint_fails_showing_the_advisory --nocapture
+        PASS [   0.321s] (  9/281) egregore::lint local_project_refuses_jev_with_an_error_exit
+       START [         ] ( 10/281) egregore::lint preflight_hook_allows_a_pull_request_whose_lints_cannot_run_saying_why
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact preflight_hook_allows_a_pull_request_whose_lints_cannot_run_saying_why --nocapture
+        PASS [   4.283s] ( 10/281) egregore::lint failing_lint_exits_one
+       START [         ] ( 11/281) egregore::lint preflight_hook_allows_a_pull_request_whose_lints_pass
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact preflight_hook_allows_a_pull_request_whose_lints_pass --nocapture
+        PASS [   2.106s] ( 11/281) egregore::lint failing_lint_from_the_project_model_never_falls_back
+       START [         ] ( 12/281) egregore::lint preflight_hook_still_refuses_a_bad_pull_request_body
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact preflight_hook_still_refuses_a_bad_pull_request_body --nocapture
+        PASS [   0.071s] ( 12/281) egregore::lint preflight_hook_still_refuses_a_bad_pull_request_body
+       START [         ] ( 13/281) egregore::lint project_model_failing_mid_call_falls_back_to_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact project_model_failing_mid_call_falls_back_to_the_machine_default --nocapture
+        PASS [   2.304s] ( 13/281) egregore::lint jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built
+       START [         ] ( 14/281) egregore::lint project_without_a_lint_fallback_exits_two_when_its_model_cannot_be_built
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/lint-82ec9f21d8818561 --exact project_without_a_lint_fallback_exits_two_when_its_model_cannot_be_built --nocapture
+        PASS [   0.103s] ( 14/281) egregore::lint project_without_a_lint_fallback_exits_two_when_its_model_cannot_be_built
+       START [         ] ( 15/281) egregore::snag_report report_files_on_the_projects_own_gitlab_tracker
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_files_on_the_projects_own_gitlab_tracker --nocapture
+        PASS [   2.496s] ( 15/281) egregore::lint local_project_whose_model_fails_never_reaches_jev
+       START [         ] ( 16/281) egregore::snag_report report_from_a_checkout_without_an_origin_names_the_project_by_its_directory
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_from_a_checkout_without_an_origin_names_the_project_by_its_directory --nocapture
+        PASS [   0.138s] ( 16/281) egregore::snag_report report_files_on_the_projects_own_gitlab_tracker
+       START [         ] ( 17/281) egregore::snag_report report_from_a_ledger_project_files_nothing
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_from_a_ledger_project_files_nothing --nocapture
+        PASS [   0.081s] ( 17/281) egregore::snag_report report_from_a_checkout_without_an_origin_names_the_project_by_its_directory
+       START [         ] ( 18/281) egregore::snag_report report_of_an_already_filed_snag_stays_quiet_about_the_target
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_of_an_already_filed_snag_stays_quiet_about_the_target --nocapture
+        PASS [   0.065s] ( 18/281) egregore::snag_report report_from_a_ledger_project_files_nothing
+       START [         ] ( 19/281) egregore::snag_report report_on_a_linear_project_without_credentials_names_the_team
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_on_a_linear_project_without_credentials_names_the_team --nocapture
+        PASS [   0.065s] ( 19/281) egregore::snag_report report_of_an_already_filed_snag_stays_quiet_about_the_target
+       START [         ] ( 20/281) egregore::snag_report report_outside_a_managed_project_files_nothing_even_with_a_token
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_outside_a_managed_project_files_nothing_even_with_a_token --nocapture
+        PASS [   2.511s] ( 20/281) egregore::lint model_failure_exits_two_rather_than_failing_a_lint
+       START [         ] ( 21/281) egregore::snag_report report_to_a_github_target_without_a_token_says_no_issue_was_filed
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_to_a_github_target_without_a_token_says_no_issue_was_filed --nocapture
+        PASS [   0.072s] ( 21/281) egregore::snag_report report_on_a_linear_project_without_credentials_names_the_team
+       START [         ] ( 22/281) egregore::snag_report report_to_a_linear_project_without_credentials_names_the_project
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_to_a_linear_project_without_credentials_names_the_project --nocapture
+        PASS [   0.074s] ( 22/281) egregore::snag_report report_outside_a_managed_project_files_nothing_even_with_a_token
+       START [         ] ( 23/281) egregore::snag_report report_with_an_invalid_snags_repo_fails_before_recording
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_with_an_invalid_snags_repo_fails_before_recording --nocapture
+        PASS [   0.059s] ( 23/281) egregore::snag_report report_to_a_github_target_without_a_token_says_no_issue_was_filed
+       START [         ] ( 24/281) egregore::snag_report report_with_no_issue_flag_stays_quiet_about_the_target
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/snag_report-b61d8d12ae62dcd9 --exact report_with_no_issue_flag_stays_quiet_about_the_target --nocapture
+        PASS [   0.061s] ( 24/281) egregore::snag_report report_to_a_linear_project_without_credentials_names_the_project
+       START [         ] ( 25/281) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact change_naming_no_issue_holds_without_tracker_credentials --nocapture
+        PASS [   0.056s] ( 25/281) egregore::snag_report report_with_an_invalid_snags_repo_fails_before_recording
+       START [         ] ( 26/281) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact change_passing_fixed_rules_exits_zero_when_no_classifier_runs --nocapture
+        PASS [   0.062s] ( 26/281) egregore::snag_report report_with_no_issue_flag_stays_quiet_about_the_target
+       START [         ] ( 27/281) egregore::triage_review local_project_refuses_jev_with_an_error_exit
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact local_project_refuses_jev_with_an_error_exit --nocapture
+        PASS [   2.608s] ( 27/281) egregore::lint passing_lints_exit_zero_judged_by_the_local_model
+       START [         ] ( 28/281) egregore::triage_review publishing_without_forge_credentials_fails
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact publishing_without_forge_credentials_fails --nocapture
+        PASS [   0.091s] ( 28/281) egregore::triage_review local_project_refuses_jev_with_an_error_exit
+       START [         ] ( 29/281) egregore::triage_review uncommitted_protected_edit_exits_one_without_reaching_the_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact uncommitted_protected_edit_exits_one_without_reaching_the_model --nocapture
+        PASS [   0.092s] ( 29/281) egregore::triage_review publishing_without_forge_credentials_fails
+       START [         ] ( 30/281) egregore::bin/egregore review::tests::dry_run_naming_a_head_commit_reviews_its_pull_request
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore-b219ec369a068a36 --exact review::tests::dry_run_naming_a_head_commit_reviews_its_pull_request --nocapture
+        PASS [   0.010s] ( 30/281) egregore::bin/egregore review::tests::dry_run_naming_a_head_commit_reviews_its_pull_request
+       START [         ] ( 31/281) egregore::bin/egregore review::tests::dry_run_naming_a_pull_request_reviews_the_pull_request
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore-b219ec369a068a36 --exact review::tests::dry_run_naming_a_pull_request_reviews_the_pull_request --nocapture
+        PASS [   0.009s] ( 31/281) egregore::bin/egregore review::tests::dry_run_naming_a_pull_request_reviews_the_pull_request
+       START [         ] ( 32/281) egregore::bin/egregore review::tests::dry_run_naming_no_pull_request_or_commit_reviews_the_working_tree
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore-b219ec369a068a36 --exact review::tests::dry_run_naming_no_pull_request_or_commit_reviews_the_working_tree --nocapture
+  TRY 1 FAIL [   0.182s] (───────) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+  stdout ───
+
+    running 1 test
+    test change_passing_fixed_rules_exits_zero_when_no_classifier_runs ... FAILED
+
+    failures:
+
+    failures:
+        change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.17s
+
+  stderr ───
+
+    thread 'change_passing_fixed_rules_exits_zero_when_no_classifier_runs' (30822672) panicked at crates/cli/tests/triage_review.rs:147:5:
+    assertion `left == right` failed: 
+    thread 'main' (30822760) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(0)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.544s (───────) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+        PASS [   0.009s] ( 32/281) egregore::bin/egregore review::tests::dry_run_naming_no_pull_request_or_commit_reviews_the_working_tree
+       START [         ] ( 33/281) egregore::bin/egregore review::tests::working_tree_flags_need_a_dry_run_without_a_pull_request
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore-b219ec369a068a36 --exact review::tests::working_tree_flags_need_a_dry_run_without_a_pull_request --nocapture
+  TRY 1 FAIL [   0.212s] (───────) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+  stdout ───
+
+    running 1 test
+    test change_naming_no_issue_holds_without_tracker_credentials ... FAILED
+
+    failures:
+
+    failures:
+        change_naming_no_issue_holds_without_tracker_credentials
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.20s
+
+  stderr ───
+
+    thread 'change_naming_no_issue_holds_without_tracker_credentials' (30822626) panicked at crates/cli/tests/triage_review.rs:176:5:
+    assertion `left == right` failed: 
+    thread 'main' (30822747) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.588s (───────) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+        PASS [   0.009s] ( 33/281) egregore::bin/egregore review::tests::working_tree_flags_need_a_dry_run_without_a_pull_request
+       START [         ] ( 34/281) egregore-adapters github::tests::encodes_colon_and_spaces_for_label_urls
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_adapters-88853ef15fcaf89b --exact github::tests::encodes_colon_and_spaces_for_label_urls --nocapture
+        PASS [   0.010s] ( 34/281) egregore-adapters github::tests::encodes_colon_and_spaces_for_label_urls
+       START [         ] ( 35/281) egregore-adapters harness::tests::extracts_answers_from_raw_fenced_and_claude_json_outputs
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_adapters-88853ef15fcaf89b --exact harness::tests::extracts_answers_from_raw_fenced_and_claude_json_outputs --nocapture
+        PASS [   0.009s] ( 35/281) egregore-adapters harness::tests::extracts_answers_from_raw_fenced_and_claude_json_outputs
+       START [         ] ( 36/281) egregore-adapters herdr::tests::parses_live_hc_ls_and_get_json_schemas
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_adapters-88853ef15fcaf89b --exact herdr::tests::parses_live_hc_ls_and_get_json_schemas --nocapture
+        PASS [   0.009s] ( 36/281) egregore-adapters herdr::tests::parses_live_hc_ls_and_get_json_schemas
+       START [         ] ( 37/281) egregore-adapters jev::tests::debug_output_names_the_model_and_hides_the_api_key
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_adapters-88853ef15fcaf89b --exact jev::tests::debug_output_names_the_model_and_hides_the_api_key --nocapture
+        PASS [   0.009s] ( 37/281) egregore-adapters jev::tests::debug_output_names_the_model_and_hides_the_api_key
+       START [         ] ( 38/281) egregore-adapters ledger::tests::records_verdicts_and_aggregates_classifier_override_stats
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_adapters-88853ef15fcaf89b --exact ledger::tests::records_verdicts_and_aggregates_classifier_override_stats --nocapture
+        PASS [   0.010s] ( 38/281) egregore-adapters ledger::tests::records_verdicts_and_aggregates_classifier_override_stats
+       START [         ] ( 39/281) egregore-domain config::tests::classifier_records_whether_the_manifest_named_a_backend
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::classifier_records_whether_the_manifest_named_a_backend --nocapture
+        PASS [   0.009s] ( 39/281) egregore-domain config::tests::classifier_records_whether_the_manifest_named_a_backend
+       START [         ] ( 40/281) egregore-domain config::tests::defaults_populate_github_and_jev
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::defaults_populate_github_and_jev --nocapture
+  TRY 1 FAIL [   0.149s] (───────) egregore::triage_review uncommitted_protected_edit_exits_one_without_reaching_the_model
+  stdout ───
+
+    running 1 test
+    test uncommitted_protected_edit_exits_one_without_reaching_the_model ... FAILED
+
+    failures:
+
+    failures:
+        uncommitted_protected_edit_exits_one_without_reaching_the_model
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.14s
+
+  stderr ───
+
+    thread 'uncommitted_protected_edit_exits_one_without_reaching_the_model' (30822832) panicked at crates/cli/tests/triage_review.rs:135:5:
+    assertion `left == right` failed: 
+    thread 'main' (30822926) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.580s (───────) egregore::triage_review uncommitted_protected_edit_exits_one_without_reaching_the_model
+        PASS [   0.009s] ( 40/281) egregore-domain config::tests::defaults_populate_github_and_jev
+       START [         ] ( 41/281) egregore-domain config::tests::linear_states_default_to_separate_triage_ready_claimed_and_not_ready_steps
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::linear_states_default_to_separate_triage_ready_claimed_and_not_ready_steps --nocapture
+        PASS [   0.008s] ( 41/281) egregore-domain config::tests::linear_states_default_to_separate_triage_ready_claimed_and_not_ready_steps
+       START [         ] ( 42/281) egregore-domain config::tests::linear_states_must_all_differ
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::linear_states_must_all_differ --nocapture
+        PASS [   0.009s] ( 42/281) egregore-domain config::tests::linear_states_must_all_differ
+       START [         ] ( 43/281) egregore-domain config::tests::lint_fallback_defaults_to_none_and_reads_local
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::lint_fallback_defaults_to_none_and_reads_local --nocapture
+        PASS [   0.010s] ( 43/281) egregore-domain config::tests::lint_fallback_defaults_to_none_and_reads_local
+       START [         ] ( 44/281) egregore-domain config::tests::lint_floor_defaults_to_review_default_and_reads_its_own_table
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::lint_floor_defaults_to_review_default_and_reads_its_own_table --nocapture
+        PASS [   0.009s] ( 44/281) egregore-domain config::tests::lint_floor_defaults_to_review_default_and_reads_its_own_table
+       START [         ] ( 45/281) egregore-domain config::tests::lint_floor_is_validated_like_the_review_floor
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::lint_floor_is_validated_like_the_review_floor --nocapture
+        PASS [   0.009s] ( 45/281) egregore-domain config::tests::lint_floor_is_validated_like_the_review_floor
+       START [         ] ( 46/281) egregore-domain config::tests::parses_gitlab_forge_and_tracker_configuration
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::parses_gitlab_forge_and_tracker_configuration --nocapture
+        PASS [   0.008s] ( 46/281) egregore-domain config::tests::parses_gitlab_forge_and_tracker_configuration
+       START [         ] ( 47/281) egregore-domain config::tests::parses_linear_and_harness_configuration
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::parses_linear_and_harness_configuration --nocapture
+        PASS [   0.009s] ( 47/281) egregore-domain config::tests::parses_linear_and_harness_configuration
+       START [         ] ( 48/281) egregore-domain config::tests::rejects_invalid_probabilities_missing_linear_team_and_zero_bounds
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::rejects_invalid_probabilities_missing_linear_team_and_zero_bounds --nocapture
+        PASS [   0.010s] ( 48/281) egregore-domain config::tests::rejects_invalid_probabilities_missing_linear_team_and_zero_bounds
+       START [         ] ( 49/281) egregore-domain config::tests::snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise --nocapture
+        PASS [   0.008s] ( 49/281) egregore-domain config::tests::snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise
+       START [         ] ( 50/281) egregore-domain config::tests::snags_linear_target_needs_a_team_and_takes_only_linear_fields
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::snags_linear_target_needs_a_team_and_takes_only_linear_fields --nocapture
+        PASS [   0.008s] ( 50/281) egregore-domain config::tests::snags_linear_target_needs_a_team_and_takes_only_linear_fields
+       START [         ] ( 51/281) egregore-domain config::tests::snags_repo_must_accompany_a_github_target_and_nothing_else
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::snags_repo_must_accompany_a_github_target_and_nothing_else --nocapture
+        PASS [   0.009s] ( 51/281) egregore-domain config::tests::snags_repo_must_accompany_a_github_target_and_nothing_else
+       START [         ] ( 52/281) egregore-domain config::tests::triage_environment_defaults_to_triage_and_accepts_a_named_environment
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::triage_environment_defaults_to_triage_and_accepts_a_named_environment --nocapture
+        PASS [   0.009s] ( 52/281) egregore-domain config::tests::triage_environment_defaults_to_triage_and_accepts_a_named_environment
+       START [         ] ( 53/281) egregore-domain config::tests::triage_environment_rejects_empty_names_and_yaml_syntax
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::triage_environment_rejects_empty_names_and_yaml_syntax --nocapture
+        PASS [   0.009s] ( 53/281) egregore-domain config::tests::triage_environment_rejects_empty_names_and_yaml_syntax
+       START [         ] ( 54/281) egregore-domain config::tests::unknown_lint_fallback_is_a_config_error
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact config::tests::unknown_lint_fallback_is_a_config_error --nocapture
+        PASS [   0.009s] ( 54/281) egregore-domain config::tests::unknown_lint_fallback_is_a_config_error
+       START [         ] ( 55/281) egregore-domain daemon::tests::parses_digest_section_falls_back_to_digest_hour_and_rejects_invalid_hour
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact daemon::tests::parses_digest_section_falls_back_to_digest_hour_and_rejects_invalid_hour --nocapture
+        PASS [   2.836s] ( 55/281) egregore::lint preflight_hook_allows_a_pull_request_whose_lints_cannot_run_saying_why
+       START [         ] ( 56/281) egregore-domain daemon::tests::scheduler_respects_priority_red_branch_blockers_schedule_and_cooldown_failover
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact daemon::tests::scheduler_respects_priority_red_branch_blockers_schedule_and_cooldown_failover --nocapture
+        PASS [   0.009s] ( 56/281) egregore-domain daemon::tests::parses_digest_section_falls_back_to_digest_hour_and_rejects_invalid_hour
+       START [         ] ( 57/281) egregore-domain daemon::tests::select_ci_repairs_filters_review_triage_newer_runs_busy_branches_and_delay
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact daemon::tests::select_ci_repairs_filters_review_triage_newer_runs_busy_branches_and_delay --nocapture
+        PASS [   0.009s] ( 57/281) egregore-domain daemon::tests::scheduler_respects_priority_red_branch_blockers_schedule_and_cooldown_failover
+       START [         ] ( 58/281) egregore-domain decision::tests::blank_model_name_is_rejected
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::blank_model_name_is_rejected --nocapture
+        PASS [   0.009s] ( 58/281) egregore-domain daemon::tests::select_ci_repairs_filters_review_triage_newer_runs_busy_branches_and_delay
+       START [         ] ( 59/281) egregore-domain decision::tests::decision_table_parses_models_with_default_and_explicit_commands
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::decision_table_parses_models_with_default_and_explicit_commands --nocapture
+        PASS [   0.009s] ( 59/281) egregore-domain decision::tests::blank_model_name_is_rejected
+       START [         ] ( 60/281) egregore-domain decision::tests::default_may_name_jev
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::default_may_name_jev --nocapture
+        PASS [   0.008s] ( 60/281) egregore-domain decision::tests::default_may_name_jev
+       START [         ] ( 61/281) egregore-domain decision::tests::empty_or_blank_commands_are_rejected
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::empty_or_blank_commands_are_rejected --nocapture
+        PASS [   0.009s] ( 61/281) egregore-domain decision::tests::decision_table_parses_models_with_default_and_explicit_commands
+       START [         ] ( 62/281) egregore-domain decision::tests::explicit_decision_model_has_no_lint_fallback
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::explicit_decision_model_has_no_lint_fallback --nocapture
+        PASS [   0.009s] ( 62/281) egregore-domain decision::tests::empty_or_blank_commands_are_rejected
+        PASS [   0.009s] ( 63/281) egregore-domain decision::tests::explicit_decision_model_has_no_lint_fallback
+       START [         ] ( 64/281) egregore-domain decision::tests::flag_beats_a_project_that_names_its_backend
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::flag_beats_a_project_that_names_its_backend --nocapture
+       START [         ] ( 64/281) egregore-domain decision::tests::flag_naming_jev_beats_the_machine_default_and_asks_for_the_default_jev_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::flag_naming_jev_beats_the_machine_default_and_asks_for_the_default_jev_model --nocapture
+        PASS [   0.009s] ( 64/281) egregore-domain decision::tests::flag_naming_jev_beats_the_machine_default_and_asks_for_the_default_jev_model
+       START [         ] ( 65/281) egregore-domain decision::tests::lints_never_fall_back_by_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::lints_never_fall_back_by_default --nocapture
+        PASS [   0.009s] ( 65/281) egregore-domain decision::tests::flag_beats_a_project_that_names_its_backend
+       START [         ] ( 66/281) egregore-domain decision::tests::local_flag_without_machine_config_is_unknown
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_flag_without_machine_config_is_unknown --nocapture
+        PASS [   0.010s] ( 66/281) egregore-domain decision::tests::lints_never_fall_back_by_default
+        PASS [   0.010s] ( 67/281) egregore-domain decision::tests::local_flag_without_machine_config_is_unknown
+       START [         ] ( 68/281) egregore-domain decision::tests::local_lint_fallback_is_the_machine_default_for_a_project_that_names_its_backend
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_lint_fallback_is_the_machine_default_for_a_project_that_names_its_backend --nocapture
+       START [         ] ( 68/281) egregore-domain decision::tests::local_project_flag_naming_an_unknown_model_lists_only_local_models
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_flag_naming_an_unknown_model_lists_only_local_models --nocapture
+        PASS [   0.010s] ( 68/281) egregore-domain decision::tests::local_lint_fallback_is_the_machine_default_for_a_project_that_names_its_backend
+        PASS [   0.010s] ( 69/281) egregore-domain decision::tests::local_project_flag_naming_an_unknown_model_lists_only_local_models
+       START [         ] ( 70/281) egregore-domain decision::tests::local_project_has_no_lint_fallback
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_has_no_lint_fallback --nocapture
+       START [         ] ( 70/281) egregore-domain decision::tests::local_project_flag_picks_another_local_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_flag_picks_another_local_model --nocapture
+        PASS [   0.009s] ( 70/281) egregore-domain decision::tests::local_project_has_no_lint_fallback
+       START [         ] ( 71/281) egregore-domain decision::tests::local_project_refuses_a_jev_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_refuses_a_jev_machine_default --nocapture
+        PASS [   0.009s] ( 71/281) egregore-domain decision::tests::local_project_flag_picks_another_local_model
+       START [         ] ( 72/281) egregore-domain decision::tests::local_project_refuses_the_jev_flag
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_refuses_the_jev_flag --nocapture
+        PASS [   0.010s] ( 72/281) egregore-domain decision::tests::local_project_refuses_the_jev_flag
+       START [         ] ( 73/281) egregore-domain decision::tests::local_project_runs_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_runs_the_machine_default --nocapture
+        PASS [   0.010s] ( 73/281) egregore-domain decision::tests::local_project_refuses_a_jev_machine_default
+       START [         ] ( 74/281) egregore-domain decision::tests::local_project_without_machine_config_is_refused
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_without_machine_config_is_refused --nocapture
+        PASS [   0.009s] ( 74/281) egregore-domain decision::tests::local_project_without_machine_config_is_refused
+       START [         ] ( 75/281) egregore-domain decision::tests::local_project_without_machine_default_is_refused
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::local_project_without_machine_default_is_refused --nocapture
+        PASS [   0.009s] ( 75/281) egregore-domain decision::tests::local_project_runs_the_machine_default
+       START [         ] ( 76/281) egregore-domain decision::tests::machine_config_without_decision_table_has_no_decision_models
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::machine_config_without_decision_table_has_no_decision_models --nocapture
+        PASS [   0.009s] ( 76/281) egregore-domain decision::tests::machine_config_without_decision_table_has_no_decision_models
+       START [         ] ( 77/281) egregore-domain decision::tests::machine_without_a_local_default_has_no_lint_fallback
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::machine_without_a_local_default_has_no_lint_fallback --nocapture
+        PASS [   0.009s] ( 77/281) egregore-domain decision::tests::local_project_without_machine_default_is_refused
+       START [         ] ( 78/281) egregore-domain decision::tests::model_named_jev_is_rejected_as_reserved
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::model_named_jev_is_rejected_as_reserved --nocapture
+        PASS [   0.009s] ( 78/281) egregore-domain decision::tests::model_named_jev_is_rejected_as_reserved
+       START [         ] ( 79/281) egregore-domain decision::tests::model_without_path_is_rejected
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::model_without_path_is_rejected --nocapture
+        PASS [   0.009s] ( 79/281) egregore-domain decision::tests::machine_without_a_local_default_has_no_lint_fallback
+       START [         ] ( 80/281) egregore-domain decision::tests::project_that_names_jev_beats_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::project_that_names_jev_beats_the_machine_default --nocapture
+        PASS [   0.009s] ( 80/281) egregore-domain decision::tests::model_without_path_is_rejected
+       START [         ] ( 81/281) egregore-domain decision::tests::project_without_a_named_backend_has_no_lint_fallback_since_it_already_runs_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::project_without_a_named_backend_has_no_lint_fallback_since_it_already_runs_the_machine_default --nocapture
+        PASS [   0.009s] ( 81/281) egregore-domain decision::tests::project_that_names_jev_beats_the_machine_default
+       START [         ] ( 82/281) egregore-domain decision::tests::relative_model_path_is_rejected
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::relative_model_path_is_rejected --nocapture
+        PASS [   0.009s] ( 82/281) egregore-domain decision::tests::relative_model_path_is_rejected
+       START [         ] ( 83/281) egregore-domain decision::tests::silent_project_falls_through_to_the_machine_default
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::silent_project_falls_through_to_the_machine_default --nocapture
+        PASS [   0.009s] ( 83/281) egregore-domain decision::tests::project_without_a_named_backend_has_no_lint_fallback_since_it_already_runs_the_machine_default
+       START [         ] ( 84/281) egregore-domain decision::tests::silent_project_keeps_its_jev_model_when_the_machine_default_is_jev
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::silent_project_keeps_its_jev_model_when_the_machine_default_is_jev --nocapture
+        PASS [   0.009s] ( 84/281) egregore-domain decision::tests::silent_project_falls_through_to_the_machine_default
+       START [         ] ( 85/281) egregore-domain decision::tests::unknown_default_is_rejected_naming_the_known_models
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::unknown_default_is_rejected_naming_the_known_models --nocapture
+        PASS [   0.010s] ( 85/281) egregore-domain decision::tests::silent_project_keeps_its_jev_model_when_the_machine_default_is_jev
+       START [         ] ( 86/281) egregore-domain decision::tests::unknown_flag_names_every_known_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::unknown_flag_names_every_known_model --nocapture
+        PASS [   0.009s] ( 86/281) egregore-domain decision::tests::unknown_flag_names_every_known_model
+       START [         ] ( 87/281) egregore-domain decision::tests::without_flag_or_machine_default_triage_runs_the_project_classifier
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact decision::tests::without_flag_or_machine_default_triage_runs_the_project_classifier --nocapture
+        PASS [   0.010s] ( 87/281) egregore-domain decision::tests::unknown_default_is_rejected_naming_the_known_models
+       START [         ] ( 88/281) egregore-domain diff::tests::a_diff_without_generated_files_reaches_the_model_unchanged
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::a_diff_without_generated_files_reaches_the_model_unchanged --nocapture
+        PASS [   0.010s] ( 88/281) egregore-domain diff::tests::a_diff_without_generated_files_reaches_the_model_unchanged
+       START [         ] ( 89/281) egregore-domain diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only --nocapture
+        PASS [   0.010s] ( 89/281) egregore-domain decision::tests::without_flag_or_machine_default_triage_runs_the_project_classifier
+       START [         ] ( 90/281) egregore-domain diff::tests::changed_lines_of_an_empty_diff_is_zero
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::changed_lines_of_an_empty_diff_is_zero --nocapture
+        PASS [   0.009s] ( 90/281) egregore-domain diff::tests::changed_lines_of_an_empty_diff_is_zero
+       START [         ] ( 91/281) egregore-domain diff::tests::generated_files_never_count_as_changed_lines
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::generated_files_never_count_as_changed_lines --nocapture
+  TRY 1 FAIL [   0.010s] (───────) egregore-domain diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+  stdout ───
+
+    running 1 test
+    test diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only ... FAILED
+
+    failures:
+
+    failures:
+        diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only' (30823141) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.989s (───────) egregore-domain diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+  TRY 1 FAIL [   0.009s] (───────) egregore-domain diff::tests::generated_files_never_count_as_changed_lines
+  stdout ───
+
+    running 1 test
+    test diff::tests::generated_files_never_count_as_changed_lines ... FAILED
+
+    failures:
+
+    failures:
+        diff::tests::generated_files_never_count_as_changed_lines
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'diff::tests::generated_files_never_count_as_changed_lines' (30823144) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 2/3 by   0.854s (───────) egregore-domain diff::tests::generated_files_never_count_as_changed_lines
+        PASS [   3.026s] ( 91/281) egregore::lint preflight_hook_allows_a_pull_request_whose_lint_fails_showing_the_advisory
+       START [         ] ( 92/281) egregore-domain diff::tests::names_how_many_generated_files_a_change_touches
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::names_how_many_generated_files_a_change_touches --nocapture
+        PASS [   0.009s] ( 92/281) egregore-domain diff::tests::names_how_many_generated_files_a_change_touches
+       START [         ] ( 93/281) egregore-domain diff::tests::the_model_reads_twenty_generated_file_names_and_a_count_of_the_rest
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::the_model_reads_twenty_generated_file_names_and_a_count_of_the_rest --nocapture
+        PASS [   0.009s] ( 93/281) egregore-domain diff::tests::the_model_reads_twenty_generated_file_names_and_a_count_of_the_rest
+       START [         ] ( 94/281) egregore-domain diff::tests::the_model_reads_which_generated_files_were_left_out
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::the_model_reads_which_generated_files_were_left_out --nocapture
+        PASS [   0.009s] ( 94/281) egregore-domain diff::tests::the_model_reads_which_generated_files_were_left_out
+       START [         ] ( 95/281) egregore-domain guardrails::tests::covered_paths_filters_matching_paths_in_order
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact guardrails::tests::covered_paths_filters_matching_paths_in_order --nocapture
+        PASS [   0.009s] ( 95/281) egregore-domain guardrails::tests::covered_paths_filters_matching_paths_in_order
+       START [         ] ( 96/281) egregore-domain guardrails::tests::double_star_prefix_matches_at_root_and_nested_depths
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact guardrails::tests::double_star_prefix_matches_at_root_and_nested_depths --nocapture
+        PASS [   0.008s] ( 96/281) egregore-domain guardrails::tests::double_star_prefix_matches_at_root_and_nested_depths
+       START [         ] ( 97/281) egregore-domain guardrails::tests::exact_and_directory_patterns_respect_component_boundaries
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact guardrails::tests::exact_and_directory_patterns_respect_component_boundaries --nocapture
+        PASS [   0.008s] ( 97/281) egregore-domain guardrails::tests::exact_and_directory_patterns_respect_component_boundaries
+       START [         ] ( 98/281) egregore-domain guardrails::tests::listed_patterns_skips_comments_and_blank_lines
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact guardrails::tests::listed_patterns_skips_comments_and_blank_lines --nocapture
+        PASS [   0.009s] ( 98/281) egregore-domain guardrails::tests::listed_patterns_skips_comments_and_blank_lines
+       START [         ] ( 99/281) egregore-domain hooks::tests::commit_validation_accepts_conventional_commits_and_rejects_bad_headers
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact hooks::tests::commit_validation_accepts_conventional_commits_and_rejects_bad_headers --nocapture
+        PASS [   0.009s] ( 99/281) egregore-domain hooks::tests::commit_validation_accepts_conventional_commits_and_rejects_bad_headers
+       START [         ] (100/281) egregore-domain hooks::tests::pr_validation_checks_issue_headings_and_humanize_rules
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact hooks::tests::pr_validation_checks_issue_headings_and_humanize_rules --nocapture
+        PASS [   0.009s] (100/281) egregore-domain hooks::tests::pr_validation_checks_issue_headings_and_humanize_rules
+       START [         ] (101/281) egregore-domain labels::tests::canonical_labels_have_unique_names_and_valid_colors
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact labels::tests::canonical_labels_have_unique_names_and_valid_colors --nocapture
+        PASS [   0.009s] (101/281) egregore-domain labels::tests::canonical_labels_have_unique_names_and_valid_colors
+       START [         ] (102/281) egregore-domain labels::tests::egregore_labels_round_trip_by_name
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact labels::tests::egregore_labels_round_trip_by_name --nocapture
+        PASS [   0.009s] (102/281) egregore-domain labels::tests::egregore_labels_round_trip_by_name
+       START [         ] (103/281) egregore-domain labels::tests::priority_orders_p0_before_p3_and_unset_last
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact labels::tests::priority_orders_p0_before_p3_and_unset_last --nocapture
+        PASS [   0.009s] (103/281) egregore-domain labels::tests::priority_orders_p0_before_p3_and_unset_last
+       START [         ] (104/281) egregore-domain labels::tests::priority_picks_highest_when_multiple_labels_exist
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact labels::tests::priority_picks_highest_when_multiple_labels_exist --nocapture
+        PASS [   0.009s] (104/281) egregore-domain labels::tests::priority_picks_highest_when_multiple_labels_exist
+       START [         ] (105/281) egregore-domain ports::tests::issue_id_parses_for_github_gitlab_and_linear
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact ports::tests::issue_id_parses_for_github_gitlab_and_linear --nocapture
+        PASS [   0.008s] (105/281) egregore-domain ports::tests::issue_id_parses_for_github_gitlab_and_linear
+       START [         ] (106/281) egregore-domain ports::tests::repo_id_parses_valid_slug_and_rejects_malformed_ones
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact ports::tests::repo_id_parses_valid_slug_and_rejects_malformed_ones --nocapture
+        PASS [   0.009s] (106/281) egregore-domain ports::tests::repo_id_parses_valid_slug_and_rejects_malformed_ones
+       START [         ] (107/281) egregore-domain ports::tests::repo_id_reads_the_slug_from_https_ssh_and_scp_remotes
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact ports::tests::repo_id_reads_the_slug_from_https_ssh_and_scp_remotes --nocapture
+        PASS [   0.009s] (107/281) egregore-domain ports::tests::repo_id_reads_the_slug_from_https_ssh_and_scp_remotes
+       START [         ] (108/281) egregore-domain triage::classifiers::tests::choice_questions_carry_each_rubric_under_its_name
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::choice_questions_carry_each_rubric_under_its_name --nocapture
+        PASS [   0.009s] (108/281) egregore-domain triage::classifiers::tests::choice_questions_carry_each_rubric_under_its_name
+       START [         ] (109/281) egregore-domain triage::classifiers::tests::empty_lints_directory_is_an_error
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::empty_lints_directory_is_an_error --nocapture
+ TRY 2 START [         ] (───────) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact change_passing_fixed_rules_exits_zero_when_no_classifier_runs --nocapture
+        PASS [   0.009s] (109/281) egregore-domain triage::classifiers::tests::empty_lints_directory_is_an_error
+       START [         ] (110/281) egregore-domain triage::classifiers::tests::invalid_lint_is_an_error_naming_it_as_a_lint
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::invalid_lint_is_an_error_naming_it_as_a_lint --nocapture
+        PASS [   0.009s] (110/281) egregore-domain triage::classifiers::tests::invalid_lint_is_an_error_naming_it_as_a_lint
+       START [         ] (111/281) egregore-domain triage::classifiers::tests::lints_load_by_file_stem_and_validate_like_review_classifiers
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::lints_load_by_file_stem_and_validate_like_review_classifiers --nocapture
+        PASS [   0.010s] (111/281) egregore-domain triage::classifiers::tests::lints_load_by_file_stem_and_validate_like_review_classifiers
+       START [         ] (112/281) egregore-domain triage::classifiers::tests::loads_and_validates_classifiers_from_disk
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::loads_and_validates_classifiers_from_disk --nocapture
+        PASS [   0.011s] (112/281) egregore-domain triage::classifiers::tests::loads_and_validates_classifiers_from_disk
+       START [         ] (113/281) egregore-domain triage::classifiers::tests::rejects_classifier_whose_starts_on_key_is_not_in_criteria
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::rejects_classifier_whose_starts_on_key_is_not_in_criteria --nocapture
+        PASS [   0.011s] (113/281) egregore-domain triage::classifiers::tests::rejects_classifier_whose_starts_on_key_is_not_in_criteria
+       START [         ] (114/281) egregore-domain triage::classifiers::tests::repository_without_a_lints_directory_has_no_lints
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::repository_without_a_lints_directory_has_no_lints --nocapture
+ TRY 2 START [         ] (───────) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact change_naming_no_issue_holds_without_tracker_credentials --nocapture
+        PASS [   0.010s] (114/281) egregore-domain triage::classifiers::tests::repository_without_a_lints_directory_has_no_lints
+       START [         ] (115/281) egregore-domain triage::classifiers::tests::sums_multiple_merges_on_answers_and_reports_top_doubt_below_floor
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::classifiers::tests::sums_multiple_merges_on_answers_and_reports_top_doubt_below_floor --nocapture
+        PASS [   0.011s] (115/281) egregore-domain triage::classifiers::tests::sums_multiple_merges_on_answers_and_reports_top_doubt_below_floor
+       START [         ] (116/281) egregore-domain triage::issue_rules::tests::empty_open_section_before_details_and_plus_passes
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::issue_rules::tests::empty_open_section_before_details_and_plus_passes --nocapture
+        PASS [   0.011s] (116/281) egregore-domain triage::issue_rules::tests::empty_open_section_before_details_and_plus_passes
+       START [         ] (117/281) egregore-domain triage::issue_rules::tests::entries_under_open_are_counted_until_details_or_next_heading
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::issue_rules::tests::entries_under_open_are_counted_until_details_or_next_heading --nocapture
+        PASS [   0.010s] (117/281) egregore-domain triage::issue_rules::tests::entries_under_open_are_counted_until_details_or_next_heading
+       START [         ] (118/281) egregore-domain triage::issue_rules::tests::opened_heading_does_not_count_as_open
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::issue_rules::tests::opened_heading_does_not_count_as_open --nocapture
+        PASS [   0.010s] (118/281) egregore-domain triage::issue_rules::tests::opened_heading_does_not_count_as_open
+       START [         ] (119/281) egregore-domain triage::issue_rules::tests::ready_issue_with_no_open_entries_passes
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::issue_rules::tests::ready_issue_with_no_open_entries_passes --nocapture
+        PASS [   0.010s] (119/281) egregore-domain triage::issue_rules::tests::ready_issue_with_no_open_entries_passes
+       START [         ] (120/281) egregore-domain triage::issue_rules::tests::unready_state_and_non_code_issue_types_are_refused
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::issue_rules::tests::unready_state_and_non_code_issue_types_are_refused --nocapture
+ TRY 2 START [         ] (───────) egregore::triage_review uncommitted_protected_edit_exits_one_without_reaching_the_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact uncommitted_protected_edit_exits_one_without_reaching_the_model --nocapture
+        PASS [   0.011s] (120/281) egregore-domain triage::issue_rules::tests::unready_state_and_non_code_issue_types_are_refused
+       START [         ] (121/281) egregore-domain triage::review_rules::tests::external_review_label_must_be_applied_by_maintainer_after_ci_start
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::review_rules::tests::external_review_label_must_be_applied_by_maintainer_after_ci_start --nocapture
+        PASS [   0.010s] (121/281) egregore-domain triage::review_rules::tests::external_review_label_must_be_applied_by_maintainer_after_ci_start
+       START [         ] (122/281) egregore-domain triage::review_rules::tests::extracts_github_and_linear_issue_ids_from_body_and_branch
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::review_rules::tests::extracts_github_and_linear_issue_ids_from_body_and_branch --nocapture
+        PASS [   0.012s] (122/281) egregore-domain triage::review_rules::tests::extracts_github_and_linear_issue_ids_from_body_and_branch
+       START [         ] (123/281) egregore-domain triage::review_rules::tests::parses_rule_command_json_lines
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::review_rules::tests::parses_rule_command_json_lines --nocapture
+  TRY 2 FAIL [   0.145s] (───────) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+  stdout ───
+
+    running 1 test
+    test change_passing_fixed_rules_exits_zero_when_no_classifier_runs ... FAILED
+
+    failures:
+
+    failures:
+        change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.14s
+
+  stderr ───
+
+    thread 'change_passing_fixed_rules_exits_zero_when_no_classifier_runs' (30823204) panicked at crates/cli/tests/triage_review.rs:147:5:
+    assertion `left == right` failed: 
+    thread 'main' (30823276) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(0)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.050s (───────) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+        PASS [   0.013s] (123/281) egregore-domain triage::review_rules::tests::parses_rule_command_json_lines
+       START [         ] (124/281) egregore-domain triage::review_rules::tests::sign_off_requires_matching_head_approval_or_post_push_bypass
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::review_rules::tests::sign_off_requires_matching_head_approval_or_post_push_bypass --nocapture
+        PASS [   0.011s] (124/281) egregore-domain triage::review_rules::tests::sign_off_requires_matching_head_approval_or_post_push_bypass
+       START [         ] (125/281) egregore-domain triage::summary::tests::failing_classifier_fails_the_judgement_even_when_every_lint_passes
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::summary::tests::failing_classifier_fails_the_judgement_even_when_every_lint_passes --nocapture
+        PASS [   0.011s] (125/281) egregore-domain triage::summary::tests::failing_classifier_fails_the_judgement_even_when_every_lint_passes
+       START [         ] (126/281) egregore-domain triage::summary::tests::failing_lint_shows_under_its_own_floor_beside_passing_classifiers
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::summary::tests::failing_lint_shows_under_its_own_floor_beside_passing_classifiers --nocapture
+        PASS [   0.011s] (126/281) egregore-domain triage::summary::tests::failing_lint_shows_under_its_own_floor_beside_passing_classifiers
+       START [         ] (127/281) egregore-domain triage::summary::tests::passing_classifiers_and_lints_need_no_bypass
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::summary::tests::passing_classifiers_and_lints_need_no_bypass --nocapture
+        PASS [   0.010s] (127/281) egregore-domain triage::summary::tests::passing_classifiers_and_lints_need_no_bypass
+       START [         ] (128/281) egregore-domain triage::summary::tests::renders_classifier_hold_summary_with_bypass_note_and_breakdown
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::summary::tests::renders_classifier_hold_summary_with_bypass_note_and_breakdown --nocapture
+  TRY 2 FAIL [   0.154s] (───────) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+  stdout ───
+
+    running 1 test
+    test change_naming_no_issue_holds_without_tracker_credentials ... FAILED
+
+    failures:
+
+    failures:
+        change_naming_no_issue_holds_without_tracker_credentials
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.14s
+
+  stderr ───
+
+    thread 'change_naming_no_issue_holds_without_tracker_credentials' (30823256) panicked at crates/cli/tests/triage_review.rs:176:5:
+    assertion `left == right` failed: 
+    thread 'main' (30823374) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.135s (───────) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+        PASS [   0.010s] (128/281) egregore-domain triage::summary::tests::renders_classifier_hold_summary_with_bypass_note_and_breakdown
+       START [         ] (129/281) egregore-domain triage::summary::tests::single_failing_lint_is_counted_in_the_singular
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact triage::summary::tests::single_failing_lint_is_counted_in_the_singular --nocapture
+        PASS [   0.010s] (129/281) egregore-domain triage::summary::tests::single_failing_lint_is_counted_in_the_singular
+       START [         ] (130/281) egregore-engine daemon::tests::kickoff_prompt_requires_lints_against_the_remote_default_branch
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact daemon::tests::kickoff_prompt_requires_lints_against_the_remote_default_branch --nocapture
+        PASS [   0.010s] (130/281) egregore-engine daemon::tests::kickoff_prompt_requires_lints_against_the_remote_default_branch
+       START [         ] (131/281) egregore-engine lint::tests::base_flag_beats_the_default_branch
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::base_flag_beats_the_default_branch --nocapture
+        PASS [   0.012s] (131/281) egregore-engine lint::tests::base_flag_beats_the_default_branch
+       START [         ] (132/281) egregore-engine lint::tests::diff_runs_from_the_merge_base_of_the_default_branch_and_head_to_the_working_tree
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::diff_runs_from_the_merge_base_of_the_default_branch_and_head_to_the_working_tree --nocapture
+        PASS [   0.010s] (132/281) egregore-engine lint::tests::diff_runs_from_the_merge_base_of_the_default_branch_and_head_to_the_working_tree
+       START [         ] (133/281) egregore-engine lint::tests::empty_diff_passes_without_connecting_a_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::empty_diff_passes_without_connecting_a_model --nocapture
+        PASS [   0.019s] (133/281) egregore-engine lint::tests::empty_diff_passes_without_connecting_a_model
+       START [         ] (134/281) egregore-engine lint::tests::failing_lint_allows_the_pull_request_with_an_advisory_naming_the_lint
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::failing_lint_allows_the_pull_request_with_an_advisory_naming_the_lint --nocapture
+  TRY 2 FAIL [   0.165s] (───────) egregore::triage_review uncommitted_protected_edit_exits_one_without_reaching_the_model
+  stdout ───
+
+    running 1 test
+    test uncommitted_protected_edit_exits_one_without_reaching_the_model ... FAILED
+
+    failures:
+
+    failures:
+        uncommitted_protected_edit_exits_one_without_reaching_the_model
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.16s
+
+  stderr ───
+
+    thread 'uncommitted_protected_edit_exits_one_without_reaching_the_model' (30823386) panicked at crates/cli/tests/triage_review.rs:135:5:
+    assertion `left == right` failed: 
+    thread 'main' (30823482) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.234s (───────) egregore::triage_review uncommitted_protected_edit_exits_one_without_reaching_the_model
+        PASS [   0.014s] (134/281) egregore-engine lint::tests::failing_lint_allows_the_pull_request_with_an_advisory_naming_the_lint
+       START [         ] (135/281) egregore-engine lint::tests::failing_lint_is_final_and_never_reaches_the_fallback
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::failing_lint_is_final_and_never_reaches_the_fallback --nocapture
+        PASS [   0.010s] (135/281) egregore-engine lint::tests::failing_lint_is_final_and_never_reaches_the_fallback
+       START [         ] (136/281) egregore-engine lint::tests::fallback_that_cannot_be_built_reports_both_failures
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::fallback_that_cannot_be_built_reports_both_failures --nocapture
+        PASS [   0.009s] (136/281) egregore-engine lint::tests::fallback_that_cannot_be_built_reports_both_failures
+       START [         ] (137/281) egregore-engine lint::tests::fallback_that_fails_its_call_reports_both_failures
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::fallback_that_fails_its_call_reports_both_failures --nocapture
+        PASS [   0.010s] (137/281) egregore-engine lint::tests::fallback_that_fails_its_call_reports_both_failures
+       START [         ] (138/281) egregore-engine lint::tests::lint_floor_comes_from_the_lint_table_not_review
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::lint_floor_comes_from_the_lint_table_not_review --nocapture
+        PASS [   0.010s] (138/281) egregore-engine lint::tests::lint_floor_comes_from_the_lint_table_not_review
+       START [         ] (139/281) egregore-engine lint::tests::lint_just_under_the_floor_fails_naming_the_floor
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::lint_just_under_the_floor_fails_naming_the_floor --nocapture
+        PASS [   0.010s] (139/281) egregore-engine lint::tests::lint_just_under_the_floor_fails_naming_the_floor
+       START [         ] (140/281) egregore-engine lint::tests::lint_whose_merges_on_probability_meets_the_floor_exactly_passes
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::lint_whose_merges_on_probability_meets_the_floor_exactly_passes --nocapture
+        PASS [   0.010s] (140/281) egregore-engine lint::tests::lint_whose_merges_on_probability_meets_the_floor_exactly_passes
+       START [         ] (141/281) egregore-engine lint::tests::lints_that_cannot_run_allow_the_pull_request_saying_why
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::lints_that_cannot_run_allow_the_pull_request_saying_why --nocapture
+        PASS [   0.010s] (141/281) egregore-engine lint::tests::lints_that_cannot_run_allow_the_pull_request_saying_why
+       START [         ] (142/281) egregore-engine lint::tests::model_failing_mid_call_falls_back_after_asking_it_once
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::model_failing_mid_call_falls_back_after_asking_it_once --nocapture
+        PASS [   0.010s] (142/281) egregore-engine lint::tests::model_failing_mid_call_falls_back_after_asking_it_once
+       START [         ] (143/281) egregore-engine lint::tests::model_failure_is_an_error_rather_than_a_failing_lint
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::model_failure_is_an_error_rather_than_a_failing_lint --nocapture
+        PASS [   0.009s] (143/281) egregore-engine lint::tests::model_failure_is_an_error_rather_than_a_failing_lint
+       START [         ] (144/281) egregore-engine lint::tests::model_failure_without_a_fallback_keeps_its_own_error
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::model_failure_without_a_fallback_keeps_its_own_error --nocapture
+        PASS [   0.010s] (144/281) egregore-engine lint::tests::model_failure_without_a_fallback_keeps_its_own_error
+       START [         ] (145/281) egregore-engine lint::tests::model_sees_only_the_diff_and_each_lint_as_a_choice_question
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::model_sees_only_the_diff_and_each_lint_as_a_choice_question --nocapture
+        PASS [   0.009s] (145/281) egregore-engine lint::tests::model_sees_only_the_diff_and_each_lint_as_a_choice_question
+       START [         ] (146/281) egregore-engine lint::tests::nothing_to_judge_allows_without_a_notice
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::nothing_to_judge_allows_without_a_notice --nocapture
+        PASS [   0.009s] (146/281) egregore-engine lint::tests::nothing_to_judge_allows_without_a_notice
+       START [         ] (147/281) egregore-engine lint::tests::one_failing_lint_among_several_fails_the_run
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::one_failing_lint_among_several_fails_the_run --nocapture
+        PASS [   0.011s] (147/281) egregore-engine lint::tests::one_failing_lint_among_several_fails_the_run
+       START [         ] (148/281) egregore-engine lint::tests::passing_lints_allow_the_pull_request_showing_their_lines
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::passing_lints_allow_the_pull_request_showing_their_lines --nocapture
+        PASS [   0.010s] (148/281) egregore-engine lint::tests::passing_lints_allow_the_pull_request_showing_their_lines
+       START [         ] (149/281) egregore-engine lint::tests::project_without_a_decision_model_cannot_run_its_lints
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::project_without_a_decision_model_cannot_run_its_lints --nocapture
+        PASS [   0.009s] (149/281) egregore-engine lint::tests::project_without_a_decision_model_cannot_run_its_lints
+       START [         ] (150/281) egregore-engine lint::tests::project_without_a_decision_model_never_reaches_the_fallback
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::project_without_a_decision_model_never_reaches_the_fallback --nocapture
+        PASS [   0.009s] (150/281) egregore-engine lint::tests::project_without_a_decision_model_never_reaches_the_fallback
+       START [         ] (151/281) egregore-engine lint::tests::repository_without_lints_passes_without_reading_git_or_connecting_a_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::repository_without_lints_passes_without_reading_git_or_connecting_a_model --nocapture
+        PASS [   0.009s] (151/281) egregore-engine lint::tests::repository_without_lints_passes_without_reading_git_or_connecting_a_model
+       START [         ] (152/281) egregore-engine lint::tests::unbuildable_model_falls_back_naming_the_fallback_model_and_why
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_engine-7bb31827ec080111 --exact lint::tests::unbuildable_model_falls_back_naming_the_fallback_model_and_why --nocapture
+        PASS [   0.009s] (152/281) egregore-engine lint::tests::unbuildable_model_falls_back_naming_the_fallback_model_and_why
+       START [         ] (153/281) egregore-integration::chorus_decide answer_line_becomes_a_classification_from_the_named_local_model
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/chorus_decide-1ae82ee5203e5d4b --exact answer_line_becomes_a_classification_from_the_named_local_model --nocapture
+ TRY 2 START [         ] (───────) egregore-domain diff::tests::generated_files_never_count_as_changed_lines
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::generated_files_never_count_as_changed_lines --nocapture
+  TRY 2 FAIL [   0.015s] (───────) egregore-domain diff::tests::generated_files_never_count_as_changed_lines
+  stdout ───
+
+    running 1 test
+    test diff::tests::generated_files_never_count_as_changed_lines ... FAILED
+
+    failures:
+
+    failures:
+        diff::tests::generated_files_never_count_as_changed_lines
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'diff::tests::generated_files_never_count_as_changed_lines' (30823669) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.748s (───────) egregore-domain diff::tests::generated_files_never_count_as_changed_lines
+        PASS [   2.365s] (153/281) egregore::lint preflight_hook_allows_a_pull_request_whose_lints_pass
+       START [         ] (154/281) egregore-integration::chorus_decide clean_exit_without_output_is_a_classifier_error
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/chorus_decide-1ae82ee5203e5d4b --exact clean_exit_without_output_is_a_classifier_error --nocapture
+ TRY 2 START [         ] (───────) egregore-domain diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/egregore_domain-ac20ec32748cd534 --exact diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only --nocapture
+  TRY 2 FAIL [   0.015s] (───────) egregore-domain diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+  stdout ───
+
+    running 1 test
+    test diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only ... FAILED
+
+    failures:
+
+    failures:
+        diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only' (30823925) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   DELAY 3/3 by   1.391s (───────) egregore-domain diff::tests::changed_lines_counts_additions_and_removals_inside_hunks_only
+ TRY 3 START [         ] (───────) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact change_passing_fixed_rules_exits_zero_when_no_classifier_runs --nocapture
+        PASS [   0.742s] (154/281) egregore-integration::chorus_decide answer_line_becomes_a_classification_from_the_named_local_model
+       START [         ] (155/281) egregore-integration::chorus_decide empty_command_is_rejected_when_building_the_adapter
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/chorus_decide-1ae82ee5203e5d4b --exact empty_command_is_rejected_when_building_the_adapter --nocapture
+        PASS [   0.015s] (155/281) egregore-integration::chorus_decide empty_command_is_rejected_when_building_the_adapter
+       START [         ] (156/281) egregore-integration::chorus_decide error_line_is_a_classifier_error_naming_the_code_and_message
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/chorus_decide-1ae82ee5203e5d4b --exact error_line_is_a_classifier_error_naming_the_code_and_message --nocapture
+ TRY 3 START [         ] (───────) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+             command: /private/var/folders/2w/10xfhrr505v070l2dwpc23y80000gn/T/cargo-mutants-egregore-cifix-6Sj73p.tmp/target/debug/deps/triage_review-6498b92d55c88ee3 --exact change_naming_no_issue_holds_without_tracker_credentials --nocapture
+  TRY 3 FAIL [   0.266s] (156/281) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+  stdout ───
+
+    running 1 test
+    test change_passing_fixed_rules_exits_zero_when_no_classifier_runs ... FAILED
+
+    failures:
+
+    failures:
+        change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.25s
+
+  stderr ───
+
+    thread 'change_passing_fixed_rules_exits_zero_when_no_classifier_runs' (30824334) panicked at crates/cli/tests/triage_review.rs:147:5:
+    assertion `left == right` failed: 
+    thread 'main' (30824554) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(0)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 7 tests still running
+        PASS [   0.657s] (157/281) egregore-integration::chorus_decide clean_exit_without_output_is_a_classifier_error
+  TRY 3 FAIL [   0.305s] (158/281) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+  stdout ───
+
+    running 1 test
+    test change_naming_no_issue_holds_without_tracker_credentials ... FAILED
+
+    failures:
+
+    failures:
+        change_naming_no_issue_holds_without_tracker_credentials
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.29s
+
+  stderr ───
+
+    thread 'change_naming_no_issue_holds_without_tracker_credentials' (30824592) panicked at crates/cli/tests/triage_review.rs:176:5:
+    assertion `left == right` failed: 
+    thread 'main' (30824718) panicked at crates/domain/src/diff.rs:61:13:
+    attempt to subtract with overflow
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+      left: Some(101)
+     right: Some(1)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   2.975s] (159/281) egregore::lint project_model_failing_mid_call_falls_back_to_the_machine_default
+        PASS [   0.664s] (160/281) egregore-integration::chorus_decide error_line_is_a_classifier_error_naming_the_code_and_message
+────────────
+     Summary [   7.713s] 160/281 tests run: 158 passed, 2 failed, 0 skipped
+  TRY 3 FAIL [   0.266s] (156/281) egregore::triage_review change_passing_fixed_rules_exits_zero_when_no_classifier_runs
+  TRY 3 FAIL [   0.305s] (158/281) egregore::triage_review change_naming_no_issue_holds_without_tracker_credentials
+warning: 121/281 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+error: test run failed
+
+*** result: Failure(100)

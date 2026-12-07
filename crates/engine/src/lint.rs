@@ -39,8 +39,9 @@ impl fmt::Debug for LintDeps<'_> {
 pub enum LintOutcome {
     /// The repository has no `.agents/lints/` directory.
     NoLints,
-    /// The working tree matches its merge base with `base`.
-    EmptyDiff { base: String },
+    /// The working tree changes nothing but generated files, if any, since its merge base with `base`. `generated` names
+    /// how many generated files it changes, when it changes any.
+    EmptyDiff { base: String, generated: Option<String> },
     /// The decision model judged every lint against the diff. `fallback_cause` says why the fallback model judged
     /// instead of the project's own, when it did.
     Judged { summary: ReviewClassifierSummary, fallback_cause: Option<String> },
@@ -61,7 +62,10 @@ impl LintOutcome {
     pub fn lines(&self) -> Vec<String> {
         match self {
             Self::NoLints => vec![nothing_to_judge(&format!("no {LINTS_DIR}/ directory"))],
-            Self::EmptyDiff { base } => vec![nothing_to_judge(&format!("no changes since the merge base with {base}"))],
+            Self::EmptyDiff { base, generated } => {
+                let apart = generated.as_ref().map_or_else(String::new, |files| format!(", apart from {files}"));
+                vec![nothing_to_judge(&format!("no changes since the merge base with {base}{apart}"))]
+            }
             Self::Judged { summary, fallback_cause } => {
                 let passing = summary.answers.iter().filter(|score| score.allowed).count();
                 let judge = match fallback_cause {
@@ -96,10 +100,11 @@ pub fn run_lints(
     };
     let base = base.unwrap_or(&config.default_branch);
     let WorkingChange { diff, .. } = working_change(deps.git, repo_path, base)?;
-    if diff.is_empty() {
-        return Ok(LintOutcome::EmptyDiff { base: base.to_owned() });
+    if diff.authored.is_empty() {
+        return Ok(LintOutcome::EmptyDiff { base: base.to_owned(), generated: diff.generated_files() });
     }
-    let ask = |model: &dyn ClassifierBackend| judge_lints(model, &lints, &diff, config);
+    let model_diff = diff.for_model();
+    let ask = |model: &dyn ClassifierBackend| judge_lints(model, &lints, &model_diff, config);
     let (summary, fallback_cause) = judge_with_fallback(deps, config, &ask)?;
     Ok(LintOutcome::Judged { summary, fallback_cause })
 }
@@ -184,6 +189,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use egregore_domain::config::ProjectConfig;
+    use egregore_domain::diff::ChangeDiff;
     use egregore_domain::error::{Error, Result};
     use egregore_domain::ports::{
         ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
@@ -254,13 +260,13 @@ mod tests {
             Err(Error::Git("lints never list changed paths".to_owned()))
         }
 
-        fn diff(&self, _: &Path, _: &str, _: &str) -> Result<String> {
+        fn diff(&self, _: &Path, _: &str, _: &str) -> Result<ChangeDiff> {
             Err(Error::Git("lints diff against the working tree".to_owned()))
         }
 
-        fn working_tree_diff(&self, _: &Path, base: &str) -> Result<String> {
+        fn working_tree_diff(&self, _: &Path, base: &str) -> Result<ChangeDiff> {
             self.diffed_from.borrow_mut().push(base.to_owned());
-            Ok(self.diff.to_owned())
+            Ok(ChangeDiff { authored: self.diff.to_owned(), generated: Vec::new() })
         }
 
         fn snapshot_working_tree(&self, _: &Path) -> Result<String> {

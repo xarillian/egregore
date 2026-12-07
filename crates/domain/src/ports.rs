@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::QueuedIssue;
+use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
 use crate::labels::{LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
@@ -218,8 +219,6 @@ pub struct PullRequest {
     pub base_sha: String,
     pub author: String,
     pub labels: Vec<String>,
-    pub additions: usize,
-    pub deletions: usize,
     pub auto_merge_enabled: bool,
 }
 
@@ -678,19 +677,21 @@ pub trait GitInspector {
     /// Returns [`Error::Git`] if `git diff` fails.
     fn changed_paths(&self, repo_path: &Path, base: &str, head: &str) -> Result<Vec<PathBuf>>;
 
-    /// Computes unified diff text between `base` and `head`.
+    /// Computes the diff between `base` and `head`, setting aside the files `.gitattributes` at `base` marks generated,
+    /// so a change cannot mark its own files generated.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Git`] if `git diff` fails.
-    fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String>;
+    fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<ChangeDiff>;
 
-    /// Computes unified diff text from `base` to the working tree's tracked files, staged or not.
+    /// Computes the diff from `base` to the working tree's tracked files, staged or not, setting aside the files
+    /// `.gitattributes` at `base` marks generated.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Git`] if `git diff` fails.
-    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<String>;
+    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff>;
 
     /// Returns a commit holding the working tree's tracked files, staged or not, without moving any ref; `HEAD` itself
     /// when nothing differs from it.
