@@ -5,9 +5,11 @@ mod support;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::time::Duration;
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use egregore_adapters::chorus::ChorusDecideAdapter;
+use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::decision::LocalDecisionModel;
 use egregore_domain::error::{Error, Result};
@@ -51,8 +53,13 @@ fn scope_request() -> ClassificationRequest {
     }
 }
 
+/// Builds an adapter for `model` whose queue sits beside the model file, apart from this machine's queue.
+fn adapter(model: &LocalDecisionModel) -> Result<ChorusDecideAdapter> {
+    ChorusDecideAdapter::new("t-decision", model, DecisionQueue::at(model.path.with_file_name("queue")))
+}
+
 fn decide(model: &LocalDecisionModel) -> Result<ClassificationResponse> {
-    ChorusDecideAdapter::new("t-decision", model)?.evaluate(&scope_request())
+    adapter(model)?.evaluate(&scope_request())
 }
 
 /// Returns the classifier error message, or describes what came back instead.
@@ -177,10 +184,9 @@ fn missing_command_is_a_classifier_error_pointing_at_the_config() {
 fn hung_process_is_stopped_once_the_timeout_passes() {
     let dir = TempRepo::new("decide-hang").expect("temp dir");
     let model = failing_decide(&dir, "exec sleep 30").expect("write fake chorus-decide");
-    let adapter =
-        ChorusDecideAdapter::new("t-decision", &model).expect("adapter").with_timeout(Duration::from_millis(200));
+    let impatient = adapter(&model).expect("adapter").with_timeout(Duration::from_millis(200));
 
-    let message = classifier_error(adapter.evaluate(&scope_request())).expect("classifier error");
+    let message = classifier_error(impatient.evaluate(&scope_request())).expect("classifier error");
 
     assert!(message.contains("gave no answer within 200ms; egregore stopped it"), "{message}");
 }
@@ -189,9 +195,127 @@ fn hung_process_is_stopped_once_the_timeout_passes() {
 fn empty_command_is_rejected_when_building_the_adapter() {
     let model = LocalDecisionModel { path: "/models/t-decision.gguf".into(), command: Vec::new() };
 
-    let result = ChorusDecideAdapter::new("t-decision", &model);
+    let result = adapter(&model);
 
     assert!(matches!(result, Err(Error::Config(message)) if message.contains("decision.models.t-decision.command")));
+}
+
+/// Sets `model` to run with a context of `tokens`.
+fn with_context_size(mut model: LocalDecisionModel, tokens: usize) -> LocalDecisionModel {
+    model.command.extend(["--context-size".to_owned(), tokens.to_string()]);
+    model
+}
+
+/// Returns the context size, in tokens, that the scope request fills exactly at three bytes a token.
+fn scope_request_tokens() -> serde_json::Result<usize> {
+    Ok(serde_json::to_string(&scope_request())?.len().div_ceil(3))
+}
+
+#[test]
+fn request_that_fills_the_context_exactly_runs() {
+    let dir = TempRepo::new("decide-fits").expect("temp dir");
+    let model = fake_decide(&dir, &format!("echo '{BOUNDED_ANSWER}'")).expect("write fake chorus-decide");
+
+    let response = decide(&with_context_size(model, scope_request_tokens().expect("request size"))).expect("decision");
+
+    assert_eq!(response.answers["scope"].choice, "bounded");
+}
+
+#[test]
+fn request_one_token_over_the_context_is_refused_without_starting_the_model() {
+    let dir = TempRepo::new("decide-too-big").expect("temp dir");
+    let model = fake_decide(&dir, &format!("echo '{BOUNDED_ANSWER}'")).expect("write fake chorus-decide");
+    let tokens = scope_request_tokens().expect("request size");
+
+    let message = classifier_error(decide(&with_context_size(model, tokens - 1))).expect("classifier error");
+
+    let expected = format!("the request is about {tokens} tokens, more than the model's {}-token context", tokens - 1);
+    assert!(message.contains(&expected), "{message}");
+    assert!(!dir.path.join("args").exists(), "the model started");
+}
+
+/// Writes a `chorus-decide` stand-in that appends its first argument to `order`, holds the model a moment, and notes
+/// in `overlapped` when another stand-in was running at the same time.
+fn slow_decide(dir: &TempRepo) -> io::Result<PathBuf> {
+    let root = dir.path.display();
+    let script = format!(
+        "#!/bin/sh\ncat > /dev/null\nmkdir '{root}/running' 2>/dev/null || touch '{root}/overlapped'\necho \"$1\" >> \
+         '{root}/order'\nsleep 0.3\nrmdir '{root}/running'\necho '{BOUNDED_ANSWER}'\n"
+    );
+    create_executable_script(&dir.path, "chorus-decide", &script)?;
+    Ok(dir.path.join("chorus-decide"))
+}
+
+/// Builds a caller of the slow stand-in that records itself as `name`, sharing the queue beside the model file.
+fn caller(dir: &TempRepo, script: &std::path::Path, name: &str) -> Result<ChorusDecideAdapter> {
+    adapter(&LocalDecisionModel {
+        path: dir.path.join("t-decision.gguf"),
+        command: vec![script.display().to_string(), name.to_owned()],
+    })
+}
+
+fn recorded_order(dir: &TempRepo) -> io::Result<Vec<String>> {
+    match fs::read_to_string(dir.path.join("order")) {
+        Ok(order) => Ok(order.lines().map(str::to_owned).collect()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
+}
+
+fn tickets_in_queue(dir: &TempRepo) -> io::Result<usize> {
+    let entries = match fs::read_dir(dir.path.join("queue")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err),
+    };
+    let mut tickets = 0;
+    for entry in entries {
+        tickets += usize::from(entry?.path().extension().is_some_and(|ext| ext == "ticket"));
+    }
+    Ok(tickets)
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting until {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn callers_take_turns_at_the_model_in_the_order_they_asked() {
+    let dir = TempRepo::new("decide-order").expect("temp dir");
+    let script = slow_decide(&dir).expect("write fake chorus-decide");
+    let [first, second, third] = ["first", "second", "third"].map(|name| caller(&dir, &script, name).expect("adapter"));
+
+    thread::scope(|scope| {
+        let mut runs = vec![scope.spawn(|| first.evaluate(&scope_request()))];
+        wait_until("the first caller runs", || recorded_order(&dir).is_ok_and(|order| order == ["first"]));
+        runs.push(scope.spawn(|| second.evaluate(&scope_request())));
+        wait_until("the second caller queues", || tickets_in_queue(&dir).is_ok_and(|tickets| tickets == 2));
+        runs.push(scope.spawn(|| third.evaluate(&scope_request())));
+        for run in runs {
+            run.join().expect("caller thread").expect("decision");
+        }
+    });
+
+    assert_eq!(recorded_order(&dir).expect("recorded order"), ["first", "second", "third"]);
+    assert!(!dir.path.join("overlapped").exists(), "two model processes ran at once");
+    assert_eq!(tickets_in_queue(&dir).expect("queue"), 0);
+}
+
+#[test]
+fn ticket_left_by_a_caller_that_died_does_not_hold_up_the_line() {
+    let dir = TempRepo::new("decide-dead-caller").expect("temp dir");
+    let model = fake_decide(&dir, &format!("echo '{BOUNDED_ANSWER}'")).expect("write fake chorus-decide");
+    let abandoned = dir.path.join("queue/00000000000000000000.ticket");
+    fs::create_dir_all(dir.path.join("queue")).expect("queue dir");
+    fs::write(&abandoned, "").expect("abandoned ticket");
+
+    decide(&model).expect("decision");
+
+    assert!(!abandoned.exists(), "the abandoned ticket is still queued");
 }
 
 #[test]
@@ -217,7 +341,7 @@ fn issue_triage_with_a_local_model_holds_the_issue_in_that_models_name() {
         format!("{}/graphql", github_server.base_url),
         "tok",
     );
-    let local = ChorusDecideAdapter::new("t-decision", &model).expect("adapter");
+    let local = adapter(&model).expect("adapter");
 
     let outcome = run_issue_triage(&tracker, Some(&local), "xarillian/work", &IssueId::GitHub(23), &repo.path, None)
         .expect("triage runs");
@@ -231,11 +355,12 @@ fn issue_triage_with_a_local_model_holds_the_issue_in_that_models_name() {
 #[test]
 fn process_that_exits_before_reading_the_request_is_a_classifier_error() {
     let dir = TempRepo::new("decide-unread").expect("temp dir");
-    let model = failing_decide(&dir, &format!("echo '{BOUNDED_ANSWER}'")).expect("write fake chorus-decide");
+    let mut model = failing_decide(&dir, &format!("echo '{BOUNDED_ANSWER}'")).expect("write fake chorus-decide");
+    model.command.extend(["--context-size".to_owned(), "4194304".to_owned()]);
     let mut request = scope_request();
     request.state = serde_json::json!({ "diff": "x".repeat(4 * 1024 * 1024) });
 
-    let result = ChorusDecideAdapter::new("t-decision", &model).expect("adapter").evaluate(&request);
+    let result = adapter(&model).expect("adapter").evaluate(&request);
 
     let message = classifier_error(result).expect("classifier error");
     assert!(message.contains("could not send the request"), "{message}");

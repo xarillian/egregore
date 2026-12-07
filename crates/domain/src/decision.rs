@@ -13,6 +13,11 @@ pub const JEV: &str = "jev";
 
 const DEFAULT_DECIDE_COMMAND: &str = "chorus-decide";
 
+const CONTEXT_SIZE_FLAG: &str = "--context-size";
+
+/// Context window in tokens that `chorus-decide` gives a model when its command sets no `--context-size`.
+const DEFAULT_CONTEXT_SIZE: usize = 4096;
+
 /// Local decision models configured under `[decision]` in `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +45,18 @@ pub enum DecisionChoice {
     Classifier(ClassifierConfig),
     /// Runs a model from `[decision.models]` on this machine.
     Local { name: String, model: LocalDecisionModel },
+}
+
+impl LocalDecisionModel {
+    /// Returns the context window in tokens that `command` gives the model: the value after its `--context-size`,
+    /// else `chorus-decide`'s default of 4096.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when `--context-size` is the last argument or its value is not a positive integer.
+    pub fn context_size(&self) -> Result<usize> {
+        context_size_in(&self.command).map_err(Error::Config)
+    }
 }
 
 impl DecisionConfig {
@@ -177,7 +194,19 @@ fn validate_model(name: &str, model: &LocalDecisionModel) -> Result<()> {
     if model.command.is_empty() || model.command.iter().any(|part| part.trim().is_empty()) {
         return Err(Error::Config(format!("{field}.command must be a non-empty command array")));
     }
+    context_size_in(&model.command).map_err(|problem| Error::Config(format!("{field}.command: {problem}")))?;
     Ok(())
+}
+
+fn context_size_in(command: &[String]) -> std::result::Result<usize, String> {
+    let Some(flag) = command.iter().position(|part| part == CONTEXT_SIZE_FLAG) else {
+        return Ok(DEFAULT_CONTEXT_SIZE);
+    };
+    let value = command.get(flag + 1).map(String::as_str);
+    value.and_then(|value| value.parse().ok()).filter(|size| *size > 0).ok_or_else(|| {
+        let got = value.map_or_else(|| "nothing".to_owned(), |value| format!("`{value}`"));
+        format!("{CONTEXT_SIZE_FLAG} needs a positive number of tokens, got {got}")
+    })
 }
 
 fn default_decide_command() -> Vec<String> {
@@ -494,6 +523,41 @@ command = ["/opt/chorus/bin/chorus-decide", "--context-size", "8192"]
 
         assert!(empty.contains("decision.models.t-decision.command must be a non-empty command array"), "{empty}");
         assert!(blank.contains("decision.models.t-decision.command must be a non-empty command array"), "{blank}");
+    }
+
+    fn model_running(command: &[&str]) -> LocalDecisionModel {
+        LocalDecisionModel { path: "/m.gguf".into(), command: command.iter().map(|part| (*part).to_owned()).collect() }
+    }
+
+    #[test]
+    fn context_size_is_the_value_after_the_context_size_flag() {
+        let model = model_running(&["chorus-decide", "--context-size", "16384", "--verbose"]);
+
+        assert_eq!(model.context_size().expect("context size"), 16384);
+    }
+
+    #[test]
+    fn command_without_a_context_size_gets_the_chorus_decide_default() {
+        let model = model_running(&["chorus-decide"]);
+
+        assert_eq!(model.context_size().expect("context size"), 4096);
+    }
+
+    #[test]
+    fn context_size_that_is_not_a_positive_number_is_rejected_at_parse_time() {
+        let zero = config_error(
+            "[decision.models.clef]\npath = \"/m.gguf\"\ncommand = [\"chorus-decide\", \"--context-size\", \"0\"]",
+        );
+        let missing = config_error(
+            "[decision.models.clef]\npath = \"/m.gguf\"\ncommand = [\"chorus-decide\", \"--context-size\"]",
+        );
+
+        assert!(
+            zero.contains("decision.models.clef.command: --context-size needs a positive number of tokens"),
+            "{zero}"
+        );
+        assert!(zero.contains("got `0`"), "{zero}");
+        assert!(missing.contains("got nothing"), "{missing}");
     }
 
     #[test]
