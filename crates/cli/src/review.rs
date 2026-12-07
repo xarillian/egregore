@@ -106,13 +106,14 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
 
 fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<ExitCode> {
     let classifier = build_classifier(choice)?;
-    let tracker = build_tracker(&RepoId::parse(&args.repo)?, config)?;
+    let repo_id = RepoId::parse(&args.repo)?;
+    let connect_tracker = || build_tracker(&repo_id, config);
     let issue = args.issue.as_deref().map(|raw| IssueId::parse_for_tracker(raw, config.tracker.kind)).transpose()?;
     let description = args.description.as_deref().map(fs::read_to_string).transpose()?.unwrap_or_default();
     let head_ref = current_branch(&args.repo_path)?;
     let git = LocalGit::for_forge(config.forge.kind);
     let deps = WorkingTreeDeps {
-        tracker: tracker.as_ref(),
+        tracker: &connect_tracker,
         classifier: classifier.as_deref(),
         git: &git,
         rules: &LocalRuleRunner,

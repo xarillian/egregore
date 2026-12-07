@@ -301,9 +301,13 @@ pub struct WorkingTreeReview<'a> {
     pub description: &'a str,
 }
 
+/// Connects to the issue tracker, so a review that reads no issue needs no tracker credentials.
+pub type TrackerConnector<'a> = dyn Fn() -> Result<Box<dyn IssueTracker>> + 'a;
+
 /// Port dependencies injected into [`review_working_tree`].
 pub struct WorkingTreeDeps<'a> {
-    pub tracker: &'a dyn IssueTracker,
+    /// Runs only when the change names an issue and a classifier will read it.
+    pub tracker: &'a TrackerConnector<'a>,
     pub classifier: Option<&'a dyn ClassifierBackend>,
     pub git: &'a dyn GitInspector,
     pub rules: &'a dyn RuleRunner,
@@ -348,8 +352,9 @@ pub fn review_working_tree(
     let Some(backend) = deps.classifier else {
         return Ok(ReviewVerdict::FixedRulesOnly);
     };
+    let tracker = (deps.tracker)()?;
     let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &diff };
-    classify_change(deps.tracker, backend, review.repo_path, config.review.min_probability, &proposal)
+    classify_change(tracker.as_ref(), backend, review.repo_path, config.review.min_probability, &proposal)
         .map(ReviewVerdict::Classified)
 }
 

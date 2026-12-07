@@ -80,6 +80,9 @@ impl Checkout {
             .env("HOME", &self.root)
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
+            .env_remove("LINEAR_API_KEY")
+            .env_remove("LINEAR_CLIENT_ID")
+            .env_remove("LINEAR_CLIENT_SECRET")
             .env_remove("TYPESAFE_API_KEY");
         command
     }
@@ -150,6 +153,21 @@ fn publishing_without_forge_credentials_fails() {
     assert_eq!(output.status.code(), Some(1), "{}", report(&output));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("GH_TOKEN or GITHUB_TOKEN must be set"),
+        "{}",
+        report(&output)
+    );
+}
+
+#[test]
+fn change_naming_no_issue_holds_without_tracker_credentials() {
+    let manifest = "default_branch = \"main\"\n[tracker]\nkind = \"linear\"\nteam_key = \"ENG\"\n[classifier]\nbackend = \"local\"\n";
+    let checkout = Checkout::new("no-issue-linear", manifest).expect("checkout");
+
+    let output = checkout.triage_review().arg("--dry-run").output().expect("run dry run");
+
+    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("[FAIL] fixed rules          names no tracked issue"),
         "{}",
         report(&output)
     );

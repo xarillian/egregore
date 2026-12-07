@@ -7,10 +7,12 @@ use std::io;
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::config::{ProbabilityFloor, ProjectConfig};
-use egregore_domain::error::Result;
-use egregore_domain::ports::RepoId;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{IssueTracker, RepoId};
 use egregore_domain::triage::review_rules::CheckConclusion;
-use egregore_engine::triage::review::{ReviewVerdict, WorkingTreeDeps, WorkingTreeReview, review_working_tree};
+use egregore_engine::triage::review::{
+    ReviewVerdict, TrackerConnector, WorkingTreeDeps, WorkingTreeReview, review_working_tree,
+};
 use support::{ClassifierSet, FixedModel, MockServer, TempRepo, write_standard_classifiers};
 
 const BRANCH: &str = "egregore/12-update-ok";
@@ -55,18 +57,25 @@ fn issue_tracker() -> io::Result<MockServer> {
 
 fn review(repo: &TempRepo, model: &FixedModel, head_ref: &str, description: &str) -> Result<ReviewVerdict> {
     let tracker_server = issue_tracker()?;
-    let tracker = GitHubAdapter::with_urls(
-        RepoId::parse("xarillian/egregore")?,
-        &tracker_server.base_url,
-        format!("{}/graphql", tracker_server.base_url),
-        "tok",
-    );
-    let deps = WorkingTreeDeps {
-        tracker: &tracker,
-        classifier: Some(model),
-        git: &LocalGit::default(),
-        rules: &LocalRuleRunner,
+    let connect = || -> Result<Box<dyn IssueTracker>> {
+        Ok(Box::new(GitHubAdapter::with_urls(
+            RepoId::parse("xarillian/egregore")?,
+            &tracker_server.base_url,
+            format!("{}/graphql", tracker_server.base_url),
+            "tok",
+        )))
     };
+    review_with(repo, model, &connect, head_ref, description)
+}
+
+fn review_with(
+    repo: &TempRepo,
+    model: &FixedModel,
+    tracker: &TrackerConnector<'_>,
+    head_ref: &str,
+    description: &str,
+) -> Result<ReviewVerdict> {
+    let deps = WorkingTreeDeps { tracker, classifier: Some(model), git: &LocalGit::default(), rules: &LocalRuleRunner };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
     let review = WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref, description };
     review_working_tree(&deps, &config, &review)
@@ -170,11 +179,13 @@ fn description_stands_in_for_the_pull_request_body() {
 }
 
 #[test]
-fn change_naming_no_issue_is_held() {
+fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
     let repo = repo_with_change("review-wt-no-issue").expect("repo");
     let model = passing_model();
+    let no_credentials =
+        || -> Result<Box<dyn IssueTracker>> { Err(Error::Config("no tracker credentials".to_owned())) };
 
-    let verdict = review(&repo, &model, "feature", "").expect("review");
+    let verdict = review_with(&repo, &model, &no_credentials, "feature", "").expect("review");
 
     assert_eq!(
         lines(&verdict),
