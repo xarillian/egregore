@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use egregore_adapters::chorus::ChorusDecideAdapter;
 use egregore_adapters::email::ResendEmailAdapter;
-use egregore_adapters::git::{LocalGit, LocalRuleRunner};
+use egregore_adapters::git::LocalGit;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
@@ -31,7 +31,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
-use egregore_domain::labels::{self, Priority};
+use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
 };
@@ -42,17 +42,19 @@ use egregore_engine::daemon::{
 };
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
-use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
+use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
+use egregore_engine::lint::{LintDeps, run_lints};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
-use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
 
+mod review;
 mod snag;
 
-use snag::{SnagAction, handle_snag};
+use review::{ReviewArgs, handle_review};
+use snag::{ReportArgs, handle_report};
 
 #[derive(Parser)]
-#[command(name = "egregore", version, about = "GitHub-native software factory for agent-driven development")]
+#[command(name = "egregore", version, about = "Software factory for agent-driven development")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -60,211 +62,28 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Print canonical `egregore:*` and priority (`p0`-`p3`) GitHub labels.
-    Labels,
     /// Run issue or pull request triage.
     Triage {
         #[command(subcommand)]
         target: TriageTarget,
     },
-    /// Handle agent harness lifecycle hooks (`session-start`, `pre-edit`, `pre-pr`, `commit-msg`, `stop`).
-    Hooks {
+    /// Handle agent harness lifecycle hooks (`start`, `guard`, `preflight`, `commit-msg`, `stop`).
+    Hook {
         #[arg(value_enum)]
         harness: CliHarness,
         #[arg(value_enum)]
         event: CliHookEvent,
         /// Optional JSON payload or commit-message file path (reads stdin if omitted).
         payload: Option<String>,
-        /// Target file path (for `pre-edit` or `commit-msg`).
+        /// Target file path (for `guard` or `commit-msg`).
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Head branch name (for `pre-pr`).
+        /// Head branch name (for `preflight`).
         #[arg(long, default_value = "HEAD")]
         head_ref: String,
     },
-    /// Create a structured issue in the configured tracker.
-    Issue {
-        #[command(subcommand)]
-        action: IssueAction,
-    },
-    /// Validate and open a pull request on GitHub.
-    Pr {
-        #[command(subcommand)]
-        action: PrAction,
-    },
-    /// Run the multi-project dispatch and cleanup daemon.
-    Run {
-        /// Path to daemon configuration TOML (`~/.config/egregore/config.toml`).
-        #[arg(long)]
-        config: Option<PathBuf>,
-        /// Execute a single scheduling pass and exit.
-        #[arg(long)]
-        once: bool,
-        /// Polling interval in seconds when running continuously (defaults to daemon config's `poll_interval_secs`, 300s).
-        #[arg(long)]
-        interval_secs: Option<u64>,
-        /// Optional SQLite ledger path.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-    },
-    /// Synchronize GitHub labels and reusable workflow caller stubs.
-    Sync {
-        /// Repository slug (`owner/repo`). Required unless `--workflows-only` is set.
-        #[arg(long)]
-        repo: Option<String>,
-        /// Target repository checkout path.
-        #[arg(long, default_value = ".")]
-        repo_path: PathBuf,
-        /// Git ref of `xarillian/egregore` referenced by generated workflow stubs.
-        #[arg(long, default_value = "main")]
-        egregore_ref: String,
-        /// Synchronize only GitHub labels without writing workflow stubs.
-        #[arg(long, conflicts_with = "workflows_only")]
-        labels_only: bool,
-        /// Write only workflow stubs without calling GitHub.
-        #[arg(long)]
-        workflows_only: bool,
-    },
-    /// Verify `.agents/` configuration, guardrails, protected list, classifiers, and triage secrets.
-    Doctor {
-        /// Repository slug (`owner/repo`) whose triage environment to check. Skips that check when unset.
-        #[arg(long)]
-        repo: Option<String>,
-        /// Target repository checkout path.
-        #[arg(long, default_value = ".")]
-        repo_path: PathBuf,
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) whose local decision models to check.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
-    /// Print classifier override and hold statistics from the local SQLite ledger.
-    Stats {
-        /// Optional path to the SQLite ledger database.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-    },
-    /// Report a factory snag or improvement opportunity.
-    Snag {
-        #[command(subcommand)]
-        action: SnagAction,
-    },
-    /// Build or send the morning digest email.
-    Digest {
-        /// Send via Resend instead of printing the digest to stdout.
-        #[arg(long)]
-        send: bool,
-        /// Recipient email (defaults to `[digest].to` or `$EGREGORE_DIGEST_TO`).
-        #[arg(long)]
-        to: Option<String>,
-        /// Sender email (defaults to `[digest].from`, `$EGREGORE_DIGEST_FROM`, or `egregore@resend.dev`).
-        #[arg(long)]
-        from: Option<String>,
-        /// Path to daemon configuration TOML (`~/.config/egregore/config.toml`).
-        #[arg(long)]
-        config: Option<PathBuf>,
-        /// Optional path to the SQLite ledger database.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-    },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum CliHarness {
-    Claude,
-    Antigravity,
-    Pi,
-}
-
-impl From<CliHarness> for HarnessKind {
-    fn from(value: CliHarness) -> Self {
-        match value {
-            CliHarness::Claude => Self::Claude,
-            CliHarness::Antigravity => Self::Antigravity,
-            CliHarness::Pi => Self::Pi,
-        }
-    }
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum CliHookEvent {
-    SessionStart,
-    PreEdit,
-    PrePr,
-    CommitMsg,
-    Stop,
-}
-
-impl From<CliHookEvent> for HookEvent {
-    fn from(value: CliHookEvent) -> Self {
-        match value {
-            CliHookEvent::SessionStart => Self::SessionStart,
-            CliHookEvent::PreEdit => Self::PreEdit,
-            CliHookEvent::PrePr => Self::PrePr,
-            CliHookEvent::CommitMsg => Self::CommitMsg,
-            CliHookEvent::Stop => Self::Stop,
-        }
-    }
-}
-
-#[derive(Subcommand)]
-enum TriageTarget {
-    /// Evaluate an issue (`42` for GitHub, `ENG-42` for Linear) against fixed rules and classifiers.
-    Issue {
-        /// Repository slug (`owner/repo`).
-        repo: String,
-        /// Issue number (`42`) or Linear identifier (`ENG-42`).
-        issue_id: String,
-        /// Target repository checkout path.
-        #[arg(long, default_value = ".")]
-        repo_path: PathBuf,
-        /// Optional SQLite ledger path.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
-        #[arg(long)]
-        decision_model: Option<String>,
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
-    /// Evaluate a pull request against maintainer sign-off, fixed rules, and review classifiers.
-    Review {
-        /// Repository slug (`owner/repo`).
-        repo: String,
-        /// Pull request number.
-        #[arg(long)]
-        pr: Option<u64>,
-        /// Head commit SHA (used by `workflow_run` triggers).
-        #[arg(long)]
-        head_sha: Option<String>,
-        /// Triggering GitHub event name.
-        #[arg(long, default_value = "workflow_dispatch")]
-        event: String,
-        /// GitHub Actions run URL for check details.
-        #[arg(long, default_value = "")]
-        run_url: String,
-        /// Maintainer GitHub login (defaults to repository owner).
-        #[arg(long)]
-        maintainer: Option<String>,
-        /// Target repository checkout path.
-        #[arg(long, default_value = ".")]
-        repo_path: PathBuf,
-        /// Optional SQLite ledger path.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
-        #[arg(long)]
-        decision_model: Option<String>,
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
-enum IssueAction {
-    /// Create a new issue in the configured tracker.
-    Create {
+    /// File a structured issue in the configured tracker.
+    File {
         /// Repository slug (`owner/repo`).
         repo: String,
         /// Issue title.
@@ -289,12 +108,8 @@ enum IssueAction {
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
     },
-}
-
-#[derive(Subcommand)]
-enum PrAction {
-    /// Validate a PR body with `pre-pr` checks and open a GitHub pull request.
-    Create {
+    /// Run the `preflight` body and lint checks, then open a pull request (a merge request on GitLab).
+    Open {
         /// Repository slug (`owner/repo`).
         repo: String,
         /// Pull request title.
@@ -313,6 +128,158 @@ enum PrAction {
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
     },
+    /// Run the multi-project dispatch and cleanup daemon.
+    Run {
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures the daemon's projects and harnesses.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Execute a single scheduling pass and exit.
+        #[arg(long)]
+        once: bool,
+        /// Polling interval in seconds when running continuously (defaults to daemon config's `poll_interval_secs`, 300s).
+        #[arg(long)]
+        interval_secs: Option<u64>,
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
+    /// Synchronize forge labels and, for GitHub, the reusable workflow caller stubs.
+    Sync {
+        /// Repository slug (`owner/repo`). Required unless `--workflows-only` is set.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+        /// Git ref of `xarillian/egregore` referenced by generated workflow stubs.
+        #[arg(long, default_value = "main")]
+        egregore_ref: String,
+        /// Synchronize only forge labels without writing workflow stubs.
+        #[arg(long, conflicts_with = "workflows_only")]
+        labels_only: bool,
+        /// Write only the GitHub workflow stubs without calling the forge.
+        #[arg(long)]
+        workflows_only: bool,
+    },
+    /// Verify `.agents/` configuration, guardrails, protected list, classifiers, and triage secrets.
+    Diagnose {
+        /// Repository slug (`owner/repo`) whose triage environment to check. Skips that check when unset.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) whose local decision models to check.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Judge the working tree's changes against the decision-model lints in `.agents/lints/`.
+    ///
+    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run.
+    Lint {
+        /// Branch or commit to diff from: the diff runs from its merge base with `HEAD` to the working tree (defaults to
+        /// `default_branch` in `.agents/egregore.toml`).
+        #[arg(long)]
+        base: Option<String>,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+        #[arg(long)]
+        decision_model: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Print classifier override and hold statistics from the local SQLite ledger.
+    Tally {
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
+    /// Record an agent friction snag in SQLite and file an issue where the project's `[snags]` table sends it.
+    Report(ReportArgs),
+    /// Build or send the morning digest email.
+    Brief {
+        /// Send via Resend instead of printing the digest to stdout.
+        #[arg(long)]
+        send: bool,
+        /// Recipient email (defaults to `[digest].to` or `$EGREGORE_DIGEST_TO`).
+        #[arg(long)]
+        to: Option<String>,
+        /// Sender email (defaults to `[digest].from`, `$EGREGORE_DIGEST_FROM`, or `egregore@resend.dev`).
+        #[arg(long)]
+        from: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that holds the `[digest]` settings.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliHarness {
+    Claude,
+    Antigravity,
+    Pi,
+}
+
+impl From<CliHarness> for HarnessKind {
+    fn from(value: CliHarness) -> Self {
+        match value {
+            CliHarness::Claude => Self::Claude,
+            CliHarness::Antigravity => Self::Antigravity,
+            CliHarness::Pi => Self::Pi,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliHookEvent {
+    Start,
+    Guard,
+    Preflight,
+    CommitMsg,
+    Stop,
+}
+
+impl From<CliHookEvent> for HookEvent {
+    fn from(value: CliHookEvent) -> Self {
+        match value {
+            CliHookEvent::Start => Self::Start,
+            CliHookEvent::Guard => Self::Guard,
+            CliHookEvent::Preflight => Self::Preflight,
+            CliHookEvent::CommitMsg => Self::CommitMsg,
+            CliHookEvent::Stop => Self::Stop,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum TriageTarget {
+    /// Evaluate an issue (`42` on GitHub or GitLab, `ENG-42` on Linear) against fixed rules and classifiers.
+    Issue {
+        /// Repository slug (`owner/repo`).
+        repo: String,
+        /// Issue number (`42`) or Linear identifier (`ENG-42`).
+        issue_id: String,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+        /// Path to the SQLite ledger; triage records no verdict without it.
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+        #[arg(long)]
+        decision_model: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Evaluate a pull request (a merge request on GitLab) against maintainer sign-off, fixed rules, and review classifiers.
+    Review(ReviewArgs),
 }
 
 fn main() -> ExitCode {
@@ -330,59 +297,51 @@ fn main() -> ExitCode {
 
 fn dispatch(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Commands::Labels => {
-            let mut out = io::stdout().lock();
-            for spec in labels::canonical_labels() {
-                writeln!(out, "{:<26} #{:<6} {}", spec.name, spec.color, spec.description)?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
         Commands::Triage { target } => handle_triage(target),
-        Commands::Hooks { harness, event, payload, file, head_ref } => {
+        Commands::Hook { harness, event, payload, file, head_ref } => {
             handle_hooks(harness.into(), event.into(), payload, file.as_deref(), &head_ref)
         }
-        Commands::Issue { action } => match action {
-            IssueAction::Create { repo, title, body_file, priority, r#type, labels, triage, repo_path } => {
-                let repo_id = RepoId::parse(&repo)?;
-                let config = ProjectConfig::load_from_repo(&repo_path)?;
-                let tracker = build_tracker(&repo_id, &config)?;
-                let body = fs::read_to_string(&body_file)?;
-                let parsed_priority = match priority.as_deref() {
-                    Some(p) => Priority::from_name(p)
-                        .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
-                    None => Priority::Unset,
-                };
-                let created_id = create_issue(
-                    tracker.as_ref(),
-                    &IssueDraft {
-                        title,
-                        body,
-                        priority: parsed_priority,
-                        issue_type: r#type.as_deref().map(IssueType::from_name),
-                        labels,
-                        ready_for_triage: triage,
-                    },
-                )?;
-                writeln!(io::stdout().lock(), "Created {repo_id} {created_id}.")?;
-                Ok(ExitCode::SUCCESS)
-            }
-        },
-        Commands::Pr { action } => match action {
-            PrAction::Create { repo, title, body_file, head, base, repo_path } => {
-                let repo_id = RepoId::parse(&repo)?;
-                let config = ProjectConfig::load_from_repo(&repo_path)?;
-                let forge = build_forge(&repo_id, &config)?;
-                let body = fs::read_to_string(&body_file)?;
-                let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
-                let created = create_pr(
-                    forge.as_ref(),
-                    &config.tracker,
-                    &PullRequestDraft { title, body, head_branch: head, base_branch },
-                )?;
-                writeln!(io::stdout().lock(), "Opened PR #{}: {}", created.number, created.url)?;
-                Ok(ExitCode::SUCCESS)
-            }
-        },
+        Commands::File { repo, title, body_file, priority, r#type, labels, triage, repo_path } => {
+            let repo_id = RepoId::parse(&repo)?;
+            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let tracker = build_tracker(&repo_id, &config)?;
+            let body = fs::read_to_string(&body_file)?;
+            let parsed_priority = match priority.as_deref() {
+                Some(p) => Priority::from_name(p)
+                    .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
+                None => Priority::Unset,
+            };
+            let created_id = create_issue(
+                tracker.as_ref(),
+                &IssueDraft {
+                    title,
+                    body,
+                    priority: parsed_priority,
+                    issue_type: r#type.as_deref().map(IssueType::from_name),
+                    labels,
+                    ready_for_triage: triage,
+                },
+            )?;
+            writeln!(io::stdout().lock(), "Created {repo_id} {created_id}.")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Open { repo, title, body_file, head, base, repo_path } => {
+            let repo_id = RepoId::parse(&repo)?;
+            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let forge = build_forge(&repo_id, &config)?;
+            let body = fs::read_to_string(&body_file)?;
+            let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
+            let git = LocalGit::for_forge(config.forge.kind);
+            let connect = lint_model(None, None);
+            let created = create_pr(
+                forge.as_ref(),
+                &repo_path,
+                &PullRequestDraft { title, body, head_branch: head, base_branch },
+                &LintDeps { git: &git, connect: &connect },
+            )?;
+            writeln!(io::stdout().lock(), "Opened PR #{}: {}", created.number, created.url)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Run { config, once, interval_secs, ledger } => {
             let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
             handle_run(config.as_deref(), mode, ledger.as_deref())
@@ -417,7 +376,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Doctor { repo, repo_path, config } => {
+        Commands::Diagnose { repo, repo_path, config } => {
             let forge = doctor_forge(repo.as_deref(), &repo_path);
             let mut findings = match &forge {
                 Ok(forge) => run_doctor(&repo_path, Ok(forge.as_ref())),
@@ -439,7 +398,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Commands::Stats { ledger } => {
+        Commands::Lint { base, repo_path, decision_model, config } => {
+            Ok(handle_lint(base.as_deref(), &repo_path, decision_model.as_deref(), config.as_deref()))
+        }
+        Commands::Tally { ledger } => {
             let path = match ledger {
                 Some(path) => path,
                 None => SqliteLedger::default_path()?,
@@ -468,8 +430,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Snag { action } => handle_snag(action),
-        Commands::Digest { send, to, from, config, ledger } => {
+        Commands::Report(args) => handle_report(args),
+        Commands::Brief { send, to, from, config, ledger } => {
             let daemon_cfg = load_optional_daemon_config(config.as_deref())?;
             let db_path = match ledger {
                 Some(p) => p,
@@ -548,54 +510,52 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 }
             }
         }
-        TriageTarget::Review {
-            repo,
-            pr,
-            head_sha,
-            event,
-            run_url,
-            maintainer,
-            repo_path,
-            ledger,
-            decision_model,
-            config: machine_config,
-        } => {
-            let repo_id = RepoId::parse(&repo)?;
-            let config = ProjectConfig::load_from_repo(&repo_path)?;
-            let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
-            let forge = build_forge(&repo_id, &config)?;
-            let tracker = build_tracker(&repo_id, &config)?;
-            let classifier = build_classifier(&choice);
-            let ledger_conn = open_optional_ledger(ledger.as_deref())?;
-            let maintainer_login = maintainer.unwrap_or_else(|| repo_id.owner.clone());
-
-            let git = LocalGit::for_forge(config.forge.kind);
-            let rules = LocalRuleRunner;
-            let deps = ReviewDeps {
-                forge: forge.as_ref(),
-                tracker: tracker.as_ref(),
-                classifier: classifier.as_ref().map(Option::as_deref),
-                git: &git,
-                rules: &rules,
-                ledger: ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l }),
-            };
-
-            let conclusion = run_review_triage(
-                &deps,
-                &ReviewTriageInput {
-                    pr_number: pr,
-                    head_sha,
-                    event_name: event,
-                    run_url,
-                    repo_path,
-                    maintainer: maintainer_login,
-                    commit_source: CommitSource::FetchOrigin,
-                },
-            )?;
-            writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
-            Ok(ExitCode::SUCCESS)
-        }
+        TriageTarget::Review(args) => handle_review(&args),
     }
+}
+
+/// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
+const COULD_NOT_RUN: u8 = 2;
+
+/// Reports why a command could not run and returns [`COULD_NOT_RUN`].
+fn could_not_run(err: &Error) -> ExitCode {
+    // The exit code already says the command could not run, so a closed stderr loses only the detail.
+    if writeln!(io::stderr().lock(), "Error: {err}").is_err() {
+        return ExitCode::from(COULD_NOT_RUN);
+    }
+    ExitCode::from(COULD_NOT_RUN)
+}
+
+fn handle_lint(base: Option<&str>, repo_path: &Path, flag: Option<&str>, machine_config: Option<&Path>) -> ExitCode {
+    match run_lint_command(base, repo_path, flag, machine_config) {
+        Ok(code) => code,
+        Err(err) => could_not_run(&err),
+    }
+}
+
+fn run_lint_command(
+    base: Option<&str>,
+    repo_path: &Path,
+    flag: Option<&str>,
+    machine_config: Option<&Path>,
+) -> Result<ExitCode> {
+    let config = ProjectConfig::load_from_repo(repo_path)?;
+    let git = LocalGit::for_forge(config.forge.kind);
+    let connect = lint_model(flag, machine_config);
+    let outcome = run_lints(&LintDeps { git: &git, connect: &connect }, &config, repo_path, base)?;
+    let mut out = io::stdout().lock();
+    for line in outcome.lines() {
+        writeln!(out, "{line}")?;
+    }
+    Ok(if outcome.passed() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Returns a connector to the decision model a project's lints run on, chosen as triage chooses its classifier.
+fn lint_model<'a>(
+    flag: Option<&'a str>,
+    machine_config: Option<&'a Path>,
+) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
+    move |config| build_classifier(&triage_decision(flag, machine_config, config)?)
 }
 
 fn handle_hooks(
@@ -629,11 +589,11 @@ fn handle_hooks(
     let already_sent_back = extract_already_sent_back(harness, &payload);
 
     let verdict = match event {
-        HookEvent::SessionStart => run_session_start(&directory)?,
-        HookEvent::PreEdit => {
+        HookEvent::Start => run_start(&directory)?,
+        HookEvent::Guard => {
             let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
             match target {
-                Some(path) => run_pre_edit(&directory, &path)?,
+                Some(path) => run_guard(&directory, &path)?,
                 None => HookVerdict::Allow,
             }
         }
@@ -644,13 +604,14 @@ fn handle_hooks(
             };
             run_commit_msg(&msg)
         }
-        HookEvent::PrePr => {
+        HookEvent::Preflight => {
             let body = match file_arg {
                 Some(path) => fs::read_to_string(path)?,
                 None => payload.get("body").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
             };
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
-            run_pre_pr(&directory, &body, branch)?
+            let connect = lint_model(None, None);
+            run_preflight(&directory, &body, branch, None, &LintDeps { git: &LocalGit::default(), connect: &connect })?
         }
         HookEvent::Stop => {
             if already_sent_back {
@@ -668,8 +629,8 @@ fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> R
     match harness {
         HarnessKind::Antigravity => {
             let json = match (&verdict, event) {
-                (HookVerdict::Allow, HookEvent::SessionStart) => serde_json::json!({}),
-                (HookVerdict::Refuse(reason), HookEvent::SessionStart) => {
+                (HookVerdict::Allow, HookEvent::Start) => serde_json::json!({}),
+                (HookVerdict::Refuse(reason), HookEvent::Start) => {
                     serde_json::json!({ "injectSteps": [{ "errorMessage": reason }] })
                 }
                 (HookVerdict::Allow, _) => serde_json::json!({ "decision": "allow" }),
@@ -806,11 +767,11 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
             let mut out = io::stdout().lock();
             writeln!(
                 out,
-                "Pass complete: {} launched, {} repaired, {} cleaned, {} skipped (red master), {} rate-limited, {} active.",
+                "Pass complete: {} launched, {} repaired, {} cleaned, {} paused (default branch red), {} rate-limited, {} active.",
                 summary.launched.len(),
                 summary.repaired_prs.len(),
                 summary.cleaned_worktrees.len(),
-                summary.skipped_red_repos.len(),
+                summary.paused_repos.len(),
                 summary.rate_limited_harnesses.len(),
                 summary.active_runs
             )?;
@@ -927,7 +888,7 @@ fn triage_environment(repo_path: &Path) -> Result<String> {
     }
 }
 
-/// Builds the forge `doctor` reads the triage environment from, or explains why it cannot.
+/// Builds the forge `diagnose` reads the triage environment from, or explains why it cannot.
 fn doctor_forge(repo: Option<&str>, repo_path: &Path) -> std::result::Result<Box<dyn CodeForge>, String> {
     let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to check the triage environment".to_owned())?;
     let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;

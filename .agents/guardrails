@@ -1,6 +1,7 @@
 # Files that could disable or alter agent hooks, guardrails, or triage rules.
-# The pre-edit hook refuses changes to these paths in a session.
+# The guard hook refuses changes to these paths in a session.
 .agents/classifiers/
+.agents/lints/
 .agents/guardrails
 .agents/protected
 .agents/egregore.toml

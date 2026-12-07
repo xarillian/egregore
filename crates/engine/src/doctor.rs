@@ -1,4 +1,4 @@
-//! Repository configuration and guardrail health diagnostics (`egregore doctor`).
+//! Repository configuration and guardrail health diagnostics (`egregore diagnose`).
 
 use std::env;
 use std::ffi::OsStr;
@@ -9,7 +9,7 @@ use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig};
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
-use egregore_domain::triage::classifiers::{load_issue_classifiers, load_review_classifiers};
+use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
 
 /// Result of one diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum CheckStatus {
     Skip,
 }
 
-/// Single diagnostic finding produced by `egregore doctor`.
+/// Single diagnostic finding produced by `egregore diagnose`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorFinding {
     pub check: String,
@@ -70,7 +70,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
                 });
             }
             let forge = config.as_ref().ok().map(|cfg| cfg.forge.kind);
-            findings.push(check_guardrail_coverage(&patterns, forge));
+            findings.push(check_guardrail_coverage(&patterns, forge, repo_path));
         }
         Err(err) => findings.push(DoctorFinding {
             check: "guardrails".to_owned(),
@@ -99,6 +99,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     }
 
     let classifier_disabled = matches!(&config, Ok(cfg) if cfg.classifier.backend == ClassifierBackendKind::None);
+    findings.push(check_lints(repo_path, config.as_ref().ok().map(|cfg| cfg.classifier.backend)));
     if classifier_disabled {
         findings.push(DoctorFinding {
             check: "classifiers".to_owned(),
@@ -137,16 +138,35 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     findings
 }
 
+/// Validates the lints in `.agents/lints/`. A repository without lints passes, since lints are optional and the check
+/// ran; a project without a decision model fails, since `egregore lint` cannot judge its lints.
+fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> DoctorFinding {
+    let finding = |status, detail: String| DoctorFinding { check: "lints".to_owned(), status, detail };
+    match load_lints(repo_path) {
+        Ok(None) => {
+            finding(CheckStatus::Pass, format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
+        }
+        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => {
+            finding(CheckStatus::Fail, "lints need a decision model, but [classifier].backend is `none`".to_owned())
+        }
+        Ok(Some(lints)) => finding(CheckStatus::Pass, format!("validated {} lint(s)", lints.len())),
+        Err(err) => finding(CheckStatus::Fail, err.to_string()),
+    }
+}
+
 /// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
 ///
 /// `forge` is `None` when the manifest failed to load; the manifest check reports that, and the CI path is skipped
-/// rather than guessed.
-fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>) -> DoctorFinding {
+/// rather than guessed. A repository at `repo_path` with `.agents/lints/` must cover it too, since an agent climbing
+/// against a lint must not be able to weaken it.
+fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_path: &Path) -> DoctorFinding {
     let ci_entry_point = forge.map(ForgeKind::ci_entry_point);
+    let lints_probe = format!("{LINTS_DIR}/rubric.yml");
     let required = [".agents/protected", ".agents/classifiers/issues/scope.yml", ".agents/egregore.toml"];
     let uncovered: Vec<&str> = required
         .into_iter()
         .chain(ci_entry_point)
+        .chain(repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str()))
         .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
         .collect();
     let check = "guardrail-coverage".to_owned();

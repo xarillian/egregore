@@ -4,4 +4,5 @@ You are in `{{worktree}}` on branch `{{branch}}`.
 Title: {{title}}
 
 Follow `implementation-flow`, `commit-standards`, and `pr-authoring`.
+Before opening the pull request, run `egregore lint --base origin/{{default_branch}}` and change the code until every lint passes. `egregore open` refuses a pull request whose lints fail or cannot run.
 Open a single pull request closing {{issue_id}} when checks pass. If review triage approves the PR and CI is green, you may merge it yourself; otherwise leave it open for the maintainer.

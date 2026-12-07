@@ -84,6 +84,20 @@ impl GitInspector for LocalGit {
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String> {
         run_git(repo_path, &["diff", base, head])
     }
+
+    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<String> {
+        run_git(repo_path, &["diff", base])
+    }
+
+    fn snapshot_working_tree(&self, repo_path: &Path) -> Result<String> {
+        // Name the snapshot's author, since a CI checkout may have no git identity and the commit is never shared.
+        let identity = ["-c", "user.name=egregore", "-c", "user.email=egregore@localhost"];
+        let snapshot = run_git(repo_path, &[identity.as_slice(), &["stash", "create"]].concat())?;
+        match snapshot.trim() {
+            "" => Ok(run_git(repo_path, &["rev-parse", "HEAD"])?.trim().to_owned()),
+            sha => Ok(sha.to_owned()),
+        }
+    }
 }
 
 /// Executes project-defined deterministic review rule commands.
@@ -120,6 +134,15 @@ impl RuleRunner for LocalRuleRunner {
 /// Returns [`Error::Git`] if `path` is not inside a git checkout.
 pub fn checkout_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(run_git(path, &["rev-parse", "--show-toplevel"])?.trim()))
+}
+
+/// Returns the name of the branch checked out at `repo_path`, or `HEAD` when it is detached.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if `path` is not inside a git checkout.
+pub fn current_branch(repo_path: &Path) -> Result<String> {
+    Ok(run_git(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_owned())
 }
 
 /// Returns the URL of the `origin` remote of the checkout at `repo_path`.

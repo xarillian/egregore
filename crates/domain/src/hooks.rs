@@ -3,7 +3,7 @@
 use crate::config::TrackerConfig;
 use crate::triage::review_rules::extract_issue_id;
 
-/// Coding-agent harness supported by `egregore hooks`.
+/// Coding-agent harness supported by `egregore hook`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessKind {
     Claude,
@@ -14,9 +14,9 @@ pub enum HarnessKind {
 /// Lifecycle hook event triggered by a harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
-    SessionStart,
-    PreEdit,
-    PrePr,
+    Start,
+    Guard,
+    Preflight,
     CommitMsg,
     Stop,
 }

@@ -5,6 +5,7 @@ use std::env;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{AutoMergeMode, ProbabilityFloor, ProjectConfig};
@@ -12,15 +13,18 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
-    CheckRunOutput, CheckRunRequest, CiRun, ClassificationRequest, ClassifierBackend, ClassifierQuestion, CodeForge,
-    GitInspector, IssueEvent, IssueId, IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner,
-    TriageVerdictRecord,
+    CheckRunOutput, CheckRunRequest, CiRun, ClassificationRequest, ClassifierBackend, CodeForge, GitInspector,
+    IssueEvent, IssueId, IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner, TriageVerdictRecord,
 };
-use egregore_domain::triage::classifiers::{load_review_classifiers, score_review_answers};
+use egregore_domain::triage::classifiers::{
+    ClassifierScore, ReviewClassifier, choice_questions, load_review_classifiers, score_review_answers,
+};
 use egregore_domain::triage::review_rules::{
-    CheckConclusion, HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off,
+    CheckConclusion, HoldReason, SignOff, changed_lines, extract_issue_id, labelled_after_push, maintainer_sign_off,
 };
 use egregore_domain::triage::summary::{ReviewClassifierSummary, render_summary};
+
+use crate::change::{WorkingChange, working_change};
 
 /// Controls whether review triage fetches PR refs from `origin` or inspects already-local commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +66,125 @@ impl fmt::Debug for ReviewDeps<'_> {
     }
 }
 
+/// What review triage decided about a pull request, before anything is published.
+#[derive(Debug)]
+pub enum ReviewDecision {
+    /// A `workflow_run` names a head commit that no open pull request carries.
+    NoPullRequest { head_sha: String },
+    /// The pull request has a verdict.
+    Decided { pr: Box<PullRequest>, verdict: ReviewVerdict },
+    /// The pull request passed the fixed rules, but its classifiers could not run.
+    Unclassified { pr: Box<PullRequest>, failure: Error },
+}
+
+impl ReviewDecision {
+    /// Returns the verdict, which holds when no pull request carries the head commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the classifier failure when the classifiers could not run.
+    pub fn into_verdict(self) -> Result<ReviewVerdict> {
+        match self {
+            Self::NoPullRequest { head_sha } => Ok(ReviewVerdict::Held(vec![no_pull_request(&head_sha)])),
+            Self::Decided { verdict, .. } => Ok(verdict),
+            Self::Unclassified { failure, .. } => Err(failure),
+        }
+    }
+}
+
+/// Why review triage lets a change merge on its own or holds it for the maintainer.
+#[derive(Debug)]
+pub enum ReviewVerdict {
+    /// The maintainer signed off on the head commit, so no rule runs.
+    SignedOff(SignOff),
+    /// Fixed rules hold the change, so no classifier runs.
+    Held(Vec<HoldReason>),
+    /// Fixed rules pass and the project runs no classifier.
+    FixedRulesOnly,
+    /// Fixed rules pass and the classifiers judged the change.
+    Classified(ReviewClassifierSummary),
+}
+
+impl ReviewVerdict {
+    /// Returns the check conclusion: `success` lets the change merge on its own.
+    #[must_use]
+    pub fn conclusion(&self) -> CheckConclusion {
+        match self {
+            Self::SignedOff(_) | Self::FixedRulesOnly => CheckConclusion::Success,
+            Self::Held(_) => CheckConclusion::ActionRequired,
+            Self::Classified(summary) if summary.answers.iter().all(|score| score.allowed) => CheckConclusion::Success,
+            Self::Classified(_) => CheckConclusion::ActionRequired,
+        }
+    }
+
+    /// Returns one line per fixed rule hold or classifier score, then the verdict.
+    #[must_use]
+    pub fn lines(&self, floor: ProbabilityFloor) -> Vec<String> {
+        let rules_pass = format!("[PASS] {FIXED_RULES:<20} none hold the change");
+        let mut lines = match self {
+            Self::SignedOff(_) => Vec::new(),
+            Self::Held(reasons) => reasons.iter().map(hold_line).collect(),
+            Self::FixedRulesOnly => vec![rules_pass],
+            Self::Classified(summary) => {
+                iter::once(rules_pass).chain(summary.answers.iter().map(|score| score_line(score, floor))).collect()
+            }
+        };
+        lines.push(format!("Verdict: {}", self.headline()));
+        lines
+    }
+
+    fn headline(&self) -> &'static str {
+        match (self, self.conclusion()) {
+            (Self::SignedOff(sign_off), _) => sign_off.verdict(),
+            (Self::FixedRulesOnly, _) => "May merge on its own (fixed rules only)",
+            (Self::Held(_) | Self::Classified(_), CheckConclusion::Success) => "May merge on its own",
+            (Self::Held(_) | Self::Classified(_), CheckConclusion::ActionRequired) => "Requires maintainer review",
+        }
+    }
+
+    fn hold_reasons(&self) -> Vec<HoldReason> {
+        let held = self.held_classifiers();
+        match self {
+            Self::Held(reasons) => reasons.clone(),
+            Self::SignedOff(_) | Self::FixedRulesOnly | Self::Classified(_) if held.is_empty() => Vec::new(),
+            Self::SignedOff(_) | Self::FixedRulesOnly | Self::Classified(_) => {
+                vec![HoldReason { reason: format!("Classifier held {}", held.join(", ")), findings: Vec::new() }]
+            }
+        }
+    }
+
+    fn held_classifiers(&self) -> Vec<String> {
+        self.summary().map_or_else(Vec::new, |summary| {
+            summary.answers.iter().filter(|score| !score.allowed).map(|score| score.name.clone()).collect()
+        })
+    }
+
+    const fn summary(&self) -> Option<&ReviewClassifierSummary> {
+        match self {
+            Self::Classified(summary) => Some(summary),
+            Self::SignedOff(_) | Self::Held(_) | Self::FixedRulesOnly => None,
+        }
+    }
+}
+
+const FIXED_RULES: &str = "fixed rules";
+
+/// Renders a lint or review classifier's score as a doctor-style line: its top choice, then the probability mass on
+/// its passing (`merges_on`) choices.
+pub(crate) fn score_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
+    let verdict = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
+    if score.allowed {
+        format!("[PASS] {:<20} {verdict}", score.name)
+    } else {
+        format!("[FAIL] {:<20} {verdict}, needs {:.2}", score.name, floor.get())
+    }
+}
+
+fn hold_line(reason: &HoldReason) -> String {
+    let findings = if reason.findings.is_empty() { String::new() } else { format!(": {}", reason.findings.join(", ")) };
+    format!("[FAIL] {FIXED_RULES:<20} {}{findings}", reason.reason)
+}
+
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, and review classifiers.
 ///
 /// Publishes the `Review triage` check run on the head commit and enables auto-merge when configured.
@@ -74,13 +197,53 @@ impl fmt::Debug for ReviewDeps<'_> {
 /// maintainer: GitHub sends no notification for the check, and runs in Actions have no ledger.
 pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Result<CheckConclusion> {
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
-    let repo_label = deps.forge.repo_id().to_string();
+    match decide_review(deps, input, &config)? {
+        ReviewDecision::NoPullRequest { head_sha } => publish_missing_pull_request(deps, input, &config, &head_sha),
+        ReviewDecision::Decided { pr, verdict } => publish_verdict(deps, &input.run_url, &config, &pr, &verdict),
+        ReviewDecision::Unclassified { pr, failure } => {
+            Err(publish_classifier_failure(deps, &pr, &input.run_url, &config, failure))
+        }
+    }
+}
 
-    let Some(pr_number) = resolve_pr_number(deps.forge, input, config.review.min_probability, deps.ledger)? else {
-        return Ok(CheckConclusion::ActionRequired);
+/// Decides a pull request's review triage verdict without publishing it.
+///
+/// Writes nothing to the forge, the tracker, or the ledger. With [`CommitSource::FetchOrigin`] it fetches the pull
+/// request's refs into the local checkout.
+///
+/// # Errors
+///
+/// Returns an error if the event names no pull request or commit, or if classifiers, git commands, or forge or tracker
+/// reads fail. A failure of the classifiers themselves is [`ReviewDecision::Unclassified`] instead.
+pub fn decide_review(
+    deps: &ReviewDeps<'_>,
+    input: &ReviewTriageInput,
+    config: &ProjectConfig,
+) -> Result<ReviewDecision> {
+    let pr_number = if input.event_name == "workflow_run" {
+        let head_sha = input
+            .head_sha
+            .as_deref()
+            .ok_or_else(|| Error::Validation("head_sha is required when event is workflow_run".to_owned()))?;
+        match deps.forge.find_open_pr_for_commit(head_sha)? {
+            Some(number) => number,
+            None => return Ok(ReviewDecision::NoPullRequest { head_sha: head_sha.to_owned() }),
+        }
+    } else {
+        input
+            .pr_number
+            .ok_or_else(|| Error::Validation("pr_number is required for non-workflow_run events".to_owned()))?
     };
+    let pr = Box::new(deps.forge.get_pull_request(pr_number)?);
+    decide_pull_request(deps, input, config, pr)
+}
 
-    let pr = deps.forge.get_pull_request(pr_number)?;
+fn decide_pull_request(
+    deps: &ReviewDeps<'_>,
+    input: &ReviewTriageInput,
+    config: &ProjectConfig,
+    pr: Box<PullRequest>,
+) -> Result<ReviewDecision> {
     let ci_run = deps.forge.latest_ci_run(&pr.head_sha)?;
     let reviews = deps.forge.list_pr_reviews(pr.number)?;
     let events = deps.forge.list_issue_events(pr.number)?;
@@ -89,165 +252,221 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
     if let Some(sign_off) =
         maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews, &events, &pr.labels, ci_created_at)
     {
-        if let Some(ledger) = deps.ledger
-            && let Some(held_json) = ledger.held_classifiers_for_sha(&repo_label, pr.number, &pr.head_sha)?
-        {
-            let method = match sign_off {
-                SignOff::ApprovedByMaintainer => "approval",
-                SignOff::BypassedByMaintainer => "bypass",
-            };
-            ledger.record_override(&OverrideRecord {
-                repo: repo_label.clone(),
-                pr_number: pr.number,
-                head_sha: pr.head_sha.clone(),
-                method: method.to_owned(),
-                classifiers_json: held_json,
-            })?;
-        }
-
-        conclude_review(
-            deps.forge,
-            &pr.head_sha,
-            &input.run_url,
-            CheckConclusion::Success,
-            sign_off.verdict(),
-            config.review.min_probability,
-            &[],
-            None,
-        )?;
-        maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
-        record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "success", &[], &[])?;
-        return Ok(CheckConclusion::Success);
+        return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::SignedOff(sign_off) });
     }
 
-    let fixed = evaluate_fixed_review_rules(&config, deps, input, &pr, ci_run.as_ref(), &events)?;
-    if !fixed.reasons.is_empty() {
-        let reason_strings: Vec<String> = fixed.reasons.iter().map(|r| r.reason.clone()).collect();
-        hold_pull_request(deps.forge, &pr, || {
-            conclude_review(
-                deps.forge,
-                &pr.head_sha,
-                &input.run_url,
-                CheckConclusion::ActionRequired,
-                "Requires maintainer review",
-                config.review.min_probability,
-                &fixed.reasons,
-                None,
-            )
-        })
-        .map_err(Error::Forge)?;
-        record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "action_required", &reason_strings, &[])?;
-        return Ok(CheckConclusion::ActionRequired);
+    if input.commit_source == CommitSource::FetchOrigin {
+        deps.git.fetch_pr_refs(&input.repo_path, &pr.base_ref, pr.number)?;
     }
-
-    let Some(issue_id) = fixed.issue_id else {
-        return Err(Error::Validation("fixed review rules returned no linked issue".to_owned()));
+    let merge_base = deps.git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
+    let change = Change {
+        repo_path: &input.repo_path,
+        merge_base: &merge_base,
+        head: &pr.head_sha,
+        changed_lines: pr.additions + pr.deletions,
     };
-    let Some(base_sha) = fixed.merge_base else {
-        return Err(Error::Validation("fixed review rules returned no merge-base SHA".to_owned()));
+    let mut reasons = pull_request_rules(&input.maintainer, &pr, ci_run.as_ref(), &events);
+    reasons.extend(change_rules(config, deps.git, deps.rules, &change)?);
+    let issue_id = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
+        FixedRules::Held(reasons) => return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::Held(reasons) }),
+        FixedRules::Passed(issue_id) => issue_id,
     };
 
-    let classifier_backend = match deps.classifier {
+    let backend = match deps.classifier {
         Ok(backend) => backend,
-        Err(err) => {
-            let failure = Error::Classifier(err.to_string());
-            return Err(publish_classifier_failure(deps, &pr, &input.run_url, &config, failure));
-        }
+        Err(err) => return Ok(ReviewDecision::Unclassified { pr, failure: Error::Classifier(err.to_string()) }),
     };
-    let Some(classifier_backend) = classifier_backend else {
-        let verdict = "May merge on its own (fixed rules only)";
-        conclude_review(
-            deps.forge,
-            &pr.head_sha,
-            &input.run_url,
-            CheckConclusion::Success,
-            verdict,
-            config.review.min_probability,
-            &[],
-            None,
-        )?;
-        maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
-        record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "success", &[], &[])?;
-        return Ok(CheckConclusion::Success);
+    let Some(backend) = backend else {
+        return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::FixedRulesOnly });
     };
-
-    let classified =
-        classify_pull_request(deps, classifier_backend, &config, &input.repo_path, &issue_id, &base_sha, &pr);
-    let (summary_payload, failed_names) = match classified {
-        Ok(result) => result,
-        Err(err) => return Err(publish_classifier_failure(deps, &pr, &input.run_url, &config, err)),
-    };
-
-    let (conclusion, verdict, hold_reasons) = if failed_names.is_empty() {
-        (CheckConclusion::Success, "May merge on its own", Vec::new())
-    } else {
-        (
-            CheckConclusion::ActionRequired,
-            "Requires maintainer review",
-            vec![HoldReason { reason: format!("Classifier held {}", failed_names.join(", ")), findings: Vec::new() }],
-        )
-    };
-
-    let publish = || {
-        conclude_review(
-            deps.forge,
-            &pr.head_sha,
-            &input.run_url,
-            conclusion,
-            verdict,
-            config.review.min_probability,
-            &hold_reasons,
-            Some(&summary_payload),
-        )
-    };
-    if conclusion == CheckConclusion::Success {
-        publish()?;
-        maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
-    } else {
-        hold_pull_request(deps.forge, &pr, publish).map_err(Error::Forge)?;
-    }
-
-    let reason_strings: Vec<String> = hold_reasons.iter().map(|r| r.reason.clone()).collect();
-    record_verdict(
-        deps.ledger,
-        &repo_label,
-        pr.number,
-        &pr.head_sha,
-        conclusion.as_str(),
-        &reason_strings,
-        &failed_names,
-    )?;
-
-    Ok(conclusion)
+    let diff = deps.git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
+    let proposal = Proposal { issue_id: &issue_id, title: &pr.title, description: &pr.body, diff: &diff };
+    let classified = classify_change(deps.tracker, backend, &input.repo_path, config.review.min_probability, &proposal);
+    Ok(match classified {
+        Ok(summary) => ReviewDecision::Decided { pr, verdict: ReviewVerdict::Classified(summary) },
+        Err(failure) => ReviewDecision::Unclassified { pr, failure },
+    })
 }
 
-/// Asks the classifier backend about the pull request and returns the scored summary and the held classifier names.
-fn classify_pull_request(
-    deps: &ReviewDeps<'_>,
-    backend: &dyn ClassifierBackend,
-    config: &ProjectConfig,
-    repo_path: &Path,
-    issue_id: &IssueId,
-    base_sha: &str,
-    pr: &PullRequest,
-) -> Result<(ReviewClassifierSummary, Vec<String>)> {
-    let issue = deps.tracker.get_issue(issue_id)?;
-    let diff = deps.git.diff(repo_path, base_sha, &pr.head_sha)?;
-    let classifiers = load_review_classifiers(repo_path)?;
-    let questions: BTreeMap<String, ClassifierQuestion> = classifiers
-        .iter()
-        .map(|(name, c)| {
-            (
-                name.clone(),
-                ClassifierQuestion {
-                    kind: "choice",
-                    instructions: c.instructions.clone(),
-                    criteria: c.criteria.clone(),
-                },
-            )
-        })
-        .collect();
+/// A working tree to review as if a pull request carried its change.
+#[derive(Debug)]
+pub struct WorkingTreeReview<'a> {
+    pub repo_path: &'a Path,
+    /// Ref the change branches from; the manifest's `default_branch` when absent.
+    pub base: Option<&'a str>,
+    /// Issue the change implements; read from `description` or `head_ref` when absent, as from a pull request.
+    pub issue: Option<IssueId>,
+    pub head_ref: &'a str,
+    /// Stands in for the pull request description.
+    pub description: &'a str,
+}
 
+/// Connects to the issue tracker, so a review that reads no issue needs no tracker credentials.
+pub type TrackerConnector<'a> = dyn Fn() -> Result<Box<dyn IssueTracker>> + 'a;
+
+/// Port dependencies injected into [`review_working_tree`].
+pub struct WorkingTreeDeps<'a> {
+    /// Runs only when the change names an issue and a classifier will read it.
+    pub tracker: &'a TrackerConnector<'a>,
+    pub classifier: Option<&'a dyn ClassifierBackend>,
+    pub git: &'a dyn GitInspector,
+    pub rules: &'a dyn RuleRunner,
+}
+
+impl fmt::Debug for WorkingTreeDeps<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkingTreeDeps").field("has_classifier", &self.classifier.is_some()).finish_non_exhaustive()
+    }
+}
+
+/// Decides the verdict review triage would give a pull request carrying the working tree's change.
+///
+/// Judges everything since the merge base of the base ref and `HEAD`, uncommitted edits to tracked files included,
+/// with the fixed rules that need no pull request and the review classifiers. Skips maintainer sign-off, CI, and the
+/// external-contributor label, and gives the classifiers an empty pull request title. Writes nothing.
+///
+/// # Errors
+///
+/// Returns an error if config, classifiers, git commands, rule commands, or tracker or classifier calls fail.
+pub fn review_working_tree(
+    deps: &WorkingTreeDeps<'_>,
+    config: &ProjectConfig,
+    review: &WorkingTreeReview<'_>,
+) -> Result<ReviewVerdict> {
+    let base = review.base.unwrap_or(&config.default_branch);
+    let WorkingChange { merge_base, diff } = working_change(deps.git, review.repo_path, base)?;
+    let head = deps.git.snapshot_working_tree(review.repo_path)?;
+    let change = Change {
+        repo_path: review.repo_path,
+        merge_base: &merge_base,
+        head: &head,
+        changed_lines: changed_lines(&diff),
+    };
+    let reasons = change_rules(config, deps.git, deps.rules, &change)?;
+    let named_issue =
+        review.issue.clone().or_else(|| extract_issue_id(review.description, review.head_ref, &config.tracker));
+    let issue_id = match FixedRules::judge(reasons, named_issue) {
+        FixedRules::Held(reasons) => return Ok(ReviewVerdict::Held(reasons)),
+        FixedRules::Passed(issue_id) => issue_id,
+    };
+    let Some(backend) = deps.classifier else {
+        return Ok(ReviewVerdict::FixedRulesOnly);
+    };
+    let tracker = (deps.tracker)()?;
+    let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &diff };
+    classify_change(tracker.as_ref(), backend, review.repo_path, config.review.min_probability, &proposal)
+        .map(ReviewVerdict::Classified)
+}
+
+/// A change the fixed rules judge, whether a pull request carries it or it sits in a working tree.
+struct Change<'a> {
+    repo_path: &'a Path,
+    merge_base: &'a str,
+    head: &'a str,
+    changed_lines: usize,
+}
+
+/// What a change says about itself to the classifiers: the issue it implements, its pull request text, and its diff.
+struct Proposal<'a> {
+    issue_id: &'a IssueId,
+    title: &'a str,
+    description: &'a str,
+    diff: &'a str,
+}
+
+/// Outcome of the fixed rules: the reasons they hold a change, or the issue it implements.
+enum FixedRules {
+    Held(Vec<HoldReason>),
+    Passed(IssueId),
+}
+
+impl FixedRules {
+    /// Holds the change when any reason does, or when it names no tracked issue.
+    fn judge(mut reasons: Vec<HoldReason>, issue_id: Option<IssueId>) -> Self {
+        match issue_id {
+            Some(issue_id) if reasons.is_empty() => Self::Passed(issue_id),
+            Some(_) => Self::Held(reasons),
+            None => {
+                reasons.push(HoldReason { reason: "names no tracked issue".to_owned(), findings: Vec::new() });
+                Self::Held(reasons)
+            }
+        }
+    }
+}
+
+/// Checks the rules only a pull request can break: an external author's `egregore:review` label and CI.
+fn pull_request_rules(
+    maintainer: &str,
+    pr: &PullRequest,
+    ci_run: Option<&CiRun>,
+    events: &[IssueEvent],
+) -> Vec<HoldReason> {
+    let mut reasons = Vec::new();
+    let ci_created_at = ci_run.map(|run| run.created_at.as_str());
+
+    if pr.author != maintainer
+        && !labelled_after_push(EgregoreLabel::Review.name(), maintainer, &pr.labels, events, ci_created_at)
+    {
+        reasons.push(HoldReason {
+            reason: format!(
+                "external PR waits for the maintainer to add the `{}` label after its latest push",
+                EgregoreLabel::Review.name()
+            ),
+            findings: Vec::new(),
+        });
+    }
+
+    if ci_run.and_then(|run| run.conclusion.as_deref()) != Some("success") {
+        reasons.push(HoldReason { reason: "CI has not passed".to_owned(), findings: Vec::new() });
+    }
+    reasons
+}
+
+/// Checks the rules any change can break: its size, guardrail and protected paths, and `review_rules_cmd`.
+fn change_rules(
+    config: &ProjectConfig,
+    git: &dyn GitInspector,
+    rules: &dyn RuleRunner,
+    change: &Change<'_>,
+) -> Result<Vec<HoldReason>> {
+    let mut reasons = Vec::new();
+    let max_lines = config.review.max_diff_lines.get();
+    if change.changed_lines > max_lines {
+        reasons.push(HoldReason {
+            reason: format!("changes {} lines, over the limit of {max_lines}", change.changed_lines),
+            findings: Vec::new(),
+        });
+    }
+
+    let touched_paths = git.changed_paths(change.repo_path, change.merge_base, change.head)?;
+    for (list, reason) in [("guardrails", "changes guardrail files"), ("protected", "changes protected files")] {
+        if let Some(raw) = read_optional_file(&change.repo_path.join(".agents").join(list))? {
+            let matches = covered_paths(&touched_paths, &listed_patterns(&raw));
+            if !matches.is_empty() {
+                reasons.push(HoldReason {
+                    reason: reason.to_owned(),
+                    findings: matches.into_iter().map(|p| p.display().to_string()).collect(),
+                });
+            }
+        }
+    }
+
+    if let Some(cmd) = &config.review_rules_cmd {
+        reasons.extend(rules.run_review_rules(change.repo_path, cmd, change.merge_base, change.head)?);
+    }
+    Ok(reasons)
+}
+
+/// Asks the classifier backend about a proposed change and returns the scored summary.
+fn classify_change(
+    tracker: &dyn IssueTracker,
+    backend: &dyn ClassifierBackend,
+    repo_path: &Path,
+    floor: ProbabilityFloor,
+    proposal: &Proposal<'_>,
+) -> Result<ReviewClassifierSummary> {
+    let issue = tracker.get_issue(proposal.issue_id)?;
+    let classifiers = load_review_classifiers(repo_path)?;
     let state = serde_json::json!({
         "issue": {
             "identifier": issue.id.to_string(),
@@ -255,19 +474,125 @@ fn classify_pull_request(
             "description": issue.body.as_deref().unwrap_or(""),
         },
         "pull_request": {
-            "title": pr.title,
-            "description": pr.body,
+            "title": proposal.title,
+            "description": proposal.description,
         },
-        "diff": diff,
+        "diff": proposal.diff,
     });
+    judge(backend, &classifiers, state, floor)
+}
 
+/// Asks `backend` each classifier's question about `state` and scores the answers against `floor`.
+pub(crate) fn judge(
+    backend: &dyn ClassifierBackend,
+    classifiers: &BTreeMap<String, ReviewClassifier>,
+    state: serde_json::Value,
+    floor: ProbabilityFloor,
+) -> Result<ReviewClassifierSummary> {
+    let questions = choice_questions(classifiers);
     let response = backend.evaluate(&ClassificationRequest { state, questions })?;
-    let scores = score_review_answers(&classifiers, &response.answers, config.review.min_probability);
-    let failed_names: Vec<String> = scores.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
+    let answers = score_review_answers(classifiers, &response.answers, floor);
+    Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers })
+}
 
-    let summary_payload =
-        ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers: scores };
-    Ok((summary_payload, failed_names))
+/// Publishes a verdict on the pull request: records a maintainer override, concludes the check, enables auto-merge or
+/// holds the merge, and records the verdict.
+fn publish_verdict(
+    deps: &ReviewDeps<'_>,
+    run_url: &str,
+    config: &ProjectConfig,
+    pr: &PullRequest,
+    verdict: &ReviewVerdict,
+) -> Result<CheckConclusion> {
+    let repo_label = deps.forge.repo_id().to_string();
+    if let ReviewVerdict::SignedOff(sign_off) = verdict {
+        record_override(deps.ledger, &repo_label, pr, *sign_off)?;
+    }
+    let conclusion = verdict.conclusion();
+    let reasons = verdict.hold_reasons();
+    let publish = || {
+        conclude_review(
+            deps.forge,
+            &pr.head_sha,
+            run_url,
+            conclusion,
+            verdict.headline(),
+            config.review.min_probability,
+            &reasons,
+            verdict.summary(),
+        )
+    };
+    match conclusion {
+        CheckConclusion::Success => {
+            publish()?;
+            maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
+        }
+        CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
+    }
+    let reason_strings: Vec<String> = reasons.iter().map(|r| r.reason.clone()).collect();
+    record_verdict(
+        deps.ledger,
+        &repo_label,
+        pr.number,
+        &pr.head_sha,
+        conclusion.as_str(),
+        &reason_strings,
+        &verdict.held_classifiers(),
+    )?;
+    Ok(conclusion)
+}
+
+/// Records that the maintainer signed off on a head commit the classifiers had held.
+fn record_override(
+    ledger: Option<&dyn LedgerStore>,
+    repo_label: &str,
+    pr: &PullRequest,
+    sign_off: SignOff,
+) -> Result<()> {
+    let Some(ledger) = ledger else {
+        return Ok(());
+    };
+    let Some(held_json) = ledger.held_classifiers_for_sha(repo_label, pr.number, &pr.head_sha)? else {
+        return Ok(());
+    };
+    let method = match sign_off {
+        SignOff::ApprovedByMaintainer => "approval",
+        SignOff::BypassedByMaintainer => "bypass",
+    };
+    ledger.record_override(&OverrideRecord {
+        repo: repo_label.to_owned(),
+        pr_number: pr.number,
+        head_sha: pr.head_sha.clone(),
+        method: method.to_owned(),
+        classifiers_json: held_json,
+    })
+}
+
+/// Holds a `workflow_run` head commit that no open pull request carries, recording the hold against pull request 0.
+fn publish_missing_pull_request(
+    deps: &ReviewDeps<'_>,
+    input: &ReviewTriageInput,
+    config: &ProjectConfig,
+    head_sha: &str,
+) -> Result<CheckConclusion> {
+    let reason = no_pull_request(head_sha);
+    conclude_review(
+        deps.forge,
+        head_sha,
+        &input.run_url,
+        CheckConclusion::ActionRequired,
+        "Requires maintainer review",
+        config.review.min_probability,
+        std::slice::from_ref(&reason),
+        None,
+    )?;
+    let repo_label = deps.forge.repo_id().to_string();
+    record_verdict(deps.ledger, &repo_label, 0, head_sha, "action_required", &[reason.reason], &[])?;
+    Ok(CheckConclusion::ActionRequired)
+}
+
+fn no_pull_request(head_sha: &str) -> HoldReason {
+    HoldReason { reason: format!("no open pull request has head commit {head_sha}"), findings: Vec::new() }
 }
 
 /// Withholds auto-merge, publishes an `action_required` check naming why classification failed, records the hold,
@@ -305,125 +630,6 @@ fn publish_classifier_failure(
             Error::Database(format!("{failure}; recording the hold in the ledger also failed: {ledger_err}"))
         }
     }
-}
-
-struct FixedReviewEvaluation {
-    reasons: Vec<HoldReason>,
-    issue_id: Option<IssueId>,
-    merge_base: Option<String>,
-}
-
-fn resolve_pr_number(
-    forge: &dyn CodeForge,
-    input: &ReviewTriageInput,
-    floor: ProbabilityFloor,
-    ledger: Option<&dyn LedgerStore>,
-) -> Result<Option<u64>> {
-    if input.event_name == "workflow_run" {
-        let sha = input
-            .head_sha
-            .as_deref()
-            .ok_or_else(|| Error::Validation("head_sha is required when event is workflow_run".to_owned()))?;
-        if let Some(number) = forge.find_open_pr_for_commit(sha)? {
-            return Ok(Some(number));
-        }
-        let reason = HoldReason { reason: format!("no open pull request has head commit {sha}"), findings: Vec::new() };
-        conclude_review(
-            forge,
-            sha,
-            &input.run_url,
-            CheckConclusion::ActionRequired,
-            "Requires maintainer review",
-            floor,
-            std::slice::from_ref(&reason),
-            None,
-        )?;
-        record_verdict(ledger, &forge.repo_id().to_string(), 0, sha, "action_required", &[reason.reason], &[])?;
-        return Ok(None);
-    }
-
-    input
-        .pr_number
-        .ok_or_else(|| Error::Validation("pr_number is required for non-workflow_run events".to_owned()))
-        .map(Some)
-}
-
-fn evaluate_fixed_review_rules(
-    config: &ProjectConfig,
-    deps: &ReviewDeps<'_>,
-    input: &ReviewTriageInput,
-    pr: &PullRequest,
-    ci_run: Option<&CiRun>,
-    events: &[IssueEvent],
-) -> Result<FixedReviewEvaluation> {
-    let mut reasons = Vec::new();
-    let ci_created_at = ci_run.map(|run| run.created_at.as_str());
-
-    if pr.author != input.maintainer
-        && !labelled_after_push(EgregoreLabel::Review.name(), &input.maintainer, &pr.labels, events, ci_created_at)
-    {
-        reasons.push(HoldReason {
-            reason: format!(
-                "external PR waits for the maintainer to add the `{}` label after its latest push",
-                EgregoreLabel::Review.name()
-            ),
-            findings: Vec::new(),
-        });
-    }
-
-    if ci_run.and_then(|run| run.conclusion.as_deref()) != Some("success") {
-        reasons.push(HoldReason { reason: "CI has not passed".to_owned(), findings: Vec::new() });
-    }
-
-    let changed_lines = pr.additions + pr.deletions;
-    let max_lines = config.review.max_diff_lines.get();
-    if changed_lines > max_lines {
-        reasons.push(HoldReason {
-            reason: format!("changes {changed_lines} lines, over the limit of {max_lines}"),
-            findings: Vec::new(),
-        });
-    }
-
-    if input.commit_source == CommitSource::FetchOrigin {
-        deps.git.fetch_pr_refs(&input.repo_path, &pr.base_ref, pr.number)?;
-    }
-
-    let merge_base = deps.git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
-    let touched_paths = deps.git.changed_paths(&input.repo_path, &merge_base, &pr.head_sha)?;
-
-    if let Some(raw) = read_optional_file(&input.repo_path.join(".agents/guardrails"))? {
-        let patterns = listed_patterns(&raw);
-        let matches = covered_paths(&touched_paths, &patterns);
-        if !matches.is_empty() {
-            reasons.push(HoldReason {
-                reason: "changes guardrail files".to_owned(),
-                findings: matches.into_iter().map(|p| p.display().to_string()).collect(),
-            });
-        }
-    }
-
-    if let Some(raw) = read_optional_file(&input.repo_path.join(".agents/protected"))? {
-        let patterns = listed_patterns(&raw);
-        let matches = covered_paths(&touched_paths, &patterns);
-        if !matches.is_empty() {
-            reasons.push(HoldReason {
-                reason: "changes protected files".to_owned(),
-                findings: matches.into_iter().map(|p| p.display().to_string()).collect(),
-            });
-        }
-    }
-
-    if let Some(cmd) = &config.review_rules_cmd {
-        let cmd_reasons = deps.rules.run_review_rules(&input.repo_path, cmd, &merge_base, &pr.head_sha)?;
-        reasons.extend(cmd_reasons);
-    }
-
-    let issue_id = extract_issue_id(&pr.body, &pr.head_ref, &config.tracker);
-    if issue_id.is_none() {
-        reasons.push(HoldReason { reason: "names no tracked issue".to_owned(), findings: Vec::new() });
-    }
-
-    Ok(FixedReviewEvaluation { reasons, issue_id, merge_base: Some(merge_base) })
 }
 
 #[expect(clippy::too_many_arguments, reason = "conclude_review populates all GitHub check run fields")]

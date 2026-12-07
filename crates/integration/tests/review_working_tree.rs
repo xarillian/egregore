@@ -1,0 +1,195 @@
+//! Runs review triage's dry run against a working tree, as if a pull request carried its change.
+
+mod support;
+
+use std::io;
+
+use egregore_adapters::git::{LocalGit, LocalRuleRunner};
+use egregore_adapters::github::GitHubAdapter;
+use egregore_domain::config::{ProbabilityFloor, ProjectConfig};
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{IssueTracker, RepoId};
+use egregore_domain::triage::review_rules::CheckConclusion;
+use egregore_engine::triage::review::{
+    ReviewVerdict, TrackerConnector, WorkingTreeDeps, WorkingTreeReview, review_working_tree,
+};
+use support::{ClassifierSet, FixedModel, MockServer, TempRepo, write_standard_classifiers};
+
+const BRANCH: &str = "egregore/12-update-ok";
+
+/// Commits the standard review setup on `main`, then commits a change for issue 12 on a feature branch.
+fn repo_with_change(prefix: &str) -> io::Result<TempRepo> {
+    let repo = TempRepo::new(prefix)?;
+    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
+    repo.write("Cargo.toml", "[package]\nname = \"demo\"\n")?;
+    repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
+    repo.init_git_with_base("main")?;
+    repo.write("src/lib.rs", "pub fn ok() -> u8 { 2 }\n")?;
+    repo.commit_branch(BRANCH, "feat: return 2")?;
+    Ok(repo)
+}
+
+/// Serves issue 12 from GitHub's GraphQL API.
+fn issue_tracker() -> io::Result<MockServer> {
+    MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/graphql") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "issue": {
+                            "number": 12,
+                            "title": "Return 2",
+                            "body": "# Description\n\nReturn 2.",
+                            "issueType": { "name": "Feature" },
+                            "labels": { "nodes": [] },
+                            "blockedBy": { "nodes": [] },
+                            "comments": { "nodes": [] }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+}
+
+fn review(repo: &TempRepo, model: &FixedModel, head_ref: &str, description: &str) -> Result<ReviewVerdict> {
+    let tracker_server = issue_tracker()?;
+    let connect = || -> Result<Box<dyn IssueTracker>> {
+        Ok(Box::new(GitHubAdapter::with_urls(
+            RepoId::parse("xarillian/egregore")?,
+            &tracker_server.base_url,
+            format!("{}/graphql", tracker_server.base_url),
+            "tok",
+        )))
+    };
+    review_with(repo, model, &connect, head_ref, description)
+}
+
+fn review_with(
+    repo: &TempRepo,
+    model: &FixedModel,
+    tracker: &TrackerConnector<'_>,
+    head_ref: &str,
+    description: &str,
+) -> Result<ReviewVerdict> {
+    let deps = WorkingTreeDeps { tracker, classifier: Some(model), git: &LocalGit::default(), rules: &LocalRuleRunner };
+    let config = ProjectConfig::load_from_repo(&repo.path)?;
+    let review = WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref, description };
+    review_working_tree(&deps, &config, &review)
+}
+
+fn passing_model() -> FixedModel {
+    FixedModel::answering("diff", "same_intent", 0.95, "different")
+}
+
+fn lines(verdict: &ReviewVerdict) -> Vec<String> {
+    verdict.lines(ProbabilityFloor::default())
+}
+
+#[test]
+fn uncommitted_edit_to_a_protected_file_holds_before_any_classifier_runs() {
+    let repo = repo_with_change("review-wt-protected").expect("repo");
+    repo.write("Cargo.toml", "[package]\nname = \"renamed\"\n").expect("protected edit");
+    let model = passing_model();
+
+    let verdict = review(&repo, &model, BRANCH, "").expect("review");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert_eq!(
+        lines(&verdict),
+        ["[FAIL] fixed rules          changes protected files: Cargo.toml", "Verdict: Requires maintainer review"]
+    );
+    assert!(model.diffs_seen().is_empty(), "a held change never reaches the classifiers");
+}
+
+#[test]
+fn clean_change_passes_when_its_classifier_allows_it() {
+    let repo = repo_with_change("review-wt-clean").expect("repo");
+    let model = passing_model();
+
+    let verdict = review(&repo, &model, BRANCH, "").expect("review");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
+    assert_eq!(
+        lines(&verdict),
+        [
+            "[PASS] fixed rules          none hold the change",
+            "[PASS] diff                 same_intent; passing choices 0.95",
+            "Verdict: May merge on its own",
+        ]
+    );
+}
+
+#[test]
+fn classifier_holding_the_change_holds_it() {
+    let repo = repo_with_change("review-wt-held").expect("repo");
+    let model = FixedModel::answering("diff", "different", 0.9, "same_intent");
+
+    let verdict = review(&repo, &model, BRANCH, "").expect("review");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert!(
+        lines(&verdict).contains(&"[FAIL] diff                 different; passing choices 0.10, needs 0.80".to_owned())
+    );
+}
+
+#[test]
+fn classifiers_judge_uncommitted_edits_with_the_committed_change() {
+    let repo = repo_with_change("review-wt-uncommitted").expect("repo");
+    repo.write("src/lib.rs", "pub fn ok() -> u8 { 2 }\n// uncommitted edit\n").expect("uncommitted edit");
+    let model = passing_model();
+
+    review(&repo, &model, BRANCH, "").expect("review");
+
+    let diffs = model.diffs_seen();
+    assert_eq!(diffs.len(), 1);
+    assert!(diffs[0].contains("+pub fn ok() -> u8 { 2 }"), "{}", diffs[0]);
+    assert!(diffs[0].contains("+// uncommitted edit"), "{}", diffs[0]);
+}
+
+#[test]
+fn uncommitted_lines_count_toward_the_size_limit() {
+    let repo = repo_with_change("review-wt-size").expect("repo");
+    repo.write("src/lib.rs", &"// filler\n".repeat(500)).expect("large uncommitted edit");
+
+    let verdict = review(&repo, &passing_model(), BRANCH, "").expect("review");
+
+    assert_eq!(
+        lines(&verdict),
+        ["[FAIL] fixed rules          changes 501 lines, over the limit of 500", "Verdict: Requires maintainer review"]
+    );
+}
+
+#[test]
+fn description_stands_in_for_the_pull_request_body() {
+    let repo = repo_with_change("review-wt-description").expect("repo");
+    let model = passing_model();
+
+    let verdict = review(&repo, &model, "feature", "Closes #12").expect("review");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
+    let requests = model.requests.lock().expect("requests").clone();
+    let [request] = requests.as_slice() else { panic!("expected one request, got {}", requests.len()) };
+    assert_eq!(request.state["pull_request"]["description"], "Closes #12");
+    assert_eq!(request.state["pull_request"]["title"], "");
+    assert_eq!(request.state["issue"]["title"], "Return 2");
+}
+
+#[test]
+fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
+    let repo = repo_with_change("review-wt-no-issue").expect("repo");
+    let model = passing_model();
+    let no_credentials =
+        || -> Result<Box<dyn IssueTracker>> { Err(Error::Config("no tracker credentials".to_owned())) };
+
+    let verdict = review_with(&repo, &model, &no_credentials, "feature", "").expect("review");
+
+    assert_eq!(
+        lines(&verdict),
+        ["[FAIL] fixed rules          names no tracked issue", "Verdict: Requires maintainer review"]
+    );
+    assert!(model.diffs_seen().is_empty());
+}

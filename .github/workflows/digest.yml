@@ -32,4 +32,4 @@ jobs:
             echo "Digest secrets (RESEND_API_KEY / EGREGORE_DIGEST_TO) not configured; skipping."
             exit 0
           fi
-          cargo run --package egregore --locked -- digest --send
+          cargo run --package egregore --locked -- brief --send

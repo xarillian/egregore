@@ -107,7 +107,7 @@ fn doctor_fails_a_local_model_whose_file_is_missing() {
     let dir = ScratchDir::new("decision-doctor", "").expect("scratch dir");
 
     let output = Command::new(env!("CARGO_BIN_EXE_egregore"))
-        .args(["doctor", "--repo-path"])
+        .args(["diagnose", "--repo-path"])
         .arg(&dir.path)
         .arg("--config")
         .arg(dir.path.join("config.toml"))

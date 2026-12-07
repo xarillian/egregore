@@ -7,17 +7,19 @@ use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
-use egregore_domain::config::LinearStates;
+use egregore_domain::config::{LinearStates, ProbabilityFloor, ProjectConfig};
 use egregore_domain::error::Error;
 use std::cell::RefCell;
 
 use egregore_domain::ports::{
-    ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RepoId, RunRecord, SnagInput, SnagRecord,
-    TriageVerdictRecord,
+    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RepoId, RunRecord,
+    SnagInput, SnagRecord, TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
-use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+use egregore_engine::triage::review::{
+    CommitSource, ReviewDeps, ReviewTriageInput, ReviewVerdict, decide_review, run_review_triage,
+};
+use support::{ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
 
 struct PrFixture<'a> {
     number: u64,
@@ -653,18 +655,21 @@ struct ForgeAnswers {
     ci_conclusion: &'static str,
     check_run_status: u16,
     disable_auto_merge_status: u16,
+    /// Lines the pull request deletes, beside the one it adds.
+    deletions: usize,
 }
 
 impl ForgeAnswers {
     /// Passes CI and accepts every write.
-    const PASSING: Self = Self { ci_conclusion: "success", check_run_status: 201, disable_auto_merge_status: 200 };
+    const PASSING: Self =
+        Self { ci_conclusion: "success", check_run_status: 201, disable_auto_merge_status: 200, deletions: 1 };
     /// Fails CI, so fixed rules hold the pull request, and accepts every write.
     const FAILING_CI: Self = Self { ci_conclusion: "failure", ..Self::PASSING };
 }
 
 /// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
 fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, String, MockServer)> {
-    let ForgeAnswers { ci_conclusion, check_run_status, disable_auto_merge_status } = answers;
+    let ForgeAnswers { ci_conclusion, check_run_status, disable_auto_merge_status, deletions } = answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
@@ -684,7 +689,7 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
             head_ref: "egregore/12-update-ok",
             labels: &[],
             additions: 1,
-            deletions: 1,
+            deletions,
         })),
         ("GET", p) if p.contains("/actions/runs") => (
             200,
@@ -914,7 +919,7 @@ fn classifier_failure_names_the_ledger_failure_when_the_hold_cannot_be_recorded(
 }
 
 /// Captures the summary of one recorded triage verdict.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct RecordedVerdict {
     head_sha: String,
     verdict: String,
@@ -1057,4 +1062,155 @@ fn hold_still_publishes_the_check_when_auto_merge_cannot_be_turned_off() {
     assert!(!message.contains("publishing the Review triage check failed"), "the check published: {message}");
     let check = published_check(&github_server).expect("Review triage check published");
     assert_eq!(check["conclusion"], "action_required");
+}
+
+/// Decides review triage on pull request 42 the way `triage review --dry-run --pr 42` does, with a ledger that would
+/// show any verdict recorded.
+fn dry_run(
+    repo: &TempRepo,
+    server: &MockServer,
+    classifier: Option<&dyn ClassifierBackend>,
+    ledger: &VerdictLedger,
+) -> egregore_domain::error::Result<ReviewVerdict> {
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore")?,
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "tok",
+    );
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(classifier),
+        git: &git,
+        rules: &rules,
+        ledger: Some(ledger),
+    };
+    let config = ProjectConfig::load_from_repo(&repo.path)?;
+    decide_review(&deps, &dispatch_input(repo), &config)?.into_verdict()
+}
+
+/// Lists the requests that change something on the forge: anything but a read or a GraphQL query.
+fn forge_writes(server: &MockServer) -> Vec<String> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|r| r.method != "GET" && !(r.path == "/graphql" && !r.body.contains("mutation")))
+        .map(|r| format!("{} {} {}", r.method, r.path, r.body))
+        .collect()
+}
+
+#[test]
+fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_check() {
+    let (repo, _head_sha, server) = auto_merging_pr("review-dry-run-hold", ForgeAnswers::FAILING_CI).expect("fixture");
+    let ledger = VerdictLedger::default();
+
+    let verdict = dry_run(&repo, &server, None, &ledger).expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    let lines = verdict.lines(ProbabilityFloor::default());
+    assert!(lines.contains(&"[FAIL] fixed rules          CI has not passed".to_owned()), "{lines:?}");
+    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
+}
+
+#[test]
+fn dry_run_passes_a_classified_pull_request_without_enabling_auto_merge_or_publishing_a_check() {
+    let (repo, _head_sha, server) = pr_ready_for_classifier("review-dry-run-pass").expect("fixture");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[review]\nauto_merge = \"squash\"\n")
+        .expect("auto-merge config");
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+    let ledger = VerdictLedger::default();
+
+    let verdict = dry_run(&repo, &server, Some(&model), &ledger).expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
+    let lines = verdict.lines(ProbabilityFloor::default());
+    assert!(lines.contains(&"[PASS] diff                 same_intent; passing choices 0.95".to_owned()), "{lines:?}");
+    assert_eq!(lines.last().map(String::as_str), Some("Verdict: May merge on its own"));
+    assert_eq!(model.diffs_seen().len(), 1, "the classifiers judged the pull request");
+    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
+}
+
+#[test]
+fn pull_request_over_the_line_limit_is_held_counting_additions_and_deletions() {
+    let answers = ForgeAnswers { deletions: 500, ..ForgeAnswers::PASSING };
+    let (repo, _head_sha, server) = auto_merging_pr("review-over-limit", answers).expect("fixture");
+
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    let lines = verdict.lines(ProbabilityFloor::default());
+    assert!(
+        lines.contains(&"[FAIL] fixed rules          changes 501 lines, over the limit of 500".to_owned()),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn pull_request_at_the_line_limit_passes_the_size_rule() {
+    let answers = ForgeAnswers { deletions: 499, ..ForgeAnswers::PASSING };
+    let (repo, _head_sha, server) = auto_merging_pr("review-at-limit", answers).expect("fixture");
+
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines(ProbabilityFloor::default()));
+}
+
+/// Publishes review triage on pull request 42, classified by `model`, and returns the published check and the verdict
+/// the ledger recorded.
+fn publish_classified(
+    name: &str,
+    model: &FixedModel,
+) -> egregore_domain::error::Result<(serde_json::Value, RecordedVerdict)> {
+    let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore")?,
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "tok",
+    );
+    let git = LocalGit::default();
+    let ledger = VerdictLedger::default();
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(model)),
+        git: &git,
+        rules: &LocalRuleRunner,
+        ledger: Some(&ledger),
+    };
+
+    run_review_triage(&deps, &dispatch_input(&repo))?;
+
+    let check = published_check(&server).ok_or_else(|| Error::Forge("no Review triage check published".to_owned()))?;
+    let verdict =
+        ledger.verdicts.borrow().first().cloned().ok_or_else(|| Error::Database("no verdict recorded".to_owned()))?;
+    Ok((check, verdict))
+}
+
+#[test]
+fn classifier_hold_names_the_held_classifier_on_the_check_and_in_the_ledger() {
+    let model = FixedModel::answering("diff", "different", 0.9, "same_intent");
+
+    let (check, verdict) = publish_classified("review-classifier-hold", &model).expect("triage publishes");
+
+    assert_eq!(check["conclusion"], "action_required");
+    assert_eq!(check["output"]["title"], "Requires maintainer review: Classifier held diff");
+    assert_eq!(verdict.reasons_json, r#"["Classifier held diff"]"#);
+    assert_eq!(verdict.classifiers_json, r#"["diff"]"#);
+}
+
+#[test]
+fn classifier_pass_publishes_no_hold_reason_and_records_no_held_classifier() {
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+
+    let (check, verdict) = publish_classified("review-classifier-pass", &model).expect("triage publishes");
+
+    assert_eq!(check["conclusion"], "success");
+    assert_eq!(check["output"]["title"], "May merge on its own");
+    assert_eq!(verdict.reasons_json, "[]");
+    assert_eq!(verdict.classifiers_json, "[]");
 }

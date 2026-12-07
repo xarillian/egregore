@@ -1,4 +1,4 @@
-//! Agent friction reporting (`egregore snag report`) feeding self-repair and self-improvement loops.
+//! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
 
 use egregore_domain::error::Result;
 use egregore_domain::labels::Priority;

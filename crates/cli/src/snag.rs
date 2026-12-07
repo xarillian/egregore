@@ -1,11 +1,11 @@
-//! `egregore snag report`: records a snag in the ledger and files it where the reporting project sends snags.
+//! `egregore report`: records a snag in the ledger and files it where the reporting project sends snags.
 
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, ValueEnum};
 
 use egregore_adapters::git::{checkout_root, origin_url};
 use egregore_adapters::github::GitHubAdapter;
@@ -17,30 +17,27 @@ use egregore_engine::snags::{SnagReportOutcome, report_snag};
 
 use crate::{build_linear_tracker, build_tracker, linear_adapter, require_github_token};
 
-#[derive(Subcommand)]
-pub(crate) enum SnagAction {
-    /// Record an agent friction snag in SQLite and file an issue where the project's `[snags]` table sends it.
-    Report {
-        #[arg(long, value_enum)]
-        kind: CliSnagKind,
-        #[arg(long, default_value = "unknown")]
-        model: String,
-        #[arg(long)]
-        hypothesis: Option<String>,
-        /// Source repository recorded with the snag (defaults to the project's `origin` repository).
-        #[arg(long)]
-        repo: Option<String>,
-        /// Checkout whose `.agents/egregore.toml` decides where the issue is filed.
-        #[arg(long, default_value = ".")]
-        project: PathBuf,
-        /// Record locally without filing an issue.
-        #[arg(long)]
-        no_issue: bool,
-        /// Optional path to the SQLite ledger database.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-        summary: String,
-    },
+#[derive(Args)]
+pub(crate) struct ReportArgs {
+    #[arg(long, value_enum)]
+    kind: CliSnagKind,
+    #[arg(long, default_value = "unknown")]
+    model: String,
+    #[arg(long)]
+    hypothesis: Option<String>,
+    /// Source repository recorded with the snag (defaults to the project's `origin` repository).
+    #[arg(long)]
+    repo: Option<String>,
+    /// Checkout whose `.agents/egregore.toml` decides where the issue is filed.
+    #[arg(long, default_value = ".")]
+    project: PathBuf,
+    /// Record locally without filing an issue.
+    #[arg(long)]
+    no_issue: bool,
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+    summary: String,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -59,8 +56,8 @@ impl From<CliSnagKind> for SnagKind {
 }
 
 /// Records the snag, then files it on the reporting project's snag target when this machine can reach it.
-pub(crate) fn handle_snag(action: SnagAction) -> Result<ExitCode> {
-    let SnagAction::Report { kind, model, hypothesis, repo, project, no_issue, ledger, summary } = action;
+pub(crate) fn handle_report(args: ReportArgs) -> Result<ExitCode> {
+    let ReportArgs { kind, model, hypothesis, repo, project, no_issue, ledger, summary } = args;
     let project = SnagProject::locate(&project);
     let filing = if no_issue { SnagFiling::NotRequested } else { project.filing()? };
     let ledger_path = match ledger {

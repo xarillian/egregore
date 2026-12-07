@@ -12,7 +12,7 @@ use egregore_engine::authoring::create_pr;
 use egregore_engine::sync::sync_labels;
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
-use support::{ClassifierSet, MockServer, TempRepo, write_standard_classifiers};
+use support::{ClassifierSet, MockServer, TempRepo, lint_deps_without_model, write_standard_classifiers};
 
 #[test]
 fn gitlab_mr_review_triage_supports_nested_groups_linear_issues_and_auto_merge() {
@@ -239,15 +239,17 @@ backend = "none"
         .expect("issue triage");
     assert_eq!(outcome, IssueTriageOutcome::Ready);
 
+    let git = LocalGit::default();
     let mr = create_pr(
         &adapter,
-        &egregore_domain::config::ProjectConfig::load_from_repo(&repo.path).expect("cfg").tracker,
+        &repo.path,
         &PullRequestDraft {
             title: "Add GitLab sync".into(),
             body: "Closes #5\n\n# Description\nAdd GitLab adapter.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/issue-5".into(),
             base_branch: "main".into(),
         },
+        &lint_deps_without_model(&git),
     )
     .expect("create mr");
     assert_eq!(mr.number, 9);

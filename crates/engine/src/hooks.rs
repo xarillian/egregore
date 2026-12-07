@@ -1,4 +1,4 @@
-//! Execution engine for `egregore hooks` across Claude Code, Antigravity, and Pi.
+//! Execution engine for `egregore hook` across Claude Code, Antigravity, and Pi.
 
 use std::env;
 use std::fs;
@@ -10,6 +10,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::hooks::{HookVerdict, validate_commit_message, validate_pr_body};
 
+use crate::lint::{LintDeps, require_passing_lints};
+
 const MAX_OUTPUT_CHARS: usize = 4000;
 
 /// Configures `core.hooksPath` to `.githooks` when `.githooks/` exists in `repo_path`.
@@ -17,19 +19,19 @@ const MAX_OUTPUT_CHARS: usize = 4000;
 /// # Errors
 ///
 /// Returns [`Error::Git`] if `git config` fails.
-pub fn run_session_start(repo_path: &Path) -> Result<HookVerdict> {
+pub fn run_start(repo_path: &Path) -> Result<HookVerdict> {
     if repo_path.join(".githooks").is_dir() {
         run_git(repo_path, &["config", "core.hooksPath", ".githooks"], None)?;
     }
     Ok(HookVerdict::Allow)
 }
 
-/// Checks `.agents/guardrails` and optional `pre_edit_cmd` before permitting a file edit.
+/// Checks `.agents/guardrails` and optional `guard_cmd` before permitting a file edit.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Io`] or [`Error::RuleCommand`] if guardrail reading or `pre_edit_cmd` fails.
-pub fn run_pre_edit(repo_path: &Path, target_path: &Path) -> Result<HookVerdict> {
+/// Returns [`Error::Io`] or [`Error::RuleCommand`] if guardrail reading or `guard_cmd` fails.
+pub fn run_guard(repo_path: &Path, target_path: &Path) -> Result<HookVerdict> {
     let resolved_root = fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
     let resolved_target = resolve_target_path(&resolved_root, target_path);
 
@@ -53,7 +55,7 @@ pub fn run_pre_edit(repo_path: &Path, target_path: &Path) -> Result<HookVerdict>
     let config_path = resolved_root.join(".agents").join("egregore.toml");
     if config_path.is_file() {
         let config = ProjectConfig::load_from_repo(&resolved_root)?;
-        if let Some(cmd) = &config.pre_edit_cmd
+        if let Some(cmd) = &config.guard_cmd
             && let Some((program, args)) = cmd.split_first()
         {
             let output = Command::new(program)
@@ -79,16 +81,28 @@ pub fn run_commit_msg(message: &str) -> HookVerdict {
     validate_commit_message(message)
 }
 
-/// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules.
+/// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules, then requires every lint to
+/// pass against `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base CI lints against.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if `.agents/egregore.toml` exists and cannot be parsed.
-pub fn run_pre_pr(repo_path: &Path, body: &str, head_ref: &str) -> Result<HookVerdict> {
+pub fn run_preflight(
+    repo_path: &Path,
+    body: &str,
+    head_ref: &str,
+    base_branch: Option<&str>,
+    lints: &LintDeps<'_>,
+) -> Result<HookVerdict> {
     let config_path = repo_path.join(".agents").join("egregore.toml");
     let config =
         if config_path.is_file() { ProjectConfig::load_from_repo(repo_path)? } else { ProjectConfig::parse("")? };
-    Ok(validate_pr_body(body, head_ref, &config.tracker))
+    let body_verdict = validate_pr_body(body, head_ref, &config.tracker);
+    if body_verdict != HookVerdict::Allow {
+        return Ok(body_verdict);
+    }
+    let base = format!("origin/{}", base_branch.unwrap_or(&config.default_branch));
+    Ok(require_passing_lints(lints, &config, repo_path, &base))
 }
 
 /// Runs the repository's `verify_cmd` when the worktree changed since the last passing check.

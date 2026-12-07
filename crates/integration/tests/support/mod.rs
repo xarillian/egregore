@@ -1,5 +1,6 @@
 #![allow(dead_code, reason = "test support helpers are shared selectively across integration test binaries")]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -9,6 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use egregore_adapters::git::LocalGit;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{
+    ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
+};
+use egregore_engine::lint::LintDeps;
 
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedRequest {
@@ -246,4 +255,73 @@ pub(crate) fn create_executable_script(repo_path: &Path, rel: &str, body: &str) 
         fs::set_permissions(&path, perms)?;
     }
     Ok(())
+}
+
+/// Lint dependencies for a checkout whose lints must never reach a decision model.
+pub(crate) fn lint_deps_without_model(git: &LocalGit) -> LintDeps<'_> {
+    LintDeps { git, connect: &no_model }
+}
+
+/// Connector that fails, standing in for a decision model a test must never reach.
+pub(crate) fn no_model(_: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
+    Err(Error::Config("this test has no decision model".to_owned()))
+}
+
+/// Decision model answering every request with one fixed choice per question; clones share the record of requests.
+#[derive(Clone, Default)]
+pub(crate) struct FixedModel {
+    answers: BTreeMap<String, ClassifierAnswer>,
+    pub(crate) requests: Arc<Mutex<Vec<ClassificationRequest>>>,
+}
+
+impl FixedModel {
+    /// Answers `question` with `choice` at `probability`, leaving the rest of the mass on `other`.
+    pub(crate) fn answering(question: &str, choice: &str, probability: f64, other: &str) -> Self {
+        let probabilities = BTreeMap::from([(choice.to_owned(), probability), (other.to_owned(), 1.0 - probability)]);
+        let answer = ClassifierAnswer { choice: choice.to_owned(), probabilities };
+        Self { answers: BTreeMap::from([(question.to_owned(), answer)]), requests: Arc::default() }
+    }
+
+    pub(crate) fn diffs_seen(&self) -> Vec<String> {
+        let requests = match self.requests.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        requests.iter().map(|r| r.state["diff"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+}
+
+impl ClassifierBackend for FixedModel {
+    fn label(&self) -> &str {
+        "fixed"
+    }
+
+    fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
+        match self.requests.lock() {
+            Ok(mut guard) => guard.push(request.clone()),
+            Err(poisoned) => poisoned.into_inner().push(request.clone()),
+        }
+        Ok(ClassificationResponse {
+            model: "fixed-model".to_owned(),
+            usage: ClassifierUsage::default(),
+            answers: self.answers.clone(),
+        })
+    }
+}
+
+pub(crate) const COMMENTS_LINT: &str = "instructions: Does a comment restate the code?\ncriteria:\n  clean: No comment restates code.\n  restates: A comment restates code.\nmerges_on: [clean]\n";
+
+/// Commits `COMMENTS_LINT` and a source file on `main`, points `origin/main` there as a fetch would, then commits one
+/// change on a feature branch and leaves another uncommitted.
+pub(crate) fn linted_repo_with_change(prefix: &str) -> io::Result<TempRepo> {
+    let repo = TempRepo::new(prefix)?;
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n")?;
+    repo.write(".agents/lints/comments.yml", COMMENTS_LINT)?;
+    repo.write("src/lib.rs", "pub fn base() {}\n")?;
+    repo.init_git_with_base("main")?;
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    repo.write("src/committed.rs", "pub fn committed() {}\n")?;
+    repo.commit_branch("egregore/9-feature", "committed change")?;
+    repo.write("src/lib.rs", "pub fn base() {}\n// uncommitted edit\n")?;
+    Ok(repo)
 }

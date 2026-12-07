@@ -333,7 +333,7 @@ pub struct OverrideRecord {
     pub classifiers_json: String,
 }
 
-/// Per-classifier hold and override counts reported by `egregore stats`.
+/// Per-classifier hold and override counts reported by `egregore tally`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierOverrideStat {
     pub repo: String,
@@ -409,7 +409,7 @@ impl SnagKind {
     }
 }
 
-/// Input submitted by `egregore snag report`.
+/// Input submitted by `egregore report`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnagInput {
     pub kind: SnagKind,
@@ -655,7 +655,7 @@ pub trait ClassifierBackend {
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse>;
 }
 
-/// Local git repository inspection port used by review triage.
+/// Local git repository inspection port used by review triage and lints.
 pub trait GitInspector {
     /// Fetches `base_ref` and `refs/pull/<pr_number>/head` from `origin` without storing credentials.
     ///
@@ -684,6 +684,21 @@ pub trait GitInspector {
     ///
     /// Returns [`Error::Git`] if `git diff` fails.
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String>;
+
+    /// Computes unified diff text from `base` to the working tree's tracked files, staged or not.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `git diff` fails.
+    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<String>;
+
+    /// Returns a commit holding the working tree's tracked files, staged or not, without moving any ref; `HEAD` itself
+    /// when nothing differs from it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if git cannot record the snapshot.
+    fn snapshot_working_tree(&self, repo_path: &Path) -> Result<String>;
 }
 
 /// Git worktree lifecycle manager port.
