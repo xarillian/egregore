@@ -56,7 +56,7 @@ Run `egregore <command> --help` for flags.
 - `crates/adapters`: GitHub, GitLab, Linear, Jev, harness voting, `chorus-decide`, git/worktrees, Herdr, SQLite, email.
 - `crates/cli`: `egregore` binary and wiring.
 - `crates/integration`: End-to-end tests against local HTTP servers, temp repos, and SQLite.
-- `oneironautics`: Separate binary for storing and searching agent transcripts and pinned facts in SQLite.
+- `oneironautics`: Separate memory system binary that stores and searches agent transcripts and pinned facts in SQLite.
 - `skills/`, `commands/`: Shared agent skills and slash commands.
 
 ## Development
