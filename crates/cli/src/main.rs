@@ -53,7 +53,7 @@ mod snag;
 use snag::{SnagAction, handle_snag};
 
 #[derive(Parser)]
-#[command(name = "egregore", version, about = "GitHub-native software factory for agent-driven development")]
+#[command(name = "egregore", version, about = "Software factory for agent-driven development")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -61,7 +61,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Print canonical `egregore:*` and priority (`p0`-`p3`) GitHub labels.
+    /// Print the canonical `egregore:*` and priority (`p0`-`p3`) labels.
     Labels,
     /// Run issue or pull request triage.
     Triage {
@@ -88,14 +88,14 @@ enum Commands {
         #[command(subcommand)]
         action: IssueAction,
     },
-    /// Validate and open a pull request on GitHub.
+    /// Validate and open a pull request on the project's forge.
     Pr {
         #[command(subcommand)]
         action: PrAction,
     },
     /// Run the multi-project dispatch and cleanup daemon.
     Run {
-        /// Path to daemon configuration TOML (`~/.config/egregore/config.toml`).
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures the daemon's projects and harnesses.
         #[arg(long)]
         config: Option<PathBuf>,
         /// Execute a single scheduling pass and exit.
@@ -104,11 +104,11 @@ enum Commands {
         /// Polling interval in seconds when running continuously (defaults to daemon config's `poll_interval_secs`, 300s).
         #[arg(long)]
         interval_secs: Option<u64>,
-        /// Optional SQLite ledger path.
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
-    /// Synchronize GitHub labels and reusable workflow caller stubs.
+    /// Synchronize forge labels and, for GitHub, the reusable workflow caller stubs.
     Sync {
         /// Repository slug (`owner/repo`). Required unless `--workflows-only` is set.
         #[arg(long)]
@@ -119,10 +119,10 @@ enum Commands {
         /// Git ref of `xarillian/egregore` referenced by generated workflow stubs.
         #[arg(long, default_value = "main")]
         egregore_ref: String,
-        /// Synchronize only GitHub labels without writing workflow stubs.
+        /// Synchronize only forge labels without writing workflow stubs.
         #[arg(long, conflicts_with = "workflows_only")]
         labels_only: bool,
-        /// Write only workflow stubs without calling GitHub.
+        /// Write only the GitHub workflow stubs without calling the forge.
         #[arg(long)]
         workflows_only: bool,
     },
@@ -158,7 +158,7 @@ enum Commands {
     },
     /// Print classifier override and hold statistics from the local SQLite ledger.
     Stats {
-        /// Optional path to the SQLite ledger database.
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
@@ -178,10 +178,10 @@ enum Commands {
         /// Sender email (defaults to `[digest].from`, `$EGREGORE_DIGEST_FROM`, or `egregore@resend.dev`).
         #[arg(long)]
         from: Option<String>,
-        /// Path to daemon configuration TOML (`~/.config/egregore/config.toml`).
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that holds the `[digest]` settings.
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Optional path to the SQLite ledger database.
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
@@ -227,7 +227,7 @@ impl From<CliHookEvent> for HookEvent {
 
 #[derive(Subcommand)]
 enum TriageTarget {
-    /// Evaluate an issue (`42` for GitHub, `ENG-42` for Linear) against fixed rules and classifiers.
+    /// Evaluate an issue (`42` on GitHub or GitLab, `ENG-42` on Linear) against fixed rules and classifiers.
     Issue {
         /// Repository slug (`owner/repo`).
         repo: String,
@@ -236,7 +236,7 @@ enum TriageTarget {
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
-        /// Optional SQLite ledger path.
+        /// Path to the SQLite ledger; triage records no verdict without it.
         #[arg(long)]
         ledger: Option<PathBuf>,
         /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
@@ -246,29 +246,29 @@ enum TriageTarget {
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Evaluate a pull request against maintainer sign-off, fixed rules, and review classifiers.
+    /// Evaluate a pull request (a merge request on GitLab) against maintainer sign-off, fixed rules, and review classifiers.
     Review {
         /// Repository slug (`owner/repo`).
         repo: String,
-        /// Pull request number.
+        /// Pull request number (the merge request IID on GitLab).
         #[arg(long)]
         pr: Option<u64>,
         /// Head commit SHA (used by `workflow_run` triggers).
         #[arg(long)]
         head_sha: Option<String>,
-        /// Triggering GitHub event name.
+        /// Name of the CI event that triggered triage; `workflow_run` finds the pull request from `--head-sha`.
         #[arg(long, default_value = "workflow_dispatch")]
         event: String,
-        /// GitHub Actions run URL for check details.
+        /// URL of the CI run the check links to for details.
         #[arg(long, default_value = "")]
         run_url: String,
-        /// Maintainer GitHub login (defaults to repository owner).
+        /// Maintainer's forge username (defaults to the repository owner).
         #[arg(long)]
         maintainer: Option<String>,
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
-        /// Optional SQLite ledger path.
+        /// Path to the SQLite ledger; triage records no verdict without it.
         #[arg(long)]
         ledger: Option<PathBuf>,
         /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
@@ -312,7 +312,7 @@ enum IssueAction {
 
 #[derive(Subcommand)]
 enum PrAction {
-    /// Validate a PR body with `pre-pr` checks and open a GitHub pull request.
+    /// Run the `pre-pr` body and lint checks, then open the pull request (a merge request on GitLab).
     Create {
         /// Repository slug (`owner/repo`).
         repo: String,

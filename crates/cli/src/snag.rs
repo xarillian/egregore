@@ -36,7 +36,7 @@ pub(crate) enum SnagAction {
         /// Record locally without filing an issue.
         #[arg(long)]
         no_issue: bool,
-        /// Optional path to the SQLite ledger database.
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
         summary: String,

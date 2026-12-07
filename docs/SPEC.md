@@ -1,6 +1,6 @@
 # Egregore specification
 
-Egregore is a GitHub-native software factory for agent-driven development across multiple repositories. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
+Egregore is a software factory for agent-driven development across multiple repositories on GitHub or GitLab. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
 ## Boundary between projects and Egregore
 
@@ -181,7 +181,7 @@ The `pre-pr` hook and `egregore pr create` run the same lints against `origin/<b
    Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA or applied `egregore:bypass` after the head commit's CI run was created. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, linked GitHub issue present, and optional `review_rules_cmd` passes), runs the chosen decision model, Jev by default, against `.agents/classifiers/review/*.yml`, posts the `Review triage` check run with an action-first summary, and enables GitHub auto-merge when `success` and `auto_merge != "off"`.
 
 3. **`egregore run [--once]`**
-   Local multi-project daemon configured by `~/.config/egregore/config.toml`. Each pass executes six steps in order:
+   Local multi-project daemon configured by the machine configuration (`~/.config/egregore/config.toml`). Each pass executes six steps in order:
    1. Sync recent GitHub PR, check, and review outcomes into SQLite, recording maintainer overrides.
    2. Remove finished worktrees, local branches, and factory Herdr terminals for merged or closed PRs unless dirty or occupied by a non-factory terminal.
    3. Check open factory PRs for debounced CI failures and resume repairs.
