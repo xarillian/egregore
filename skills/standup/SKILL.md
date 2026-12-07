@@ -71,7 +71,7 @@ Priority:
 The `work-log` vault keeps one note per week at `Weekly Log/<YYYY-MM-DD>.md`, named for the week's first work day: Monday, or the first day after it that I'm working.
 
 1. On the week's first work day, create the note from the weekly log template if it doesn't exist yet: `obsidian vault=work-log create path="Weekly Log/<date>.md" template=_template_weekly_log`. The template can't work out last week's date, so end the Start-up line with a link to the newest earlier note in `Weekly Log/` or `Weekly Log/_archive/`.
-2. Append the standup under today's weekday heading: `obsidian vault=work-log append path="Weekly Log/<date>.md" heading=<Weekday> content=...`. Don't create daily notes.
+2. Put the standup directly under today's weekday heading, above the section's `---` rule. `append heading=` adds below that rule, so read the note, insert the standup, and write it back with `obsidian vault=work-log create path="Weekly Log/<date>.md" content=... overwrite`. Don't create daily notes.
 3. Read the note back to confirm the standup landed under the right heading.
 4. On the day you create the note, ask me for its Focus, Energy and Synchronicity once the standup is written, then fill them in. Use AskUserQuestion: Energy and Synchronicity are High, Medium or Low; offer the Priority threads as options for Focus.
 
