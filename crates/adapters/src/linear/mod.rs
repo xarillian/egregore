@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use egregore_domain::config::LinearStates;
 use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::Priority;
@@ -56,9 +57,7 @@ pub struct LinearAdapter {
     graphql_url: String,
     team_key: Option<String>,
     project: Option<String>,
-    queue_state: String,
-    ready_state: String,
-    not_ready_state: String,
+    states: LinearStates,
     agent: ureq::Agent,
 }
 
@@ -68,9 +67,7 @@ impl fmt::Debug for LinearAdapter {
             .field("auth", &self.auth)
             .field("graphql_url", &self.graphql_url)
             .field("project", &self.project)
-            .field("queue_state", &self.queue_state)
-            .field("ready_state", &self.ready_state)
-            .field("not_ready_state", &self.not_ready_state)
+            .field("states", &self.states)
             .finish()
     }
 }
@@ -78,36 +75,16 @@ impl fmt::Debug for LinearAdapter {
 impl LinearAdapter {
     /// Creates a Linear adapter targeting `api.linear.app/graphql`.
     #[must_use]
-    pub fn new(
-        auth: LinearAuth,
-        queue_state: impl Into<String>,
-        ready_state: impl Into<String>,
-        not_ready_state: impl Into<String>,
-    ) -> Self {
-        Self::with_graphql_url(auth, DEFAULT_GRAPHQL_URL, queue_state, ready_state, not_ready_state)
+    pub fn new(auth: LinearAuth, states: LinearStates) -> Self {
+        Self::with_graphql_url(auth, DEFAULT_GRAPHQL_URL, states)
     }
 
     /// Creates a Linear adapter targeting a custom GraphQL endpoint (for integration tests).
     #[must_use]
-    pub fn with_graphql_url(
-        auth: LinearAuth,
-        graphql_url: impl Into<String>,
-        queue_state: impl Into<String>,
-        ready_state: impl Into<String>,
-        not_ready_state: impl Into<String>,
-    ) -> Self {
+    pub fn with_graphql_url(auth: LinearAuth, graphql_url: impl Into<String>, states: LinearStates) -> Self {
         let config =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
-        Self {
-            auth,
-            graphql_url: graphql_url.into(),
-            team_key: None,
-            project: None,
-            queue_state: queue_state.into(),
-            ready_state: ready_state.into(),
-            not_ready_state: not_ready_state.into(),
-            agent: config.into(),
-        }
+        Self { auth, graphql_url: graphql_url.into(), team_key: None, project: None, states, agent: config.into() }
     }
 
     /// Sets the Linear team key used when listing queued issues or creating new issues.
@@ -253,10 +230,10 @@ impl IssueTracker for LinearAdapter {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
 
-        let readiness_state = if raw.state.name == self.queue_state {
+        let readiness_state = if raw.state.name == self.states.triage {
             IssueReadinessState::ReadyForTriage
         } else {
-            IssueReadinessState::Other(format!("is in {}, not {}", raw.state.name, self.queue_state))
+            IssueReadinessState::Other(format!("is in {}, not {}", raw.state.name, self.states.triage))
         };
 
         let labels: Vec<String> = raw.labels.nodes.into_iter().map(|l| l.name).collect();
@@ -308,21 +285,21 @@ impl IssueTracker for LinearAdapter {
     fn mark_ready(&self, id: &IssueId) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        self.move_to_state(&raw, &self.ready_state)
+        self.move_to_state(&raw, &self.states.ready)
     }
 
     fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        self.move_to_state(&raw, &self.not_ready_state)?;
+        self.move_to_state(&raw, &self.states.not_ready)?;
 
         let mut body =
-            format!("Issue triage moved this issue back to {}. It is not ready for an agent:\n", self.not_ready_state);
+            format!("Issue triage moved this issue back to {}. It is not ready for an agent:\n", self.states.not_ready);
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
-        body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.queue_state));
+        body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
 
         let mutation = r"
             mutation($id: String!, $body: String!) {
@@ -357,7 +334,7 @@ impl IssueTracker for LinearAdapter {
             }
         ";
         let data: ReadyLinearIssuesData =
-            self.graphql(query, &serde_json::json!({ "team": team_key, "state": self.queue_state }))?;
+            self.graphql(query, &serde_json::json!({ "team": team_key, "state": self.states.ready }))?;
         let placeholder_repo = RepoId::parse("linear/workspace")?;
         Ok(data
             .issues
@@ -395,7 +372,9 @@ impl IssueTracker for LinearAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<()> {
-        self.mark_ready(id)
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        self.move_to_state(&raw, &self.states.claimed)
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {

@@ -7,6 +7,7 @@ use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_domain::config::LinearStates;
 use egregore_domain::error::Error;
 use std::cell::RefCell;
 
@@ -277,9 +278,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
     let tracker = LinearAdapter::with_graphql_url(
         LinearAuth::ApiKey("lin_key".to_owned()),
         &linear_server.base_url,
-        "Queued",
-        "In Progress",
-        "Todo",
+        LinearStates::default(),
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
     let git = LocalGit::default();

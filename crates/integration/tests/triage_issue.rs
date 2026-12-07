@@ -8,6 +8,7 @@ use egregore_adapters::harness::HarnessClassifierAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_domain::config::LinearStates;
 use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
@@ -56,6 +57,7 @@ fn linear_issue_graphql(identifier: &str, title: &str, description: &str, state:
                         "nodes": [
                             { "id": "st-todo", "name": "Todo" },
                             { "id": "st-queued", "name": "Queued" },
+                            { "id": "st-agent-queue", "name": "Agent Queue" },
                             { "id": "st-in-progress", "name": "In Progress" }
                         ]
                     }
@@ -187,9 +189,7 @@ fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
     let tracker = LinearAdapter::with_graphql_url(
         LinearAuth::ApiKey("lin_api_key".to_owned()),
         &linear_server.base_url,
-        "Queued",
-        "In Progress",
-        "Todo",
+        LinearStates::default(),
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
 
@@ -216,7 +216,7 @@ fn linear_issue_triage_moves_ready_to_in_progress_and_open_back_to_todo() {
     assert_eq!(not_ready, IssueTriageOutcome::NotReady(vec!["has 1 entry under Open".to_owned()]));
 
     let reqs = linear_server.requests();
-    assert!(reqs.iter().any(|r| r.body.contains("st-in-progress")));
+    assert!(reqs.iter().any(|r| r.body.contains("st-agent-queue")));
     assert!(reqs.iter().any(|r| r.body.contains("st-todo")));
     assert!(reqs.iter().any(|r| r.body.contains("commentCreate") && r.body.contains("has 1 entry under Open")));
 }

@@ -830,13 +830,7 @@ fn build_linear_tracker(tracker: &TrackerConfig) -> Result<Box<dyn IssueTracker>
 }
 
 fn linear_adapter(tracker: &TrackerConfig) -> Result<LinearAdapter> {
-    Ok(LinearAdapter::new(
-        require_linear_auth()?,
-        tracker.queue_state.clone(),
-        tracker.ready_state.clone(),
-        tracker.not_ready_state.clone(),
-    )
-    .with_team_key(tracker.team_key.clone()))
+    Ok(LinearAdapter::new(require_linear_auth()?, tracker.states.clone()).with_team_key(tracker.team_key.clone()))
 }
 
 fn build_classifier(config: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
