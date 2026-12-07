@@ -17,14 +17,15 @@ use egregore_domain::ports::{
     IssueEvent, IssueId, IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner, TriageVerdictRecord,
 };
 use egregore_domain::triage::classifiers::{
-    ClassifierScore, ReviewClassifier, choice_questions, load_review_classifiers, score_review_answers,
+    ClassifierScore, ReviewClassifier, choice_questions, load_lints, load_review_classifiers, score_review_answers,
 };
 use egregore_domain::triage::review_rules::{
     CheckConclusion, HoldReason, SignOff, changed_lines, extract_issue_id, labelled_after_push, maintainer_sign_off,
 };
-use egregore_domain::triage::summary::{ReviewClassifierSummary, render_summary};
+use egregore_domain::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
 
 use crate::change::{WorkingChange, working_change};
+use crate::lint::{judge_lints, lints_need_a_model};
 
 /// Controls whether review triage fetches PR refs from `origin` or inspects already-local commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,7 @@ pub enum ReviewDecision {
     NoPullRequest { head_sha: String },
     /// The pull request has a verdict.
     Decided { pr: Box<PullRequest>, verdict: ReviewVerdict },
-    /// The pull request passed the fixed rules, but its classifiers could not run.
+    /// The pull request passed the fixed rules, but its classifiers or lints could not run.
     Unclassified { pr: Box<PullRequest>, failure: Error },
 }
 
@@ -97,12 +98,12 @@ impl ReviewDecision {
 pub enum ReviewVerdict {
     /// The maintainer signed off on the head commit, so no rule runs.
     SignedOff(SignOff),
-    /// Fixed rules hold the change, so no classifier runs.
+    /// Fixed rules hold the change, so no classifier or lint runs.
     Held(Vec<HoldReason>),
-    /// Fixed rules pass and the project runs no classifier.
+    /// Fixed rules pass and the project runs no classifier and has no lints.
     FixedRulesOnly,
-    /// Fixed rules pass and the classifiers judged the change.
-    Classified(ReviewClassifierSummary),
+    /// Fixed rules pass and the classifiers, and the lints when there are any, judged the change.
+    Classified(ReviewJudgement),
 }
 
 impl ReviewVerdict {
@@ -112,22 +113,26 @@ impl ReviewVerdict {
         match self {
             Self::SignedOff(_) | Self::FixedRulesOnly => CheckConclusion::Success,
             Self::Held(_) => CheckConclusion::ActionRequired,
-            Self::Classified(summary) if summary.answers.iter().all(|score| score.allowed) => CheckConclusion::Success,
+            Self::Classified(judgement) if judgement.passed() => CheckConclusion::Success,
             Self::Classified(_) => CheckConclusion::ActionRequired,
         }
     }
 
-    /// Returns one line per fixed rule hold or classifier score, then the verdict.
+    /// Returns one line per fixed rule hold, classifier score, or lint score, then the verdict.
     #[must_use]
-    pub fn lines(&self, floor: ProbabilityFloor) -> Vec<String> {
+    pub fn lines(&self) -> Vec<String> {
         let rules_pass = format!("[PASS] {FIXED_RULES:<20} none hold the change");
         let mut lines = match self {
             Self::SignedOff(_) => Vec::new(),
             Self::Held(reasons) => reasons.iter().map(hold_line).collect(),
             Self::FixedRulesOnly => vec![rules_pass],
-            Self::Classified(summary) => {
-                iter::once(rules_pass).chain(summary.answers.iter().map(|score| score_line(score, floor))).collect()
-            }
+            Self::Classified(judgement) => iter::once(rules_pass)
+                .chain(
+                    judgement
+                        .summaries()
+                        .flat_map(|summary| summary.answers.iter().map(|score| score_line(score, summary.floor))),
+                )
+                .collect(),
         };
         lines.push(format!("Verdict: {}", self.headline()));
         lines
@@ -143,41 +148,58 @@ impl ReviewVerdict {
     }
 
     fn hold_reasons(&self) -> Vec<HoldReason> {
-        let held = self.held_classifiers();
         match self {
             Self::Held(reasons) => reasons.clone(),
-            Self::SignedOff(_) | Self::FixedRulesOnly | Self::Classified(_) if held.is_empty() => Vec::new(),
-            Self::SignedOff(_) | Self::FixedRulesOnly | Self::Classified(_) => {
-                vec![HoldReason { reason: format!("Classifier held {}", held.join(", ")), findings: Vec::new() }]
-            }
+            Self::Classified(judgement) => judgement_holds(judgement),
+            Self::SignedOff(_) | Self::FixedRulesOnly => Vec::new(),
         }
     }
 
+    /// Returns the classifiers and lints that held the change, lints named `lint:<name>`.
     fn held_classifiers(&self) -> Vec<String> {
-        self.summary().map_or_else(Vec::new, |summary| {
-            summary.answers.iter().filter(|score| !score.allowed).map(|score| score.name.clone()).collect()
+        self.judgement().map_or_else(Vec::new, |judgement| {
+            judgement.summaries().flat_map(failing).map(|score| score.name.clone()).collect()
         })
     }
 
-    const fn summary(&self) -> Option<&ReviewClassifierSummary> {
+    const fn judgement(&self) -> Option<&ReviewJudgement> {
         match self {
-            Self::Classified(summary) => Some(summary),
+            Self::Classified(judgement) => Some(judgement),
             Self::SignedOff(_) | Self::Held(_) | Self::FixedRulesOnly => None,
         }
     }
 }
 
+/// Names one hold for the classifiers that held the change, then one per failing lint with its score.
+fn judgement_holds(judgement: &ReviewJudgement) -> Vec<HoldReason> {
+    let held: Vec<&str> = failing(&judgement.classifiers).map(|score| score.name.as_str()).collect();
+    let classifier_hold = (!held.is_empty()).then(|| format!("Classifier held {}", held.join(", ")));
+    let lint_holds = judgement.lints.iter().flat_map(|lints| {
+        failing(lints).map(|score| format!("{} failed ({})", score.name, score_detail(score, lints.floor)))
+    });
+    classifier_hold.into_iter().chain(lint_holds).map(|reason| HoldReason { reason, findings: Vec::new() }).collect()
+}
+
+fn failing(summary: &ReviewClassifierSummary) -> impl Iterator<Item = &ClassifierScore> {
+    summary.answers.iter().filter(|score| !score.allowed)
+}
+
 const FIXED_RULES: &str = "fixed rules";
+
+/// Prefix that sets a lint apart from a review classifier of the same name wherever review triage reports both.
+const LINT_PREFIX: &str = "lint:";
 
 /// Renders a lint or review classifier's score as a doctor-style line: its top choice, then the probability mass on
 /// its passing (`merges_on`) choices.
 pub(crate) fn score_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
+    let status = if score.allowed { "PASS" } else { "FAIL" };
+    format!("[{status}] {:<20} {}", score.name, score_detail(score, floor))
+}
+
+/// Gives a score's top choice and passing probability mass, and the floor it missed when it failed.
+fn score_detail(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
     let verdict = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
-    if score.allowed {
-        format!("[PASS] {:<20} {verdict}", score.name)
-    } else {
-        format!("[FAIL] {:<20} {verdict}, needs {:.2}", score.name, floor.get())
-    }
+    if score.allowed { verdict } else { format!("{verdict}, needs {:.2}", floor.get()) }
 }
 
 fn hold_line(reason: &HoldReason) -> String {
@@ -185,10 +207,11 @@ fn hold_line(reason: &HoldReason) -> String {
     format!("[FAIL] {FIXED_RULES:<20} {}{findings}", reason.reason)
 }
 
-/// Evaluates a pull request for maintainer sign-off, deterministic rules, and review classifiers.
+/// Evaluates a pull request for maintainer sign-off, deterministic rules, review classifiers, and lints.
 ///
 /// Publishes the `Review triage` check run on the head commit and enables auto-merge when configured.
-/// When the classifier cannot run, the check concludes `action_required`, names the failure, and holds the merge.
+/// When the classifiers or lints cannot run, the check concludes `action_required`, names the failure, and holds the
+/// merge.
 ///
 /// # Errors
 ///
@@ -198,10 +221,10 @@ fn hold_line(reason: &HoldReason) -> String {
 pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Result<CheckConclusion> {
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
     match decide_review(deps, input, &config)? {
-        ReviewDecision::NoPullRequest { head_sha } => publish_missing_pull_request(deps, input, &config, &head_sha),
+        ReviewDecision::NoPullRequest { head_sha } => publish_missing_pull_request(deps, input, &head_sha),
         ReviewDecision::Decided { pr, verdict } => publish_verdict(deps, &input.run_url, &config, &pr, &verdict),
         ReviewDecision::Unclassified { pr, failure } => {
-            Err(publish_classifier_failure(deps, &pr, &input.run_url, &config, failure))
+            Err(publish_classifier_failure(deps, &pr, &input.run_url, failure))
         }
     }
 }
@@ -272,18 +295,19 @@ fn decide_pull_request(
         FixedRules::Passed(issue_id) => issue_id,
     };
 
-    let backend = match deps.classifier {
-        Ok(backend) => backend,
+    let model = match deps.classifier {
+        Ok(model) => model,
         Err(err) => return Ok(ReviewDecision::Unclassified { pr, failure: Error::Classifier(err.to_string()) }),
     };
-    let Some(backend) = backend else {
-        return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::FixedRulesOnly });
+    let judges = match ModelJudges::load(model, &input.repo_path) {
+        Ok(Some(judges)) => judges,
+        Ok(None) => return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::FixedRulesOnly }),
+        Err(failure) => return Ok(ReviewDecision::Unclassified { pr, failure }),
     };
     let diff = deps.git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
     let proposal = Proposal { issue_id: &issue_id, title: &pr.title, description: &pr.body, diff: &diff };
-    let classified = classify_change(deps.tracker, backend, &input.repo_path, config.review.min_probability, &proposal);
-    Ok(match classified {
-        Ok(summary) => ReviewDecision::Decided { pr, verdict: ReviewVerdict::Classified(summary) },
+    Ok(match judges.judge(deps.tracker, &input.repo_path, config, &proposal) {
+        Ok(judgement) => ReviewDecision::Decided { pr, verdict: ReviewVerdict::Classified(judgement) },
         Err(failure) => ReviewDecision::Unclassified { pr, failure },
     })
 }
@@ -322,12 +346,12 @@ impl fmt::Debug for WorkingTreeDeps<'_> {
 /// Decides the verdict review triage would give a pull request carrying the working tree's change.
 ///
 /// Judges everything since the merge base of the base ref and `HEAD`, uncommitted edits to tracked files included,
-/// with the fixed rules that need no pull request and the review classifiers. Skips maintainer sign-off, CI, and the
-/// external-contributor label, and gives the classifiers an empty pull request title. Writes nothing.
+/// with the fixed rules that need no pull request, the review classifiers, and the lints. Skips maintainer sign-off,
+/// CI, and the external-contributor label, and gives the classifiers an empty pull request title. Writes nothing.
 ///
 /// # Errors
 ///
-/// Returns an error if config, classifiers, git commands, rule commands, or tracker or classifier calls fail.
+/// Returns an error if config, classifiers, lints, git commands, rule commands, or tracker or classifier calls fail.
 pub fn review_working_tree(
     deps: &WorkingTreeDeps<'_>,
     config: &ProjectConfig,
@@ -349,13 +373,62 @@ pub fn review_working_tree(
         FixedRules::Held(reasons) => return Ok(ReviewVerdict::Held(reasons)),
         FixedRules::Passed(issue_id) => issue_id,
     };
-    let Some(backend) = deps.classifier else {
+    let Some(judges) = ModelJudges::load(deps.classifier, review.repo_path)? else {
         return Ok(ReviewVerdict::FixedRulesOnly);
     };
     let tracker = (deps.tracker)()?;
     let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &diff };
-    classify_change(tracker.as_ref(), backend, review.repo_path, config.review.min_probability, &proposal)
-        .map(ReviewVerdict::Classified)
+    judges.judge(tracker.as_ref(), review.repo_path, config, &proposal).map(ReviewVerdict::Classified)
+}
+
+/// The decision model review triage chose, and the lints it judges beside the review classifiers.
+///
+/// Classifiers and lints share the model, but each asks it separately, since lints see only the diff.
+struct ModelJudges<'a> {
+    model: &'a dyn ClassifierBackend,
+    lints: Option<BTreeMap<String, ReviewClassifier>>,
+}
+
+impl<'a> ModelJudges<'a> {
+    /// Loads the lints from the checkout triage reads, or returns `None` when there is no model and no lints, so
+    /// nothing needs judging.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a lint is invalid, or when there are lints but no model to judge them.
+    fn load(model: Option<&'a dyn ClassifierBackend>, repo_path: &Path) -> Result<Option<Self>> {
+        match (model, load_lints(repo_path)?) {
+            (Some(model), lints) => Ok(Some(Self { model, lints })),
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err(lints_need_a_model()),
+        }
+    }
+
+    /// Asks the review classifiers about the change against its issue, then the lints about its diff.
+    fn judge(
+        &self,
+        tracker: &dyn IssueTracker,
+        repo_path: &Path,
+        config: &ProjectConfig,
+        proposal: &Proposal<'_>,
+    ) -> Result<ReviewJudgement> {
+        let classifiers = classify_change(tracker, self.model, repo_path, config.review.min_probability, proposal)?;
+        let lints = self
+            .lints
+            .as_ref()
+            .map(|lints| judge_lints(self.model, lints, proposal.diff, config).map(labelled_as_lints))
+            .transpose()?;
+        Ok(ReviewJudgement { classifiers, lints })
+    }
+}
+
+/// Names each lint's score `lint:<name>`, so a lint never shares a name with a review classifier on the check, in the
+/// dry run, or in the ledger.
+fn labelled_as_lints(mut summary: ReviewClassifierSummary) -> ReviewClassifierSummary {
+    for score in &mut summary.answers {
+        score.name = format!("{LINT_PREFIX}{}", score.name);
+    }
+    summary
 }
 
 /// A change the fixed rules judge, whether a pull request carries it or it sits in a working tree.
@@ -492,7 +565,7 @@ pub(crate) fn judge(
     let questions = choice_questions(classifiers);
     let response = backend.evaluate(&ClassificationRequest { state, questions })?;
     let answers = score_review_answers(classifiers, &response.answers, floor);
-    Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers })
+    Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, floor, answers })
 }
 
 /// Publishes a verdict on the pull request: records a maintainer override, concludes the check, enables auto-merge or
@@ -517,9 +590,8 @@ fn publish_verdict(
             run_url,
             conclusion,
             verdict.headline(),
-            config.review.min_probability,
             &reasons,
-            verdict.summary(),
+            verdict.judgement(),
         )
     };
     match conclusion {
@@ -572,7 +644,6 @@ fn record_override(
 fn publish_missing_pull_request(
     deps: &ReviewDeps<'_>,
     input: &ReviewTriageInput,
-    config: &ProjectConfig,
     head_sha: &str,
 ) -> Result<CheckConclusion> {
     let reason = no_pull_request(head_sha);
@@ -582,7 +653,6 @@ fn publish_missing_pull_request(
         &input.run_url,
         CheckConclusion::ActionRequired,
         "Requires maintainer review",
-        config.review.min_probability,
         std::slice::from_ref(&reason),
         None,
     )?;
@@ -600,13 +670,7 @@ fn no_pull_request(head_sha: &str) -> HoldReason {
 ///
 /// The returned error also names any failure to publish the check or record the hold. A check that fails to publish
 /// leaves no hold in the ledger, since nothing on the pull request holds it either.
-fn publish_classifier_failure(
-    deps: &ReviewDeps<'_>,
-    pr: &PullRequest,
-    run_url: &str,
-    config: &ProjectConfig,
-    failure: Error,
-) -> Error {
+fn publish_classifier_failure(deps: &ReviewDeps<'_>, pr: &PullRequest, run_url: &str, failure: Error) -> Error {
     let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
     let held = hold_pull_request(deps.forge, pr, || {
         conclude_review(
@@ -615,7 +679,6 @@ fn publish_classifier_failure(
             run_url,
             CheckConclusion::ActionRequired,
             "Review triage could not classify",
-            config.review.min_probability,
             std::slice::from_ref(&reason),
             None,
         )
@@ -632,18 +695,16 @@ fn publish_classifier_failure(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "conclude_review populates all GitHub check run fields")]
 fn conclude_review(
     forge: &dyn CodeForge,
     head_sha: &str,
     run_url: &str,
     conclusion: CheckConclusion,
     verdict: &str,
-    floor: ProbabilityFloor,
     reasons: &[HoldReason],
-    summary_payload: Option<&ReviewClassifierSummary>,
+    judgement: Option<&ReviewJudgement>,
 ) -> Result<()> {
-    let summary = render_summary(verdict, floor, reasons, summary_payload);
+    let summary = render_summary(verdict, reasons, judgement);
     if let Ok(summary_path) = env::var("GITHUB_STEP_SUMMARY")
         && !summary_path.is_empty()
     {

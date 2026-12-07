@@ -1,13 +1,14 @@
 //! Decision-model lints (`egregore lint`): rubrics in `.agents/lints/` judged against the diff a change makes.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use egregore_domain::config::{ProbabilityFloor, ProjectConfig};
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::{ClassifierBackend, GitInspector};
-use egregore_domain::triage::classifiers::{LINTS_DIR, load_lints};
+use egregore_domain::triage::classifiers::{LINTS_DIR, ReviewClassifier, load_lints};
 use egregore_domain::triage::summary::ReviewClassifierSummary;
 
 use crate::change::{WorkingChange, working_change};
@@ -42,7 +43,7 @@ pub enum LintOutcome {
     EmptyDiff { base: String },
     /// The decision model judged every lint against the diff. `fallback_cause` says why the fallback model judged
     /// instead of the project's own, when it did.
-    Judged { summary: ReviewClassifierSummary, floor: ProbabilityFloor, fallback_cause: Option<String> },
+    Judged { summary: ReviewClassifierSummary, fallback_cause: Option<String> },
 }
 
 impl LintOutcome {
@@ -61,7 +62,7 @@ impl LintOutcome {
         match self {
             Self::NoLints => vec![nothing_to_judge(&format!("no {LINTS_DIR}/ directory"))],
             Self::EmptyDiff { base } => vec![nothing_to_judge(&format!("no changes since the merge base with {base}"))],
-            Self::Judged { summary, floor, fallback_cause } => {
+            Self::Judged { summary, fallback_cause } => {
                 let passing = summary.answers.iter().filter(|score| score.allowed).count();
                 let judge = match fallback_cause {
                     None => summary.model.clone(),
@@ -71,7 +72,7 @@ impl LintOutcome {
                     ),
                 };
                 let tally = format!("{passing} of {} lints pass, judged by {judge}", summary.answers.len());
-                summary.answers.iter().map(|score| score_line(score, *floor)).chain([tally]).collect()
+                summary.answers.iter().map(|score| score_line(score, summary.floor)).chain([tally]).collect()
             }
         }
     }
@@ -98,19 +99,35 @@ pub fn run_lints(
     if diff.is_empty() {
         return Ok(LintOutcome::EmptyDiff { base: base.to_owned() });
     }
-    let floor = config.lint.min_probability;
-    let ask = |model: &dyn ClassifierBackend| judge(model, &lints, serde_json::json!({ "diff": diff }), floor);
+    let ask = |model: &dyn ClassifierBackend| judge_lints(model, &lints, &diff, config);
     let (summary, fallback_cause) = judge_with_fallback(deps, config, &ask)?;
-    Ok(LintOutcome::Judged { summary, floor, fallback_cause })
+    Ok(LintOutcome::Judged { summary, fallback_cause })
+}
+
+/// Asks `model` to judge `diff`, and nothing else about the change, against each lint, scoring the answers against
+/// `[lint].min_probability`.
+pub(crate) fn judge_lints(
+    model: &dyn ClassifierBackend,
+    lints: &BTreeMap<String, ReviewClassifier>,
+    diff: &str,
+    config: &ProjectConfig,
+) -> Result<ReviewClassifierSummary> {
+    judge(model, lints, serde_json::json!({ "diff": diff }), config.lint.min_probability)
+}
+
+/// Returns the error for lints in a project whose `[classifier].backend` is `none`.
+pub(crate) fn lints_need_a_model() -> Error {
+    Error::Config("lints need a decision model, but [classifier].backend is `none`".to_owned())
 }
 
 /// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing
-/// the pull request: lints are advisory locally, and CI blocks a failing lint. Nothing to judge allows without a notice.
+/// the pull request: lints are advisory locally, and review triage holds a pull request while a lint fails. Nothing to
+/// judge allows without a notice.
 #[must_use]
 pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &Path, base: &str) -> HookVerdict {
     let advisory = format!(
-        "Lints are advisory here and do not block the pull request, but CI blocks it until \
-         `egregore lint --base {base}` passes."
+        "Lints are advisory here and do not block the pull request, but review triage holds the pull request while a \
+         lint fails. `egregore lint --base {base}` judges them again."
     );
     match run_lints(deps, config, repo_path, Some(base)) {
         Ok(LintOutcome::NoLints | LintOutcome::EmptyDiff { .. }) => HookVerdict::Allow,
@@ -131,9 +148,7 @@ fn judge_with_fallback(
 ) -> Result<(ReviewClassifierSummary, Option<String>)> {
     let judged = match (deps.connect)(config) {
         Ok(Some(model)) => ask(model.as_ref()),
-        Ok(None) => {
-            return Err(Error::Config("lints need a decision model, but [classifier].backend is `none`".to_owned()));
-        }
+        Ok(None) => return Err(lints_need_a_model()),
         Err(err) => Err(err),
     };
     let cause = match judged {
@@ -607,8 +622,8 @@ mod tests {
         assert_eq!(
             advise(&clean_at(0.9), &repo),
             HookVerdict::AllowWithNotice(
-                "Lints passed. Lints are advisory here and do not block the pull request, but CI blocks it until \
-                 `egregore lint --base origin/main` passes.\n\
+                "Lints passed. Lints are advisory here and do not block the pull request, but review triage holds the \
+                 pull request while a lint fails. `egregore lint --base origin/main` judges them again.\n\
                  [PASS] comments             clean; passing choices 0.90\n\
                  1 of 1 lints pass, judged by fake-model"
                     .to_owned()
@@ -623,8 +638,8 @@ mod tests {
         assert_eq!(
             advise(&clean_at(0.3), &repo),
             HookVerdict::AllowWithNotice(
-                "Lints failed. Lints are advisory here and do not block the pull request, but CI blocks it until \
-                 `egregore lint --base origin/main` passes.\n\
+                "Lints failed. Lints are advisory here and do not block the pull request, but review triage holds the \
+                 pull request while a lint fails. `egregore lint --base origin/main` judges them again.\n\
                  [FAIL] comments             clean; passing choices 0.30, needs 0.80\n\
                  0 of 1 lints pass, judged by fake-model"
                     .to_owned()
@@ -640,8 +655,8 @@ mod tests {
             advise(&FakeModel::failing(), &repo),
             HookVerdict::AllowWithNotice(
                 "Lints could not run: Classifier error: model unreachable\n\
-                 Lints are advisory here and do not block the pull request, but CI blocks it until \
-                 `egregore lint --base origin/main` passes."
+                 Lints are advisory here and do not block the pull request, but review triage holds the pull request \
+                 while a lint fails. `egregore lint --base origin/main` judges them again."
                     .to_owned()
             )
         );

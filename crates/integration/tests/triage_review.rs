@@ -7,7 +7,7 @@ use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
-use egregore_domain::config::{LinearStates, ProbabilityFloor, ProjectConfig};
+use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::error::Error;
 use std::cell::RefCell;
 
@@ -19,7 +19,10 @@ use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
     CommitSource, ReviewDeps, ReviewTriageInput, ReviewVerdict, decide_review, run_review_triage,
 };
-use support::{ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+use support::{
+    COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script,
+    write_standard_classifiers,
+};
 
 struct PrFixture<'a> {
     number: u64,
@@ -1110,7 +1113,7 @@ fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_c
     let verdict = dry_run(&repo, &server, None, &ledger).expect("dry run decides");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
-    let lines = verdict.lines(ProbabilityFloor::default());
+    let lines = verdict.lines();
     assert!(lines.contains(&"[FAIL] fixed rules          CI has not passed".to_owned()), "{lines:?}");
     assert_eq!(forge_writes(&server), Vec::<String>::new());
     assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
@@ -1127,7 +1130,7 @@ fn dry_run_passes_a_classified_pull_request_without_enabling_auto_merge_or_publi
     let verdict = dry_run(&repo, &server, Some(&model), &ledger).expect("dry run decides");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::Success);
-    let lines = verdict.lines(ProbabilityFloor::default());
+    let lines = verdict.lines();
     assert!(lines.contains(&"[PASS] diff                 same_intent; passing choices 0.95".to_owned()), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("Verdict: May merge on its own"));
     assert_eq!(model.diffs_seen().len(), 1, "the classifiers judged the pull request");
@@ -1142,7 +1145,7 @@ fn pull_request_over_the_line_limit_is_held_counting_additions_and_deletions() {
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
 
-    let lines = verdict.lines(ProbabilityFloor::default());
+    let lines = verdict.lines();
     assert!(
         lines.contains(&"[FAIL] fixed rules          changes 501 lines, over the limit of 500".to_owned()),
         "{lines:?}"
@@ -1156,7 +1159,7 @@ fn pull_request_at_the_line_limit_passes_the_size_rule() {
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
 
-    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines(ProbabilityFloor::default()));
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
 }
 
 /// Publishes review triage on pull request 42, classified by `model`, and returns the published check and the verdict
@@ -1166,6 +1169,24 @@ fn publish_classified(
     model: &FixedModel,
 ) -> egregore_domain::error::Result<(serde_json::Value, RecordedVerdict)> {
     let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
+    publish_on(&repo, &server, model)
+}
+
+/// Publishes review triage on pull request 42 in `repo`, whose checkout carries `COMMENTS_LINT`, judged by `model`.
+fn publish_linted(
+    name: &str,
+    model: &FixedModel,
+) -> egregore_domain::error::Result<(serde_json::Value, RecordedVerdict)> {
+    let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
+    repo.write(".agents/lints/comments.yml", COMMENTS_LINT)?;
+    publish_on(&repo, &server, model)
+}
+
+fn publish_on(
+    repo: &TempRepo,
+    server: &MockServer,
+    model: &FixedModel,
+) -> egregore_domain::error::Result<(serde_json::Value, RecordedVerdict)> {
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore")?,
         &server.base_url,
@@ -1183,9 +1204,9 @@ fn publish_classified(
         ledger: Some(&ledger),
     };
 
-    run_review_triage(&deps, &dispatch_input(&repo))?;
+    run_review_triage(&deps, &dispatch_input(repo))?;
 
-    let check = published_check(&server).ok_or_else(|| Error::Forge("no Review triage check published".to_owned()))?;
+    let check = published_check(server).ok_or_else(|| Error::Forge("no Review triage check published".to_owned()))?;
     let verdict =
         ledger.verdicts.borrow().first().cloned().ok_or_else(|| Error::Database("no verdict recorded".to_owned()))?;
     Ok((check, verdict))
@@ -1213,4 +1234,243 @@ fn classifier_pass_publishes_no_hold_reason_and_records_no_held_classifier() {
     assert_eq!(check["output"]["title"], "May merge on its own");
     assert_eq!(verdict.reasons_json, "[]");
     assert_eq!(verdict.classifiers_json, "[]");
+}
+
+/// Lets the review classifier pass and answers the comments lint `clean` at `probability`.
+fn classifier_passing_and_lint_clean_at(probability: f64) -> FixedModel {
+    FixedModel::answering("diff", "same_intent", 0.95, "different").and_answering(
+        "comments",
+        "clean",
+        probability,
+        "restates",
+    )
+}
+
+fn summary_of(check: &serde_json::Value) -> &str {
+    check["output"]["summary"].as_str().unwrap_or_default()
+}
+
+#[test]
+fn failing_lint_holds_published_triage_naming_the_lint_on_the_check_and_in_the_ledger() {
+    let model = classifier_passing_and_lint_clean_at(0.3);
+
+    let (check, verdict) = publish_linted("review-lint-hold", &model).expect("triage publishes");
+
+    assert_eq!(check["conclusion"], "action_required");
+    assert_eq!(
+        check["output"]["title"],
+        "Requires maintainer review: lint:comments failed (clean; passing choices 0.30, needs 0.80)"
+    );
+    let summary = summary_of(&check);
+    assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
+    assert!(summary.contains("**1 of 1 lint fell below the 80% merge threshold:**"), "{summary}");
+    assert!(summary.contains("| Hold | `lint:comments` |"), "{summary}");
+    assert_eq!(verdict.reasons_json, r#"["lint:comments failed (clean; passing choices 0.30, needs 0.80)"]"#);
+    assert_eq!(verdict.classifiers_json, r#"["lint:comments"]"#);
+}
+
+#[test]
+fn lints_judge_only_the_diff_the_review_classifiers_see_on_the_same_model() {
+    let model = classifier_passing_and_lint_clean_at(0.9);
+
+    publish_linted("review-lint-request", &model).expect("triage publishes");
+
+    let requests = model.requests_seen();
+    let [classifiers, lints] = requests.as_slice() else { panic!("expected two requests, got {}", requests.len()) };
+    assert!(classifiers.questions.contains_key("diff"));
+    assert!(!classifiers.questions.contains_key("comments"), "classifiers and lints ask separately");
+    assert_eq!(lints.questions.keys().collect::<Vec<_>>(), ["comments"]);
+    assert!(classifiers.state["diff"].as_str().is_some_and(|diff| diff.contains("+pub fn ok() -> u8 { 2 }")));
+    assert_eq!(lints.state, serde_json::json!({ "diff": classifiers.state["diff"] }));
+}
+
+#[test]
+fn passing_lint_lets_published_triage_merge() {
+    let model = classifier_passing_and_lint_clean_at(0.9);
+
+    let (check, verdict) = publish_linted("review-lint-pass", &model).expect("triage publishes");
+
+    assert_eq!(check["conclusion"], "success");
+    assert_eq!(check["output"]["title"], "May merge on its own");
+    let summary = summary_of(&check);
+    assert!(summary.contains("**Lints passed:** `lint:comments` (90%)"), "{summary}");
+    assert!(summary.contains("Full lint breakdown"), "{summary}");
+    assert_eq!(verdict.reasons_json, "[]");
+    assert_eq!(verdict.classifiers_json, "[]");
+}
+
+#[test]
+fn classifier_and_lint_holding_together_are_each_named() {
+    let model = FixedModel::answering("diff", "different", 0.9, "same_intent")
+        .and_answering("comments", "clean", 0.3, "restates");
+
+    let (check, verdict) = publish_linted("review-lint-and-classifier-hold", &model).expect("triage publishes");
+
+    assert_eq!(
+        check["output"]["title"],
+        "Requires maintainer review: Classifier held diff; lint:comments failed (clean; passing choices 0.30, needs \
+         0.80)"
+    );
+    assert_eq!(verdict.classifiers_json, r#"["diff","lint:comments"]"#);
+}
+
+#[test]
+fn pull_request_without_lints_asks_the_model_once_and_shows_no_lints() {
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+
+    let (check, _verdict) = publish_classified("review-no-lints", &model).expect("triage publishes");
+
+    assert_eq!(model.requests_seen().len(), 1);
+    let summary = summary_of(&check);
+    assert!(!summary.contains("lint"), "{summary}");
+}
+
+/// Starts a pull request ready for the classifier whose checkout carries `COMMENTS_LINT` and `manifest`.
+fn linted_pr(name: &str, manifest: &str) -> io::Result<(TempRepo, MockServer)> {
+    let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
+    repo.write(".agents/lints/comments.yml", COMMENTS_LINT)?;
+    repo.write(".agents/egregore.toml", manifest)?;
+    Ok((repo, server))
+}
+
+#[test]
+fn dry_run_holds_a_pull_request_whose_lint_fails_without_publishing() {
+    let (repo, server) = linted_pr("review-dry-run-lint", "default_branch = \"main\"\n").expect("fixture");
+    let ledger = VerdictLedger::default();
+
+    let verdict =
+        dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.3)), &ledger).expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert_eq!(
+        verdict.lines(),
+        [
+            "[PASS] fixed rules          none hold the change",
+            "[PASS] diff                 same_intent; passing choices 0.95",
+            "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
+            "Verdict: Requires maintainer review",
+        ]
+    );
+    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert!(ledger.verdicts.borrow().is_empty(), "a dry run records no verdict");
+}
+
+#[test]
+fn lint_between_the_floors_fails_under_a_higher_lint_floor() {
+    let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.5\n[lint]\nmin_probability = 0.9\n";
+    let (repo, server) = linted_pr("review-lint-floor-high", manifest).expect("fixture");
+
+    let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.85)), &VerdictLedger::default())
+        .expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert!(
+        verdict.lines().contains(&"[FAIL] lint:comments        clean; passing choices 0.85, needs 0.90".to_owned()),
+        "{:?}",
+        verdict.lines()
+    );
+}
+
+#[test]
+fn lint_between_the_floors_passes_under_a_lower_lint_floor() {
+    let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.9\n[lint]\nmin_probability = 0.5\n";
+    let (repo, server) = linted_pr("review-lint-floor-low", manifest).expect("fixture");
+
+    let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.6)), &VerdictLedger::default())
+        .expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
+    assert!(verdict.lines().contains(&"[PASS] lint:comments        clean; passing choices 0.60".to_owned()));
+}
+
+#[test]
+fn fixed_rules_hold_before_any_lint_reaches_the_model() {
+    let (repo, _head_sha, server) =
+        auto_merging_pr("review-lint-held-first", ForgeAnswers::FAILING_CI).expect("fixture");
+    repo.write(".agents/lints/comments.yml", COMMENTS_LINT).expect("lint");
+    let model = classifier_passing_and_lint_clean_at(0.3);
+
+    let verdict = dry_run(&repo, &server, Some(&model), &VerdictLedger::default()).expect("dry run decides");
+
+    assert_eq!(
+        verdict.lines(),
+        ["[FAIL] fixed rules          CI has not passed", "Verdict: Requires maintainer review"]
+    );
+    assert!(model.requests_seen().is_empty());
+}
+
+/// Publishes review triage on a linted pull request with no decision model, returning what triage returned, the check,
+/// and the ledger.
+fn publish_without_a_model(
+    repo: &TempRepo,
+    server: &MockServer,
+) -> egregore_domain::error::Result<(
+    egregore_domain::error::Result<CheckConclusion>,
+    Option<serde_json::Value>,
+    VerdictLedger,
+)> {
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore")?,
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "tok",
+    );
+    let ledger = VerdictLedger::default();
+    let git = LocalGit::default();
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(None),
+        git: &git,
+        rules: &LocalRuleRunner,
+        ledger: Some(&ledger),
+    };
+    let outcome = run_review_triage(&deps, &dispatch_input(repo));
+    Ok((outcome, published_check(server), ledger))
+}
+
+#[test]
+fn lints_without_a_decision_model_publish_the_cannot_classify_hold_and_fail() {
+    let (repo, server) = linted_pr("review-lint-no-model", "default_branch = \"main\"\n").expect("fixture");
+
+    let (outcome, check, ledger) = publish_without_a_model(&repo, &server).expect("forge adapter");
+
+    let Err(Error::Config(message)) = outcome else { panic!("expected a config error, got {outcome:?}") };
+    assert!(message.contains("lints need a decision model"), "{message}");
+    let check = check.expect("Review triage check published");
+    assert_eq!(check["conclusion"], "action_required");
+    assert_eq!(
+        check["output"]["title"],
+        "Review triage could not classify: Configuration error: lints need a decision model, but [classifier].backend \
+         is `none`"
+    );
+    assert!(disabled_auto_merge(&server), "auto-merge from an earlier push must be turned off");
+    assert_eq!(ledger.verdicts.borrow().len(), 1);
+}
+
+#[test]
+fn project_without_lints_or_a_model_passes_on_fixed_rules_alone() {
+    let (repo, _head_sha, server) = pr_ready_for_classifier("review-no-lints-no-model").expect("fixture");
+
+    let (outcome, check, _ledger) = publish_without_a_model(&repo, &server).expect("forge adapter");
+
+    assert_eq!(outcome.expect("triage concludes"), CheckConclusion::Success);
+    assert_eq!(check.expect("check")["output"]["title"], "May merge on its own (fixed rules only)");
+}
+
+#[test]
+fn invalid_lint_publishes_the_cannot_classify_hold_before_asking_the_model() {
+    let (repo, server) = linted_pr("review-lint-invalid", "default_branch = \"main\"\n").expect("fixture");
+    repo.write(".agents/lints/broken.yml", "instructions: Is it broken?\n").expect("broken lint");
+    let model = classifier_passing_and_lint_clean_at(0.9);
+
+    let outcome = publish_on(&repo, &server, &model);
+
+    assert!(outcome.is_err(), "triage must fail so the workflow run shows red");
+    let check = published_check(&server).expect("Review triage check published");
+    assert_eq!(check["conclusion"], "action_required");
+    let title = check["output"]["title"].as_str().unwrap_or_default();
+    assert!(title.starts_with("Review triage could not classify: "), "{title}");
+    assert!(title.contains("invalid lint `broken`"), "{title}");
+    assert!(model.requests_seen().is_empty());
 }

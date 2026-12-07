@@ -493,7 +493,7 @@ mod tests {
         let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
 
         assert!(prompt.contains("run `egregore lint --base origin/trunk` and change the code until every lint passes"));
-        assert!(prompt.contains("CI fails a pull request whose lints fail"), "{prompt}");
+        assert!(prompt.contains("review triage holds a pull request while a lint fails"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 }

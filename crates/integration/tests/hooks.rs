@@ -82,7 +82,12 @@ fn preflight_allows_a_failing_lint_with_an_advisory_naming_it_and_its_probabilit
         panic!("a failing lint must only advise, got {verdict:?}")
     };
     assert!(notice.starts_with("Lints failed. Lints are advisory here"), "{notice}");
-    assert!(notice.contains("CI blocks it until `egregore lint --base origin/main` passes"), "{notice}");
+    assert!(
+        notice.contains(
+            "review triage holds the pull request while a lint fails. `egregore lint --base origin/main` judges them again"
+        ),
+        "{notice}"
+    );
     assert!(notice.contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"), "{notice}");
 }
 
