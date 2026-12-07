@@ -367,6 +367,7 @@ impl IssueTracker for LinearAdapter {
                     created_at: node.created_at,
                     branch_hint: Some(node.branch_name),
                     open_blockers,
+                    marked_ready_by: None,
                 }
             })
             .collect())

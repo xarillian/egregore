@@ -4,6 +4,16 @@ use crate::labels::EgregoreLabel;
 
 const SKIPPED_NOTE: &str = "The maintainer skipped issue triage with `egregore:bypass`, so this issue moved straight to `egregore:implementation`.";
 
+/// The login GitHub gives issue triage, which applies labels with a workflow's `GITHUB_TOKEN`.
+pub const ISSUE_TRIAGE_LOGIN: &str = "github-actions[bot]";
+
+/// Returns whether `applier` may mark an issue ready for implementation: only the maintainer or issue triage may.
+/// GitHub logins ignore case.
+#[must_use]
+pub fn may_mark_ready(applier: &str, maintainer: &str) -> bool {
+    applier.eq_ignore_ascii_case(maintainer) || applier == ISSUE_TRIAGE_LOGIN
+}
+
 /// A label applied to an issue, who applied it, and who maintains the repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppliedLabel<'a> {
@@ -45,7 +55,7 @@ pub fn gate_issue_label(applied: AppliedLabel<'_>) -> LabelGate {
                 applied.sender
             ),
         },
-        EgregoreLabel::Implementation if !applied.by_maintainer() => LabelGate::Refuse {
+        EgregoreLabel::Implementation if !may_mark_ready(applied.sender, applied.maintainer) => LabelGate::Refuse {
             note: format!(
                 "Issues reach `egregore:implementation` through `egregore:triage`, so egregore removed the \
                  `egregore:implementation` label `{}` applied.",
@@ -62,7 +72,7 @@ pub fn gate_issue_label(applied: AppliedLabel<'_>) -> LabelGate {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppliedLabel, LabelGate, gate_issue_label};
+    use super::{AppliedLabel, ISSUE_TRIAGE_LOGIN, LabelGate, gate_issue_label};
     use crate::labels::EgregoreLabel;
 
     fn applied(label: EgregoreLabel, sender: &str) -> LabelGate {
@@ -107,6 +117,21 @@ mod tests {
     #[test]
     fn maintainer_implementation_label_stays() {
         assert_eq!(applied(EgregoreLabel::Implementation, "xarillian"), LabelGate::Allow);
+    }
+
+    #[test]
+    fn issue_triage_implementation_label_stays() {
+        assert_eq!(applied(EgregoreLabel::Implementation, ISSUE_TRIAGE_LOGIN), LabelGate::Allow);
+    }
+
+    #[test]
+    fn issue_triage_cannot_skip_triage_with_bypass() {
+        assert!(matches!(applied(EgregoreLabel::Bypass, ISSUE_TRIAGE_LOGIN), LabelGate::Refuse { .. }));
+    }
+
+    #[test]
+    fn a_user_named_like_the_triage_bot_without_its_suffix_is_refused() {
+        assert!(matches!(applied(EgregoreLabel::Implementation, "github-actions"), LabelGate::Refuse { .. }));
     }
 
     #[test]

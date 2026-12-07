@@ -224,9 +224,28 @@ impl Pass<'_> {
             for issue in &mut ready {
                 issue.repo = project.repo.clone();
             }
-            queued_issues.append(&mut ready);
+            queued_issues.extend(self.skip_untrusted_ready_marks(ready)?);
         }
         Ok((green_repos, queued_issues))
+    }
+
+    /// Drops and logs each issue that someone other than the maintainer or issue triage marked ready.
+    ///
+    /// Issue triage's workflow takes such a label back off, but only after a run starts, so a pass in between would
+    /// otherwise dispatch the issue.
+    fn skip_untrusted_ready_marks(&self, ready: Vec<QueuedIssue>) -> Result<Vec<QueuedIssue>> {
+        let mut trusted = Vec::with_capacity(ready.len());
+        for issue in ready {
+            match issue.untrusted_ready_marker() {
+                Some(marked_ready_by) => self.deps.log.record(&DaemonEvent::IssueSkipped {
+                    repo: &issue.repo,
+                    issue_id: &issue.issue_id,
+                    marked_ready_by,
+                })?,
+                None => trusted.push(issue),
+            }
+        }
+        Ok(trusted)
     }
 
     fn count_slots(&self, terminals: &[TerminalInfo]) -> Result<Slots> {
@@ -644,6 +663,7 @@ mod tests {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
+            marked_ready_by: None,
         };
 
         let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");

@@ -244,6 +244,7 @@ impl IssueTracker for GitLabAdapter {
                 created_at: issue.created_at,
                 branch_hint: None,
                 open_blockers,
+                marked_ready_by: None,
             });
         }
         Ok(out)

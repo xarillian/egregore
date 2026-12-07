@@ -339,6 +339,9 @@ impl IssueTracker for GitHubAdapter {
                     issueType { name }
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state } }
+                    timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
                   }
                 }
               }
@@ -363,6 +366,7 @@ impl IssueTracker for GitHubAdapter {
                     .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
                     .map(|b| format!("#{}", b.number))
                     .collect();
+                let marked_ready_by = last_ready_marker(node.timeline_items.nodes);
                 QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitHub(node.number),
@@ -373,6 +377,7 @@ impl IssueTracker for GitHubAdapter {
                     created_at: node.created_at,
                     branch_hint: None,
                     open_blockers,
+                    marked_ready_by,
                 }
             })
             .collect())
@@ -1025,6 +1030,32 @@ struct GraphQlReadyIssue {
     issue_type: Option<NamedNode>,
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
+    timeline_items: Nodes<GraphQlLabeledEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlLabeledEvent {
+    label: Option<NamedNode>,
+    actor: Option<GraphQlActor>,
+}
+
+/// Returns who last applied `egregore:implementation` among `events`, oldest first, as the REST API names them.
+fn last_ready_marker(events: Vec<GraphQlLabeledEvent>) -> Option<String> {
+    events
+        .into_iter()
+        .rev()
+        .find(|event| event.label.as_ref().is_some_and(|label| label.name == EgregoreLabel::Implementation.name()))
+        .map(|event| rest_login(event.actor))
+}
+
+/// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is
+/// `ghost`.
+fn rest_login(actor: Option<GraphQlActor>) -> String {
+    match actor {
+        Some(GraphQlActor { typename, login }) if typename.as_deref() == Some("Bot") => format!("{login}[bot]"),
+        Some(GraphQlActor { login, .. }) => login,
+        None => "ghost".to_owned(),
+    }
 }
 
 #[cfg(test)]

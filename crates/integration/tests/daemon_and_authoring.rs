@@ -114,7 +114,8 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
 }
 
 #[test]
-fn daemon_pass_cleans_merged_worktrees_skips_red_branch_fails_over_on_rate_limit_and_logs_each_action() {
+fn daemon_pass_cleans_merged_worktrees_skips_red_branch_and_self_promoted_issue_fails_over_on_rate_limit_and_logs_each_action()
+ {
     let origin_bare = TempRepo::new("daemon-origin").expect("bare");
     origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
 
@@ -182,7 +183,7 @@ esac
             serde_json::json!([{ "state": "closed", "merged_at": null }]).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
-        // Ready issues on green repo: #10 is blocked, #11 is ready P1
+        // Ready issues on green repo: #10 is blocked, #11 is ready P1, and someone else marked #12 ready
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
@@ -196,7 +197,8 @@ esac
                                     "createdAt": "2026-12-01T00:00:00Z",
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p0" }] },
-                                    "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] }
+                                    "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] },
+                                    "timelineItems": { "nodes": [ready_mark("User", "xarillian")] }
                                 },
                                 {
                                     "number": 11,
@@ -204,7 +206,17 @@ esac
                                     "createdAt": "2026-12-02T00:00:00Z",
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p1" }] },
-                                    "blockedBy": { "nodes": [] }
+                                    "blockedBy": { "nodes": [] },
+                                    "timelineItems": { "nodes": [ready_mark("Bot", "github-actions")] }
+                                },
+                                {
+                                    "number": 12,
+                                    "title": "Self-promoted p0",
+                                    "createdAt": "2026-12-01T00:00:00Z",
+                                    "issueType": { "name": "Feature" },
+                                    "labels": { "nodes": [{ "name": "p0" }] },
+                                    "blockedBy": { "nodes": [] },
+                                    "timelineItems": { "nodes": [ready_mark("Bot", "github-actions"), ready_mark("User", "mallory")] }
                                 }
                             ]
                         }
@@ -311,7 +323,7 @@ default_effort = "high"
     let lines = stamped_lines(&stdout);
     assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{stdout}");
     let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 7, "{stdout}");
+    assert_eq!(messages.len(), 8, "{stdout}");
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
     assert_eq!(
         messages[1],
@@ -319,24 +331,28 @@ default_effort = "high"
     );
     assert_eq!(
         messages[2],
+        "Skipped xarillian/green#12 because mallory, not the maintainer or issue triage, applied egregore:implementation."
+    );
+    assert_eq!(
+        messages[3],
         "Paused dispatch to xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
     );
-    let (until, reason) = messages[3]
+    let (until, reason) = messages[4]
         .strip_prefix("Rate-limited claude until ")
         .and_then(|rest| rest.split_once(": "))
         .expect("rate limit line");
     assert!(is_local_time(until), "{until}");
     assert_eq!(reason, "429 rate limit exceeded");
     assert_eq!(
-        messages[4],
+        messages[5],
         "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (issue-11) with antigravity, model \
          gemini-4-neon, effort high, on branch egregore/issue-11."
     );
     assert_eq!(
-        messages[5],
+        messages[6],
         "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
     );
-    let next_pass = messages[6]
+    let next_pass = messages[7]
         .strip_prefix(
             "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
              active. Next pass by ",
@@ -344,6 +360,11 @@ default_effort = "high"
         .and_then(|rest| rest.strip_suffix('.'))
         .expect("pass end line");
     assert!(is_local_time(next_pass), "{next_pass}");
+}
+
+/// Returns a GitHub timeline `LabeledEvent` in which `login` applied `egregore:implementation`.
+fn ready_mark(typename: &str, login: &str) -> serde_json::Value {
+    serde_json::json!({ "label": { "name": "egregore:implementation" }, "actor": { "__typename": typename, "login": login } })
 }
 
 #[test]
