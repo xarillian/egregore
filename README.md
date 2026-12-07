@@ -2,17 +2,17 @@
 
 A single Rust binary (`egregore`) that turns tracker issues into merged pull requests across multiple repositories.
 
-Each repo owns its definition of correctness (tests, lints, guardrails, classifiers); Egregore runs the delivery loop around them. Repos stay buildable and testable without Egregore installed. Egregore manages itself through the same pipeline.
+Each repo owns its definition of correctness (tests, lints, guardrails, classifiers). Egregore runs the delivery loop around them. Repos stay buildable and testable without Egregore installed. Egregore manages itself through the same pipeline.
 
 See [docs/SPEC.md](docs/SPEC.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
 
 ## Pipeline
 
-1. **Issue triage** — Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`; failing ones move to `egregore:under-specified` with a comment listing what's missing.
-2. **Dispatch** — `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal.
-3. **Hooks** — `egregore hook` blocks edits to guarded files, checks commit messages and PR descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
-4. **Review & merge** — After CI, `egregore triage review` evaluates the PR using rules from the *default branch* and enables auto-merge if it passes. Approve the head commit or add `egregore:bypass` to skip classifiers.
-5. **CI repair** — On CI failure, the daemon resumes an agent in the PR's worktree to fix it (up to 2 attempts per head commit by default).
+1. **Issue triage.** Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`. Failing ones move to `egregore:under-specified` with a comment listing what's missing.
+2. **Dispatch.** `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal.
+3. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and PR descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
+4. **Review & merge.** After CI, `egregore triage review` evaluates the PR using rules from the *default branch* and enables auto-merge if it passes. Approve the head commit or add `egregore:bypass` to skip classifiers.
+5. **CI repair.** On CI failure, the daemon resumes an agent in the PR's worktree to fix it (up to 2 attempts per head commit by default).
 
 Supports GitHub (default), GitLab, and Linear (workflow states replace labels). Triage defaults to Jev, with agent-harness voting and local models via `chorus-decide` as alternatives.
 
@@ -26,7 +26,7 @@ cargo install --path crates/cli
 
 To onboard a repo:
 
-1. Add `.agents/egregore.toml`, `.agents/guardrails`, `.agents/protected`, and classifiers under `.agents/classifiers/{issues,review}/` (see [`.agents/`](.agents/) for an example; `.agents/lints/` is optional).
+1. Add `.agents/egregore.toml`, `.agents/guardrails`, `.agents/protected`, and classifiers under `.agents/classifiers/{issues,review}/`. See [`.agents/`](.agents/) for an example. `.agents/lints/` is optional.
 2. Run `egregore sync --repo <owner>/<repo>` to create labels and `.github/workflows/egregore.yml`.
 3. Add `TYPESAFE_API_KEY` to the repo's `Triage` GitHub Actions environment (or `[triage].environment`) if using Jev.
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
@@ -51,13 +51,13 @@ Run `egregore <command> --help` for flags.
 
 ## Layout
 
-- `crates/domain` — Types, manifest parsing, guardrails, triage rules, port traits (no HTTP/SQLite/CLI deps).
-- `crates/engine` — Command workflows (depends only on `domain`).
-- `crates/adapters` — GitHub, GitLab, Linear, Jev, harness voting, `chorus-decide`, git/worktrees, Herdr, SQLite, email.
-- `crates/cli` — `egregore` binary and wiring.
-- `crates/integration` — End-to-end tests against local HTTP servers, temp repos, and SQLite.
-- `oneironautics` — Separate binary for storing and searching agent transcripts and pinned facts in SQLite.
-- `skills/`, `commands/` — Shared agent skills and slash commands.
+- `crates/domain`: Types, manifest parsing, guardrails, triage rules, port traits (no HTTP/SQLite/CLI deps).
+- `crates/engine`: Command workflows (depends only on `domain`).
+- `crates/adapters`: GitHub, GitLab, Linear, Jev, harness voting, `chorus-decide`, git/worktrees, Herdr, SQLite, email.
+- `crates/cli`: `egregore` binary and wiring.
+- `crates/integration`: End-to-end tests against local HTTP servers, temp repos, and SQLite.
+- `oneironautics`: Separate binary for storing and searching agent transcripts and pinned facts in SQLite.
+- `skills/`, `commands/`: Shared agent skills and slash commands.
 
 ## Development
 
