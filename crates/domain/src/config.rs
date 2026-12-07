@@ -13,8 +13,9 @@ const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_MAX_DIFF_LINES: usize = 500;
 const DEFAULT_MIN_PROBABILITY: f64 = 0.8;
 const DEFAULT_HARNESS_SAMPLES: usize = 3;
-const DEFAULT_LINEAR_QUEUE_STATE: &str = "Queued";
-const DEFAULT_LINEAR_READY_STATE: &str = "In Progress";
+const DEFAULT_LINEAR_TRIAGE_STATE: &str = "Queued";
+const DEFAULT_LINEAR_READY_STATE: &str = "Agent Queue";
+const DEFAULT_LINEAR_CLAIMED_STATE: &str = "In Progress";
 const DEFAULT_LINEAR_NOT_READY_STATE: &str = "Todo";
 const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
 
@@ -115,26 +116,36 @@ pub enum TrackerKind {
     Linear,
 }
 
-/// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
+/// Linear workflow states that carry an issue from triage to an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearStates {
+    /// Holds issues offered for readiness triage.
+    pub triage: String,
+    /// Holds issues that passed triage and wait for an agent.
+    pub ready: String,
+    /// Holds issues an agent has claimed.
+    pub claimed: String,
+    /// Holds issues that failed triage.
+    pub not_ready: String,
+}
+
+impl Default for LinearStates {
+    fn default() -> Self {
+        Self {
+            triage: DEFAULT_LINEAR_TRIAGE_STATE.to_owned(),
+            ready: DEFAULT_LINEAR_READY_STATE.to_owned(),
+            claimed: DEFAULT_LINEAR_CLAIMED_STATE.to_owned(),
+            not_ready: DEFAULT_LINEAR_NOT_READY_STATE.to_owned(),
+        }
+    }
+}
+
+/// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackerConfig {
     pub kind: TrackerKind,
     pub team_key: Option<String>,
-    pub queue_state: String,
-    pub ready_state: String,
-    pub not_ready_state: String,
-}
-
-impl Default for TrackerConfig {
-    fn default() -> Self {
-        Self {
-            kind: TrackerKind::GitHub,
-            team_key: None,
-            queue_state: DEFAULT_LINEAR_QUEUE_STATE.to_owned(),
-            ready_state: DEFAULT_LINEAR_READY_STATE.to_owned(),
-            not_ready_state: DEFAULT_LINEAR_NOT_READY_STATE.to_owned(),
-        }
-    }
+    pub states: LinearStates,
 }
 
 /// Model classifier backend configured for issue and review triage.
@@ -297,8 +308,9 @@ struct RawForgeConfig {
 struct RawTrackerConfig {
     kind: Option<TrackerKind>,
     team_key: Option<String>,
-    queue_state: Option<String>,
+    triage_state: Option<String>,
     ready_state: Option<String>,
+    claimed_state: Option<String>,
     not_ready_state: Option<String>,
 }
 
@@ -430,11 +442,21 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
     if kind == TrackerKind::Linear && team_key.is_none() {
         return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
     }
-    let queue_state = non_empty_or(t.queue_state, DEFAULT_LINEAR_QUEUE_STATE, "tracker.queue_state")?;
-    let ready_state = non_empty_or(t.ready_state, DEFAULT_LINEAR_READY_STATE, "tracker.ready_state")?;
-    let not_ready_state = non_empty_or(t.not_ready_state, DEFAULT_LINEAR_NOT_READY_STATE, "tracker.not_ready_state")?;
+    let states = LinearStates {
+        triage: non_empty_or(t.triage_state, DEFAULT_LINEAR_TRIAGE_STATE, "tracker.triage_state")?,
+        ready: non_empty_or(t.ready_state, DEFAULT_LINEAR_READY_STATE, "tracker.ready_state")?,
+        claimed: non_empty_or(t.claimed_state, DEFAULT_LINEAR_CLAIMED_STATE, "tracker.claimed_state")?,
+        not_ready: non_empty_or(t.not_ready_state, DEFAULT_LINEAR_NOT_READY_STATE, "tracker.not_ready_state")?,
+    };
+    let names = [&states.triage, &states.ready, &states.claimed, &states.not_ready];
+    // Each state marks a different step, so two steps sharing a state would let an issue skip one.
+    if names.iter().enumerate().any(|(i, name)| names.iter().skip(i + 1).any(|other| other == name)) {
+        return Err(Error::Config(
+            "tracker.triage_state, ready_state, claimed_state and not_ready_state must all differ".to_owned(),
+        ));
+    }
 
-    Ok(TrackerConfig { kind, team_key, queue_state, ready_state, not_ready_state })
+    Ok(TrackerConfig { kind, team_key, states })
 }
 
 fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig> {
@@ -579,7 +601,8 @@ review_rules_cmd = ["cargo", "xtask", "review-rules"]
 [tracker]
 kind = "linear"
 team_key = "ENG"
-queue_state = "Ready for Agent"
+triage_state = "Triage"
+ready_state = "Ready for Agent"
 
 [classifier]
 backend = "harness"
@@ -600,7 +623,9 @@ shared_target_dir = false
         assert_eq!(config.default_branch, "master");
         assert_eq!(config.tracker.kind, TrackerKind::Linear);
         assert_eq!(config.tracker.team_key.as_deref(), Some("ENG"));
-        assert_eq!(config.tracker.queue_state, "Ready for Agent");
+        assert_eq!(config.tracker.states.triage, "Triage");
+        assert_eq!(config.tracker.states.ready, "Ready for Agent");
+        assert_eq!(config.tracker.states.claimed, "In Progress");
         assert_eq!(config.classifier.backend, ClassifierBackendKind::Harness);
         assert_eq!(config.classifier.samples.get(), 5);
         assert_eq!(config.review.max_diff_lines.get(), 400);
@@ -699,5 +724,24 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[snags]\ntarget = \"tracker\"\nteam_key = \"OPS\"").is_err());
         let team_only = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"").expect("team only");
         assert_eq!(team_only.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
+    }
+
+    #[test]
+    fn linear_states_default_to_separate_triage_ready_claimed_and_not_ready_steps() {
+        let states =
+            ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker.states;
+        assert_eq!(
+            [states.triage.as_str(), states.ready.as_str(), states.claimed.as_str(), states.not_ready.as_str()],
+            ["Queued", "Agent Queue", "In Progress", "Todo"]
+        );
+    }
+
+    #[test]
+    fn linear_states_must_all_differ() {
+        let shared = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nready_state = \"In Progress\"";
+        assert!(ProjectConfig::parse(shared).is_err());
+        assert!(
+            ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nqueue_state = \"Queued\"").is_err()
+        );
     }
 }

@@ -5,6 +5,7 @@ use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::ForgeKind;
+use egregore_domain::config::LinearStates;
 use egregore_domain::ports::{IssueId, PullRequestDraft, RepoId};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::authoring::create_pr;
@@ -124,9 +125,7 @@ auto_merge = "squash"
     let tracker = LinearAdapter::with_graphql_url(
         LinearAuth::ApiKey("lin-key".to_owned()),
         linear_server.base_url.clone(),
-        "Queued",
-        "In Progress",
-        "Todo",
+        LinearStates::default(),
     );
     let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "jev-key");
     let git = LocalGit::for_forge(ForgeKind::GitLab);

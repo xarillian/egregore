@@ -8,6 +8,7 @@ use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::LinearStates;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::{
@@ -283,15 +284,9 @@ fn linear_snag_server(project_ids: &'static [&'static str]) -> std::io::Result<M
 }
 
 fn linear_project_tracker(server: &MockServer) -> LinearAdapter {
-    LinearAdapter::with_graphql_url(
-        LinearAuth::ApiKey("lin_key".to_owned()),
-        &server.base_url,
-        "Queued",
-        "In Progress",
-        "Todo",
-    )
-    .with_team_key(Some("OPS".to_owned()))
-    .with_project(Some("Tech Debt".to_owned()))
+    LinearAdapter::with_graphql_url(LinearAuth::ApiKey("lin_key".to_owned()), &server.base_url, LinearStates::default())
+        .with_team_key(Some("OPS".to_owned()))
+        .with_project(Some("Tech Debt".to_owned()))
 }
 
 fn path_snag() -> SnagInput {

@@ -82,6 +82,10 @@ pub fn run_pass(
         if project.forge.default_branch_ci_green(&project.config.default_branch)? {
             green_repos.insert(project.repo.clone());
             let mut ready = project.tracker.list_ready_issues()?;
+            // A tracker can serve several repositories, as a Linear team does, so the project that listed an issue owns it.
+            for issue in &mut ready {
+                issue.repo = project.repo.clone();
+            }
             queued_issues.append(&mut ready);
         } else {
             summary.skipped_red_repos.push(project.repo.clone());

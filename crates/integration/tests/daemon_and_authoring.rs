@@ -8,9 +8,10 @@ use std::time::Duration;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{ProjectConfig, TrackerConfig};
+use egregore_domain::config::{LinearStates, ProjectConfig, TrackerConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
@@ -252,6 +253,110 @@ default_effort = "high"
     // Cooldown persisted in SQLite for claude
     use egregore_domain::ports::LedgerStore;
     assert!(ledger.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
+}
+
+#[test]
+fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
+    let origin_bare = TempRepo::new("daemon-linear-origin").expect("bare");
+    origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
+    let work = TempRepo::new("daemon-linear").expect("work repo");
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
+    work.write(
+        ".agents/egregore.toml",
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n",
+    )
+    .expect("manifest");
+    work.init_git_with_base("main").expect("init base");
+    work.git(&["remote", "add", "origin", &origin_bare.path.display().to_string()]).expect("add origin");
+    work.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[]}' ;;\n  get) echo '{\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
+    )
+    .expect("fake hc");
+
+    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/billing/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+    let linear_server = MockServer::start(|req| {
+        let data = if req.body.contains("issueUpdate") {
+            serde_json::json!({ "issueUpdate": { "success": true } })
+        } else if req.body.contains("issues(first") {
+            serde_json::json!({ "issues": { "nodes": [{
+                "identifier": "OPS-7",
+                "title": "Ready work",
+                "priority": 2,
+                "createdAt": "2026-12-02T00:00:00Z",
+                "branchName": "ops-7-ready-work",
+                "labels": { "nodes": [] },
+                "inverseRelations": { "nodes": [] }
+            }] } })
+        } else {
+            serde_json::json!({ "issue": {
+                "id": "uuid-ops-7",
+                "identifier": "OPS-7",
+                "title": "Ready work",
+                "description": "Bounded work.",
+                "state": { "name": "Agent Queue" },
+                "labels": { "nodes": [] },
+                "comments": { "nodes": [] },
+                "inverseRelations": { "nodes": [] },
+                "team": { "states": { "nodes": [
+                    { "id": "st-agent-queue", "name": "Agent Queue" },
+                    { "id": "st-in-progress", "name": "In Progress" }
+                ] } }
+            } })
+        };
+        (200, serde_json::json!({ "data": data }).to_string())
+    })
+    .expect("linear mock");
+
+    let daemon_cfg = DaemonConfig::parse(&format!(
+        "[[projects]]\nrepo = \"acme/billing\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
+        work.path.display()
+    ))
+    .expect("daemon cfg");
+    let repo = RepoId::parse("acme/billing").expect("repo");
+    let forge = GitHubAdapter::with_urls(
+        repo.clone(),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let config = ProjectConfig::load_from_repo(&work.path).expect("cfg");
+    let tracker = LinearAdapter::with_graphql_url(
+        LinearAuth::ApiKey("lin_key".to_owned()),
+        &linear_server.base_url,
+        LinearStates::default(),
+    )
+    .with_team_key(config.tracker.team_key.clone());
+    let projects =
+        [ProjectHandle { repo: repo.clone(), path: work.path.clone(), config, tracker: &tracker, forge: &forge }];
+    let launcher = HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(20),
+    );
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger };
+
+    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
+
+    let launched: Vec<_> =
+        summary.launched.iter().map(|plan| (plan.issue.issue_id.clone(), plan.issue.repo.clone())).collect();
+    assert_eq!(launched, vec![(IssueId::Linear("OPS-7".to_owned()), repo)]);
+    let requests = linear_server.requests();
+    let listed = requests.iter().find(|r| r.body.contains("issues(first")).expect("ready list query");
+    assert!(listed.body.contains("Agent Queue"), "lists the ready state: {}", listed.body);
+    let claim = requests.iter().find(|r| r.body.contains("issueUpdate")).expect("claim");
+    assert!(claim.body.contains("st-in-progress"), "claims into the claimed state: {}", claim.body);
 }
 
 #[test]

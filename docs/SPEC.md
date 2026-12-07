@@ -84,9 +84,11 @@ pre_edit_cmd = ["cargo", "xtask", "pre-edit"]
 kind = "github" # "github" | "linear"
 # When kind = "linear":
 # team_key = "ENG"
-# queue_state = "Queued"
-# ready_state = "In Progress"
-# not_ready_state = "Todo"
+# triage_state = "Queued"       # offered for issue triage
+# ready_state = "Agent Queue"   # passed triage; the daemon picks issues up from here
+# claimed_state = "In Progress" # an agent is working on it
+# not_ready_state = "Todo"      # failed triage, with a comment saying why
+# The four states must all differ.
 
 [classifier]
 # Naming a backend here beats the machine's [decision].default; leaving it out lets the machine choose.
