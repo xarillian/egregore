@@ -7,7 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use egregore_domain::config::{AutoMergeMode, ClassifierBackendKind, ProbabilityFloor, ProjectConfig};
+use egregore_domain::config::{AutoMergeMode, ProbabilityFloor, ProjectConfig};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
@@ -146,8 +146,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
     };
 
     let classifier_backend = match deps.classifier {
-        Ok(Some(backend)) if config.classifier.backend != ClassifierBackendKind::None => Some(backend),
-        Ok(_) => None,
+        Ok(backend) => backend,
         Err(err) => {
             let failure = Error::Classifier(err.to_string());
             return Err(publish_classifier_failure(deps, &pr, &input.run_url, &config, failure));
@@ -258,8 +257,7 @@ fn classify_pull_request(
         "diff": diff,
     });
 
-    let response =
-        backend.evaluate(&ClassificationRequest { model: config.classifier.model.clone(), state, questions })?;
+    let response = backend.evaluate(&ClassificationRequest { model: backend.model().to_owned(), state, questions })?;
     let scores = score_review_answers(&classifiers, &response.answers, config.review.min_probability);
     let failed_names: Vec<String> = scores.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
 

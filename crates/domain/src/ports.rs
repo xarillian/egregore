@@ -627,8 +627,14 @@ pub trait CodeForge {
     fn update_label(&self, spec: LabelSpec) -> Result<()>;
 }
 
-/// Classifier evaluation port implemented by Jev and local CLI harness voting.
+/// Classifier evaluation port implemented by Jev, local CLI harness voting, and local decision models.
 pub trait ClassifierBackend {
+    /// Returns the model name sent as [`ClassificationRequest::model`].
+    fn model(&self) -> &str;
+
+    /// Returns the name triage feedback gives this classifier, such as `Jev`.
+    fn label(&self) -> &str;
+
     /// Evaluates `request.questions` against `request.state`.
     ///
     /// # Errors

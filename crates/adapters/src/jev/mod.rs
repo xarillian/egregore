@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use egregore_domain::config::DEFAULT_JEV_MODEL;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{ClassificationRequest, ClassificationResponse, ClassifierBackend};
 
@@ -13,12 +14,17 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct JevAdapter {
     endpoint_url: String,
     api_key: String,
+    model: String,
     agent: ureq::Agent,
 }
 
 impl fmt::Debug for JevAdapter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JevAdapter").field("endpoint_url", &self.endpoint_url).field("api_key", &"[REDACTED]").finish()
+        f.debug_struct("JevAdapter")
+            .field("endpoint_url", &self.endpoint_url)
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .finish()
     }
 }
 
@@ -34,7 +40,19 @@ impl JevAdapter {
     pub fn with_endpoint_url(endpoint_url: impl Into<String>, api_key: impl Into<String>) -> Self {
         let config =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
-        Self { endpoint_url: endpoint_url.into(), api_key: api_key.into(), agent: config.into() }
+        Self {
+            endpoint_url: endpoint_url.into(),
+            api_key: api_key.into(),
+            model: DEFAULT_JEV_MODEL.to_owned(),
+            agent: config.into(),
+        }
+    }
+
+    /// Returns this adapter asking for `model` instead of the default Jev model.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = model.into();
+        self
     }
 
     /// Removes the API key from text that may reach a published check, since some APIs echo a rejected key.
@@ -44,6 +62,14 @@ impl JevAdapter {
 }
 
 impl ClassifierBackend for JevAdapter {
+    fn model(&self) -> &str {
+        &self.model
+    }
+
+    fn label(&self) -> &str {
+        "Jev"
+    }
+
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse> {
         let mut response = self
             .agent

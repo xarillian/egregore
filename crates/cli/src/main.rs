@@ -915,7 +915,9 @@ fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn Iss
 
 fn build_classifier(config: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
     match config.classifier.backend {
-        ClassifierBackendKind::Jev => Ok(Some(Box::new(JevAdapter::new(require_typesafe_key()?)))),
+        ClassifierBackendKind::Jev => {
+            Ok(Some(Box::new(JevAdapter::new(require_typesafe_key()?).with_model(config.classifier.model.clone()))))
+        }
         ClassifierBackendKind::Harness => {
             let adapter = HarnessClassifierAdapter::new(
                 config.classifier.effective_harness_command(),
