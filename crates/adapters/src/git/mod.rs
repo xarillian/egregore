@@ -113,6 +113,24 @@ impl RuleRunner for LocalRuleRunner {
     }
 }
 
+/// Returns the top-level directory of the git checkout that contains `path`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if `path` is not inside a git checkout.
+pub fn checkout_root(path: &Path) -> Result<PathBuf> {
+    Ok(PathBuf::from(run_git(path, &["rev-parse", "--show-toplevel"])?.trim()))
+}
+
+/// Returns the URL of the `origin` remote of the checkout at `repo_path`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if the checkout has no `origin` remote.
+pub fn origin_url(repo_path: &Path) -> Result<String> {
+    Ok(run_git(repo_path, &["remote", "get-url", "origin"])?.trim().to_owned())
+}
+
 fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)

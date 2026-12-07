@@ -6,6 +6,7 @@ use egregore_adapters::email::ResendEmailAdapter;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
@@ -262,6 +263,70 @@ fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
         run_issue_triage(&tracker, None, "xarillian/egregore", &IssueId::GitHub(77), &repo.path, Some(&ledger))
             .expect("triage filed snag issue");
     assert_eq!(triage_outcome, IssueTriageOutcome::Ready);
+}
+
+/// Answers Linear's project lookup with `project_ids`, its team lookup with one team, and creates `OPS-12`.
+fn linear_snag_server(project_ids: &'static [&'static str]) -> std::io::Result<MockServer> {
+    MockServer::start(move |req| {
+        let data = if req.body.contains("projects(filter") {
+            let nodes: Vec<_> = project_ids.iter().map(|id| serde_json::json!({ "id": id })).collect();
+            serde_json::json!({ "projects": { "nodes": nodes } })
+        } else if req.body.contains("teams(filter") {
+            serde_json::json!({ "teams": { "nodes": [{ "id": "team-ops" }] } })
+        } else if req.body.contains("issueCreate") {
+            serde_json::json!({ "issueCreate": { "success": true, "issue": { "identifier": "OPS-12" } } })
+        } else {
+            return (404, "{}".to_owned());
+        };
+        (200, serde_json::json!({ "data": data }).to_string())
+    })
+}
+
+fn linear_project_tracker(server: &MockServer) -> LinearAdapter {
+    LinearAdapter::with_graphql_url(
+        LinearAuth::ApiKey("lin_key".to_owned()),
+        &server.base_url,
+        "Queued",
+        "In Progress",
+        "Todo",
+    )
+    .with_team_key(Some("OPS".to_owned()))
+    .with_project(Some("Tech Debt".to_owned()))
+}
+
+fn path_snag() -> SnagInput {
+    SnagInput {
+        kind: SnagKind::Repair,
+        repo: "acme/billing".into(),
+        model: "claude-sonnet".into(),
+        summary: "node is missing from PATH in daemon-launched shells".into(),
+        hypothesis: None,
+    }
+}
+
+#[test]
+fn snag_filed_on_a_linear_project_joins_that_project() {
+    let linear = linear_snag_server(&["proj-debt"]).expect("linear mock");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    let outcome = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect("snag");
+
+    assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
+    let create = linear.requests().into_iter().find(|r| r.body.contains("issueCreate")).expect("issueCreate call");
+    let variables = serde_json::from_str::<serde_json::Value>(&create.body).expect("json body")["variables"].clone();
+    assert_eq!(variables["projectId"], "proj-debt");
+    assert_eq!(variables["teamId"], "team-ops");
+}
+
+#[test]
+fn snag_filed_on_a_missing_linear_project_creates_no_issue() {
+    let linear = linear_snag_server(&[]).expect("linear mock");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+
+    let err = report_snag(&ledger, Some(&linear_project_tracker(&linear)), &path_snag()).expect_err("unknown project");
+
+    assert!(err.to_string().contains("Linear project `Tech Debt` was not found"), "{err}");
+    assert!(!linear.requests().iter().any(|r| r.body.contains("issueCreate")));
 }
 
 #[test]

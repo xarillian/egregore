@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
+use crate::ports::RepoId;
 
 const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_MAX_DIFF_LINES: usize = 500;
@@ -238,6 +239,20 @@ impl Default for TriageConfig {
     }
 }
 
+/// Destination for issues filed by `egregore snag report`, from `[snags]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SnagTarget {
+    /// Files snags in the project's own `[tracker]`, so a snag never leaves the place the project's issues live.
+    #[default]
+    Tracker,
+    /// Keeps snags in the local ledger without filing anything.
+    Ledger,
+    /// Files snags in the named GitHub repository.
+    GitHub(RepoId),
+    /// Files snags in a Linear team, inside one of its projects when `project` names one.
+    Linear { team_key: String, project: Option<String> },
+}
+
 /// Parsed and validated `.agents/egregore.toml` manifest for a repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectConfig {
@@ -251,6 +266,7 @@ pub struct ProjectConfig {
     pub review: ReviewConfig,
     pub worktree: WorktreeConfig,
     pub triage: TriageConfig,
+    pub snags: SnagTarget,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +282,7 @@ struct RawProjectConfig {
     review: Option<RawReviewConfig>,
     worktree: Option<RawWorktreeConfig>,
     triage: Option<RawTriageConfig>,
+    snags: Option<RawSnagsConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,6 +331,24 @@ struct RawTriageConfig {
     environment: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSnagsConfig {
+    target: Option<RawSnagTargetKind>,
+    repo: Option<String>,
+    team_key: Option<String>,
+    project: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawSnagTargetKind {
+    Tracker,
+    Ledger,
+    GitHub,
+    Linear,
+}
+
 impl ProjectConfig {
     /// Loads and validates `.agents/egregore.toml` from `repo_path`.
     ///
@@ -354,6 +389,7 @@ impl ProjectConfig {
             None => WorktreeConfig::default(),
         };
         let triage = parse_triage(raw.triage)?;
+        let snags = parse_snags(raw.snags)?;
 
         Ok(Self {
             default_branch,
@@ -366,6 +402,7 @@ impl ProjectConfig {
             review,
             worktree,
             triage,
+            snags,
         })
     }
 }
@@ -454,6 +491,43 @@ fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
     Ok(TriageConfig { environment })
 }
 
+fn parse_snags(raw: Option<RawSnagsConfig>) -> Result<SnagTarget> {
+    let Some(RawSnagsConfig { target, repo, team_key, project }) = raw else {
+        return Ok(SnagTarget::default());
+    };
+    let target = target.unwrap_or(RawSnagTargetKind::Tracker);
+    let github_only = || Error::Config("snags.repo applies only when snags.target = \"github\"".to_owned());
+    let linear_only =
+        || Error::Config("snags.team_key and snags.project apply only when snags.target = \"linear\"".to_owned());
+    if repo.is_some() && !matches!(target, RawSnagTargetKind::GitHub) {
+        return Err(github_only());
+    }
+    if (team_key.is_some() || project.is_some()) && !matches!(target, RawSnagTargetKind::Linear) {
+        return Err(linear_only());
+    }
+    match target {
+        RawSnagTargetKind::Tracker => Ok(SnagTarget::Tracker),
+        RawSnagTargetKind::Ledger => Ok(SnagTarget::Ledger),
+        RawSnagTargetKind::GitHub => {
+            let repo =
+                repo.ok_or_else(|| Error::Config("snags.repo is required when snags.target = \"github\"".to_owned()))?;
+            RepoId::parse(&repo)
+                .map(SnagTarget::GitHub)
+                .map_err(|err| Error::Config(format!("snags.repo is not a repository: {err}")))
+        }
+        RawSnagTargetKind::Linear => {
+            let team_key = team_key
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| Error::Config("snags.team_key is required when snags.target = \"linear\"".to_owned()))?;
+            if project.as_deref().is_some_and(|name| name.trim().is_empty()) {
+                return Err(Error::Config("snags.project must not be empty".to_owned()));
+            }
+            Ok(SnagTarget::Linear { team_key, project })
+        }
+    }
+}
+
 fn non_empty_or(value: Option<String>, default: &str, field: &str) -> Result<String> {
     match value {
         Some(v) if v.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
@@ -473,7 +547,10 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoMergeMode, ClassifierBackendKind, ForgeKind, ProbabilityFloor, ProjectConfig, TrackerKind};
+    use super::{
+        AutoMergeMode, ClassifierBackendKind, ForgeKind, ProbabilityFloor, ProjectConfig, SnagTarget, TrackerKind,
+    };
+    use crate::ports::RepoId;
 
     #[test]
     fn parses_gitlab_forge_and_tracker_configuration() {
@@ -583,5 +660,44 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[triage]\nenvironment = \" \"").is_err());
         assert!(ProjectConfig::parse("[triage]\nenvironment = \"Triage\\n  injected: true\"").is_err());
         assert!(ProjectConfig::parse("[triage]\nenvironment = \"a: b\"").is_err());
+    }
+
+    #[test]
+    fn snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise() {
+        assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags, SnagTarget::Tracker);
+        assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags, SnagTarget::Ledger);
+        let github = ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"").expect("github");
+        assert_eq!(github.snags, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
+        let linear = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"")
+            .expect("linear");
+        assert_eq!(
+            linear.snags,
+            SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
+        );
+    }
+
+    #[test]
+    fn snags_repo_must_accompany_a_github_target_and_nothing_else() {
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"github\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"not-a-repo\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\nrepo = \"acme/factory\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"\nrepo = \"acme/factory\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"slack\"").is_err());
+        assert!(
+            ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\nproject = \"Debt\"").is_err()
+        );
+    }
+
+    #[test]
+    fn snags_linear_target_needs_a_team_and_takes_only_linear_fields() {
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" \"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"\"").is_err());
+        assert!(
+            ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nrepo = \"acme/factory\"").is_err()
+        );
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"tracker\"\nteam_key = \"OPS\"").is_err());
+        let team_only = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"").expect("team only");
+        assert_eq!(team_only.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
     }
 }

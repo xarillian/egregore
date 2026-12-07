@@ -25,7 +25,7 @@ use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
-    ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerKind, TriageConfig,
+    ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind, TriageConfig,
 };
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model};
@@ -33,8 +33,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::{self, Priority};
 use egregore_domain::ports::{
-    ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId, SnagInput,
-    SnagKind, SnagRecord,
+    ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
@@ -44,10 +43,13 @@ use egregore_engine::daemon::{
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
-use egregore_engine::snags::report_snag;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
+
+mod snag;
+
+use snag::{SnagAction, handle_snag};
 
 #[derive(Parser)]
 #[command(name = "egregore", version, about = "GitHub-native software factory for agent-driven development")]
@@ -164,47 +166,6 @@ enum Commands {
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
-}
-
-#[derive(Subcommand)]
-enum SnagAction {
-    /// Record an agent friction snag in SQLite and file a triaged issue on `xarillian/egregore`.
-    Report {
-        #[arg(long, value_enum)]
-        kind: CliSnagKind,
-        #[arg(long, default_value = "unknown")]
-        model: String,
-        #[arg(long)]
-        hypothesis: Option<String>,
-        /// Source repository where the snag was observed.
-        #[arg(long)]
-        repo: Option<String>,
-        /// Target GitHub repo receiving the triaged issue.
-        #[arg(long, default_value = "xarillian/egregore")]
-        target_repo: String,
-        /// Record locally without filing a GitHub issue.
-        #[arg(long)]
-        no_issue: bool,
-        /// Optional path to the SQLite ledger database.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-        summary: String,
-    },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum CliSnagKind {
-    Repair,
-    Improvement,
-}
-
-impl From<CliSnagKind> for SnagKind {
-    fn from(value: CliSnagKind) -> Self {
-        match value {
-            CliSnagKind::Repair => Self::Repair,
-            CliSnagKind::Improvement => Self::Improvement,
-        }
-    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -552,46 +513,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     }
 }
 
-fn handle_snag(action: SnagAction) -> Result<ExitCode> {
-    let SnagAction::Report { kind, model, hypothesis, repo, target_repo, no_issue, ledger, summary } = action;
-    let db_path = match ledger {
-        Some(p) => p,
-        None => SqliteLedger::default_path()?,
-    };
-    let ledger_conn = SqliteLedger::open(&db_path)?;
-    let source_repo = repo.unwrap_or_else(infer_current_repo_name);
-    let target = if no_issue { None } else { Some(RepoId::parse(&target_repo)?) };
-    // A missing token skips filing rather than failing, so the snag is still recorded.
-    let (tracker, missing_token) = match target {
-        None => (None, false),
-        Some(target) => match require_github_token() {
-            Ok(token) => (Some(GitHubAdapter::new(target, token)), false),
-            Err(_) => (None, true),
-        },
-    };
-    let outcome = report_snag(
-        &ledger_conn,
-        tracker.as_ref().map(|t| -> &dyn IssueTracker { t }),
-        &SnagInput { kind: kind.into(), repo: source_repo, model, summary, hypothesis },
-    )?;
-    let mut out = io::stdout().lock();
-    let SnagRecord { fingerprint, occurrences, github_issue_number, .. } = &outcome.record;
-    match &outcome.created_issue {
-        Some(id) => {
-            writeln!(out, "Recorded snag {fingerprint} (occurrences: {occurrences}) and filed {target_repo} {id}.")?;
-        }
-        None => writeln!(out, "Recorded snag {fingerprint} (occurrences: {occurrences}).")?,
-    }
-    if missing_token && github_issue_number.is_none() {
-        writeln!(
-            out,
-            "No issue filed on {target_repo}: no GitHub token found in GH_TOKEN or GITHUB_TOKEN. \
-             Set one and report the snag again to file it, or pass --no-issue to record it locally only."
-        )?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
 fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
     match target {
         TriageTarget::Issue { repo, issue_id, repo_path, ledger, decision_model, config: machine_config } => {
@@ -931,19 +852,22 @@ fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn Iss
         TrackerKind::GitLab => {
             Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?)))
         }
-        TrackerKind::Linear => {
-            let auth = require_linear_auth()?;
-            Ok(Box::new(
-                LinearAdapter::new(
-                    auth,
-                    config.tracker.queue_state.clone(),
-                    config.tracker.ready_state.clone(),
-                    config.tracker.not_ready_state.clone(),
-                )
-                .with_team_key(config.tracker.team_key.clone()),
-            ))
-        }
+        TrackerKind::Linear => build_linear_tracker(&config.tracker),
     }
+}
+
+fn build_linear_tracker(tracker: &TrackerConfig) -> Result<Box<dyn IssueTracker>> {
+    Ok(Box::new(linear_adapter(tracker)?))
+}
+
+fn linear_adapter(tracker: &TrackerConfig) -> Result<LinearAdapter> {
+    Ok(LinearAdapter::new(
+        require_linear_auth()?,
+        tracker.queue_state.clone(),
+        tracker.ready_state.clone(),
+        tracker.not_ready_state.clone(),
+    )
+    .with_team_key(tracker.team_key.clone()))
 }
 
 /// Chooses the classifier for a triage run from the flag, the manifest, and the machine config's `[decision]` table.
@@ -1124,13 +1048,6 @@ fn maybe_send_scheduled_digest(
     let adapter = ResendEmailAdapter::new(api_key);
     let _sent = send_digest(ledger, &adapter, &recipient, &sender, &now_iso)?;
     Ok(())
-}
-
-fn infer_current_repo_name() -> String {
-    env::current_dir()
-        .ok()
-        .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
-        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 fn epoch_secs_to_iso(epoch_secs: u64) -> String {

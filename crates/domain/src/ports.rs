@@ -39,6 +39,22 @@ impl RepoId {
         }
         Ok(Self { owner: owner.to_owned(), name: name.to_owned() })
     }
+
+    /// Parses the repository slug out of a git remote URL such as `https://host/owner/repo.git` or
+    /// `git@host:group/repo.git`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the URL has no repository path or the path is not a valid slug.
+    pub fn from_remote_url(url: &str) -> Result<Self> {
+        let trimmed = url.trim().trim_end_matches('/');
+        let without_suffix = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+        let path = match without_suffix.split_once("://") {
+            Some((_scheme, rest)) => rest.split_once('/').map(|(_host, path)| path),
+            None => without_suffix.split_once(':').map(|(_host, path)| path),
+        };
+        path.ok_or_else(|| Error::Validation(format!("remote `{url}` names no repository path"))).and_then(Self::parse)
+    }
 }
 
 impl fmt::Display for RepoId {
@@ -895,6 +911,17 @@ mod tests {
         assert!(RepoId::parse("xarillian/").is_err());
         assert!(RepoId::parse("acme//payments").is_err());
         assert!(RepoId::parse("a/b c").is_err());
+    }
+
+    #[test]
+    fn repo_id_reads_the_slug_from_https_ssh_and_scp_remotes() {
+        let slug = |url: &str| RepoId::from_remote_url(url).map(|repo| repo.to_string()).expect("remote slug");
+        assert_eq!(slug("https://github.com/acme/widgets.git"), "acme/widgets");
+        assert_eq!(slug("https://gitlab.example.com/platform/billing-service/"), "platform/billing-service");
+        assert_eq!(slug("ssh://git@gitlab.example.com:2222/group/sub/repo.git"), "group/sub/repo");
+        assert_eq!(slug("git@github.com:acme/widgets.git"), "acme/widgets");
+        assert!(RepoId::from_remote_url("/srv/git/widgets").is_err());
+        assert!(RepoId::from_remote_url("https://github.com/widgets").is_err());
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub struct LinearAdapter {
     auth: LinearAuth,
     graphql_url: String,
     team_key: Option<String>,
+    project: Option<String>,
     queue_state: String,
     ready_state: String,
     not_ready_state: String,
@@ -66,6 +67,7 @@ impl fmt::Debug for LinearAdapter {
         f.debug_struct("LinearAdapter")
             .field("auth", &self.auth)
             .field("graphql_url", &self.graphql_url)
+            .field("project", &self.project)
             .field("queue_state", &self.queue_state)
             .field("ready_state", &self.ready_state)
             .field("not_ready_state", &self.not_ready_state)
@@ -100,6 +102,7 @@ impl LinearAdapter {
             auth,
             graphql_url: graphql_url.into(),
             team_key: None,
+            project: None,
             queue_state: queue_state.into(),
             ready_state: ready_state.into(),
             not_ready_state: not_ready_state.into(),
@@ -112,6 +115,28 @@ impl LinearAdapter {
     pub fn with_team_key(mut self, team_key: Option<String>) -> Self {
         self.team_key = team_key;
         self
+    }
+
+    /// Sets the Linear project, by name, that created issues join.
+    #[must_use]
+    pub fn with_project(mut self, project: Option<String>) -> Self {
+        self.project = project;
+        self
+    }
+
+    fn project_id(&self, name: &str) -> Result<String> {
+        let query = r"
+            query($name: String!) {
+              projects(filter: {name: {eq: $name}}) { nodes { id } }
+            }
+        ";
+        let data: ProjectLookupData = self.graphql(query, &serde_json::json!({ "name": name }))?;
+        let mut ids = data.projects.nodes.into_iter().map(|p| p.id);
+        match (ids.next(), ids.next()) {
+            (Some(id), None) => Ok(id),
+            (None, _) => Err(Error::Tracker(format!("Linear project `{name}` was not found"))),
+            (Some(_), Some(_)) => Err(Error::Tracker(format!("Linear has more than one project named `{name}`"))),
+        }
     }
 
     fn require_identifier(id: &IssueId) -> Result<&str> {
@@ -392,6 +417,7 @@ impl IssueTracker for LinearAdapter {
             .map(|t| t.id)
             .ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))?;
 
+        let project_id = self.project.as_deref().map(|name| self.project_id(name)).transpose()?;
         let priority = match draft.priority {
             Priority::P0 => 1,
             Priority::P1 => 2,
@@ -400,8 +426,8 @@ impl IssueTracker for LinearAdapter {
             Priority::Unset => 0,
         };
         let mutation = r"
-            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!) {
-              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority}) {
+            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String) {
+              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId}) {
                 success
                 issue { identifier }
               }
@@ -414,6 +440,7 @@ impl IssueTracker for LinearAdapter {
                 "title": draft.title,
                 "description": draft.body,
                 "priority": priority,
+                "projectId": project_id,
             }),
         )?;
         if !data.issue_create.success {
@@ -558,6 +585,16 @@ struct TeamLookupData {
 
 #[derive(Debug, Deserialize)]
 struct TeamNode {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectLookupData {
+    projects: Nodes<ProjectNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectNode {
     id: String,
 }
 
