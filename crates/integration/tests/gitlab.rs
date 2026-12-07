@@ -138,6 +138,7 @@ auto_merge = "squash"
             head_sha: None,
             event_name: "pull_request_target".to_owned(),
             run_url: "https://gitlab.example.com/acme/platform/payments/-/pipelines/1".to_owned(),
+            step_summary: None,
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,

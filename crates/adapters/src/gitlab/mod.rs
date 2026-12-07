@@ -12,14 +12,16 @@ use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    CheckRunRequest, CiRun, CodeForge, CommentAuthorKind, CreatedPullRequest, IssueComment, IssueDraft, IssueEvent,
-    IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, TrackerIssue,
+    BranchRuleset, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest, IssueComment,
+    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview, PullRequest,
+    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
+use egregore_domain::triage::review_rules::CheckConclusion;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
+const RULESETS_UNSUPPORTED: &str = "GitLab has no branch rulesets that require a commit status";
 
 /// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
 pub struct GitLabAdapter {
@@ -454,19 +456,34 @@ impl CodeForge for GitLabAdapter {
         Ok(CreatedPullRequest { number: created.iid, url: created.web_url })
     }
 
-    fn create_check_run(&self, request: &CheckRunRequest) -> Result<()> {
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
         let project = self.encoded_project();
-        let path = format!("/projects/{project}/statuses/{}", request.head_sha);
-        let state = if request.conclusion == "success" { "success" } else { "failed" };
-        let description: String = request.output.title.chars().take(255).collect();
+        let path = format!("/projects/{project}/statuses/{}", request.sha);
+        let state = match request.conclusion {
+            CheckConclusion::Success => "success",
+            CheckConclusion::ActionRequired => "failed",
+        };
+        let description: String = request.description.chars().take(255).collect();
         let payload = serde_json::json!({
             "state": state,
-            "name": request.name,
-            "target_url": request.details_url,
+            "name": request.context,
+            "target_url": request.target_url,
             "description": description,
         });
         let _: serde_json::Value = self.rest_post(&path, &payload)?;
         Ok(())
+    }
+
+    fn branch_rulesets(&self, _branch: &str) -> Result<Vec<BranchRuleset>> {
+        Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
+    }
+
+    fn add_merge_gate(&self, _ruleset_id: u64, _check: &RequiredCheck) -> Result<()> {
+        Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
+    }
+
+    fn create_merge_gate(&self, _name: &str, _branch: &str, _check: &RequiredCheck) -> Result<()> {
+        Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
     }
 
     fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {

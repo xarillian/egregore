@@ -27,7 +27,7 @@ cargo install --path crates/cli
 To onboard a repo:
 
 1. Add `.agents/egregore.toml`, `.agents/guardrails`, `.agents/protected`, and classifiers under `.agents/classifiers/{issues,review}/`. See [`.agents/`](.agents/) for an example. `.agents/lints/` is optional.
-2. Run `egregore sync --repo <owner>/<repo>` to create labels and `.github/workflows/egregore.yml`.
+2. Run `egregore sync --repo <owner>/<repo>` to create labels, the ruleset that blocks merging while review triage holds a pull request, and `.github/workflows/egregore.yml`.
 3. Add `TYPESAFE_API_KEY` to the repo's `Triage` GitHub Actions environment (or `[triage].environment`) if using Jev.
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
 5. Add the repo to `[[projects]]` in `~/.config/egregore/config.toml`.
@@ -45,7 +45,7 @@ Run `egregore <command> --help` for flags.
 | `run` | Start the daemon (`--once` for a single pass). |
 | `hook` | Lifecycle hook handler for Claude Code, Antigravity, and Pi. |
 | `file` / `open` | File a tracker issue / validate and open a PR. |
-| `sync` / `diagnose` | Provision labels + workflow / verify repo config, secrets, and local models. |
+| `sync` / `diagnose` | Provision labels, merge gate, and workflow / verify repo config, secrets, merge gate, and local models. |
 | `report` | Log agent friction and file a snag issue per `[snags]`. |
 | `tally` / `brief` | Print override/hold rates / print or `--send` the morning digest from the ledger. |
 

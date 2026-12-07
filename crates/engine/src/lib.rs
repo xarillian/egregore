@@ -9,6 +9,7 @@ pub mod digest;
 pub mod doctor;
 pub mod hooks;
 pub mod lint;
+pub mod merge_gate;
 pub mod snags;
 pub mod sync;
 pub mod triage;

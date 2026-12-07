@@ -1,7 +1,6 @@
 //! Pull request review triage orchestration supporting GitHub/Linear trackers and pluggable classifiers.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -14,8 +13,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
-    CheckRunOutput, CheckRunRequest, CiRun, ClassificationRequest, ClassifierBackend, CodeForge, GitInspector,
-    IssueEvent, IssueId, IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner, TriageVerdictRecord,
+    CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
+    IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner, TriageVerdictRecord,
 };
 use egregore_domain::triage::classifiers::{
     ClassifierScore, ReviewClassifier, choice_questions, load_lints, load_review_classifiers, score_review_answers,
@@ -28,6 +27,7 @@ use egregore_domain::triage::summary::{ReviewClassifierSummary, ReviewJudgement,
 
 use crate::change::{WorkingChange, working_change};
 use crate::lint::{judge_lints, lints_need_a_model};
+use crate::merge_gate::REVIEW_TRIAGE;
 
 /// Controls whether review triage fetches PR refs from `origin` or inspects already-local commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +43,9 @@ pub struct ReviewTriageInput {
     pub head_sha: Option<String>,
     pub event_name: String,
     pub run_url: String,
+    /// File the action-first summary is appended to, such as GitHub's `GITHUB_STEP_SUMMARY`. The commit status links
+    /// to `run_url`, which shows it.
+    pub step_summary: Option<PathBuf>,
     pub repo_path: PathBuf,
     pub maintainer: String,
     pub commit_source: CommitSource,
@@ -52,7 +55,7 @@ pub struct ReviewTriageInput {
 pub struct ReviewDeps<'a> {
     pub forge: &'a dyn CodeForge,
     pub tracker: &'a dyn IssueTracker,
-    /// Holds the error from building the backend, so triage can publish it on the check instead of failing silently.
+    /// Holds the error from building the backend, so triage can publish it on the status instead of failing silently.
     pub classifier: std::result::Result<Option<&'a dyn ClassifierBackend>, &'a Error>,
     pub git: &'a dyn GitInspector,
     pub rules: &'a dyn RuleRunner,
@@ -211,23 +214,21 @@ fn hold_line(reason: &HoldReason) -> String {
 
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, review classifiers, and lints.
 ///
-/// Publishes the `Review triage` check run on the head commit and enables auto-merge when configured.
-/// When the classifiers or lints cannot run, the check concludes `action_required`, names the failure, and holds the
+/// Publishes the `Review triage` commit status on the head commit and enables auto-merge when configured.
+/// When the classifiers or lints cannot run, the status concludes `action_required`, names the failure, and holds the
 /// merge.
 ///
 /// # Errors
 ///
 /// Returns an error if config, classifiers, git commands, or forge/tracker/classifier calls fail. A classifier failure
-/// still returns an error after its check publishes, because the failed job is the only signal that reaches the
-/// maintainer: GitHub sends no notification for the check, and runs in Actions have no ledger.
+/// still returns an error after its status publishes, because the failed job is the only signal that reaches the
+/// maintainer: GitHub sends no notification for the status, and runs in Actions have no ledger.
 pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Result<CheckConclusion> {
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
     match decide_review(deps, input, &config)? {
         ReviewDecision::NoPullRequest { head_sha } => publish_missing_pull_request(deps, input, &head_sha),
-        ReviewDecision::Decided { pr, verdict } => publish_verdict(deps, &input.run_url, &config, &pr, &verdict),
-        ReviewDecision::Unclassified { pr, failure } => {
-            Err(publish_classifier_failure(deps, &pr, &input.run_url, failure))
-        }
+        ReviewDecision::Decided { pr, verdict } => publish_verdict(deps, input, &config, &pr, &verdict),
+        ReviewDecision::Unclassified { pr, failure } => Err(publish_classifier_failure(deps, &pr, input, failure)),
     }
 }
 
@@ -428,7 +429,7 @@ impl<'a> ModelJudges<'a> {
     }
 }
 
-/// Names each lint's score `lint:<name>`, so a lint never shares a name with a review classifier on the check, in the
+/// Names each lint's score `lint:<name>`, so a lint never shares a name with a review classifier in the summary, in the
 /// dry run, or in the ledger.
 fn labelled_as_lints(mut summary: ReviewClassifierSummary) -> ReviewClassifierSummary {
     for score in &mut summary.answers {
@@ -583,11 +584,11 @@ pub(crate) fn judge(
     Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, floor, answers })
 }
 
-/// Publishes a verdict on the pull request: records a maintainer override, concludes the check, enables auto-merge or
-/// holds the merge, and records the verdict.
+/// Publishes a verdict on the pull request: records a maintainer override, concludes the status, enables auto-merge
+/// or holds the merge, and records the verdict.
 fn publish_verdict(
     deps: &ReviewDeps<'_>,
-    run_url: &str,
+    input: &ReviewTriageInput,
     config: &ProjectConfig,
     pr: &PullRequest,
     verdict: &ReviewVerdict,
@@ -599,15 +600,7 @@ fn publish_verdict(
     let conclusion = verdict.conclusion();
     let reasons = verdict.hold_reasons();
     let publish = || {
-        conclude_review(
-            deps.forge,
-            &pr.head_sha,
-            run_url,
-            conclusion,
-            verdict.headline(),
-            &reasons,
-            verdict.judgement(),
-        )
+        conclude_review(deps.forge, input, &pr.head_sha, conclusion, verdict.headline(), &reasons, verdict.judgement())
     };
     match conclusion {
         CheckConclusion::Success => {
@@ -664,8 +657,8 @@ fn publish_missing_pull_request(
     let reason = no_pull_request(head_sha);
     conclude_review(
         deps.forge,
+        input,
         head_sha,
-        &input.run_url,
         CheckConclusion::ActionRequired,
         "Requires maintainer review",
         std::slice::from_ref(&reason),
@@ -680,18 +673,23 @@ fn no_pull_request(head_sha: &str) -> HoldReason {
     HoldReason { reason: format!("no open pull request has head commit {head_sha}"), findings: Vec::new() }
 }
 
-/// Withholds auto-merge, publishes an `action_required` check naming why classification failed, records the hold,
+/// Withholds auto-merge, publishes an `action_required` status naming why classification failed, records the hold,
 /// then returns the failure.
 ///
-/// The returned error also names any failure to publish the check or record the hold. A check that fails to publish
+/// The returned error also names any failure to publish the status or record the hold. A status that fails to publish
 /// leaves no hold in the ledger, since nothing on the pull request holds it either.
-fn publish_classifier_failure(deps: &ReviewDeps<'_>, pr: &PullRequest, run_url: &str, failure: Error) -> Error {
+fn publish_classifier_failure(
+    deps: &ReviewDeps<'_>,
+    pr: &PullRequest,
+    input: &ReviewTriageInput,
+    failure: Error,
+) -> Error {
     let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
     let held = hold_pull_request(deps.forge, pr, || {
         conclude_review(
             deps.forge,
+            input,
             &pr.head_sha,
-            run_url,
             CheckConclusion::ActionRequired,
             "Review triage could not classify",
             std::slice::from_ref(&reason),
@@ -712,19 +710,16 @@ fn publish_classifier_failure(deps: &ReviewDeps<'_>, pr: &PullRequest, run_url: 
 
 fn conclude_review(
     forge: &dyn CodeForge,
+    input: &ReviewTriageInput,
     head_sha: &str,
-    run_url: &str,
     conclusion: CheckConclusion,
     verdict: &str,
     reasons: &[HoldReason],
     judgement: Option<&ReviewJudgement>,
 ) -> Result<()> {
-    let summary = render_summary(verdict, reasons, judgement);
-    if let Ok(summary_path) = env::var("GITHUB_STEP_SUMMARY")
-        && !summary_path.is_empty()
-    {
+    if let Some(summary_path) = &input.step_summary {
         let mut file = OpenOptions::new().create(true).append(true).open(summary_path)?;
-        file.write_all(summary.as_bytes())?;
+        file.write_all(render_summary(verdict, reasons, judgement).as_bytes())?;
     }
 
     let title_full = if reasons.is_empty() {
@@ -733,14 +728,15 @@ fn conclude_review(
         let joined: Vec<&str> = reasons.iter().map(|r| r.reason.as_str()).collect();
         format!("{verdict}: {}", joined.join("; "))
     };
-    let title: String = title_full.chars().take(140).collect();
+    // GitHub refuses a commit status description longer than 140 characters.
+    let description: String = title_full.chars().take(140).collect();
 
-    forge.create_check_run(&CheckRunRequest {
-        name: "Review triage".to_owned(),
-        head_sha: head_sha.to_owned(),
-        conclusion: conclusion.as_str().to_owned(),
-        details_url: run_url.to_owned(),
-        output: CheckRunOutput { title, summary },
+    forge.create_commit_status(&CommitStatusRequest {
+        context: REVIEW_TRIAGE.to_owned(),
+        sha: head_sha.to_owned(),
+        conclusion,
+        target_url: input.run_url.clone(),
+        description,
     })
 }
 
@@ -760,10 +756,10 @@ fn hold_pull_request(
     let published = publish();
     match (published, withheld) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(publish_err), Ok(())) => Err(format!("publishing the Review triage check failed: {publish_err}")),
+        (Err(publish_err), Ok(())) => Err(format!("publishing the Review triage status failed: {publish_err}")),
         (Ok(()), Err(withhold_err)) => Err(format!("turning off auto-merge failed: {withhold_err}")),
         (Err(publish_err), Err(withhold_err)) => Err(format!(
-            "publishing the Review triage check failed: {publish_err}; turning off auto-merge also failed: {withhold_err}"
+            "publishing the Review triage status failed: {publish_err}; turning off auto-merge also failed: {withhold_err}"
         )),
     }
 }
