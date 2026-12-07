@@ -10,9 +10,10 @@ use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, Bypasser, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest,
-    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPrCiStatus,
-    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
+    BranchRuleset, Bypasser, CiRun, CodeForge, CommentAuthorKind, CommitStatus, CommitStatusRequest,
+    CreatedPullRequest, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker,
+    IssueTransition, OpenPrCiStatus, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    RemoteLabel, RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::CheckConclusion;
@@ -484,13 +485,11 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>> {
-        let prs_path = format!("/repos/{}/{}/pulls?state=open&per_page=50", self.repo.owner, self.repo.name);
-        let open_prs: Vec<RestOpenPrSummary> = self.rest_json("GET", &prs_path, Option::<&()>::None)?;
         let mut out = Vec::new();
-        for pr in open_prs {
+        for pr in self.list_open_prs()? {
             let runs_path = format!(
                 "/repos/{}/{}/actions/runs?head_sha={}&per_page=20",
-                self.repo.owner, self.repo.name, pr.head.sha
+                self.repo.owner, self.repo.name, pr.head_sha
             );
             let runs: RestWorkflowRuns = self.rest_json("GET", &runs_path, Option::<&()>::None)?;
             let non_triage: Vec<RestWorkflowRun> =
@@ -508,8 +507,8 @@ impl CodeForge for GitHubAdapter {
             };
             out.push(OpenPrCiStatus {
                 pr_number: pr.number,
-                head_sha: pr.head.sha,
-                head_ref: pr.head.ref_name,
+                head_sha: pr.head_sha,
+                head_ref: pr.head_ref,
                 workflow_name: latest_completed.name,
                 run_url: latest_completed.html_url,
                 failed_at_epoch_secs,
@@ -517,6 +516,24 @@ impl CodeForge for GitHubAdapter {
             });
         }
         Ok(out)
+    }
+
+    fn list_open_prs(&self) -> Result<Vec<OpenPullRequest>> {
+        let path = format!("/repos/{}/{}/pulls?state=open&per_page=50", self.repo.owner, self.repo.name);
+        let open_prs: Vec<RestOpenPrSummary> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(open_prs
+            .into_iter()
+            .map(|pr| OpenPullRequest { number: pr.number, head_sha: pr.head.sha, head_ref: pr.head.ref_name })
+            .collect())
+    }
+
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
+        let path = format!("/repos/{}/{}/commits/{sha}/status?per_page=100", self.repo.owner, self.repo.name);
+        let combined: RestCombinedStatus = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(combined.statuses.into_iter().find(|status| status.context == context).map(|status| CommitStatus {
+            verdict: StatusVerdict { state: status.state, description: status.description.unwrap_or_default() },
+            target_url: status.target_url.unwrap_or_default(),
+        }))
     }
 
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
@@ -817,6 +834,20 @@ struct RestPrSummary {
 struct RestOpenPrSummary {
     number: u64,
     head: RestGitRef,
+}
+
+/// Latest status per context on a commit; GitHub drops older statuses under the same context.
+#[derive(Debug, Deserialize)]
+struct RestCombinedStatus {
+    statuses: Vec<RestCommitStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestCommitStatus {
+    context: String,
+    state: String,
+    description: Option<String>,
+    target_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

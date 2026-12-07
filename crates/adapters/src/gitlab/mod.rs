@@ -12,9 +12,10 @@ use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest, IssueComment,
-    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPrCiStatus, PrReview,
-    PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
+    BranchRuleset, CiRun, CodeForge, CommentAuthorKind, CommitStatus, CommitStatusRequest, CreatedPullRequest,
+    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPrCiStatus,
+    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
+    RequiredCheck, StatusVerdict, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::CheckConclusion;
@@ -409,11 +410,9 @@ impl CodeForge for GitLabAdapter {
 
     fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>> {
         let project = self.encoded_project();
-        let path = format!("/projects/{project}/merge_requests?state=opened&per_page=50");
-        let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
         let mut out = Vec::new();
-        for mr in open_mrs {
-            let pipes_path = format!("/projects/{project}/pipelines?sha={}&per_page=20", mr.sha);
+        for mr in self.list_open_prs()? {
+            let pipes_path = format!("/projects/{project}/pipelines?sha={}&per_page=20", mr.head_sha);
             let pipelines: Vec<GitLabPipeline> = self.rest_get(&pipes_path)?;
             let has_newer_run =
                 pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
@@ -430,9 +429,9 @@ impl CodeForge for GitLabAdapter {
                 continue;
             };
             out.push(OpenPrCiStatus {
-                pr_number: mr.iid,
-                head_sha: mr.sha,
-                head_ref: mr.source_branch,
+                pr_number: mr.number,
+                head_sha: mr.head_sha,
+                head_ref: mr.head_ref,
                 workflow_name: "CI".to_owned(),
                 run_url: latest_completed.web_url,
                 failed_at_epoch_secs,
@@ -440,6 +439,29 @@ impl CodeForge for GitLabAdapter {
             });
         }
         Ok(out)
+    }
+
+    fn list_open_prs(&self) -> Result<Vec<OpenPullRequest>> {
+        let path = format!("/projects/{}/merge_requests?state=opened&per_page=50", self.encoded_project());
+        let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
+        Ok(open_mrs
+            .into_iter()
+            .map(|mr| OpenPullRequest { number: mr.iid, head_sha: mr.sha, head_ref: mr.source_branch })
+            .collect())
+    }
+
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
+        let path = format!(
+            "/projects/{}/repository/commits/{sha}/statuses?name={}",
+            self.encoded_project(),
+            percent_encode_component(context)
+        );
+        // GitLab sorts statuses oldest first, so the last match is the latest.
+        let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
+        Ok(statuses.into_iter().rfind(|status| status.name == context).map(|status| CommitStatus {
+            verdict: StatusVerdict { state: status.status, description: status.description.unwrap_or_default() },
+            target_url: status.target_url.unwrap_or_default(),
+        }))
     }
 
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
@@ -650,6 +672,14 @@ struct GitLabOpenMr {
     iid: u64,
     sha: String,
     source_branch: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabCommitStatus {
+    name: String,
+    status: String,
+    description: Option<String>,
+    target_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

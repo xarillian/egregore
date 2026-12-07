@@ -362,9 +362,9 @@ pub struct ClassifierOverrideStat {
     pub overrides: u64,
 }
 
-/// Worktree tracked under `.agents/worktrees/`.
+/// Git checkout of a branch: the main checkout or a linked worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManagedWorktree {
+pub struct Checkout {
     pub path: PathBuf,
     pub branch: String,
 }
@@ -398,6 +398,30 @@ pub struct AgentLaunchSpec {
 pub enum LaunchOutcome {
     Launched { terminal_address: String },
     RateLimited { reason: String },
+}
+
+/// Open pull/merge request and the head commit its checks run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub head_sha: String,
+    pub head_ref: String,
+}
+
+/// State and description of a commit status: what an agent needs to learn when the status changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusVerdict {
+    /// The forge's own word for the state, such as `success` or `failure`.
+    pub state: String,
+    pub description: String,
+}
+
+/// Commit status read back from the forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStatus {
+    pub verdict: StatusVerdict,
+    /// Where the status links for details, or empty when it links nowhere.
+    pub target_url: String,
 }
 
 /// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
@@ -613,6 +637,20 @@ pub trait CodeForge {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>>;
 
+    /// Lists open pull/merge requests with their head commits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn list_open_prs(&self) -> Result<Vec<OpenPullRequest>>;
+
+    /// Reads the latest commit status named `context` on commit `sha`, or `None` when the commit has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>>;
+
     /// Opens a pull request and returns its number and URL.
     ///
     /// # Errors
@@ -776,7 +814,14 @@ pub trait WorktreeManager {
     /// # Errors
     ///
     /// Returns [`Error::Git`] on git worktree inspection failure.
-    fn list_managed(&self, repo_path: &Path) -> Result<Vec<ManagedWorktree>>;
+    fn list_managed(&self, repo_path: &Path) -> Result<Vec<Checkout>>;
+
+    /// Lists every checkout of `repo_path` that has a branch, the main checkout included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] on git worktree inspection failure.
+    fn list_checkouts(&self, repo_path: &Path) -> Result<Vec<Checkout>>;
 
     /// Opens or reuses a worktree at `<repo_path>/.agents/worktrees/<slug>` off `origin/<default_branch>`.
     ///
@@ -818,6 +863,13 @@ pub trait HarnessLauncher {
     ///
     /// Returns [`Error::Io`] or [`Error::Validation`] if launching fails unexpectedly.
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome>;
+
+    /// Submits `text` to the terminal at `address` as if typed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] or [`Error::Config`] if the terminal does not take the text.
+    fn send(&self, address: &str, text: &str) -> Result<()>;
 
     /// Terminates and removes terminal `address`.
     ///
@@ -938,6 +990,26 @@ pub trait LedgerStore {
         workflow_name: &str,
         failed_at: &str,
     ) -> Result<u32>;
+
+    /// Returns the commit status verdict last handed to the implementing agent for `(repo, pr_number, head_sha)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn handed_over_verdict(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>>;
+
+    /// Records `verdict` as handed to the implementing agent for `(repo, pr_number, head_sha)`, replacing the last one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_handed_over_verdict(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        head_sha: &str,
+        verdict: &StatusVerdict,
+    ) -> Result<()>;
 
     /// Inserts or increments a deduplicated snag by `fingerprint`.
     ///

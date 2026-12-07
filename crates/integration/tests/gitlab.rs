@@ -6,7 +6,9 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::ForgeKind;
 use egregore_domain::config::LinearStates;
-use egregore_domain::ports::{IssueId, PullRequestDraft, RepoId};
+use egregore_domain::ports::{
+    CodeForge, CommitStatus, IssueId, OpenPullRequest, PullRequestDraft, RepoId, StatusVerdict,
+};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::authoring::create_pr;
 use egregore_engine::sync::sync_labels;
@@ -252,4 +254,38 @@ backend = "none"
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
     assert_eq!(sync_report.created_labels.len(), 8);
+}
+
+#[test]
+fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_head() {
+    let gl_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => (
+            200,
+            serde_json::json!([{ "iid": 7, "sha": "sha-7", "source_branch": "egregore/issue-7" }]).to_string(),
+        ),
+        ("GET", "/projects/acme%2Fapp/repository/commits/sha-7/statuses?name=Review%20triage") => (
+            200,
+            serde_json::json!([
+                { "name": "Review triage", "status": "failed", "description": "Classifier held diff", "target_url": "https://gl.example/jobs/1" },
+                { "name": "Review triage", "status": "success", "description": "Bypassed by the maintainer", "target_url": null }
+            ])
+            .to_string(),
+        ),
+        ("GET", "/projects/acme%2Fapp/repository/commits/sha-8/statuses?name=Review%20triage") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock gitlab");
+    let forge = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("slug"), &gl_server.base_url, "gl-tok");
+
+    let open = forge.list_open_prs().expect("open merge requests");
+    let latest = forge.commit_status("sha-7", "Review triage").expect("status on sha-7");
+    let missing = forge.commit_status("sha-8", "Review triage").expect("status on sha-8");
+
+    assert_eq!(
+        open,
+        [OpenPullRequest { number: 7, head_sha: "sha-7".to_owned(), head_ref: "egregore/issue-7".to_owned() }]
+    );
+    let expected = StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() };
+    assert_eq!(latest, Some(CommitStatus { verdict: expected, target_url: String::new() }));
+    assert_eq!(missing, None);
 }

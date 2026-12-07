@@ -128,6 +128,7 @@ esac
             200,
             serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
         ),
+        ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");

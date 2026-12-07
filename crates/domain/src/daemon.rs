@@ -13,6 +13,8 @@ use crate::labels::Priority;
 use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
 
+pub mod implementing_agent;
+
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct ScheduleConfig {

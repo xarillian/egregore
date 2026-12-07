@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::implementing_agent::is_busy_status;
 use egregore_domain::daemon::{
     ActiveHarnessState, CiRepairCandidate, DaemonConfig, DispatchPlan, QueuedIssue, select_ci_repairs,
     select_next_dispatch, select_repair_harness,
@@ -17,6 +18,8 @@ use egregore_domain::ports::{
     AgentLaunchSpec, CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LaunchOutcome, LedgerStore,
     OpenPrCiStatus, PullRequestBranchState, RepoId, RunRecord, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
+
+mod verdict_handover;
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("ci_repair_prompt.md");
 
@@ -101,6 +104,9 @@ pub fn run_pass(
         pass.clean_finished_worktrees(project, &mut terminals, &mut summary)?;
     }
     let (green_repos, queued_issues) = pass.collect_ready_issues(projects, &mut summary)?;
+    for project in projects {
+        pass.hand_over_review_verdicts(project, &terminals)?;
+    }
     let mut slots = pass.count_slots(&terminals)?;
     pass.dispatch_ci_repairs(projects, &terminals, &mut slots, &mut summary)?;
     pass.dispatch_ready_issues(projects, &green_repos, queued_issues, &mut slots, &mut summary)?;
@@ -604,10 +610,6 @@ fn count_active_by_repo(terminals: &[TerminalInfo]) -> BTreeMap<RepoId, usize> {
         }
     }
     counts
-}
-
-fn is_busy_status(status_state: &str) -> bool {
-    !matches!(status_state, "idle" | "done" | "error")
 }
 
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");

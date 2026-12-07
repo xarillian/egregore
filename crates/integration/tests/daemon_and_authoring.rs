@@ -540,6 +540,10 @@ impl HarnessLauncher for MockWaitLauncher {
         Ok(LaunchOutcome::Launched { terminal_address: "unused".into() })
     }
 
+    fn send(&self, _address: &str, _text: &str) -> Result<()> {
+        Ok(())
+    }
+
     fn kill_and_remove(&self, _address: &str) -> Result<()> {
         Ok(())
     }

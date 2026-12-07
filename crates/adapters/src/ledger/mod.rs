@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RunRecord, SnagInput, SnagKind, SnagRecord,
-    TriageVerdictRecord,
+    StatusVerdict, TriageVerdictRecord,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS ci_failures (
     failed_at TEXT NOT NULL,
     repair_attempts INTEGER NOT NULL DEFAULT 0,
     UNIQUE(repo, pr_number, head_sha)
+);
+
+CREATE TABLE IF NOT EXISTS verdict_handovers (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    state TEXT NOT NULL,
+    description TEXT NOT NULL,
+    handed_over_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, pr_number, head_sha)
 );
 
 CREATE TABLE IF NOT EXISTS harness_state (
@@ -342,6 +352,38 @@ impl LedgerStore for SqliteLedger {
         u32::try_from(updated).map_err(|err| Error::Database(format!("repair attempt count overflow: {err}")))
     }
 
+    fn handed_over_verdict(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>> {
+        self.conn
+            .query_row(
+                "SELECT state, description FROM verdict_handovers WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
+                params![repo, pr_number_param(pr_number)?, head_sha],
+                |r| Ok(StatusVerdict { state: r.get(0)?, description: r.get(1)? }),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))
+    }
+
+    fn record_handed_over_verdict(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        head_sha: &str,
+        verdict: &StatusVerdict,
+    ) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO verdict_handovers (repo, pr_number, head_sha, state, description)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(repo, pr_number, head_sha) DO UPDATE SET
+                     state = excluded.state,
+                     description = excluded.description,
+                     handed_over_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+                params![repo, pr_number_param(pr_number)?, head_sha, verdict.state, verdict.description],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         let row = self
             .conn
@@ -482,15 +524,40 @@ impl LedgerStore for SqliteLedger {
     }
 }
 
+fn pr_number_param(pr_number: u64) -> Result<i64> {
+    i64::try_from(pr_number).map_err(|err| Error::Validation(format!("PR number out of range: {err}")))
+}
+
 fn parse_snag_kind(raw: &str) -> SnagKind {
     if raw.eq_ignore_ascii_case("improvement") { SnagKind::Improvement } else { SnagKind::Repair }
 }
 
 #[cfg(test)]
 mod tests {
-    use egregore_domain::ports::{ClassifierOverrideStat, LedgerStore, OverrideRecord, TriageVerdictRecord};
+    use egregore_domain::ports::{
+        ClassifierOverrideStat, LedgerStore, OverrideRecord, StatusVerdict, TriageVerdictRecord,
+    };
 
     use super::SqliteLedger;
+
+    fn verdict(state: &str, description: &str) -> StatusVerdict {
+        StatusVerdict { state: state.to_owned(), description: description.to_owned() }
+    }
+
+    #[test]
+    fn a_handed_over_verdict_replaces_the_last_one_for_its_head_only() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let held = verdict("failure", "Classifier held diff");
+        let bypassed = verdict("success", "Bypassed by the maintainer");
+
+        ledger.record_handed_over_verdict("acme/app", 106, "sha-1", &held).expect("record hold");
+        ledger.record_handed_over_verdict("acme/app", 106, "sha-1", &bypassed).expect("record bypass");
+        ledger.record_handed_over_verdict("acme/app", 106, "sha-2", &held).expect("record next head");
+
+        assert_eq!(ledger.handed_over_verdict("acme/app", 106, "sha-1").expect("read"), Some(bypassed));
+        assert_eq!(ledger.handed_over_verdict("acme/app", 106, "sha-2").expect("read"), Some(held));
+        assert_eq!(ledger.handed_over_verdict("acme/app", 107, "sha-1").expect("read"), None);
+    }
 
     #[test]
     fn records_verdicts_and_aggregates_classifier_override_stats() {

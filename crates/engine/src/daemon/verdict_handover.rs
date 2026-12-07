@@ -1,0 +1,102 @@
+//! Tells the implementing agent when review triage changes its verdict on the agent's pull request, so an agent
+//! waiting on a hold learns of a bypass without the maintainer relaying it.
+
+use egregore_domain::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent};
+use egregore_domain::daemon_log::DaemonEvent;
+use egregore_domain::error::Result;
+use egregore_domain::ports::{Checkout, CommitStatus, OpenPullRequest, RepoId, TerminalInfo};
+
+use super::{Pass, ProjectHandle};
+use crate::merge_rule::REVIEW_TRIAGE;
+
+impl Pass<'_> {
+    /// Hands each changed `Review triage` verdict on an open pull request of `project` to its implementing agent.
+    pub(super) fn hand_over_review_verdicts(
+        &self,
+        project: &ProjectHandle<'_>,
+        terminals: &[TerminalInfo],
+    ) -> Result<()> {
+        let (deps, repo) = (self.deps, Some(&project.repo));
+        let open_prs = deps.check(repo, "list open pull requests", project.forge.list_open_prs())?;
+        let checkouts = deps.check(repo, "list checkouts", deps.worktrees.list_checkouts(&project.path))?;
+        for pr in &open_prs {
+            self.hand_over_review_verdict(project, pr, &checkouts, terminals)?;
+        }
+        Ok(())
+    }
+
+    fn hand_over_review_verdict(
+        &self,
+        project: &ProjectHandle<'_>,
+        pr: &OpenPullRequest,
+        checkouts: &[Checkout],
+        terminals: &[TerminalInfo],
+    ) -> Result<()> {
+        let (deps, repo, ledger_repo) = (self.deps, Some(&project.repo), project.repo.to_string());
+        let read = project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE);
+        let Some(status) = deps.check(repo, "read review triage status", read)? else {
+            return Ok(());
+        };
+        let last = deps.ledger.handed_over_verdict(&ledger_repo, pr.number, &pr.head_sha);
+        if deps.check(repo, "read handed-over verdict", last)?.as_ref() == Some(&status.verdict) {
+            return Ok(());
+        }
+        let ImplementingAgent::Ready(agent) = find_implementing_agent(&pr.head_ref, checkouts, terminals) else {
+            return Ok(());
+        };
+
+        let message = verdict_message(&project.repo, pr, &status);
+        deps.check(repo, "send verdict to agent", deps.launcher.send(&agent.address, &message))?;
+        let recorded = deps.ledger.record_handed_over_verdict(&ledger_repo, pr.number, &pr.head_sha, &status.verdict);
+        deps.check(repo, "record handed-over verdict", recorded)?;
+        deps.log.record(&DaemonEvent::VerdictHandedOver {
+            repo: &project.repo,
+            pr_number: pr.number,
+            terminal: &agent.address,
+            verdict: &status.verdict,
+        })
+    }
+}
+
+fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus) -> String {
+    let CommitStatus { verdict, target_url } = status;
+    let run = if target_url.is_empty() { String::new() } else { format!(" Triage run: {target_url}") };
+    format!(
+        "Review triage on {repo} pull request #{} at {} is now {}: {}.{run} Act on this verdict as your instructions \
+         say.",
+        pr.number, pr.head_sha, verdict.state, verdict.description
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::ports::{CommitStatus, OpenPullRequest, RepoId, StatusVerdict};
+
+    use super::verdict_message;
+
+    fn bypassed(target_url: &str) -> CommitStatus {
+        CommitStatus {
+            verdict: StatusVerdict {
+                state: "success".to_owned(),
+                description: "Bypassed by the maintainer".to_owned(),
+            },
+            target_url: target_url.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_message_names_the_pull_request_its_head_the_verdict_and_the_triage_run() {
+        let repo = RepoId::parse("acme/app").expect("slug");
+        let pr = OpenPullRequest { number: 106, head_sha: "abc123".to_owned(), head_ref: "egregore/106".to_owned() };
+
+        let linked = verdict_message(&repo, &pr, &bypassed("https://ci.example/runs/9"));
+        let unlinked = verdict_message(&repo, &pr, &bypassed(""));
+
+        assert_eq!(
+            linked,
+            "Review triage on acme/app pull request #106 at abc123 is now success: Bypassed by the maintainer. Triage \
+             run: https://ci.example/runs/9 Act on this verdict as your instructions say."
+        );
+        assert!(!unlinked.contains("Triage run"), "{unlinked}");
+    }
+}
