@@ -45,7 +45,7 @@ use egregore_engine::daemon::{
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
-use egregore_engine::lint::{LintDeps, run_lints};
+use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
@@ -183,8 +183,9 @@ enum Commands {
     },
     /// Judge the working tree's changes against the decision-model lints in `.agents/lints/`.
     ///
-    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run. With `[lint] fallback =
-    /// "local"`, the machine's `[decision].default` judges when the project's model cannot be built or fails a call.
+    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run, saying that review triage
+    /// in CI will judge them. With `[lint] fallback = "local"`, the machine's `[decision].default` judges when the
+    /// project's model cannot be built or fails a call.
     Lint {
         /// Branch or commit to diff from: the diff runs from its merge base with `HEAD` to the working tree (defaults to
         /// `default_branch` in `.agents/egregore.toml`).
@@ -541,8 +542,13 @@ const COULD_NOT_RUN: u8 = 2;
 
 /// Reports why a command could not run and returns [`COULD_NOT_RUN`].
 fn could_not_run(err: &Error) -> ExitCode {
+    report_could_not_run(&format!("Error: {err}"))
+}
+
+/// Writes `report` to stderr and returns [`COULD_NOT_RUN`].
+fn report_could_not_run(report: &str) -> ExitCode {
     // The exit code already says the command could not run, so a closed stderr loses only the detail.
-    if writeln!(io::stderr().lock(), "Error: {err}").is_err() {
+    if writeln!(io::stderr().lock(), "{report}").is_err() {
         return ExitCode::from(COULD_NOT_RUN);
     }
     ExitCode::from(COULD_NOT_RUN)
@@ -551,7 +557,7 @@ fn could_not_run(err: &Error) -> ExitCode {
 fn handle_lint(base: Option<&str>, repo_path: &Path, flag: Option<&str>, machine_config: Option<&Path>) -> ExitCode {
     match run_lint_command(base, repo_path, flag, machine_config) {
         Ok(code) => code,
-        Err(err) => could_not_run(&err),
+        Err(err) => report_could_not_run(&format!("Error: {err}\n{LINTS_JUDGED_IN_CI}")),
     }
 }
 

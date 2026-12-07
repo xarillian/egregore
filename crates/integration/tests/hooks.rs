@@ -140,7 +140,7 @@ fn preflight_allows_when_its_lints_cannot_run_saying_why() {
         notice.starts_with("Lints could not run: Configuration error: this test has no decision model"),
         "{notice}"
     );
-    assert!(notice.contains("Lints are advisory here"), "{notice}");
+    assert!(notice.contains("Review triage in CI will judge the lints"), "{notice}");
 }
 
 #[test]

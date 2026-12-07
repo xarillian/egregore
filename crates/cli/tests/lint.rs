@@ -1,9 +1,11 @@
 //! Runs the `egregore lint` binary against a temporary checkout judged by a fake local decision model.
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LINT: &str =
@@ -146,6 +148,82 @@ impl Checkout {
     }
 }
 
+impl Checkout {
+    /// Runs `egregore open` on `body` for `xarillian/gl-app`, with the fake model as the machine default, since
+    /// `open` takes no `--config`.
+    fn open(&self, body: &str) -> io::Result<Output> {
+        self.write("pr.md", body)?;
+        Command::new(env!("CARGO_BIN_EXE_egregore"))
+            .args(["open", "xarillian/gl-app", "--title", "Add a feature", "--head", "egregore/9-feature"])
+            .arg("--body-file")
+            .arg(self.root.join("pr.md"))
+            .arg("--repo-path")
+            .arg(self.root.join("repo"))
+            .env("XDG_CONFIG_HOME", self.root.join("xdg"))
+            .env("XDG_STATE_HOME", self.root.join("state"))
+            .env("HOME", &self.root)
+            .env("GITLAB_TOKEN", "gl-tok")
+            .env_remove("TYPESAFE_API_KEY")
+            .output()
+    }
+}
+
+/// GitLab that answers one request as a created merge request and keeps what it received.
+struct OneShotGitLab {
+    url: String,
+    received: JoinHandle<io::Result<String>>,
+}
+
+impl OneShotGitLab {
+    const CREATED: &str = r#"{"iid":9,"web_url":"https://gitlab.example/xarillian/gl-app/-/merge_requests/9"}"#;
+
+    fn start() -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let received = thread::spawn(move || {
+            let (mut stream, _) = listener.accept()?;
+            let request = read_request(&stream)?;
+            write!(
+                stream,
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                Self::CREATED.len(),
+                Self::CREATED
+            )?;
+            Ok(request)
+        });
+        Ok(Self { url, received })
+    }
+
+    /// Returns the request line and body GitLab received, or an empty request when nothing called it.
+    fn received(self) -> io::Result<String> {
+        // Wake a listener still waiting, so a command that never called GitLab fails the test instead of hanging it.
+        drop(TcpStream::connect(self.url.trim_start_matches("http://")));
+        self.received.join().map_err(|panic| io::Error::other(format!("GitLab thread panicked: {panic:?}")))?
+    }
+}
+
+/// Reads one HTTP request from `stream`, returning its request line followed by its body.
+fn read_request(stream: &TcpStream) -> io::Result<String> {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let mut content_length = 0;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            content_length = value.trim().parse().map_err(io::Error::other)?;
+        }
+    }
+    let mut body = vec![0; content_length];
+    reader.read_exact(&mut body)?;
+    Ok(format!("{request_line}{}", String::from_utf8_lossy(&body)))
+}
+
 impl Drop for Checkout {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.root));
@@ -206,6 +284,7 @@ fn model_failure_exits_two_rather_than_failing_a_lint() {
 
     assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
     assert!(stderr(&output).starts_with("Error: "), "{}", stderr(&output));
+    assert!(stderr(&output).contains(CI_JUDGES), "{}", stderr(&output));
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
 }
 
@@ -229,6 +308,8 @@ fn checkout_without_lints_exits_zero_saying_so() {
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
     assert!(stdout(&output).contains("no .agents/lints/ directory"), "{}", stdout(&output));
 }
+
+const CI_JUDGES: &str = "Review triage in CI will judge the lints, so the pull request need not wait";
 
 const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n";
 
@@ -343,6 +424,31 @@ fn preflight_hook_allows_a_pull_request_whose_lints_cannot_run_saying_why() {
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
     assert!(stdout(&output).starts_with("Lints could not run: "), "{}", stdout(&output));
     assert!(stdout(&output).contains("model would not load"), "{}", stdout(&output));
+    assert!(stdout(&output).contains(CI_JUDGES), "{}", stdout(&output));
+}
+
+#[test]
+fn open_files_the_pull_request_when_its_lints_cannot_run_saying_ci_will_judge_them() {
+    let gitlab = OneShotGitLab::start().expect("fake GitLab");
+    let manifest = format!("{LOCAL_PROJECT}[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n", gitlab.url);
+    let checkout =
+        Checkout::of("open-lint-error", &manifest, "echo 'model would not load' >&2\nexit 3").expect("checkout");
+
+    let output = checkout.open(VALID_PR).expect("run egregore open");
+
+    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).starts_with("Lints could not run: "), "{}", stdout(&output));
+    assert!(stdout(&output).contains(CI_JUDGES), "{}", stdout(&output));
+    assert!(
+        stdout(&output).ends_with("Opened PR #9: https://gitlab.example/xarillian/gl-app/-/merge_requests/9\n"),
+        "{}",
+        stdout(&output)
+    );
+    let request = gitlab.received().expect("GitLab request");
+    let (request_line, body) = request.split_once('\n').expect("request line");
+    assert!(request_line.starts_with("POST /api/v4/projects/xarillian%2Fgl-app/merge_requests "), "{request}");
+    let merge_request: serde_json::Value = serde_json::from_str(body).expect("JSON body");
+    assert_eq!(merge_request["source_branch"], "egregore/9-feature", "{request}");
 }
 
 #[test]
