@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+use egregore_adapters::chorus::ChorusDecideAdapter;
 use egregore_adapters::email::ResendEmailAdapter;
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
@@ -23,8 +24,11 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, TrackerKind, TriageConfig};
+use egregore_domain::config::{
+    ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerKind, TriageConfig,
+};
 use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::decision::{DecisionChoice, choose_decision_model};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::{self, Priority};
@@ -38,7 +42,7 @@ use egregore_engine::daemon::{
     DaemonDeps, ProjectHandle, WaitOptions, run_pass, sync_sleep_inhibition, wait_for_next_pass,
 };
 use egregore_engine::digest::{build_digest, send_digest};
-use egregore_engine::doctor::{CheckStatus, run_doctor};
+use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
 use egregore_engine::snags::report_snag;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
@@ -127,6 +131,9 @@ enum Commands {
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) whose local decision models to check.
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Print classifier override and hold statistics from the local SQLite ledger.
     Stats {
@@ -252,6 +259,12 @@ enum TriageTarget {
         /// Optional SQLite ledger path.
         #[arg(long)]
         ledger: Option<PathBuf>,
+        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+        #[arg(long)]
+        decision_model: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Evaluate a pull request against maintainer sign-off, fixed rules, and review classifiers.
     Review {
@@ -278,6 +291,12 @@ enum TriageTarget {
         /// Optional SQLite ledger path.
         #[arg(long)]
         ledger: Option<PathBuf>,
+        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+        #[arg(long)]
+        decision_model: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
 }
 
@@ -437,12 +456,13 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Doctor { repo, repo_path } => {
+        Commands::Doctor { repo, repo_path, config } => {
             let forge = doctor_forge(repo.as_deref(), &repo_path);
-            let findings = match &forge {
+            let mut findings = match &forge {
                 Ok(forge) => run_doctor(&repo_path, Ok(forge.as_ref())),
                 Err(reason) => run_doctor(&repo_path, Err(reason)),
             };
+            findings.extend(doctor_decision_models(config.as_deref()));
             let mut out = io::stdout().lock();
             let mut all_passed = true;
             for finding in &findings {
@@ -574,12 +594,13 @@ fn handle_snag(action: SnagAction) -> Result<ExitCode> {
 
 fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
     match target {
-        TriageTarget::Issue { repo, issue_id, repo_path, ledger } => {
+        TriageTarget::Issue { repo, issue_id, repo_path, ledger, decision_model, config: machine_config } => {
             let repo_id = RepoId::parse(&repo)?;
             let config = ProjectConfig::load_from_repo(&repo_path)?;
             let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
+            let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
+            let classifier = build_classifier(&choice)?;
             let tracker = build_tracker(&repo_id, &config)?;
-            let classifier = build_classifier(&config)?;
             let ledger_conn = open_optional_ledger(ledger.as_deref())?;
             let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
 
@@ -606,12 +627,24 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 }
             }
         }
-        TriageTarget::Review { repo, pr, head_sha, event, run_url, maintainer, repo_path, ledger } => {
+        TriageTarget::Review {
+            repo,
+            pr,
+            head_sha,
+            event,
+            run_url,
+            maintainer,
+            repo_path,
+            ledger,
+            decision_model,
+            config: machine_config,
+        } => {
             let repo_id = RepoId::parse(&repo)?;
             let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
             let forge = build_forge(&repo_id, &config)?;
             let tracker = build_tracker(&repo_id, &config)?;
-            let classifier = build_classifier(&config);
+            let classifier = build_classifier(&choice);
             let ledger_conn = open_optional_ledger(ledger.as_deref())?;
             let maintainer_login = maintainer.unwrap_or_else(|| repo_id.owner.clone());
 
@@ -913,18 +946,48 @@ fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn Iss
     }
 }
 
-fn build_classifier(config: &ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
-    match config.classifier.backend {
-        ClassifierBackendKind::Jev => Ok(Some(Box::new(JevAdapter::new(require_typesafe_key()?)))),
+/// Chooses the classifier for a triage run from the flag, the manifest, and the machine config's `[decision]` table.
+fn triage_decision(
+    flag: Option<&str>,
+    machine_config: Option<&Path>,
+    project: &ProjectConfig,
+) -> Result<DecisionChoice> {
+    let machine = load_optional_daemon_config(machine_config)?;
+    choose_decision_model(flag, &project.classifier, machine.as_ref().and_then(|m| m.decision.as_ref()))
+}
+
+fn build_classifier(choice: &DecisionChoice) -> Result<Option<Box<dyn ClassifierBackend>>> {
+    match choice {
+        DecisionChoice::Classifier(classifier) => build_manifest_classifier(classifier),
+        DecisionChoice::Local { name, model } => Ok(Some(Box::new(ChorusDecideAdapter::new(name.clone(), model)?))),
+    }
+}
+
+fn build_manifest_classifier(classifier: &ClassifierConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
+    match classifier.backend {
+        ClassifierBackendKind::Jev => {
+            Ok(Some(Box::new(JevAdapter::new(require_typesafe_key()?).with_model(classifier.model.clone()))))
+        }
         ClassifierBackendKind::Harness => {
             let adapter = HarnessClassifierAdapter::new(
-                config.classifier.effective_harness_command(),
-                config.classifier.samples,
-                config.classifier.model.clone(),
+                classifier.effective_harness_command(),
+                classifier.samples,
+                classifier.model.clone(),
             )?;
             Ok(Some(Box::new(adapter)))
         }
         ClassifierBackendKind::None => Ok(None),
+    }
+}
+
+/// Checks the local decision models in the machine config, or reports why the machine config could not be read.
+fn doctor_decision_models(machine_config: Option<&Path>) -> Vec<DoctorFinding> {
+    let search_path = env::var_os("PATH");
+    match load_optional_daemon_config(machine_config) {
+        Ok(machine) => {
+            check_decision_models(Ok(machine.as_ref().and_then(|m| m.decision.as_ref())), search_path.as_deref())
+        }
+        Err(err) => check_decision_models(Err(&err.to_string()), search_path.as_deref()),
     }
 }
 
