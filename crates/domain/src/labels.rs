@@ -15,14 +15,22 @@ pub enum EgregoreLabel {
     UnderSpecified,
     Implementation,
     InProgress,
+    AwaitingDecision,
     Review,
     Bypass,
 }
 
 impl EgregoreLabel {
     /// All standardized `egregore:*` labels in canonical order.
-    pub const ALL: [Self; 6] =
-        [Self::Triage, Self::UnderSpecified, Self::Implementation, Self::InProgress, Self::Review, Self::Bypass];
+    pub const ALL: [Self; 7] = [
+        Self::Triage,
+        Self::UnderSpecified,
+        Self::Implementation,
+        Self::InProgress,
+        Self::AwaitingDecision,
+        Self::Review,
+        Self::Bypass,
+    ];
 
     /// Returns the GitHub label name.
     #[must_use]
@@ -32,6 +40,7 @@ impl EgregoreLabel {
             Self::UnderSpecified => "egregore:under-specified",
             Self::Implementation => "egregore:implementation",
             Self::InProgress => "egregore:in-progress",
+            Self::AwaitingDecision => "egregore:awaiting-decision",
             Self::Review => "egregore:review",
             Self::Bypass => "egregore:bypass",
         }
@@ -43,6 +52,7 @@ impl EgregoreLabel {
         match self {
             Self::Triage | Self::Implementation | Self::UnderSpecified | Self::Bypass => "ffffff",
             Self::InProgress => "1d76db",
+            Self::AwaitingDecision => "e99695",
             Self::Review => "5319e7",
         }
     }
@@ -55,6 +65,7 @@ impl EgregoreLabel {
             Self::UnderSpecified => "Issue does not meet project requirements to begin implementation.",
             Self::Implementation => "Issue passes triage and is ready to be picked up by a free agent.",
             Self::InProgress => "Issue is claimed by an active worktree and agent.",
+            Self::AwaitingDecision => "Agent stopped on a decision it needs from the maintainer.",
             Self::Review => "Runs review triage on the pull request head commit at maintainer request.",
             Self::Bypass => "Bypass review and allow merge by the maintainer.",
         }
@@ -189,7 +200,7 @@ mod tests {
     #[test]
     fn canonical_labels_have_unique_names_and_valid_colors() {
         let specs = canonical_labels();
-        assert_eq!(specs.len(), 10);
+        assert_eq!(specs.len(), 11);
 
         let names: HashSet<&str> = specs.iter().map(|spec| spec.name).collect();
         assert_eq!(names.len(), specs.len());

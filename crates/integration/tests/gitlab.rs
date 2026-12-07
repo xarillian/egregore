@@ -251,5 +251,5 @@ backend = "none"
     let sync_report = sync_labels(&adapter).expect("sync labels");
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
-    assert_eq!(sync_report.created_labels.len(), 8);
+    assert_eq!(sync_report.created_labels.len(), 9);
 }

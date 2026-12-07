@@ -50,7 +50,7 @@ fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
 
     assert_eq!(report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(report.updated_labels, vec!["p0"]);
-    assert_eq!(report.created_labels.len(), 8);
+    assert_eq!(report.created_labels.len(), 9);
 }
 
 #[test]

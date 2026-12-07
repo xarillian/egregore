@@ -60,6 +60,7 @@ Egregore reads forge and tracker state directly: GitHub or GitLab for code, and 
 | `egregore:under-specified` | Issue | Issue failed readiness triage and holds feedback comments |
 | `egregore:implementation` | Issue | Issue passed readiness triage and awaits pickup |
 | `egregore:in-progress` | Issue | Issue is claimed by an active worktree and agent |
+| `egregore:awaiting-decision` | Issue | Agent stopped on a decision it needs from the maintainer and asked for it in a comment on its pull request, or on the issue when it has none |
 | `egregore:review` | Pull request | Maintainer requests review triage on an external PR or current head commit |
 | `egregore:bypass` | Pull request | Maintainer signs off the current head commit to bypass review triage |
 | `p0`, `p1`, `p2`, `p3` | Issue | Priority from urgent (`p0`) to low (`p3`). Unlabelled issues sort last |
