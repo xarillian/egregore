@@ -6,7 +6,7 @@ use std::process::Command;
 use egregore_domain::config::ForgeKind;
 use egregore_domain::diff::ChangeDiff;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{GitInspector, RuleRunner};
+use egregore_domain::ports::{CommitMessage, GitInspector, RuleRunner};
 use egregore_domain::triage::review_rules::{HoldReason, parse_rule_command_output};
 
 /// Executes `git` commands against a local checkout.
@@ -80,6 +80,15 @@ impl GitInspector for LocalGit {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+
+    fn commit_messages(&self, repo_path: &Path, base: &str, head: &str) -> Result<Vec<CommitMessage>> {
+        let log = run_git(repo_path, &["log", "-z", "--format=%h%n%B", &format!("{base}..{head}")])?;
+        Ok(log
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+            .map(|(sha, message)| CommitMessage { sha: sha.to_owned(), message: message.to_owned() })
+            .collect())
     }
 
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<ChangeDiff> {

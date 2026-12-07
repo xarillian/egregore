@@ -654,6 +654,13 @@ pub trait ClassifierBackend {
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse>;
 }
 
+/// A commit's abbreviated SHA and full message, as review triage reads them from a change's history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitMessage {
+    pub sha: String,
+    pub message: String,
+}
+
 /// Local git repository inspection port used by review triage and lints.
 pub trait GitInspector {
     /// Fetches `base_ref` and `refs/pull/<pr_number>/head` from `origin` without storing credentials.
@@ -676,6 +683,13 @@ pub trait GitInspector {
     ///
     /// Returns [`Error::Git`] if `git diff` fails.
     fn changed_paths(&self, repo_path: &Path, base: &str, head: &str) -> Result<Vec<PathBuf>>;
+
+    /// Lists the commits reachable from `head` but not from `base`, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `git log` fails.
+    fn commit_messages(&self, repo_path: &Path, base: &str, head: &str) -> Result<Vec<CommitMessage>>;
 
     /// Computes the diff between `base` and `head`, setting aside the files `.gitattributes` at `base` marks generated,
     /// so a change cannot mark its own files generated.

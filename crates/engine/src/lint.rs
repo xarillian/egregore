@@ -193,7 +193,7 @@ mod tests {
     use egregore_domain::error::{Error, Result};
     use egregore_domain::ports::{
         ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
-        GitInspector,
+        CommitMessage, GitInspector,
     };
 
     use egregore_domain::hooks::HookVerdict;
@@ -258,6 +258,10 @@ mod tests {
 
         fn changed_paths(&self, _: &Path, _: &str, _: &str) -> Result<Vec<PathBuf>> {
             Err(Error::Git("lints never list changed paths".to_owned()))
+        }
+
+        fn commit_messages(&self, _: &Path, _: &str, _: &str) -> Result<Vec<CommitMessage>> {
+            Err(Error::Git("lints never read commit messages".to_owned()))
         }
 
         fn diff(&self, _: &Path, _: &str, _: &str) -> Result<ChangeDiff> {
