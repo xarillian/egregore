@@ -42,7 +42,7 @@ use egregore_engine::daemon::{
 };
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
-use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
+use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LintDeps, run_lints};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
@@ -67,7 +67,7 @@ enum Commands {
         #[command(subcommand)]
         target: TriageTarget,
     },
-    /// Handle agent harness lifecycle hooks (`session-start`, `pre-edit`, `pre-pr`, `commit-msg`, `stop`).
+    /// Handle agent harness lifecycle hooks (`start`, `guard`, `preflight`, `commit-msg`, `stop`).
     Hook {
         #[arg(value_enum)]
         harness: CliHarness,
@@ -75,10 +75,10 @@ enum Commands {
         event: CliHookEvent,
         /// Optional JSON payload or commit-message file path (reads stdin if omitted).
         payload: Option<String>,
-        /// Target file path (for `pre-edit` or `commit-msg`).
+        /// Target file path (for `guard` or `commit-msg`).
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Head branch name (for `pre-pr`).
+        /// Head branch name (for `preflight`).
         #[arg(long, default_value = "HEAD")]
         head_ref: String,
     },
@@ -108,7 +108,7 @@ enum Commands {
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
     },
-    /// Run the `pre-pr` body and lint checks, then open a pull request (a merge request on GitLab).
+    /// Run the `preflight` body and lint checks, then open a pull request (a merge request on GitLab).
     Open {
         /// Repository slug (`owner/repo`).
         repo: String,
@@ -238,9 +238,9 @@ impl From<CliHarness> for HarnessKind {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum CliHookEvent {
-    SessionStart,
-    PreEdit,
-    PrePr,
+    Start,
+    Guard,
+    Preflight,
     CommitMsg,
     Stop,
 }
@@ -248,9 +248,9 @@ enum CliHookEvent {
 impl From<CliHookEvent> for HookEvent {
     fn from(value: CliHookEvent) -> Self {
         match value {
-            CliHookEvent::SessionStart => Self::SessionStart,
-            CliHookEvent::PreEdit => Self::PreEdit,
-            CliHookEvent::PrePr => Self::PrePr,
+            CliHookEvent::Start => Self::Start,
+            CliHookEvent::Guard => Self::Guard,
+            CliHookEvent::Preflight => Self::Preflight,
             CliHookEvent::CommitMsg => Self::CommitMsg,
             CliHookEvent::Stop => Self::Stop,
         }
@@ -589,11 +589,11 @@ fn handle_hooks(
     let already_sent_back = extract_already_sent_back(harness, &payload);
 
     let verdict = match event {
-        HookEvent::SessionStart => run_session_start(&directory)?,
-        HookEvent::PreEdit => {
+        HookEvent::Start => run_start(&directory)?,
+        HookEvent::Guard => {
             let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
             match target {
-                Some(path) => run_pre_edit(&directory, &path)?,
+                Some(path) => run_guard(&directory, &path)?,
                 None => HookVerdict::Allow,
             }
         }
@@ -604,14 +604,14 @@ fn handle_hooks(
             };
             run_commit_msg(&msg)
         }
-        HookEvent::PrePr => {
+        HookEvent::Preflight => {
             let body = match file_arg {
                 Some(path) => fs::read_to_string(path)?,
                 None => payload.get("body").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
             };
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
             let connect = lint_model(None, None);
-            run_pre_pr(&directory, &body, branch, None, &LintDeps { git: &LocalGit::default(), connect: &connect })?
+            run_preflight(&directory, &body, branch, None, &LintDeps { git: &LocalGit::default(), connect: &connect })?
         }
         HookEvent::Stop => {
             if already_sent_back {
@@ -629,8 +629,8 @@ fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> R
     match harness {
         HarnessKind::Antigravity => {
             let json = match (&verdict, event) {
-                (HookVerdict::Allow, HookEvent::SessionStart) => serde_json::json!({}),
-                (HookVerdict::Refuse(reason), HookEvent::SessionStart) => {
+                (HookVerdict::Allow, HookEvent::Start) => serde_json::json!({}),
+                (HookVerdict::Refuse(reason), HookEvent::Start) => {
                     serde_json::json!({ "injectSteps": [{ "errorMessage": reason }] })
                 }
                 (HookVerdict::Allow, _) => serde_json::json!({ "decision": "allow" }),
@@ -767,11 +767,11 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
             let mut out = io::stdout().lock();
             writeln!(
                 out,
-                "Pass complete: {} launched, {} repaired, {} cleaned, {} skipped (red master), {} rate-limited, {} active.",
+                "Pass complete: {} launched, {} repaired, {} cleaned, {} paused (default branch red), {} rate-limited, {} active.",
                 summary.launched.len(),
                 summary.repaired_prs.len(),
                 summary.cleaned_worktrees.len(),
-                summary.skipped_red_repos.len(),
+                summary.paused_repos.len(),
                 summary.rate_limited_harnesses.len(),
                 summary.active_runs
             )?;

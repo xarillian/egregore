@@ -109,7 +109,7 @@ fn create_pr_refuses_a_failing_lint_before_calling_github() {
 }
 
 #[test]
-fn daemon_pass_cleans_merged_worktrees_skips_red_master_and_fails_over_on_rate_limit() {
+fn daemon_pass_cleans_merged_worktrees_skips_red_branch_and_fails_over_on_rate_limit() {
     let origin_bare = TempRepo::new("daemon-origin").expect("bare");
     origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
 
@@ -287,7 +287,7 @@ default_effort = "high"
     assert_eq!(summary.cleaned_worktrees, vec![clean_wt.clone()]);
     assert!(!clean_wt.exists());
     assert!(dirty_wt.exists());
-    assert_eq!(summary.skipped_red_repos, vec![red_id]);
+    assert_eq!(summary.paused_repos, vec![red_id]);
     assert_eq!(summary.rate_limited_harnesses, vec!["claude"]);
     assert_eq!(summary.launched.len(), 1);
     assert_eq!(summary.active_runs, 1);

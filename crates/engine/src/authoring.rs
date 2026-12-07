@@ -6,7 +6,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::{CodeForge, CreatedPullRequest, IssueDraft, IssueId, IssueTracker, PullRequestDraft};
 
-use crate::hooks::run_pre_pr;
+use crate::hooks::run_preflight;
 use crate::lint::LintDeps;
 
 /// Creates a new issue in `tracker`.
@@ -21,7 +21,7 @@ pub fn create_issue(tracker: &dyn IssueTracker, draft: &IssueDraft) -> Result<Is
     tracker.create_issue(draft)
 }
 
-/// Opens the pull request via `forge` once the `pre-pr` checks on the checkout at `repo_path` pass.
+/// Opens the pull request via `forge` once the `preflight` checks on the checkout at `repo_path` pass.
 ///
 /// # Errors
 ///
@@ -36,7 +36,7 @@ pub fn create_pr(
     if draft.title.trim().is_empty() {
         return Err(Error::Validation("pull request title must not be empty".to_owned()));
     }
-    let verdict = run_pre_pr(repo_path, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints)?;
+    let verdict = run_preflight(repo_path, &draft.body, &draft.head_branch, Some(&draft.base_branch), lints)?;
     if let HookVerdict::Refuse(reason) = verdict {
         return Err(Error::Validation(reason));
     }

@@ -14,9 +14,9 @@ pub enum HarnessKind {
 /// Lifecycle hook event triggered by a harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
-    SessionStart,
-    PreEdit,
-    PrePr,
+    Start,
+    Guard,
+    Preflight,
     CommitMsg,
     Stop,
 }

@@ -1,4 +1,5 @@
-//! Multi-project daemon pass executing worktree cleanup, preflight checks, and optimized dispatch.
+//! Multi-project daemon pass executing worktree cleanup, CI repairs, and optimized dispatch. A red-branch pause stops
+//! dispatch to a repository while its default branch CI is red.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -50,7 +51,7 @@ impl fmt::Debug for DaemonDeps<'_> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
-    pub skipped_red_repos: Vec<RepoId>,
+    pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
     pub repaired_prs: Vec<u64>,
     pub rate_limited_harnesses: Vec<String>,
@@ -88,7 +89,7 @@ pub fn run_pass(
             }
             queued_issues.append(&mut ready);
         } else {
-            summary.skipped_red_repos.push(project.repo.clone());
+            summary.paused_repos.push(project.repo.clone());
         }
     }
 

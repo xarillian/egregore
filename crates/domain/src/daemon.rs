@@ -455,7 +455,7 @@ effort = "low"
     }
 
     #[test]
-    fn scheduler_respects_priority_red_master_blockers_schedule_and_cooldown_failover() {
+    fn scheduler_respects_priority_red_branch_blockers_schedule_and_cooldown_failover() {
         let cfg = sample_config();
         let chorus = RepoId::parse("xarillian/chorus-rust").expect("repo");
         let other = RepoId::parse("xarillian/other").expect("repo");
@@ -464,7 +464,7 @@ effort = "low"
             QueuedIssue {
                 repo: other.clone(),
                 issue_id: IssueId::GitHub(1),
-                title: "Red master issue".into(),
+                title: "Red branch issue".into(),
                 priority: Priority::P0,
                 issue_type: Some(IssueType::Bug),
                 labels: vec![],

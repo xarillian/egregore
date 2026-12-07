@@ -278,7 +278,7 @@ pub struct ProjectConfig {
     pub default_branch: String,
     pub verify_cmd: Vec<String>,
     pub review_rules_cmd: Option<Vec<String>>,
-    pub pre_edit_cmd: Option<Vec<String>>,
+    pub guard_cmd: Option<Vec<String>>,
     pub forge: ForgeConfig,
     pub tracker: TrackerConfig,
     pub classifier: ClassifierConfig,
@@ -295,7 +295,7 @@ struct RawProjectConfig {
     default_branch: Option<String>,
     verify_cmd: Option<Vec<String>>,
     review_rules_cmd: Option<Vec<String>>,
-    pre_edit_cmd: Option<Vec<String>>,
+    guard_cmd: Option<Vec<String>>,
     forge: Option<RawForgeConfig>,
     tracker: Option<RawTrackerConfig>,
     classifier: Option<RawClassifierConfig>,
@@ -406,7 +406,7 @@ impl ProjectConfig {
 
         let verify_cmd = raw.verify_cmd.unwrap_or_default();
         validate_optional_cmd("review_rules_cmd", raw.review_rules_cmd.as_deref())?;
-        validate_optional_cmd("pre_edit_cmd", raw.pre_edit_cmd.as_deref())?;
+        validate_optional_cmd("guard_cmd", raw.guard_cmd.as_deref())?;
 
         let forge = parse_forge(raw.forge)?;
         let tracker = parse_tracker(raw.tracker)?;
@@ -424,7 +424,7 @@ impl ProjectConfig {
             default_branch,
             verify_cmd,
             review_rules_cmd: raw.review_rules_cmd,
-            pre_edit_cmd: raw.pre_edit_cmd,
+            guard_cmd: raw.guard_cmd,
             forge,
             tracker,
             classifier,

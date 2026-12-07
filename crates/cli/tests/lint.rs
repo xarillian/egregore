@@ -81,16 +81,16 @@ impl Checkout {
 }
 
 impl Checkout {
-    /// Runs the Claude `pre-pr` hook on a valid body, with the fake model as the machine default, since the hook
+    /// Runs the Claude `preflight` hook on a valid body, with the fake model as the machine default, since the hook
     /// takes no `--config`.
-    fn pre_pr_hook(&self) -> io::Result<Output> {
+    fn preflight_hook(&self) -> io::Result<Output> {
         let payload = serde_json::json!({
             "cwd": self.root.join("repo"),
             "head_ref": "egregore/9-feature",
             "body": "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n",
         });
         Command::new(env!("CARGO_BIN_EXE_egregore"))
-            .args(["hook", "claude", "pre-pr"])
+            .args(["hook", "claude", "preflight"])
             .arg(payload.to_string())
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("HOME", &self.root)
@@ -180,20 +180,20 @@ fn checkout_without_lints_exits_zero_saying_so() {
 }
 
 #[test]
-fn pre_pr_hook_refuses_a_pull_request_whose_lint_fails() {
+fn preflight_hook_refuses_a_pull_request_whose_lint_fails() {
     let checkout = Checkout::new("hook-fail", &answering(0.2)).expect("checkout");
 
-    let output = checkout.pre_pr_hook().expect("run pre-pr hook");
+    let output = checkout.preflight_hook().expect("run preflight hook");
 
     assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
     assert!(stderr(&output).contains("[FAIL] comments             clean 0.20 (needs 0.80)"), "{}", stderr(&output));
 }
 
 #[test]
-fn pre_pr_hook_allows_a_pull_request_whose_lints_pass() {
+fn preflight_hook_allows_a_pull_request_whose_lints_pass() {
     let checkout = Checkout::new("hook-pass", &answering(0.9)).expect("checkout");
 
-    let output = checkout.pre_pr_hook().expect("run pre-pr hook");
+    let output = checkout.preflight_hook().expect("run preflight hook");
 
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
 }
