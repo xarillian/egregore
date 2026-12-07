@@ -6,21 +6,33 @@ use std::io;
 
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
-use egregore_domain::config::{ProbabilityFloor, ProjectConfig};
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{IssueTracker, RepoId};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
     ReviewVerdict, TrackerConnector, WorkingTreeDeps, WorkingTreeReview, review_working_tree,
 };
-use support::{ClassifierSet, FixedModel, MockServer, TempRepo, write_standard_classifiers};
+use support::{COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempRepo, write_standard_classifiers};
 
 const BRANCH: &str = "egregore/12-update-ok";
 
 /// Commits the standard review setup on `main`, then commits a change for issue 12 on a feature branch.
 fn repo_with_change(prefix: &str) -> io::Result<TempRepo> {
+    repo_with_files_and_change(prefix, &[])
+}
+
+/// Commits the standard review setup and `COMMENTS_LINT` on `main`, then commits a change for issue 12.
+fn repo_with_lint_and_change(prefix: &str) -> io::Result<TempRepo> {
+    repo_with_files_and_change(prefix, &[(".agents/lints/comments.yml", COMMENTS_LINT)])
+}
+
+fn repo_with_files_and_change(prefix: &str, files: &[(&str, &str)]) -> io::Result<TempRepo> {
     let repo = TempRepo::new(prefix)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
+    for (path, contents) in files {
+        repo.write(path, contents)?;
+    }
     repo.write("Cargo.toml", "[package]\nname = \"demo\"\n")?;
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
     repo.init_git_with_base("main")?;
@@ -86,7 +98,7 @@ fn passing_model() -> FixedModel {
 }
 
 fn lines(verdict: &ReviewVerdict) -> Vec<String> {
-    verdict.lines(ProbabilityFloor::default())
+    verdict.lines()
 }
 
 #[test]
@@ -192,4 +204,46 @@ fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
         ["[FAIL] fixed rules          names no tracked issue", "Verdict: Requires maintainer review"]
     );
     assert!(model.diffs_seen().is_empty());
+}
+
+#[test]
+fn failing_lint_holds_the_working_tree_judged_on_the_classifiers_diff() {
+    let repo = repo_with_lint_and_change("review-wt-lint").expect("repo");
+    let model = passing_model().and_answering("comments", "clean", 0.3, "restates");
+
+    let verdict = review(&repo, &model, BRANCH, "").expect("review");
+
+    assert_eq!(
+        lines(&verdict),
+        [
+            "[PASS] fixed rules          none hold the change",
+            "[PASS] diff                 same_intent; passing choices 0.95",
+            "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
+            "Verdict: Requires maintainer review",
+        ]
+    );
+    let requests = model.requests_seen();
+    let [classifiers, lints] = requests.as_slice() else { panic!("expected two requests, got {}", requests.len()) };
+    assert_eq!(lints.state, serde_json::json!({ "diff": classifiers.state["diff"] }));
+}
+
+#[test]
+fn lints_without_a_decision_model_cannot_review_the_working_tree() {
+    let repo = repo_with_lint_and_change("review-wt-lint-no-model").expect("repo");
+    let unreachable_tracker =
+        || -> Result<Box<dyn IssueTracker>> { Err(Error::Config("the tracker is never reached".to_owned())) };
+    let deps = WorkingTreeDeps {
+        tracker: &unreachable_tracker,
+        classifier: None,
+        git: &LocalGit::default(),
+        rules: &LocalRuleRunner,
+    };
+    let config = ProjectConfig::load_from_repo(&repo.path).expect("config");
+    let review =
+        WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref: BRANCH, description: "" };
+
+    let result = review_working_tree(&deps, &config, &review);
+
+    let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
+    assert_eq!(message, "lints need a decision model, but [classifier].backend is `none`");
 }

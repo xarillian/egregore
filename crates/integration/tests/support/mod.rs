@@ -293,6 +293,21 @@ impl FixedModel {
         Self { answers: BTreeMap::from([(question.to_owned(), answer)]), requests: Arc::default() }
     }
 
+    /// Also answers `question` with `choice` at `probability`, leaving the rest of the mass on `other`.
+    pub(crate) fn and_answering(mut self, question: &str, choice: &str, probability: f64, other: &str) -> Self {
+        let Self { answers, .. } = Self::answering(question, choice, probability, other);
+        self.answers.extend(answers);
+        self
+    }
+
+    /// Returns every request the model was sent, in order.
+    pub(crate) fn requests_seen(&self) -> Vec<ClassificationRequest> {
+        match self.requests.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
     pub(crate) fn diffs_seen(&self) -> Vec<String> {
         let requests = match self.requests.lock() {
             Ok(guard) => guard.clone(),

@@ -82,8 +82,8 @@ pub fn run_commit_msg(message: &str) -> HookVerdict {
 }
 
 /// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules, then runs the lints against
-/// `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base CI lints against. Only the body can
-/// refuse; the lints come back as an advisory notice.
+/// `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base a pull request's review triage diffs
+/// from. Only the body can refuse; the lints come back as an advisory notice.
 ///
 /// # Errors
 ///

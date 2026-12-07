@@ -101,7 +101,7 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
     }
     let ports = ReviewPorts::connect(args, &config, &choice)?;
     let verdict = decide_review(&ports.deps(None), &ports.input(args), &config)?.into_verdict()?;
-    print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict, &config)
+    print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict)
 }
 
 fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<ExitCode> {
@@ -130,7 +130,6 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
         "Dry run on the working tree: maintainer sign-off, CI, and the external-contributor label need a pull request, \
          so they were skipped, and the classifiers saw no pull request title.",
         &verdict,
-        config,
     )
 }
 
@@ -140,10 +139,10 @@ fn load_project(args: &ReviewArgs) -> Result<(ProjectConfig, DecisionChoice)> {
     Ok((config, choice))
 }
 
-fn print_verdict(preamble: &str, verdict: &ReviewVerdict, config: &ProjectConfig) -> Result<ExitCode> {
+fn print_verdict(preamble: &str, verdict: &ReviewVerdict) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
     writeln!(out, "{preamble}")?;
-    for line in verdict.lines(config.review.min_probability) {
+    for line in verdict.lines() {
         writeln!(out, "{line}")?;
     }
     Ok(match verdict.conclusion() {

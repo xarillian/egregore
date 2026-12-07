@@ -1,106 +1,74 @@
 //! Action-first Markdown summary rendering for review triage check runs.
 
+use std::iter;
+
 use crate::config::ProbabilityFloor;
 use crate::triage::classifiers::ClassifierScore;
 use crate::triage::review_rules::HoldReason;
 
-/// Classifier summary metadata included in the Markdown check summary.
+/// Scores a decision model gave one set of review classifiers or lints, with the floor they were judged against.
 #[derive(Debug, Clone)]
 pub struct ReviewClassifierSummary {
     pub model: String,
     pub input_tokens: u64,
+    pub floor: ProbabilityFloor,
     pub answers: Vec<ClassifierScore>,
 }
 
+/// What the decision model said about a change that passed the fixed rules: the review classifiers' scores and, when
+/// the repository has lints, theirs.
+#[derive(Debug, Clone)]
+pub struct ReviewJudgement {
+    pub classifiers: ReviewClassifierSummary,
+    pub lints: Option<ReviewClassifierSummary>,
+}
+
+impl ReviewJudgement {
+    /// Returns whether every classifier and lint allows the change.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.summaries().flat_map(|summary| &summary.answers).all(|score| score.allowed)
+    }
+
+    /// Returns the classifiers' summary, then the lints' when there are lints.
+    pub fn summaries(&self) -> impl Iterator<Item = &ReviewClassifierSummary> {
+        iter::once(&self.classifiers).chain(&self.lints)
+    }
+
+    fn groups(&self) -> impl Iterator<Item = (&'static Group, &ReviewClassifierSummary)> {
+        iter::once((&CLASSIFIERS, &self.classifiers)).chain(self.lints.as_ref().map(|lints| (&LINTS, lints)))
+    }
+}
+
+/// How the check summary names one set of model-judged scores.
+struct Group {
+    noun: &'static str,
+    passed: &'static str,
+    breakdown: &'static str,
+}
+
+const CLASSIFIERS: Group = Group { noun: "check", passed: "Passed", breakdown: "classifier" };
+const LINTS: Group = Group { noun: "lint", passed: "Lints passed", breakdown: "lint" };
+
+const BYPASS_NOTE: &str = "> **Override:** Approve the head commit or add the `egregore:bypass` label to merge anyway.";
+
 /// Renders the action-first Markdown summary posted to the `Review triage` check run.
 #[must_use]
-pub fn render_summary(
-    verdict: &str,
-    floor: ProbabilityFloor,
-    reasons: &[HoldReason],
-    classifier: Option<&ReviewClassifierSummary>,
-) -> String {
+pub fn render_summary(verdict: &str, reasons: &[HoldReason], judgement: Option<&ReviewJudgement>) -> String {
     let mut out = String::new();
     push_line(&mut out, &format!("## {verdict}"));
     out.push('\n');
 
-    let bypass_note = "> **Override:** Approve the head commit or add the `egregore:bypass` label to merge anyway.";
-
-    if let Some(summary) = classifier {
-        let failed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| !a.allowed).collect();
-        let passed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| a.allowed).collect();
-        let total = summary.answers.len();
-
-        if !failed.is_empty() {
-            let noun = if total == 1 { "check" } else { "checks" };
-            push_line(
-                &mut out,
-                &format!(
-                    "**{} of {} {noun} fell below the {} merge threshold:**\n",
-                    failed.len(),
-                    total,
-                    format_percent(floor.get())
-                ),
-            );
-            for item in &failed {
-                let doubt_note = match &item.doubt {
-                    Some(doubt) => {
-                        format!(" *(top concern: `{}` at {})*", doubt.choice, format_percent(doubt.probability))
-                    }
-                    None => String::new(),
-                };
-                push_line(
-                    &mut out,
-                    &format!(
-                        "- **`{}`** - **{}** toward merging{doubt_note}",
-                        item.name,
-                        format_percent(item.merging_probability)
-                    ),
-                );
-                if let Some(doubt) = &item.doubt
-                    && !doubt.criteria.is_empty()
-                {
-                    push_line(&mut out, &format!("  > {}", doubt.criteria));
-                }
-            }
-            out.push('\n');
+    if let Some(judgement) = judgement {
+        for (group, summary) in judgement.groups() {
+            push_scores(&mut out, group, summary);
         }
-
-        if !passed.is_empty() {
-            let parts: Vec<String> =
-                passed.iter().map(|a| format!("`{}` ({})", a.name, format_percent(a.merging_probability))).collect();
-            push_line(&mut out, &format!("**Passed:** {}\n", parts.join(" · ")));
+        if !judgement.passed() {
+            push_line(&mut out, &format!("{BYPASS_NOTE}\n"));
         }
-
-        if !failed.is_empty() {
-            push_line(&mut out, &format!("{bypass_note}\n"));
+        for (group, summary) in judgement.groups() {
+            push_breakdown(&mut out, group, summary);
         }
-
-        push_line(&mut out, "<details>");
-        push_line(
-            &mut out,
-            &format!(
-                "<summary>Full classifier breakdown ({} · {} tokens)</summary>\n",
-                summary.model, summary.input_tokens
-            ),
-        );
-        push_line(&mut out, "| Status | Check | Question | Top answer | Merging | Breakdown |");
-        push_line(&mut out, "|---|---|---|---|---|---|");
-        for item in &summary.answers {
-            let status = if item.allowed { "Pass" } else { "Hold" };
-            let breakdown = format_breakdown(item);
-            push_line(
-                &mut out,
-                &format!(
-                    "| {status} | `{}` | {} | `{}` | {} | {breakdown} |",
-                    item.name,
-                    item.question,
-                    item.choice,
-                    format_percent(item.merging_probability)
-                ),
-            );
-        }
-        push_line(&mut out, "\n</details>");
     } else if !reasons.is_empty() {
         for item in reasons {
             push_line(&mut out, &format!("- **{}**", capitalize_first(&item.reason)));
@@ -108,10 +76,84 @@ pub fn render_summary(
                 push_line(&mut out, &format!("  - {finding}"));
             }
         }
-        push_line(&mut out, &format!("\n{bypass_note}"));
+        push_line(&mut out, &format!("\n{BYPASS_NOTE}"));
     }
 
     out
+}
+
+/// Lists the scores under the floor with the model's top concern, then the ones that passed.
+fn push_scores(out: &mut String, group: &Group, summary: &ReviewClassifierSummary) {
+    let failed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| !a.allowed).collect();
+    let passed: Vec<&ClassifierScore> = summary.answers.iter().filter(|a| a.allowed).collect();
+    let total = summary.answers.len();
+
+    if !failed.is_empty() {
+        let noun = if total == 1 { group.noun.to_owned() } else { format!("{}s", group.noun) };
+        push_line(
+            out,
+            &format!(
+                "**{} of {total} {noun} fell below the {} merge threshold:**\n",
+                failed.len(),
+                format_percent(summary.floor.get())
+            ),
+        );
+        for item in &failed {
+            let doubt_note = match &item.doubt {
+                Some(doubt) => format!(" *(top concern: `{}` at {})*", doubt.choice, format_percent(doubt.probability)),
+                None => String::new(),
+            };
+            push_line(
+                out,
+                &format!(
+                    "- **`{}`** - **{}** toward merging{doubt_note}",
+                    item.name,
+                    format_percent(item.merging_probability)
+                ),
+            );
+            if let Some(doubt) = &item.doubt
+                && !doubt.criteria.is_empty()
+            {
+                push_line(out, &format!("  > {}", doubt.criteria));
+            }
+        }
+        out.push('\n');
+    }
+
+    if !passed.is_empty() {
+        let parts: Vec<String> =
+            passed.iter().map(|a| format!("`{}` ({})", a.name, format_percent(a.merging_probability))).collect();
+        push_line(out, &format!("**{}:** {}\n", group.passed, parts.join(" · ")));
+    }
+}
+
+/// Renders a collapsed table of every score with each choice's probability.
+fn push_breakdown(out: &mut String, group: &Group, summary: &ReviewClassifierSummary) {
+    push_line(out, "<details>");
+    push_line(
+        out,
+        &format!(
+            "<summary>Full {} breakdown ({} · {} tokens)</summary>\n",
+            group.breakdown, summary.model, summary.input_tokens
+        ),
+    );
+    push_line(out, "| Status | Check | Question | Top answer | Merging | Breakdown |");
+    push_line(out, "|---|---|---|---|---|---|");
+    for item in &summary.answers {
+        let status = if item.allowed { "Pass" } else { "Hold" };
+        let breakdown = format_breakdown(item);
+        push_line(
+            out,
+            &format!(
+                "| {status} | `{}` | {} | `{}` | {} | {breakdown} |",
+                item.name,
+                item.question,
+                item.choice,
+                format_percent(item.merging_probability)
+            ),
+        );
+    }
+    push_line(out, "\n</details>");
 }
 
 fn push_line(out: &mut String, line: &str) {
@@ -153,37 +195,114 @@ fn capitalize_first(text: &str) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{ReviewClassifierSummary, render_summary};
+    use super::{ReviewClassifierSummary, ReviewJudgement, render_summary};
     use crate::config::ProbabilityFloor;
     use crate::triage::classifiers::{ClassifierDoubt, ClassifierScore};
 
+    fn passing(name: &str, merging_probability: f64) -> ClassifierScore {
+        ClassifierScore {
+            name: name.into(),
+            question: format!("Does `{name}` hold?"),
+            choice: "clean".into(),
+            merging_probability,
+            merges_on: vec!["clean".into()],
+            probabilities: BTreeMap::from([
+                ("clean".into(), merging_probability),
+                ("restates".into(), 1.0 - merging_probability),
+            ]),
+            doubt: None,
+            allowed: true,
+        }
+    }
+
+    fn holding(name: &str, merging_probability: f64) -> ClassifierScore {
+        ClassifierScore { choice: "restates".into(), allowed: false, ..passing(name, merging_probability) }
+    }
+
+    fn scored(model: &str, floor: f64, answers: Vec<ClassifierScore>) -> ReviewClassifierSummary {
+        ReviewClassifierSummary {
+            model: model.into(),
+            input_tokens: 1200,
+            floor: ProbabilityFloor::new(floor).expect("floor"),
+            answers,
+        }
+    }
+
     #[test]
     fn renders_classifier_hold_summary_with_bypass_note_and_breakdown() {
-        let summary = render_summary(
-            "Requires maintainer review",
-            ProbabilityFloor::default(),
-            &[],
-            Some(&ReviewClassifierSummary {
-                model: "jev-1.14.0".into(),
-                input_tokens: 1200,
-                answers: vec![ClassifierScore {
-                    name: "diff".into(),
-                    question: "How far does `diff` depart?".into(),
-                    choice: "different".into(),
-                    merging_probability: 0.25,
-                    merges_on: vec!["trivial".into(), "same_intent".into()],
-                    probabilities: BTreeMap::from([("same_intent".into(), 0.25), ("different".into(), 0.75)]),
-                    doubt: Some(ClassifierDoubt {
-                        choice: "different".into(),
-                        probability: 0.75,
-                        criteria: "Changes something else.".into(),
-                    }),
-                    allowed: false,
-                }],
-            }),
-        );
-        assert!(summary.contains("1 of 1 check fell below the 80% merge threshold"));
+        let mut held = holding("diff", 0.25);
+        held.doubt = Some(ClassifierDoubt {
+            choice: "restates".into(),
+            probability: 0.75,
+            criteria: "Changes something else.".into(),
+        });
+        let judgement = ReviewJudgement { classifiers: scored("jev-1.14.0", 0.8, vec![held]), lints: None };
+
+        let summary = render_summary("Requires maintainer review", &[], Some(&judgement));
+
+        assert!(summary.contains("**1 of 1 check fell below the 80% merge threshold:**"), "{summary}");
+        assert!(summary.contains("- **`diff`** - **25%** toward merging *(top concern: `restates` at 75%)*"));
+        assert!(summary.contains("  > Changes something else."));
         assert!(summary.contains("egregore:bypass"));
+        assert!(summary.contains("<summary>Full classifier breakdown (jev-1.14.0 · 1200 tokens)</summary>"));
         assert!(summary.contains("| Hold | `diff` |"));
+        assert!(!summary.contains("lint"), "a repository without lints shows none: {summary}");
+    }
+
+    #[test]
+    fn failing_lint_shows_under_its_own_floor_beside_passing_classifiers() {
+        let judgement = ReviewJudgement {
+            classifiers: scored("jev-1.14.0", 0.8, vec![passing("diff", 0.95)]),
+            lints: Some(scored("jev-1.14.0", 0.9, vec![holding("lint:comments", 0.85), passing("lint:names", 0.93)])),
+        };
+
+        let summary = render_summary("Requires maintainer review", &[], Some(&judgement));
+
+        assert!(!judgement.passed());
+        assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
+        assert!(summary.contains("**1 of 2 lints fell below the 90% merge threshold:**"), "{summary}");
+        assert!(summary.contains("- **`lint:comments`** - **85%** toward merging\n"), "{summary}");
+        assert!(summary.contains("**Lints passed:** `lint:names` (93%)"), "{summary}");
+        assert!(summary.contains("egregore:bypass"));
+        assert!(summary.contains("<summary>Full lint breakdown (jev-1.14.0 · 1200 tokens)</summary>"), "{summary}");
+        assert!(summary.contains("| Hold | `lint:comments` |"), "{summary}");
+        assert!(summary.contains("| Pass | `lint:names` |"), "{summary}");
+    }
+
+    #[test]
+    fn single_failing_lint_is_counted_in_the_singular() {
+        let judgement = ReviewJudgement {
+            classifiers: scored("jev-1.14.0", 0.8, vec![passing("diff", 0.95)]),
+            lints: Some(scored("jev-1.14.0", 0.8, vec![holding("lint:comments", 0.3)])),
+        };
+
+        let summary = render_summary("Requires maintainer review", &[], Some(&judgement));
+
+        assert!(summary.contains("**1 of 1 lint fell below the 80% merge threshold:**"), "{summary}");
+    }
+
+    #[test]
+    fn passing_classifiers_and_lints_need_no_bypass() {
+        let judgement = ReviewJudgement {
+            classifiers: scored("jev-1.14.0", 0.8, vec![passing("diff", 0.95)]),
+            lints: Some(scored("jev-1.14.0", 0.8, vec![passing("lint:comments", 0.8)])),
+        };
+
+        let summary = render_summary("May merge on its own", &[], Some(&judgement));
+
+        assert!(judgement.passed());
+        assert!(summary.contains("**Lints passed:** `lint:comments` (80%)"), "{summary}");
+        assert!(!summary.contains("fell below"), "{summary}");
+        assert!(!summary.contains("egregore:bypass"), "{summary}");
+    }
+
+    #[test]
+    fn failing_classifier_fails_the_judgement_even_when_every_lint_passes() {
+        let judgement = ReviewJudgement {
+            classifiers: scored("jev-1.14.0", 0.8, vec![holding("diff", 0.5)]),
+            lints: Some(scored("jev-1.14.0", 0.8, vec![passing("lint:comments", 0.9)])),
+        };
+
+        assert!(!judgement.passed());
     }
 }
