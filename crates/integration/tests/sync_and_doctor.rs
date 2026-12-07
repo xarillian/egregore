@@ -11,7 +11,9 @@ use egregore_domain::decision::DecisionConfig;
 use egregore_domain::ports::RepoId;
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+use support::{
+    COMMENTS_LINT, ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers,
+};
 
 #[test]
 fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
@@ -118,6 +120,80 @@ fn doctor_passes_on_egregore_repo_and_flags_uncovered_guardrails() {
     let coverage = findings.iter().find(|f| f.check == "guardrail-coverage").expect("coverage finding");
     assert_eq!(coverage.status, CheckStatus::Fail);
     assert!(coverage.detail.contains(".agents/protected"));
+}
+
+/// Runs doctor offline on a standard repository adjusted by `arrange`, returning the named finding.
+fn doctor_finding(check: &str, arrange: impl FnOnce(&TempRepo) -> io::Result<()>) -> Option<DoctorFinding> {
+    let repo = TempRepo::new("doctor-lints").ok()?;
+    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
+    arrange(&repo).ok()?;
+    run_doctor(&repo.path, Err("offline")).into_iter().find(|f| f.check == check)
+}
+
+fn write_lint(repo: &TempRepo, yaml: &str) -> io::Result<()> {
+    repo.write(".agents/lints/comments.yml", yaml)
+}
+
+#[test]
+fn doctor_passes_a_repository_without_lints() {
+    let finding = doctor_finding("lints", |_| Ok(())).expect("lints finding");
+
+    assert_eq!(finding.status, CheckStatus::Pass);
+    assert_eq!(finding.detail, "no .agents/lints/ directory, so `egregore lint` has nothing to judge");
+}
+
+#[test]
+fn doctor_counts_valid_lints() {
+    let finding = doctor_finding("lints", |repo| write_lint(repo, COMMENTS_LINT)).expect("lints finding");
+
+    assert_eq!(finding.status, CheckStatus::Pass);
+    assert_eq!(finding.detail, "validated 1 lint(s)");
+}
+
+#[test]
+fn doctor_fails_an_invalid_lint() {
+    let broken = "instructions: Restates?\ncriteria:\n  clean: No.\nmerges_on: [missing]\n";
+
+    let finding = doctor_finding("lints", |repo| write_lint(repo, broken)).expect("lints finding");
+
+    assert_eq!(finding.status, CheckStatus::Fail);
+    assert!(finding.detail.contains("lists `missing` in `merges_on`"), "{}", finding.detail);
+}
+
+#[test]
+fn doctor_fails_lints_that_no_decision_model_can_judge() {
+    let finding = doctor_finding("lints", |repo| {
+        write_lint(repo, COMMENTS_LINT)?;
+        repo.write(".agents/egregore.toml", "[classifier]\nbackend = \"none\"\n")
+    })
+    .expect("lints finding");
+
+    assert_eq!(finding.status, CheckStatus::Fail);
+    assert!(finding.detail.contains("backend is `none`"), "{}", finding.detail);
+}
+
+#[test]
+fn guardrails_must_cover_lints_once_a_repository_has_them() {
+    let uncovered = doctor_finding("guardrail-coverage", |repo| write_lint(repo, COMMENTS_LINT)).expect("coverage");
+    let covered = doctor_finding("guardrail-coverage", |repo| {
+        write_lint(repo, COMMENTS_LINT)?;
+        repo.write(
+            ".agents/guardrails",
+            ".agents/classifiers/\n.agents/lints/\n.agents/guardrails\n.agents/protected\n.agents/egregore.toml\n.github/workflows/\n",
+        )
+    })
+    .expect("coverage");
+
+    assert_eq!(uncovered.status, CheckStatus::Fail);
+    assert_eq!(uncovered.detail, "guardrails do not cover: .agents/lints/rubric.yml");
+    assert_eq!(covered.status, CheckStatus::Pass);
+}
+
+#[test]
+fn guardrails_need_not_cover_lints_a_repository_does_not_have() {
+    let finding = doctor_finding("guardrail-coverage", |_| Ok(())).expect("coverage");
+
+    assert_eq!(finding.status, CheckStatus::Pass);
 }
 
 const SECRET_VALUE: &str = "sk-live-never-print-me";

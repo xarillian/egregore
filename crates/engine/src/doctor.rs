@@ -9,7 +9,7 @@ use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
-use egregore_domain::triage::classifiers::{load_issue_classifiers, load_review_classifiers};
+use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
 
 /// Result of one diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +76,12 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
                 ".agents/egregore.toml",
                 ".github/workflows/egregore.yml",
             ];
+            // An agent climbing against a lint must not be able to weaken it.
+            let lints_probe = format!("{LINTS_DIR}/rubric.yml");
+            let lints_required = repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str());
             let uncovered: Vec<&str> = required_covered
                 .into_iter()
+                .chain(lints_required)
                 .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
                 .collect();
             if uncovered.is_empty() {
@@ -121,6 +125,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     }
 
     let classifier_disabled = matches!(&config, Ok(cfg) if cfg.classifier.backend == ClassifierBackendKind::None);
+    findings.push(check_lints(repo_path, config.as_ref().ok().map(|cfg| cfg.classifier.backend)));
     if classifier_disabled {
         findings.push(DoctorFinding {
             check: "classifiers".to_owned(),
@@ -157,6 +162,22 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     }
 
     findings
+}
+
+/// Validates the lints in `.agents/lints/`. A repository without lints passes, since lints are optional and the check
+/// ran; a project without a decision model fails, since `egregore lint` cannot judge its lints.
+fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> DoctorFinding {
+    let finding = |status, detail: String| DoctorFinding { check: "lints".to_owned(), status, detail };
+    match load_lints(repo_path) {
+        Ok(None) => {
+            finding(CheckStatus::Pass, format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
+        }
+        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => {
+            finding(CheckStatus::Fail, "lints need a decision model, but [classifier].backend is `none`".to_owned())
+        }
+        Ok(Some(lints)) => finding(CheckStatus::Pass, format!("validated {} lint(s)", lints.len())),
+        Err(err) => finding(CheckStatus::Fail, err.to_string()),
+    }
 }
 
 /// Checks each local decision model in the machine config: its model file exists and its command resolves on
