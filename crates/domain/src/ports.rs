@@ -231,7 +231,7 @@ pub struct PrReview {
     pub commit_id: String,
 }
 
-/// Issue/PR timeline event used to verify post-push label timing.
+/// Issue/PR timeline event used to check who added a label and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueEvent {
     pub event: String,

@@ -510,7 +510,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
 }
 
 #[test]
-fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
+fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
     let repo = TempRepo::new("review-jev-hold").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n").expect("write");
@@ -549,7 +549,7 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
             serde_json::json!([{
                 "event": "labeled",
                 "label": { "name": "egregore:bypass" },
-                "actor": { "login": "xarillian" },
+                "actor": { "login": "contributor" },
                 "created_at": "2026-12-04T10:00:00Z"
             }])
             .to_string(),

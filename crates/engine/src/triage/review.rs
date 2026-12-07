@@ -273,11 +273,8 @@ fn decide_pull_request(
     let ci_run = deps.forge.latest_ci_run(&pr.head_sha)?;
     let reviews = deps.forge.list_pr_reviews(pr.number)?;
     let events = deps.forge.list_issue_events(pr.number)?;
-    let ci_created_at = ci_run.as_ref().map(|run| run.created_at.as_str());
 
-    if let Some(sign_off) =
-        maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews, &events, &pr.labels, ci_created_at)
-    {
+    if let Some(sign_off) = maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews, &events, &pr.labels) {
         return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::SignedOff(sign_off) });
     }
 
