@@ -1,4 +1,4 @@
-//! Runs `egregore snag report` as a subprocess to check where each project's snags are filed.
+//! Runs `egregore report` as a subprocess to check where each project's snags are filed.
 
 use std::env;
 use std::fs;
@@ -55,14 +55,10 @@ impl ScratchProject {
         self.path.join("egregore.db")
     }
 
-    /// Runs `egregore snag report` from `project` with only the credentials in `credentials` set.
+    /// Runs `egregore report` from `project` with only the credentials in `credentials` set.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
-        command
-            .args(["snag", "report", "--kind", "repair", "--project"])
-            .arg(project)
-            .arg("--ledger")
-            .arg(self.ledger());
+        command.args(["report", "--kind", "repair", "--project"]).arg(project).arg("--ledger").arg(self.ledger());
         command.args(extra).arg(SUMMARY);
         for var in CREDENTIAL_VARS {
             command.env_remove(var);

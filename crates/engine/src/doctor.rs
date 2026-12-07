@@ -1,4 +1,4 @@
-//! Repository configuration and guardrail health diagnostics (`egregore doctor`).
+//! Repository configuration and guardrail health diagnostics (`egregore diagnose`).
 
 use std::env;
 use std::ffi::OsStr;
@@ -20,7 +20,7 @@ pub enum CheckStatus {
     Skip,
 }
 
-/// Single diagnostic finding produced by `egregore doctor`.
+/// Single diagnostic finding produced by `egregore diagnose`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorFinding {
     pub check: String,

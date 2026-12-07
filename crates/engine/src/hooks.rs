@@ -1,4 +1,4 @@
-//! Execution engine for `egregore hooks` across Claude Code, Antigravity, and Pi.
+//! Execution engine for `egregore hook` across Claude Code, Antigravity, and Pi.
 
 use std::env;
 use std::fs;

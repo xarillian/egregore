@@ -31,7 +31,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
-use egregore_domain::labels::{self, Priority};
+use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
 };
@@ -50,7 +50,7 @@ use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInpu
 
 mod snag;
 
-use snag::{SnagAction, handle_snag};
+use snag::{ReportArgs, handle_report};
 
 #[derive(Parser)]
 #[command(name = "egregore", version, about = "Software factory for agent-driven development")]
@@ -61,15 +61,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Print the canonical `egregore:*` and priority (`p0`-`p3`) labels.
-    Labels,
     /// Run issue or pull request triage.
     Triage {
         #[command(subcommand)]
         target: TriageTarget,
     },
     /// Handle agent harness lifecycle hooks (`session-start`, `pre-edit`, `pre-pr`, `commit-msg`, `stop`).
-    Hooks {
+    Hook {
         #[arg(value_enum)]
         harness: CliHarness,
         #[arg(value_enum)]
@@ -83,15 +81,51 @@ enum Commands {
         #[arg(long, default_value = "HEAD")]
         head_ref: String,
     },
-    /// Create a structured issue in the configured tracker.
-    Issue {
-        #[command(subcommand)]
-        action: IssueAction,
+    /// File a structured issue in the configured tracker.
+    File {
+        /// Repository slug (`owner/repo`).
+        repo: String,
+        /// Issue title.
+        #[arg(long)]
+        title: String,
+        /// File containing the issue body Markdown.
+        #[arg(long)]
+        body_file: PathBuf,
+        /// Priority label (`p0`..`p3`).
+        #[arg(long)]
+        priority: Option<String>,
+        /// Issue type (`Feature`, `Enhancement`, `Bug`, `Decision`, `Docs`, `Research`).
+        #[arg(long, rename_all = "kebab-case")]
+        r#type: Option<String>,
+        /// Extra label(s) to apply.
+        #[arg(long = "label")]
+        labels: Vec<String>,
+        /// Immediately label for triage (`egregore:triage`). Omit for agent-filed follow-ups.
+        #[arg(long)]
+        triage: bool,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
     },
-    /// Validate and open a pull request on the project's forge.
-    Pr {
-        #[command(subcommand)]
-        action: PrAction,
+    /// Run the `pre-pr` body and lint checks, then open a pull request (a merge request on GitLab).
+    Open {
+        /// Repository slug (`owner/repo`).
+        repo: String,
+        /// Pull request title.
+        #[arg(long)]
+        title: String,
+        /// File containing the pull request body Markdown.
+        #[arg(long)]
+        body_file: PathBuf,
+        /// Head branch name.
+        #[arg(long)]
+        head: String,
+        /// Base branch name (defaults to `default_branch` in `.agents/egregore.toml`).
+        #[arg(long)]
+        base: Option<String>,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
     },
     /// Run the multi-project dispatch and cleanup daemon.
     Run {
@@ -127,7 +161,7 @@ enum Commands {
         workflows_only: bool,
     },
     /// Verify `.agents/` configuration, guardrails, protected list, classifiers, and triage secrets.
-    Doctor {
+    Diagnose {
         /// Repository slug (`owner/repo`) whose triage environment to check. Skips that check when unset.
         #[arg(long)]
         repo: Option<String>,
@@ -157,18 +191,15 @@ enum Commands {
         config: Option<PathBuf>,
     },
     /// Print classifier override and hold statistics from the local SQLite ledger.
-    Stats {
+    Tally {
         /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
-    /// Report a factory snag or improvement opportunity.
-    Snag {
-        #[command(subcommand)]
-        action: SnagAction,
-    },
+    /// Record an agent friction snag in SQLite and file an issue where the project's `[snags]` table sends it.
+    Report(ReportArgs),
     /// Build or send the morning digest email.
-    Digest {
+    Brief {
         /// Send via Resend instead of printing the digest to stdout.
         #[arg(long)]
         send: bool,
@@ -280,60 +311,6 @@ enum TriageTarget {
     },
 }
 
-#[derive(Subcommand)]
-enum IssueAction {
-    /// Create a new issue in the configured tracker.
-    Create {
-        /// Repository slug (`owner/repo`).
-        repo: String,
-        /// Issue title.
-        #[arg(long)]
-        title: String,
-        /// File containing the issue body Markdown.
-        #[arg(long)]
-        body_file: PathBuf,
-        /// Priority label (`p0`..`p3`).
-        #[arg(long)]
-        priority: Option<String>,
-        /// Issue type (`Feature`, `Enhancement`, `Bug`, `Decision`, `Docs`, `Research`).
-        #[arg(long, rename_all = "kebab-case")]
-        r#type: Option<String>,
-        /// Extra label(s) to apply.
-        #[arg(long = "label")]
-        labels: Vec<String>,
-        /// Immediately label for triage (`egregore:triage`). Omit for agent-filed follow-ups.
-        #[arg(long)]
-        triage: bool,
-        /// Target repository checkout path.
-        #[arg(long, default_value = ".")]
-        repo_path: PathBuf,
-    },
-}
-
-#[derive(Subcommand)]
-enum PrAction {
-    /// Run the `pre-pr` body and lint checks, then open the pull request (a merge request on GitLab).
-    Create {
-        /// Repository slug (`owner/repo`).
-        repo: String,
-        /// Pull request title.
-        #[arg(long)]
-        title: String,
-        /// File containing the pull request body Markdown.
-        #[arg(long)]
-        body_file: PathBuf,
-        /// Head branch name.
-        #[arg(long)]
-        head: String,
-        /// Base branch name (defaults to `default_branch` in `.agents/egregore.toml`).
-        #[arg(long)]
-        base: Option<String>,
-        /// Target repository checkout path.
-        #[arg(long, default_value = ".")]
-        repo_path: PathBuf,
-    },
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match dispatch(cli) {
@@ -349,62 +326,51 @@ fn main() -> ExitCode {
 
 fn dispatch(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Commands::Labels => {
-            let mut out = io::stdout().lock();
-            for spec in labels::canonical_labels() {
-                writeln!(out, "{:<26} #{:<6} {}", spec.name, spec.color, spec.description)?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
         Commands::Triage { target } => handle_triage(target),
-        Commands::Hooks { harness, event, payload, file, head_ref } => {
+        Commands::Hook { harness, event, payload, file, head_ref } => {
             handle_hooks(harness.into(), event.into(), payload, file.as_deref(), &head_ref)
         }
-        Commands::Issue { action } => match action {
-            IssueAction::Create { repo, title, body_file, priority, r#type, labels, triage, repo_path } => {
-                let repo_id = RepoId::parse(&repo)?;
-                let config = ProjectConfig::load_from_repo(&repo_path)?;
-                let tracker = build_tracker(&repo_id, &config)?;
-                let body = fs::read_to_string(&body_file)?;
-                let parsed_priority = match priority.as_deref() {
-                    Some(p) => Priority::from_name(p)
-                        .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
-                    None => Priority::Unset,
-                };
-                let created_id = create_issue(
-                    tracker.as_ref(),
-                    &IssueDraft {
-                        title,
-                        body,
-                        priority: parsed_priority,
-                        issue_type: r#type.as_deref().map(IssueType::from_name),
-                        labels,
-                        ready_for_triage: triage,
-                    },
-                )?;
-                writeln!(io::stdout().lock(), "Created {repo_id} {created_id}.")?;
-                Ok(ExitCode::SUCCESS)
-            }
-        },
-        Commands::Pr { action } => match action {
-            PrAction::Create { repo, title, body_file, head, base, repo_path } => {
-                let repo_id = RepoId::parse(&repo)?;
-                let config = ProjectConfig::load_from_repo(&repo_path)?;
-                let forge = build_forge(&repo_id, &config)?;
-                let body = fs::read_to_string(&body_file)?;
-                let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
-                let git = LocalGit::for_forge(config.forge.kind);
-                let connect = lint_model(None, None);
-                let created = create_pr(
-                    forge.as_ref(),
-                    &repo_path,
-                    &PullRequestDraft { title, body, head_branch: head, base_branch },
-                    &LintDeps { git: &git, connect: &connect },
-                )?;
-                writeln!(io::stdout().lock(), "Opened PR #{}: {}", created.number, created.url)?;
-                Ok(ExitCode::SUCCESS)
-            }
-        },
+        Commands::File { repo, title, body_file, priority, r#type, labels, triage, repo_path } => {
+            let repo_id = RepoId::parse(&repo)?;
+            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let tracker = build_tracker(&repo_id, &config)?;
+            let body = fs::read_to_string(&body_file)?;
+            let parsed_priority = match priority.as_deref() {
+                Some(p) => Priority::from_name(p)
+                    .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
+                None => Priority::Unset,
+            };
+            let created_id = create_issue(
+                tracker.as_ref(),
+                &IssueDraft {
+                    title,
+                    body,
+                    priority: parsed_priority,
+                    issue_type: r#type.as_deref().map(IssueType::from_name),
+                    labels,
+                    ready_for_triage: triage,
+                },
+            )?;
+            writeln!(io::stdout().lock(), "Created {repo_id} {created_id}.")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Open { repo, title, body_file, head, base, repo_path } => {
+            let repo_id = RepoId::parse(&repo)?;
+            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let forge = build_forge(&repo_id, &config)?;
+            let body = fs::read_to_string(&body_file)?;
+            let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
+            let git = LocalGit::for_forge(config.forge.kind);
+            let connect = lint_model(None, None);
+            let created = create_pr(
+                forge.as_ref(),
+                &repo_path,
+                &PullRequestDraft { title, body, head_branch: head, base_branch },
+                &LintDeps { git: &git, connect: &connect },
+            )?;
+            writeln!(io::stdout().lock(), "Opened PR #{}: {}", created.number, created.url)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Run { config, once, interval_secs, ledger } => {
             let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
             handle_run(config.as_deref(), mode, ledger.as_deref())
@@ -439,7 +405,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Doctor { repo, repo_path, config } => {
+        Commands::Diagnose { repo, repo_path, config } => {
             let forge = doctor_forge(repo.as_deref(), &repo_path);
             let mut findings = match &forge {
                 Ok(forge) => run_doctor(&repo_path, Ok(forge.as_ref())),
@@ -464,7 +430,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Lint { base, repo_path, decision_model, config } => {
             Ok(handle_lint(base.as_deref(), &repo_path, decision_model.as_deref(), config.as_deref()))
         }
-        Commands::Stats { ledger } => {
+        Commands::Tally { ledger } => {
             let path = match ledger {
                 Some(path) => path,
                 None => SqliteLedger::default_path()?,
@@ -493,8 +459,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Snag { action } => handle_snag(action),
-        Commands::Digest { send, to, from, config, ledger } => {
+        Commands::Report(args) => handle_report(args),
+        Commands::Brief { send, to, from, config, ledger } => {
             let daemon_cfg = load_optional_daemon_config(config.as_deref())?;
             let db_path = match ledger {
                 Some(p) => p,
@@ -993,7 +959,7 @@ fn triage_environment(repo_path: &Path) -> Result<String> {
     }
 }
 
-/// Builds the forge `doctor` reads the triage environment from, or explains why it cannot.
+/// Builds the forge `diagnose` reads the triage environment from, or explains why it cannot.
 fn doctor_forge(repo: Option<&str>, repo_path: &Path) -> std::result::Result<Box<dyn CodeForge>, String> {
     let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to check the triage environment".to_owned())?;
     let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;

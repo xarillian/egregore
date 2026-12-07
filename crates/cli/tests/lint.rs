@@ -90,7 +90,7 @@ impl Checkout {
             "body": "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n",
         });
         Command::new(env!("CARGO_BIN_EXE_egregore"))
-            .args(["hooks", "claude", "pre-pr"])
+            .args(["hook", "claude", "pre-pr"])
             .arg(payload.to_string())
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("HOME", &self.root)

@@ -36,7 +36,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace --all-targets
-cargo run --package egregore -- doctor
+cargo run --package egregore -- diagnose
 ```
 
 Weekly mutation testing (`cargo mutants` with `cargo nextest`) runs via `.github/workflows/mutants.yml` targeting at least 95% caught mutants. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.

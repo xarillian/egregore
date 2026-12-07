@@ -333,7 +333,7 @@ pub struct OverrideRecord {
     pub classifiers_json: String,
 }
 
-/// Per-classifier hold and override counts reported by `egregore stats`.
+/// Per-classifier hold and override counts reported by `egregore tally`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierOverrideStat {
     pub repo: String,
@@ -409,7 +409,7 @@ impl SnagKind {
     }
 }
 
-/// Input submitted by `egregore snag report`.
+/// Input submitted by `egregore report`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnagInput {
     pub kind: SnagKind,

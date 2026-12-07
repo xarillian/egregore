@@ -5,7 +5,7 @@ description: >-
 ---
 
 # Mending
-Record friction with `egregore snag report` so Egregore's self-repair and self-improvement loops can diagnose patterns and file or fix issues automatically.
+Record friction with `egregore report` so Egregore's self-repair and self-improvement loops can diagnose patterns and file or fix issues automatically.
 
 ## When to record
 Default to recording. Workarounds hide broken setups. Log first, work around second.
@@ -26,7 +26,7 @@ Default to recording. Workarounds hide broken setups. Log first, work around sec
 2. Submit the snag before retrying or working around the issue:
 
 ```sh
-egregore snag report --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause or fix>" "<1-2 sentence summary>"
+egregore report --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause or fix>" "<1-2 sentence summary>"
 ```
 
 The repository you run it from decides where the issue goes, through the `[snags]` table in its `.agents/egregore.toml`. A repository without that file keeps the snag on this machine. Pass `--project <path>` when the snag belongs to a checkout other than the current directory.
