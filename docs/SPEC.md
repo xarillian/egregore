@@ -285,15 +285,3 @@ The digest has three sections:
    `egregore run`, multi-project worktree management with shared `CARGO_TARGET_DIR`, Herdr (`hc`) orchestration, `egregore hook` (`start`, `guard`, `preflight`, `commit-msg`, `stop`), harness quota and cooldown tracking, schedule windows, tiered routing, the red-branch pause, `file`, and `open`.
 3. **Phase 3: Closed loops, mending, and digest.**
    Debounced CI repair, auto-merge enablement, `egregore report` and `/mend`, override detection and `egregore tally`, and the scheduled morning digest.
-
-### Not yet built
-
-These parts of the design have no code yet:
-
-- An `egregore init` command that bootstraps a repository's `.agents/` directory.
-- A daemon step that syncs recent PR, check, and review outcomes into SQLite. Review triage records overrides when it runs.
-- A watchdog that bounds agent wall time and repeated `stop` failures, stops runaway terminals, posts the failure on the issue, and swaps `egregore:in-progress` for `egregore:needs-human`.
-- Snag capture by the daemon itself on hook, API, worktree, or Herdr failures, and count or severity thresholds before a snag files an issue.
-- Self-improvement analysis of the ledger for repeated workarounds, slow steps, harness failure skew, and high override rates, with proposals in the digest.
-- Digest sections for held PRs, `egregore:needs-human` issues, shipped work, and queue and harness health.
-- `diagnose` checks for `gh`, `hc`, and branch protection.
