@@ -19,24 +19,26 @@ use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, wri
 
 const BOUNDED_ANSWER: &str = r#"{"answers":{"scope":{"choice":"bounded","probabilities":{"bounded":0.9,"unbounded":0.1}}},"usage":{"input_tokens":42,"output_tokens":0}}"#;
 
+/// Runs the stand-in through `sh` rather than executing it directly.
+///
+/// Tests write scripts while other test threads spawn processes. A child forked during the write holds the file open
+/// until it execs, and executing a file open for writing fails with `Text file busy`. `sh` only reads the script.
+fn script_command(dir: &TempRepo) -> Vec<String> {
+    vec!["/bin/sh".to_owned(), dir.path.join("chorus-decide").display().to_string()]
+}
+
 /// Writes a `chorus-decide` stand-in that records its arguments and stdin, then runs `body`.
 fn fake_decide(dir: &TempRepo, body: &str) -> io::Result<LocalDecisionModel> {
     let root = dir.path.display();
     let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{root}/args'\ncat > '{root}/request'\n{body}\n");
     create_executable_script(&dir.path, "chorus-decide", &script)?;
-    Ok(LocalDecisionModel {
-        path: dir.path.join("t-decision.gguf"),
-        command: vec![dir.path.join("chorus-decide").display().to_string()],
-    })
+    Ok(LocalDecisionModel { path: dir.path.join("t-decision.gguf"), command: script_command(dir) })
 }
 
 /// Writes a `chorus-decide` stand-in that fails before reading any input, as a model that cannot load does.
 fn failing_decide(dir: &TempRepo, body: &str) -> io::Result<LocalDecisionModel> {
     create_executable_script(&dir.path, "chorus-decide", &format!("#!/bin/sh\n{body}\n"))?;
-    Ok(LocalDecisionModel {
-        path: dir.path.join("t-decision.gguf"),
-        command: vec![dir.path.join("chorus-decide").display().to_string()],
-    })
+    Ok(LocalDecisionModel { path: dir.path.join("t-decision.gguf"), command: script_command(dir) })
 }
 
 fn scope_request() -> ClassificationRequest {
