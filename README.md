@@ -45,7 +45,7 @@ Run `egregore <command> --help` for flags.
 | `run` | Start the daemon (`--once` for a single pass). |
 | `hook` | Lifecycle hook handler for Claude Code, Antigravity, and Pi. |
 | `file` / `open` | File a tracker issue / validate and open a PR. |
-| `sync` / `diagnose` | Provision labels, merge gate, and workflow / verify repo config, secrets, merge gate, and local models. |
+| `sync` / `diagnose` | Provision labels, merge rule, and workflow / verify repo config, secrets, merge rule, and local models. |
 | `report` | Log agent friction and file a snag issue per `[snags]`. |
 | `tally` / `brief` | Print override/hold rates / print or `--send` the morning digest from the ledger. |
 

@@ -1,5 +1,5 @@
-//! `egregore sync` gates merges on `Review triage` in the default branch's ruleset, and `egregore diagnose` catches
-//! a gate that has drifted.
+//! `egregore sync` blocks merges on `Review triage` in the default branch's ruleset, and `egregore diagnose` catches
+//! a rule that has drifted.
 
 mod support;
 
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::ports::{CodeForge, RepoId};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, run_doctor};
-use egregore_engine::merge_gate::{GateSync, sync_merge_gate};
+use egregore_engine::merge_rule::{MergeRuleSync, sync_merge_rule};
 use support::{ClassifierSet, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
 
 const REPO: &str = "/repos/xarillian/egregore";
@@ -116,12 +116,12 @@ fn body(request: &RecordedRequest) -> Option<Value> {
 }
 
 #[test]
-fn sync_adds_the_gate_to_the_default_branch_ruleset_and_keeps_its_other_rules() {
+fn sync_adds_the_rule_to_the_default_branch_ruleset_and_keeps_its_other_rules() {
     let server = ruleset_server(vec![protect_main(&[ci_check()], &[])]).expect("github mock");
 
-    let outcome = sync_merge_gate(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
 
-    assert_eq!(outcome, GateSync::AddedTo { ruleset: "Protect main".to_owned() });
+    assert_eq!(outcome, MergeRuleSync::AddedTo { ruleset: "Protect main".to_owned() });
     let [put] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
     assert_eq!(put.method, "PUT");
     assert_eq!(put.path, format!("{REPO}/rulesets/7"));
@@ -135,7 +135,7 @@ fn sync_pins_an_unpinned_review_triage_check_and_keeps_existing_bypass_actors() 
     let unpinned = json!({ "context": "Review triage" });
     let server = ruleset_server(vec![protect_main(&[unpinned, ci_check()], &[team(42)])]).expect("github mock");
 
-    sync_merge_gate(&github_at(&server).expect("adapter"), "main").expect("sync");
+    sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
 
     let [put] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
     let written = body(&put).expect("JSON body");
@@ -148,27 +148,27 @@ fn sync_pins_an_unpinned_review_triage_check_and_keeps_existing_bypass_actors() 
 fn sync_adds_the_admin_bypass_to_a_ruleset_that_already_requires_review_triage() {
     let server = ruleset_server(vec![protect_main(&[review_triage_from_ci()], &[])]).expect("github mock");
 
-    let outcome = sync_merge_gate(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
 
-    assert_eq!(outcome, GateSync::AddedTo { ruleset: "Protect main".to_owned() });
+    assert_eq!(outcome, MergeRuleSync::AddedTo { ruleset: "Protect main".to_owned() });
     let [put] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
     assert_eq!(body(&put).expect("JSON body")["bypass_actors"], json!([repository_admin()]));
 }
 
 #[test]
-fn sync_creates_a_gate_ruleset_when_no_repository_ruleset_applies() {
+fn sync_creates_a_ruleset_when_no_repository_ruleset_applies() {
     let inherited = json!({ "id": 99, "name": "Org rules", "source_type": "Organization" });
     let server = ruleset_server(vec![inherited]).expect("github mock");
 
-    let outcome = sync_merge_gate(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
 
-    assert_eq!(outcome, GateSync::Created { ruleset: "Review triage gate".to_owned() });
+    assert_eq!(outcome, MergeRuleSync::Created { ruleset: "Require review triage".to_owned() });
     let [post] = writes(&server).try_into().unwrap_or_else(|w: Vec<_>| panic!("expected one write, got {w:?}"));
     assert_eq!(post.path, format!("{REPO}/rulesets"));
     assert_eq!(
         body(&post).expect("JSON body"),
         json!({
-            "name": "Review triage gate",
+            "name": "Require review triage",
             "target": "branch",
             "enforcement": "active",
             "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
@@ -182,32 +182,32 @@ fn sync_creates_a_gate_ruleset_when_no_repository_ruleset_applies() {
 }
 
 #[test]
-fn sync_leaves_a_ruleset_that_already_gates_merges_alone() {
-    let gated = protect_main(&[ci_check(), review_triage_from_ci()], &[repository_admin()]);
-    let server = ruleset_server(vec![gated]).expect("github mock");
+fn sync_leaves_a_ruleset_that_already_blocks_merges_alone() {
+    let blocking = protect_main(&[ci_check(), review_triage_from_ci()], &[repository_admin()]);
+    let server = ruleset_server(vec![blocking]).expect("github mock");
 
-    let outcome = sync_merge_gate(&github_at(&server).expect("adapter"), "main").expect("sync");
+    let outcome = sync_merge_rule(&github_at(&server).expect("adapter"), "main").expect("sync");
 
-    assert_eq!(outcome, GateSync::AlreadyGated { ruleset: "Protect main".to_owned() });
-    assert!(writes(&server).is_empty(), "sync wrote to a gated ruleset: {:?}", writes(&server));
+    assert_eq!(outcome, MergeRuleSync::AlreadyRequired { ruleset: "Protect main".to_owned() });
+    assert!(writes(&server).is_empty(), "sync wrote to a ruleset that already blocks merges: {:?}", writes(&server));
 }
 
 /// Runs doctor on a standard repository whose default branch is `main`, reading rulesets from `forge`.
-fn merge_gate_finding(forge: Result<&dyn CodeForge, &str>) -> Option<DoctorFinding> {
-    let repo = TempRepo::new("doctor-merge-gate").ok()?;
+fn merge_rule_finding(forge: Result<&dyn CodeForge, &str>) -> Option<DoctorFinding> {
+    let repo = TempRepo::new("doctor-merge-rule").ok()?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
-    run_doctor(&repo.path, forge).into_iter().find(|f| f.check == "merge-gate")
+    run_doctor(&repo.path, forge).into_iter().find(|f| f.check == "merge-rule")
 }
 
 fn diagnose(rulesets: Vec<Value>) -> Option<DoctorFinding> {
     let server = ruleset_server(rulesets).ok()?;
-    merge_gate_finding(Ok(&github_at(&server).ok()?))
+    merge_rule_finding(Ok(&github_at(&server).ok()?))
 }
 
 #[test]
-fn diagnose_passes_a_gate_only_the_repository_admin_role_can_bypass() {
+fn diagnose_passes_a_rule_only_the_repository_admin_role_can_bypass() {
     let finding = diagnose(vec![protect_main(&[ci_check(), review_triage_from_ci()], &[repository_admin()])])
-        .expect("merge-gate finding");
+        .expect("merge-rule finding");
 
     assert_eq!(finding.status, CheckStatus::Pass, "{}", finding.detail);
     assert_eq!(
@@ -218,7 +218,7 @@ fn diagnose_passes_a_gate_only_the_repository_admin_role_can_bypass() {
 
 #[test]
 fn diagnose_fails_when_the_default_branch_does_not_require_review_triage() {
-    let finding = diagnose(vec![protect_main(&[ci_check()], &[repository_admin()])]).expect("merge-gate finding");
+    let finding = diagnose(vec![protect_main(&[ci_check()], &[repository_admin()])]).expect("merge-rule finding");
 
     assert_eq!(finding.status, CheckStatus::Fail);
     assert_eq!(finding.detail, "`main` does not require `Review triage` from CI; `egregore sync` adds it");
@@ -229,7 +229,7 @@ fn diagnose_fails_when_any_app_can_satisfy_the_review_triage_check() {
     let unpinned = json!({ "context": "Review triage" });
 
     let finding =
-        diagnose(vec![protect_main(&[ci_check(), unpinned], &[repository_admin()])]).expect("merge-gate finding");
+        diagnose(vec![protect_main(&[ci_check(), unpinned], &[repository_admin()])]).expect("merge-rule finding");
 
     assert_eq!(finding.status, CheckStatus::Fail);
     assert!(finding.detail.contains("does not require `Review triage` from CI"), "{}", finding.detail);
@@ -238,7 +238,7 @@ fn diagnose_fails_when_any_app_can_satisfy_the_review_triage_check() {
 #[test]
 fn diagnose_fails_naming_whoever_else_can_bypass_review_triage() {
     let finding = diagnose(vec![protect_main(&[review_triage_from_ci()], &[repository_admin(), team(42)])])
-        .expect("merge-gate finding");
+        .expect("merge-rule finding");
 
     assert_eq!(finding.status, CheckStatus::Fail);
     assert_eq!(finding.detail, "Team 42 can bypass `Review triage` on `main`");
@@ -249,7 +249,7 @@ fn diagnose_counts_a_repository_role_other_than_admin_as_someone_else() {
     let maintain_role = json!({ "actor_id": 2, "actor_type": "RepositoryRole", "bypass_mode": "always" });
 
     let finding =
-        diagnose(vec![protect_main(&[review_triage_from_ci()], &[maintain_role])]).expect("merge-gate finding");
+        diagnose(vec![protect_main(&[review_triage_from_ci()], &[maintain_role])]).expect("merge-rule finding");
 
     assert_eq!(finding.status, CheckStatus::Fail);
     assert_eq!(finding.detail, "RepositoryRole 2 can bypass `Review triage` on `main`");
@@ -260,7 +260,7 @@ fn diagnose_skips_when_the_token_cannot_see_who_can_bypass() {
     let mut hidden = protect_main(&[review_triage_from_ci()], &[]);
     hidden["bypass_actors"] = Value::Null;
 
-    let finding = diagnose(vec![hidden]).expect("merge-gate finding");
+    let finding = diagnose(vec![hidden]).expect("merge-rule finding");
 
     assert_eq!(finding.status, CheckStatus::Skip);
     assert!(finding.detail.contains("needs admin access"), "{}", finding.detail);
@@ -268,8 +268,8 @@ fn diagnose_skips_when_the_token_cannot_see_who_can_bypass() {
 
 #[test]
 fn diagnose_skips_with_the_reason_it_has_no_forge() {
-    let finding = merge_gate_finding(Err("pass --repo <owner/repo> to read the repository on the forge"))
-        .expect("merge-gate finding");
+    let finding = merge_rule_finding(Err("pass --repo <owner/repo> to read the repository on the forge"))
+        .expect("merge-rule finding");
 
     assert_eq!(finding.status, CheckStatus::Skip);
     assert!(finding.detail.contains("pass --repo"), "{}", finding.detail);

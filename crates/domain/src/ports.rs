@@ -260,7 +260,7 @@ pub struct CommitStatusRequest {
     pub context: String,
     pub sha: String,
     pub conclusion: CheckConclusion,
-    /// Where the status links for details; empty when it links nowhere.
+    /// Where the status links for details, or empty when it links nowhere.
     pub target_url: String,
     pub description: String,
 }
@@ -282,7 +282,7 @@ pub enum Bypasser {
     Other(String),
 }
 
-/// A repository's branch ruleset, reduced to the parts that gate a merge on a status check.
+/// A repository's branch ruleset, reduced to the parts that block a merge on a status check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchRuleset {
     pub id: u64,
@@ -630,7 +630,7 @@ pub trait CodeForge {
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn add_merge_gate(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()>;
+    fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()>;
 
     /// Creates a ruleset named `name` on `branch` that requires `check` and that only the repository admin role can
     /// bypass.
@@ -638,7 +638,7 @@ pub trait CodeForge {
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn create_merge_gate(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()>;
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()>;
 
     /// Enables auto-merge on a pull request node ID.
     ///

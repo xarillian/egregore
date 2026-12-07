@@ -561,7 +561,7 @@ impl CodeForge for GitHubAdapter {
         ids.into_iter().map(|id| self.get_ruleset(id)?.into_branch_ruleset()).collect()
     }
 
-    fn add_merge_gate(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()> {
+    fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()> {
         let mut ruleset = self.get_ruleset(ruleset_id)?;
         require_check(&mut ruleset.rules, check)?;
         let bypass_actors = ruleset.bypass_actors.get_or_insert_with(Vec::new);
@@ -574,7 +574,7 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
-    fn create_merge_gate(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()> {
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()> {
         let mut rules = Vec::new();
         require_check(&mut rules, check)?;
         let path = format!("/repos/{}/{}/rulesets", self.repo.owner, self.repo.name);

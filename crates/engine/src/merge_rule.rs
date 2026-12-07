@@ -1,4 +1,4 @@
-//! The `Review triage` merge gate: a status check the default branch's ruleset requires, which only the repository
+//! The `Review triage` merge rule: a status check the default branch's ruleset requires, which only the repository
 //! admin role can merge past. `egregore sync` sets it up and `egregore diagnose` catches drift.
 
 use egregore_domain::error::Result;
@@ -10,13 +10,13 @@ use crate::doctor::{CheckStatus, DoctorFinding};
 pub const REVIEW_TRIAGE: &str = "Review triage";
 
 /// Name of the ruleset `egregore sync` creates when no ruleset applies to the default branch.
-const GATE_RULESET: &str = "Review triage gate";
+const NEW_RULESET: &str = "Require review triage";
 
 /// What `egregore sync` did to the default branch's rulesets.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GateSync {
+pub enum MergeRuleSync {
     /// The ruleset already required the check and let the repository admin role bypass it.
-    AlreadyGated { ruleset: String },
+    AlreadyRequired { ruleset: String },
     /// The ruleset now requires the check and lets the repository admin role bypass it.
     AddedTo { ruleset: String },
     /// No ruleset applied to the branch, so sync created one.
@@ -25,31 +25,31 @@ pub enum GateSync {
 
 /// Makes `branch` require `Review triage` from CI, with the repository admin role as a bypass actor.
 ///
-/// Adds the gate to the first ruleset that applies to `branch`, or creates a ruleset when none does. Leaves a ruleset
-/// that already gates merges unchanged.
+/// Adds the rule to the first ruleset that applies to `branch`, or creates a ruleset when none does. Leaves a ruleset
+/// that already blocks merges unchanged.
 ///
 /// # Errors
 ///
 /// Returns [`egregore_domain::error::Error::Forge`] or [`egregore_domain::error::Error::Http`] on API failure.
-pub fn sync_merge_gate(forge: &dyn CodeForge, branch: &str) -> Result<GateSync> {
+pub fn sync_merge_rule(forge: &dyn CodeForge, branch: &str) -> Result<MergeRuleSync> {
     let check = review_triage_check();
     let rulesets = forge.branch_rulesets(branch)?;
-    if let Some(gated) = rulesets.iter().find(|ruleset| gates_merges(ruleset, &check)) {
-        return Ok(GateSync::AlreadyGated { ruleset: gated.name.clone() });
+    if let Some(blocking) = rulesets.iter().find(|ruleset| blocks_merges(ruleset, &check)) {
+        return Ok(MergeRuleSync::AlreadyRequired { ruleset: blocking.name.clone() });
     }
     if let Some(first) = rulesets.first() {
-        forge.add_merge_gate(first.id, &check)?;
-        return Ok(GateSync::AddedTo { ruleset: first.name.clone() });
+        forge.add_merge_rule(first.id, &check)?;
+        return Ok(MergeRuleSync::AddedTo { ruleset: first.name.clone() });
     }
-    forge.create_merge_gate(GATE_RULESET, branch, &check)?;
-    Ok(GateSync::Created { ruleset: GATE_RULESET.to_owned() })
+    forge.create_merge_rule(NEW_RULESET, branch, &check)?;
+    Ok(MergeRuleSync::Created { ruleset: NEW_RULESET.to_owned() })
 }
 
 /// Checks that `branch` requires `Review triage` from CI and that no one but the repository admin role can bypass it.
 ///
 /// `forge` is the forge to read rulesets from, or the reason it is unavailable.
-pub(crate) fn check_merge_gate(forge: std::result::Result<&dyn CodeForge, &str>, branch: &str) -> DoctorFinding {
-    let finding = |status, detail: String| DoctorFinding { check: "merge-gate".to_owned(), status, detail };
+pub(crate) fn check_merge_rule(forge: std::result::Result<&dyn CodeForge, &str>, branch: &str) -> DoctorFinding {
+    let finding = |status, detail: String| DoctorFinding { check: "merge-rule".to_owned(), status, detail };
     let forge = match forge {
         Ok(forge) => forge,
         Err(reason) => return finding(CheckStatus::Skip, format!("cannot read the forge: {reason}")),
@@ -65,10 +65,10 @@ pub(crate) fn check_merge_gate(forge: std::result::Result<&dyn CodeForge, &str>,
         let detail = format!("`{branch}` does not require `{REVIEW_TRIAGE}` from CI; `egregore sync` adds it");
         return finding(CheckStatus::Fail, detail);
     }
-    if let Some(gate) = requiring.iter().find(|ruleset| only_admin_bypasses(ruleset)) {
+    if let Some(rule) = requiring.iter().find(|ruleset| only_admin_bypasses(ruleset)) {
         let detail = format!(
             "ruleset `{}` requires `{REVIEW_TRIAGE}` on `{branch}`, and only the repository admin role can bypass it",
-            gate.name
+            rule.name
         );
         return finding(CheckStatus::Pass, detail);
     }
@@ -76,12 +76,12 @@ pub(crate) fn check_merge_gate(forge: std::result::Result<&dyn CodeForge, &str>,
     finding(CheckStatus::Fail, format!("{others} can bypass `{REVIEW_TRIAGE}` on `{branch}`"))
 }
 
-/// Only CI may satisfy the check, so a status an agent posts under the same context never opens the gate.
+/// Only CI may satisfy the check, so a status an agent posts under the same context never satisfies the rule.
 fn review_triage_check() -> RequiredCheck {
     RequiredCheck { context: REVIEW_TRIAGE.to_owned(), ci_only: true }
 }
 
-fn gates_merges(ruleset: &BranchRuleset, check: &RequiredCheck) -> bool {
+fn blocks_merges(ruleset: &BranchRuleset, check: &RequiredCheck) -> bool {
     ruleset.required_checks.contains(check) && ruleset.bypassers.contains(&Bypasser::RepositoryAdmin)
 }
 

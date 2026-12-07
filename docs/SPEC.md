@@ -237,16 +237,16 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
    Judges the working tree's diff against `.agents/lints/*.yml`. See [Decision-model lints](#decision-model-lints).
 
 8. **`egregore sync`, `egregore diagnose`, `egregore brief`, and `egregore tally`**
-   `sync` reconciles labels, the GitHub caller stub, and the [merge gate](#merge-gate). `diagnose` checks the manifest, the guardrails and whether they cover the protected list, classifiers, lints, manifest, and CI entry point, the classifiers and lints themselves, the triage secrets in the repository's triage environment and the merge gate (with `--repo`), and each local decision model's file and command.
+   `sync` reconciles labels, the GitHub caller stub, and the [merge rule](#merge-rule). `diagnose` checks the manifest, the guardrails and whether they cover the protected list, classifiers, lints, manifest, and CI entry point, the classifiers and lints themselves, the triage secrets in the repository's triage environment and the merge rule (with `--repo`), and each local decision model's file and command. `brief` builds or sends the morning digest. `tally` prints tuning metrics from the ledger.
 
-### Merge gate
+### Merge rule
 
 GitHub blocks a merge while review triage does not pass, for everyone except the maintainer.
 
 - **The rule:** a ruleset that applies to the default branch requires the `Review triage` status from GitHub Actions. Pinning the check to the GitHub Actions app means a status that anyone else posts under the same name, an agent with a token included, does not satisfy it.
 - **The bypass:** the repository admin role is the only bypass actor, with `pull_request` mode, so the maintainer can merge a pull request past a hold without gaining direct pushes to the branch. Approving the head commit or adding `egregore:bypass` still turns the status to `success` without a bypass.
-- **`egregore sync`:** adds the required check and the admin bypass to the first of the repository's own rulesets that applies to the default branch, replacing a `Review triage` check that is not pinned to GitHub Actions and keeping every other rule and bypass actor. Without such a ruleset it creates `Review triage gate` on the default branch. A ruleset that already gates merges is left alone. `--labels-only` and GitLab skip the gate.
-- **`egregore diagnose`:** the `merge-gate` check fails when no ruleset on the default branch requires `Review triage` from GitHub Actions, or when anyone other than the repository admin role can bypass every ruleset that does. It skips when the forge cannot be read, such as without `--repo` or with a token that cannot see a ruleset's bypass actors. `brief` builds or sends the morning digest. `tally` prints tuning metrics from the ledger.
+- **`egregore sync`:** adds the required check and the admin bypass to the first of the repository's own rulesets that applies to the default branch, replacing a `Review triage` check that is not pinned to GitHub Actions and keeping every other rule and bypass actor. Without such a ruleset it creates `Require review triage` on the default branch. Sync leaves a ruleset that already blocks merges unchanged. `--labels-only` and GitLab skip the rule.
+- **`egregore diagnose`:** the `merge-rule` check fails when no ruleset on the default branch requires `Review triage` from GitHub Actions, or when anyone other than the repository admin role can bypass every ruleset that does. It skips when the forge cannot be read, such as without `--repo` or with a token that cannot see a ruleset's bypass actors.
 
 ## Usage optimization
 

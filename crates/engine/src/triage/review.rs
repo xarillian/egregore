@@ -27,7 +27,7 @@ use egregore_domain::triage::summary::{ReviewClassifierSummary, ReviewJudgement,
 
 use crate::change::{WorkingChange, working_change};
 use crate::lint::{judge_lints, lints_need_a_model};
-use crate::merge_gate::REVIEW_TRIAGE;
+use crate::merge_rule::REVIEW_TRIAGE;
 
 /// Controls whether review triage fetches PR refs from `origin` or inspects already-local commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

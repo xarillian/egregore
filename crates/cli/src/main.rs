@@ -44,7 +44,7 @@ use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LintDeps, run_lints};
-use egregore_engine::merge_gate::{GateSync, REVIEW_TRIAGE, sync_merge_gate};
+use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
@@ -144,7 +144,7 @@ enum Commands {
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
-    /// Synchronize forge labels and, for GitHub, the review triage merge gate and the reusable workflow caller stubs.
+    /// Synchronize forge labels and, for GitHub, the review triage merge rule and the reusable workflow caller stubs.
     Sync {
         /// Repository slug (`owner/repo`). Required unless `--workflows-only` is set.
         #[arg(long)]
@@ -155,16 +155,16 @@ enum Commands {
         /// Git ref of `xarillian/egregore` referenced by generated workflow stubs.
         #[arg(long, default_value = "main")]
         egregore_ref: String,
-        /// Synchronize only forge labels, without the merge gate or the workflow stubs.
+        /// Synchronize only forge labels, without the merge rule or the workflow stubs.
         #[arg(long, conflicts_with = "workflows_only")]
         labels_only: bool,
         /// Write only the GitHub workflow stubs without calling the forge.
         #[arg(long)]
         workflows_only: bool,
     },
-    /// Verify `.agents/` configuration, guardrails, protected list, classifiers, triage secrets, and the merge gate.
+    /// Verify `.agents/` configuration, guardrails, protected list, classifiers, triage secrets, and the merge rule.
     Diagnose {
-        /// Repository slug (`owner/repo`) whose triage environment and merge gate to check. Skips those checks when unset.
+        /// Repository slug (`owner/repo`) whose triage environment and merge rule to check. Skips those checks when unset.
         #[arg(long)]
         repo: Option<String>,
         /// Target repository checkout path.
@@ -372,8 +372,12 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     report.unchanged_labels.len()
                 )?;
                 if !labels_only && config.forge.kind == ForgeKind::GitHub {
-                    let gate = sync_merge_gate(forge.as_ref(), &config.default_branch)?;
-                    writeln!(out, "Merge gate on {repo_id}: {}", describe_gate(&gate, &config.default_branch))?;
+                    let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch)?;
+                    writeln!(
+                        out,
+                        "Merge rule on {repo_id}: {}",
+                        describe_merge_rule(&outcome, &config.default_branch)
+                    )?;
                 }
             }
             if !labels_only {
@@ -923,15 +927,15 @@ fn manifest_or_default(repo_path: &Path) -> Result<ProjectConfig> {
 }
 
 /// Describes what `egregore sync` did to the rulesets on `branch`.
-fn describe_gate(gate: &GateSync, branch: &str) -> String {
-    match gate {
-        GateSync::AlreadyGated { ruleset } => {
+fn describe_merge_rule(outcome: &MergeRuleSync, branch: &str) -> String {
+    match outcome {
+        MergeRuleSync::AlreadyRequired { ruleset } => {
             format!("ruleset `{ruleset}` already requires `{REVIEW_TRIAGE}` on `{branch}`.")
         }
-        GateSync::AddedTo { ruleset } => format!(
+        MergeRuleSync::AddedTo { ruleset } => format!(
             "ruleset `{ruleset}` now requires `{REVIEW_TRIAGE}` on `{branch}`, and the repository admin role can bypass it."
         ),
-        GateSync::Created { ruleset } => format!(
+        MergeRuleSync::Created { ruleset } => format!(
             "created ruleset `{ruleset}`, which requires `{REVIEW_TRIAGE}` on `{branch}` and lets only the repository \
              admin role bypass it."
         ),
