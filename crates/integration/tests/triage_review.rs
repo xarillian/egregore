@@ -1,6 +1,8 @@
 mod support;
 
+use std::fs;
 use std::io;
+use std::path::PathBuf;
 
 use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
@@ -117,7 +119,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
             })
             .to_string(),
         ),
-        ("POST", "/repos/xarillian/egregore/check-runs") => (201, "{}".to_owned()),
+        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -165,6 +167,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
             head_sha: Some(head_sha),
             event_name: "workflow_run".to_owned(),
             run_url: "https://example.invalid/run/1".to_owned(),
+            step_summary: None,
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
@@ -175,7 +178,10 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
     assert_eq!(conclusion, CheckConclusion::Success);
     assert_eq!(jev_server.requests().len(), 1);
     let reqs = github_server.requests();
-    assert!(reqs.iter().any(|r| r.path == "/repos/xarillian/egregore/check-runs" && r.body.contains("\"success\"")));
+    assert!(
+        reqs.iter()
+            .any(|r| r.path.starts_with("/repos/xarillian/egregore/statuses/") && r.body.contains("\"success\""))
+    );
     assert!(reqs.iter().any(|r| r.path == "/graphql" && r.body.contains("SQUASH")));
 }
 
@@ -220,7 +226,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
         ),
         ("GET", "/repos/xarillian/work/pulls/7/reviews?per_page=100")
         | ("GET", "/repos/xarillian/work/issues/7/events?per_page=100") => (200, "[]".to_owned()),
-        ("POST", "/repos/xarillian/work/check-runs") => (201, "{}".to_owned()),
+        ("POST", p) if p.starts_with("/repos/xarillian/work/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -297,6 +303,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
             head_sha: None,
             event_name: "workflow_dispatch".to_owned(),
             run_url: "https://example.invalid/run/linear".to_owned(),
+            step_summary: None,
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
@@ -339,7 +346,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
                 .to_string(),
         ),
         ("GET", "/repos/xarillian/egregore/issues/50/events?per_page=100") => (200, "[]".to_owned()),
-        ("POST", "/repos/xarillian/egregore/check-runs") => (201, "{}".to_owned()),
+        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -383,6 +390,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
             head_sha: None,
             event_name: "workflow_dispatch".to_owned(),
             run_url: "https://example.invalid/run/2".to_owned(),
+            step_summary: None,
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
@@ -448,7 +456,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
         ),
         ("GET", "/repos/xarillian/egregore/pulls/51/reviews?per_page=100")
         | ("GET", "/repos/xarillian/egregore/issues/51/events?per_page=100") => (200, "[]".to_owned()),
-        ("POST", "/repos/xarillian/egregore/check-runs") => (201, "{}".to_owned()),
+        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -479,6 +487,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
             head_sha: None,
             event_name: "pull_request_target".to_owned(),
             run_url: "https://example.invalid/run/3".to_owned(),
+            step_summary: Some(step_summary_path(&repo)),
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
@@ -489,18 +498,15 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
     assert_eq!(conclusion, CheckConclusion::ActionRequired);
     assert!(jev_server.requests().is_empty());
 
-    let check_req = github_server
-        .requests()
-        .into_iter()
-        .find(|r| r.path == "/repos/xarillian/egregore/check-runs")
-        .expect("check run posted");
-    assert!(check_req.body.contains("action_required"));
-    assert!(check_req.body.contains("CI has not passed"));
-    assert!(check_req.body.contains("Changes protected files"));
-    assert!(check_req.body.contains("Adds forbidden call"));
-    assert!(check_req.body.contains("Names no tracked issue"));
-    assert!(check_req.body.contains("egregore:review"));
-    assert!(check_req.body.contains("over the limit of 10"));
+    let status = published_check(&github_server).expect("Review triage status published");
+    assert_eq!(status["state"], "failure");
+    let summary = step_summary(&repo).expect("job summary written");
+    assert!(summary.contains("CI has not passed"), "{summary}");
+    assert!(summary.contains("Changes protected files"), "{summary}");
+    assert!(summary.contains("Adds forbidden call"), "{summary}");
+    assert!(summary.contains("Names no tracked issue"), "{summary}");
+    assert!(summary.contains("egregore:review"), "{summary}");
+    assert!(summary.contains("over the limit of 10"), "{summary}");
 }
 
 #[test]
@@ -567,7 +573,7 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
             })
             .to_string(),
         ),
-        ("POST", "/repos/xarillian/egregore/check-runs") => (201, "{}".to_owned()),
+        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -615,6 +621,7 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
             head_sha: None,
             event_name: "pull_request_target".to_owned(),
             run_url: "https://example.invalid/run/4".to_owned(),
+            step_summary: Some(step_summary_path(&repo)),
             repo_path: repo.path.clone(),
             maintainer: "xarillian".to_owned(),
             commit_source: CommitSource::LocalRepo,
@@ -625,13 +632,11 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
     assert_eq!(conclusion, CheckConclusion::ActionRequired);
     assert_eq!(jev_server.requests().len(), 1);
 
-    let check_req = github_server
-        .requests()
-        .into_iter()
-        .find(|r| r.path == "/repos/xarillian/egregore/check-runs")
-        .expect("check run");
-    assert!(check_req.body.contains("Full classifier breakdown"));
-    assert!(check_req.body.contains("| Hold | `diff` |"));
+    let status = published_check(&github_server).expect("Review triage status published");
+    assert_eq!(status["state"], "failure");
+    let summary = step_summary(&repo).expect("job summary written");
+    assert!(summary.contains("Full classifier breakdown"), "{summary}");
+    assert!(summary.contains("| Hold | `diff` |"), "{summary}");
 }
 
 /// Starts a repository and GitHub mock whose pull request passes every fixed rule, so triage reaches the classifier.
@@ -643,7 +648,7 @@ fn pr_ready_for_classifier(name: &str) -> io::Result<(TempRepo, String, MockServ
 #[derive(Clone, Copy)]
 struct ForgeAnswers {
     ci_conclusion: &'static str,
-    check_run_status: u16,
+    commit_status: u16,
     disable_auto_merge_status: u16,
     /// Lines the pull request deletes, beside the one it adds.
     deletions: usize,
@@ -657,7 +662,7 @@ impl ForgeAnswers {
     /// Passes CI and accepts every write.
     const PASSING: Self = Self {
         ci_conclusion: "success",
-        check_run_status: 201,
+        commit_status: 201,
         disable_auto_merge_status: 200,
         deletions: 1,
         generated_lines: 0,
@@ -669,7 +674,7 @@ impl ForgeAnswers {
 
 /// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
 fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, String, MockServer)> {
-    let ForgeAnswers { ci_conclusion, check_run_status, disable_auto_merge_status, deletions, generated_lines, body } =
+    let ForgeAnswers { ci_conclusion, commit_status, disable_auto_merge_status, deletions, generated_lines, body } =
         answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
@@ -726,7 +731,7 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
             })
             .to_string(),
         ),
-        ("POST", "/repos/xarillian/egregore/check-runs") => (check_run_status, "{}".to_owned()),
+        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (commit_status, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     })?;
     Ok((repo, head_sha, github_server))
@@ -752,19 +757,32 @@ fn dispatch_input(repo: &TempRepo) -> ReviewTriageInput {
         head_sha: None,
         event_name: "workflow_dispatch".to_owned(),
         run_url: "https://example.invalid/run/9".to_owned(),
+        step_summary: Some(step_summary_path(repo)),
         repo_path: repo.path.clone(),
         maintainer: "xarillian".to_owned(),
         commit_source: CommitSource::LocalRepo,
     }
 }
 
+/// Returns the `Review triage` commit status review triage posted, with the commit it posted to under `sha`.
 fn published_check(server: &MockServer) -> Option<serde_json::Value> {
-    let request = server.requests().into_iter().find(|r| r.path == "/repos/xarillian/egregore/check-runs")?;
-    serde_json::from_str(&request.body).ok()
+    let request = server.requests().into_iter().find(|r| r.path.starts_with("/repos/xarillian/egregore/statuses/"))?;
+    let mut status: serde_json::Value = serde_json::from_str(&request.body).ok()?;
+    status["sha"] = request.path.rsplit('/').next()?.into();
+    Some(status)
+}
+
+/// Where review triage writes `repo`'s job summary. It sits inside `.git`, so the change under review never sees it.
+fn step_summary_path(repo: &TempRepo) -> PathBuf {
+    repo.path.join(".git").join("step-summary.md")
+}
+
+fn step_summary(repo: &TempRepo) -> io::Result<String> {
+    fs::read_to_string(step_summary_path(repo))
 }
 
 #[test]
-fn missing_classifier_key_publishes_action_required_check_and_fails() {
+fn missing_classifier_key_publishes_action_required_status_and_fails() {
     let (repo, head_sha, github_server) = pr_ready_for_classifier("review-no-key").expect("fixture");
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
@@ -789,10 +807,11 @@ fn missing_classifier_key_publishes_action_required_check_and_fails() {
 
     assert!(outcome.is_err(), "triage must fail so the workflow run shows red");
     let check = published_check(&github_server).expect("Review triage check published");
-    assert_eq!(check["name"], "Review triage");
-    assert_eq!(check["head_sha"], head_sha.as_str());
-    assert_eq!(check["conclusion"], "action_required");
-    let title = check["output"]["title"].as_str().expect("title");
+    assert_eq!(check["context"], "Review triage");
+    assert_eq!(check["sha"], head_sha.as_str());
+    assert_eq!(check["target_url"], "https://example.invalid/run/9");
+    assert_eq!(check["state"], "failure");
+    let title = check["description"].as_str().expect("title");
     assert!(title.contains("TYPESAFE_API_KEY must be set"), "title names the reason: {title}");
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
     let verdicts = ledger.verdicts.borrow();
@@ -834,17 +853,17 @@ fn rejected_classifier_key_publishes_the_failure_without_the_key() {
 
     assert!(!err.to_string().contains(secret));
     let check = published_check(&github_server).expect("Review triage check published");
-    assert_eq!(check["conclusion"], "action_required");
-    let title = check["output"]["title"].as_str().expect("title");
+    assert_eq!(check["state"], "failure");
+    let title = check["description"].as_str().expect("title");
     assert!(title.contains("HTTP 401"), "title names the failure: {title}");
     assert!(!check.to_string().contains(secret), "check leaks the key: {check}");
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
 }
 
 #[test]
-fn classifier_failure_names_the_publish_failure_when_the_check_cannot_publish() {
+fn classifier_failure_names_the_publish_failure_when_the_status_cannot_publish() {
     let (repo, _head_sha, github_server) =
-        auto_merging_pr("review-no-key-no-check", ForgeAnswers { check_run_status: 403, ..ForgeAnswers::PASSING })
+        auto_merging_pr("review-no-key-no-check", ForgeAnswers { commit_status: 403, ..ForgeAnswers::PASSING })
             .expect("fixture");
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
@@ -868,7 +887,7 @@ fn classifier_failure_names_the_publish_failure_when_the_check_cannot_publish() 
 
     let message = err.to_string();
     assert!(message.contains("TYPESAFE_API_KEY must be set"), "error names the classifier failure: {message}");
-    assert!(message.contains("publishing the Review triage check failed"), "error names the publish: {message}");
+    assert!(message.contains("publishing the Review triage status failed"), "error names the publish: {message}");
     assert!(disabled_auto_merge(&github_server), "a failed publish must not leave auto-merge on");
 }
 
@@ -1023,8 +1042,8 @@ impl LedgerStore for VerdictLedger {
 }
 
 #[test]
-fn fixed_rules_hold_turns_off_auto_merge_when_the_check_cannot_publish() {
-    let answers = ForgeAnswers { check_run_status: 403, ..ForgeAnswers::FAILING_CI };
+fn fixed_rules_hold_turns_off_auto_merge_when_the_status_cannot_publish() {
+    let answers = ForgeAnswers { commit_status: 403, ..ForgeAnswers::FAILING_CI };
     let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-no-check", answers).expect("fixture");
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
@@ -1040,12 +1059,12 @@ fn fixed_rules_hold_turns_off_auto_merge_when_the_check_cannot_publish() {
     let err = run_review_triage(&deps, &dispatch_input(&repo)).expect_err("triage fails");
 
     let message = err.to_string();
-    assert!(message.contains("publishing the Review triage check failed"), "error names the publish: {message}");
+    assert!(message.contains("publishing the Review triage status failed"), "error names the publish: {message}");
     assert!(disabled_auto_merge(&github_server), "a failed publish must not leave auto-merge on");
 }
 
 #[test]
-fn hold_still_publishes_the_check_when_auto_merge_cannot_be_turned_off() {
+fn hold_still_publishes_the_status_when_auto_merge_cannot_be_turned_off() {
     let answers = ForgeAnswers { disable_auto_merge_status: 502, ..ForgeAnswers::FAILING_CI };
     let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-no-disable", answers).expect("fixture");
     let github = GitHubAdapter::with_urls(
@@ -1063,9 +1082,9 @@ fn hold_still_publishes_the_check_when_auto_merge_cannot_be_turned_off() {
 
     let message = err.to_string();
     assert!(message.contains("turning off auto-merge failed"), "error names the auto-merge failure: {message}");
-    assert!(!message.contains("publishing the Review triage check failed"), "the check published: {message}");
+    assert!(!message.contains("publishing the Review triage status failed"), "the check published: {message}");
     let check = published_check(&github_server).expect("Review triage check published");
-    assert_eq!(check["conclusion"], "action_required");
+    assert_eq!(check["state"], "failure");
 }
 
 /// Decides review triage on pull request 42 the way `triage review --dry-run --pr 42` does, with a ledger that would
@@ -1107,7 +1126,7 @@ fn forge_writes(server: &MockServer) -> Vec<String> {
 }
 
 #[test]
-fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_check() {
+fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_status() {
     let (repo, _head_sha, server) = auto_merging_pr("review-dry-run-hold", ForgeAnswers::FAILING_CI).expect("fixture");
     let ledger = VerdictLedger::default();
 
@@ -1121,7 +1140,7 @@ fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_c
 }
 
 #[test]
-fn dry_run_passes_a_classified_pull_request_without_enabling_auto_merge_or_publishing_a_check() {
+fn dry_run_passes_a_classified_pull_request_without_enabling_auto_merge_or_publishing_a_status() {
     let (repo, _head_sha, server) = pr_ready_for_classifier("review-dry-run-pass").expect("fixture");
     repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[review]\nauto_merge = \"squash\"\n")
         .expect("auto-merge config");
@@ -1193,21 +1212,15 @@ fn pull_request_at_the_line_limit_passes_the_size_rule() {
     assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
 }
 
-/// Publishes review triage on pull request 42, classified by `model`, and returns the published check and the verdict
+/// Publishes review triage on pull request 42, classified by `model`, and returns what it published and the verdict
 /// the ledger recorded.
-fn publish_classified(
-    name: &str,
-    model: &FixedModel,
-) -> egregore_domain::error::Result<(serde_json::Value, RecordedVerdict)> {
+fn publish_classified(name: &str, model: &FixedModel) -> egregore_domain::error::Result<(Published, RecordedVerdict)> {
     let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
     publish_on(&repo, &server, model)
 }
 
 /// Publishes review triage on pull request 42 in `repo`, whose checkout carries `COMMENTS_LINT`, judged by `model`.
-fn publish_linted(
-    name: &str,
-    model: &FixedModel,
-) -> egregore_domain::error::Result<(serde_json::Value, RecordedVerdict)> {
+fn publish_linted(name: &str, model: &FixedModel) -> egregore_domain::error::Result<(Published, RecordedVerdict)> {
     let (repo, _head_sha, server) = pr_ready_for_classifier(name)?;
     repo.write(".agents/lints/comments.yml", COMMENTS_LINT)?;
     publish_on(&repo, &server, model)
@@ -1217,7 +1230,7 @@ fn publish_on(
     repo: &TempRepo,
     server: &MockServer,
     model: &FixedModel,
-) -> egregore_domain::error::Result<(serde_json::Value, RecordedVerdict)> {
+) -> egregore_domain::error::Result<(Published, RecordedVerdict)> {
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore")?,
         &server.base_url,
@@ -1237,20 +1250,20 @@ fn publish_on(
 
     run_review_triage(&deps, &dispatch_input(repo))?;
 
-    let check = published_check(server).ok_or_else(|| Error::Forge("no Review triage check published".to_owned()))?;
+    let status = published_check(server).ok_or_else(|| Error::Forge("no Review triage status published".to_owned()))?;
     let verdict =
         ledger.verdicts.borrow().first().cloned().ok_or_else(|| Error::Database("no verdict recorded".to_owned()))?;
-    Ok((check, verdict))
+    Ok((Published { status, summary: step_summary(repo)? }, verdict))
 }
 
 #[test]
-fn classifier_hold_names_the_held_classifier_on_the_check_and_in_the_ledger() {
+fn classifier_hold_names_the_held_classifier_on_the_status_and_in_the_ledger() {
     let model = FixedModel::answering("diff", "different", 0.9, "same_intent");
 
-    let (check, verdict) = publish_classified("review-classifier-hold", &model).expect("triage publishes");
+    let (published, verdict) = publish_classified("review-classifier-hold", &model).expect("triage publishes");
 
-    assert_eq!(check["conclusion"], "action_required");
-    assert_eq!(check["output"]["title"], "Requires maintainer review: Classifier held diff");
+    assert_eq!(published.status["state"], "failure");
+    assert_eq!(published.status["description"], "Requires maintainer review: Classifier held diff");
     assert_eq!(verdict.reasons_json, r#"["Classifier held diff"]"#);
     assert_eq!(verdict.classifiers_json, r#"["diff"]"#);
 }
@@ -1259,10 +1272,10 @@ fn classifier_hold_names_the_held_classifier_on_the_check_and_in_the_ledger() {
 fn classifier_pass_publishes_no_hold_reason_and_records_no_held_classifier() {
     let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
 
-    let (check, verdict) = publish_classified("review-classifier-pass", &model).expect("triage publishes");
+    let (published, verdict) = publish_classified("review-classifier-pass", &model).expect("triage publishes");
 
-    assert_eq!(check["conclusion"], "success");
-    assert_eq!(check["output"]["title"], "May merge on its own");
+    assert_eq!(published.status["state"], "success");
+    assert_eq!(published.status["description"], "May merge on its own");
     assert_eq!(verdict.reasons_json, "[]");
     assert_eq!(verdict.classifiers_json, "[]");
 }
@@ -1277,22 +1290,24 @@ fn classifier_passing_and_lint_clean_at(probability: f64) -> FixedModel {
     )
 }
 
-fn summary_of(check: &serde_json::Value) -> &str {
-    check["output"]["summary"].as_str().unwrap_or_default()
+/// What review triage published: the commit status, and the job summary its details link shows.
+struct Published {
+    status: serde_json::Value,
+    summary: String,
 }
 
 #[test]
-fn failing_lint_holds_published_triage_naming_the_lint_on_the_check_and_in_the_ledger() {
+fn failing_lint_holds_published_triage_naming_the_lint_on_the_status_and_in_the_ledger() {
     let model = classifier_passing_and_lint_clean_at(0.3);
 
-    let (check, verdict) = publish_linted("review-lint-hold", &model).expect("triage publishes");
+    let (published, verdict) = publish_linted("review-lint-hold", &model).expect("triage publishes");
 
-    assert_eq!(check["conclusion"], "action_required");
+    assert_eq!(published.status["state"], "failure");
     assert_eq!(
-        check["output"]["title"],
+        published.status["description"],
         "Requires maintainer review: lint:comments failed (clean; passing choices 0.30, needs 0.80)"
     );
-    let summary = summary_of(&check);
+    let summary = &published.summary;
     assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
     assert!(summary.contains("**1 of 1 lint fell below the 80% merge threshold:**"), "{summary}");
     assert!(summary.contains("| Hold | `lint:comments` |"), "{summary}");
@@ -1319,11 +1334,11 @@ fn lints_judge_only_the_diff_the_review_classifiers_see_on_the_same_model() {
 fn passing_lint_lets_published_triage_merge() {
     let model = classifier_passing_and_lint_clean_at(0.9);
 
-    let (check, verdict) = publish_linted("review-lint-pass", &model).expect("triage publishes");
+    let (published, verdict) = publish_linted("review-lint-pass", &model).expect("triage publishes");
 
-    assert_eq!(check["conclusion"], "success");
-    assert_eq!(check["output"]["title"], "May merge on its own");
-    let summary = summary_of(&check);
+    assert_eq!(published.status["state"], "success");
+    assert_eq!(published.status["description"], "May merge on its own");
+    let summary = &published.summary;
     assert!(summary.contains("**Lints passed:** `lint:comments` (90%)"), "{summary}");
     assert!(summary.contains("Full lint breakdown"), "{summary}");
     assert_eq!(verdict.reasons_json, "[]");
@@ -1335,10 +1350,10 @@ fn classifier_and_lint_holding_together_are_each_named() {
     let model = FixedModel::answering("diff", "different", 0.9, "same_intent")
         .and_answering("comments", "clean", 0.3, "restates");
 
-    let (check, verdict) = publish_linted("review-lint-and-classifier-hold", &model).expect("triage publishes");
+    let (published, verdict) = publish_linted("review-lint-and-classifier-hold", &model).expect("triage publishes");
 
     assert_eq!(
-        check["output"]["title"],
+        published.status["description"],
         "Requires maintainer review: Classifier held diff; lint:comments failed (clean; passing choices 0.30, needs \
          0.80)"
     );
@@ -1349,10 +1364,10 @@ fn classifier_and_lint_holding_together_are_each_named() {
 fn pull_request_without_lints_asks_the_model_once_and_shows_no_lints() {
     let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
 
-    let (check, _verdict) = publish_classified("review-no-lints", &model).expect("triage publishes");
+    let (published, _verdict) = publish_classified("review-no-lints", &model).expect("triage publishes");
 
     assert_eq!(model.requests_seen().len(), 1);
-    let summary = summary_of(&check);
+    let summary = &published.summary;
     assert!(!summary.contains("lint"), "{summary}");
 }
 
@@ -1469,9 +1484,9 @@ fn lints_without_a_decision_model_publish_the_cannot_classify_hold_and_fail() {
     let Err(Error::Config(message)) = outcome else { panic!("expected a config error, got {outcome:?}") };
     assert!(message.contains("lints need a decision model"), "{message}");
     let check = check.expect("Review triage check published");
-    assert_eq!(check["conclusion"], "action_required");
+    assert_eq!(check["state"], "failure");
     assert_eq!(
-        check["output"]["title"],
+        check["description"],
         "Review triage could not classify: Configuration error: lints need a decision model, but [classifier].backend \
          is `none`"
     );
@@ -1486,7 +1501,7 @@ fn project_without_lints_or_a_model_passes_on_fixed_rules_alone() {
     let (outcome, check, _ledger) = publish_without_a_model(&repo, &server).expect("forge adapter");
 
     assert_eq!(outcome.expect("triage concludes"), CheckConclusion::Success);
-    assert_eq!(check.expect("check")["output"]["title"], "May merge on its own (fixed rules only)");
+    assert_eq!(check.expect("check")["description"], "May merge on its own (fixed rules only)");
 }
 
 #[test]
@@ -1499,8 +1514,8 @@ fn invalid_lint_publishes_the_cannot_classify_hold_before_asking_the_model() {
 
     assert!(outcome.is_err(), "triage must fail so the workflow run shows red");
     let check = published_check(&server).expect("Review triage check published");
-    assert_eq!(check["conclusion"], "action_required");
-    let title = check["output"]["title"].as_str().unwrap_or_default();
+    assert_eq!(check["state"], "failure");
+    let title = check["description"].as_str().unwrap_or_default();
     assert!(title.starts_with("Review triage could not classify: "), "{title}");
     assert!(title.contains("invalid lint `broken`"), "{title}");
     assert!(model.requests_seen().is_empty());
