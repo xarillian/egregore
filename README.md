@@ -1,74 +1,65 @@
 # Egregore
 
-Egregore is a software factory that turns tracker issues into merged pull requests across several repositories. A classifier decides whether each issue is ready for a coding agent. A daemon on the maintainer's machine gives ready issues to agents in separate worktrees. A second classifier decides whether each agent's pull request can merge without a human review. All of it ships as one Rust binary, `egregore`.
+A single Rust binary (`egregore`) that turns tracker issues into merged pull requests across multiple repositories.
 
-Each project keeps the rules that define correct code for that project: its tests, linters, guardrails, and classifiers. Egregore runs the delivery around those rules. That split lets anyone build and test a project without Egregore installed.
+Each repo owns its definition of correctness (tests, lints, guardrails, classifiers); Egregore runs the delivery loop around them. Repos stay buildable and testable without Egregore installed. Egregore manages itself through the same pipeline.
 
-Egregore manages its own repository, so changes to Egregore go through the same triage as every other project.
+See [docs/SPEC.md](docs/SPEC.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
 
-[The specification](docs/SPEC.md) is the reference for labels, the project manifest, the daemon loop, and the ledger. Read it before you design or change a factory feature.
+## Pipeline
 
-## How an issue becomes a merged pull request
+1. **Issue triage** — Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`; failing ones move to `egregore:under-specified` with a comment listing what's missing.
+2. **Dispatch** — `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal.
+3. **Hooks** — `egregore hook` blocks edits to guarded files, checks commit messages and PR descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
+4. **Review & merge** — After CI, `egregore triage review` evaluates the PR using rules from the *default branch* and enables auto-merge if it passes. Approve the head commit or add `egregore:bypass` to skip classifiers.
+5. **CI repair** — On CI failure, the daemon resumes an agent in the PR's worktree to fix it (up to 2 attempts per head commit by default).
 
-An issue takes the following path through the factory:
+Supports GitHub (default), GitLab, and Linear (workflow states replace labels). Triage defaults to Jev, with agent-harness voting and local models via `chorus-decide` as alternatives.
 
-1. A maintainer labels the issue `egregore:triage`. A GitHub Actions job runs `egregore triage issue`, which checks fixed rules and scores the issue with the project's issue classifiers. A passing issue moves to `egregore:implementation`. A failing issue moves to `egregore:under-specified` and gets one comment that lists what is missing.
-2. The daemon (`egregore run`) collects ready issues from every configured project. It skips blocked issues and projects whose default branch fails CI. For each remaining issue, it picks a harness, model, and effort level, creates a worktree, and starts an agent in a Herdr terminal.
-3. While the agent works, `egregore hook` blocks edits to guarded files and checks commit messages. Before the agent opens a pull request, the hook checks the description and runs the project's lints. Before the session ends, the hook runs the project's `verify_cmd`.
-4. After CI finishes on the pull request, `egregore triage review` runs with the rules from the default branch, so a pull request cannot change the rules that judge it. It checks fixed rules and the review classifiers, posts a `Review triage` check, and turns on auto-merge when the check passes. To skip the classifiers, the maintainer approves the head commit or labels the pull request `egregore:bypass`.
-5. If CI fails, the daemon waits for the failure to settle and then resumes an agent in the pull request's worktree to fix it. By default, the daemon makes at most two repair attempts per head commit.
+## Setup
 
-Egregore records runs, triage verdicts, maintainer overrides, CI failures, and snags in a local SQLite ledger. `egregore tally` and the morning digest read from that ledger.
+Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 
-GitHub is the default forge and tracker. A project can use GitLab instead, or track issues in Linear, where workflow states take the place of the labels. Triage scores with Jev unless the project names another backend. The other backends are voting by agent harnesses such as Claude Code, or a local model that the machine runs through `chorus-decide`.
+```sh
+cargo install --path crates/cli
+```
 
-## Add a project
+To onboard a repo:
 
-To bring a repository under the factory, do these steps in a checkout of that repository:
+1. Add `.agents/egregore.toml`, `.agents/guardrails`, `.agents/protected`, and classifiers under `.agents/classifiers/{issues,review}/` (see [`.agents/`](.agents/) for an example; `.agents/lints/` is optional).
+2. Run `egregore sync --repo <owner>/<repo>` to create labels and `.github/workflows/egregore.yml`.
+3. Add `TYPESAFE_API_KEY` to the repo's `Triage` GitHub Actions environment (or `[triage].environment`) if using Jev.
+4. Verify with `egregore diagnose --repo <owner>/<repo>`.
+5. Add the repo to `[[projects]]` in `~/.config/egregore/config.toml`.
 
-1. Add `.agents/egregore.toml`, `.agents/guardrails`, `.agents/protected`, and classifier files under `.agents/classifiers/issues/` and `.agents/classifiers/review/`. Lints under `.agents/lints/` are optional. The [`.agents/` directory of this repository](.agents/) is a working example.
-2. Run `egregore sync --repo <owner>/<repo>` to create the labels and write the `.github/workflows/egregore.yml` caller workflow.
-3. If the project triages with Jev, store `TYPESAFE_API_KEY` in the `Triage` GitHub Actions environment of the repository. If the manifest sets `[triage].environment`, use that environment instead.
-4. Run `egregore diagnose --repo <owner>/<repo>` to check the manifest, guardrails, classifiers, lints, and secrets.
-5. Add the repository to `[[projects]]` in `~/.config/egregore/config.toml` so that the daemon picks up its issues.
-
-Commands that call a forge or tracker read the token from the environment. They read `GH_TOKEN` or `GITHUB_TOKEN` for GitHub, `GITLAB_TOKEN` or `GL_TOKEN` for GitLab, and `LINEAR_API_KEY` for Linear.
+**Tokens:** `GH_TOKEN`/`GITHUB_TOKEN` (GitHub), `GITLAB_TOKEN`/`GL_TOKEN` (GitLab), `LINEAR_API_KEY` (Linear).
 
 ## Commands
 
-The `egregore` binary has the following subcommands. Run `egregore <command> --help` for flags.
+Run `egregore <command> --help` for flags.
 
 | Command | Purpose |
 |---|---|
-| `triage issue`, `triage review` | Judge an issue or a pull request. CI runs both. `triage review --dry-run` judges a local change and publishes nothing. |
-| `lint` | Judge the working tree's diff against the project's lints in `.agents/lints/`. |
-| `run` | Run the daemon. `--once` runs a single pass. |
-| `hook` | Handle lifecycle hooks for Claude Code, Antigravity, and Pi. |
-| `file` | File an issue in the configured tracker. |
-| `open` | Check the pull request description and run the lints, then open the pull request. |
-| `sync` | Create the labels and, on GitHub, write the caller workflow. |
-| `diagnose` | Check a repository's configuration and secrets, and the machine's local models. |
-| `report` | Record agent friction and file an issue where the project's `[snags]` table points. |
-| `tally` | Print classifier override and hold rates from the ledger. |
-| `brief` | Print the morning digest, or send it with `--send`. |
+| `triage issue` / `triage review` | Judge an issue or PR (`--dry-run` checks local changes without publishing). |
+| `lint` | Check the working tree diff against `.agents/lints/`. |
+| `run` | Start the daemon (`--once` for a single pass). |
+| `hook` | Lifecycle hook handler for Claude Code, Antigravity, and Pi. |
+| `file` / `open` | File a tracker issue / validate and open a PR. |
+| `sync` / `diagnose` | Provision labels + workflow / verify repo config, secrets, and local models. |
+| `report` | Log agent friction and file a snag issue per `[snags]`. |
+| `tally` / `brief` | Print override/hold rates / print or `--send` the morning digest from the ledger. |
 
-## Repository layout
+## Layout
 
-The repository contains the following directories:
-
-- `crates/domain`: domain types, manifest parsing, guardrail matching, triage rules, and the port traits. It has no HTTP, SQLite, or CLI dependencies.
-- `crates/engine`: the workflows behind each command. It depends only on `crates/domain`.
-- `crates/adapters`: implementations of the ports for GitHub, GitLab, Linear, Jev, harness voting, `chorus-decide`, git, worktrees, Herdr, the SQLite ledger, and email.
-- `crates/cli`: the `egregore` binary, which parses arguments and connects adapters to the engine.
-- `crates/integration`: end-to-end tests against local HTTP servers, temporary git repositories, and SQLite.
-- `oneironautics`: a separate binary that stores agent session transcripts and pinned facts in SQLite and searches them by keyword or meaning.
-- `skills/` and `commands/`: agent skills and slash commands that interactive and factory sessions share.
+- `crates/domain` — Types, manifest parsing, guardrails, triage rules, port traits (no HTTP/SQLite/CLI deps).
+- `crates/engine` — Command workflows (depends only on `domain`).
+- `crates/adapters` — GitHub, GitLab, Linear, Jev, harness voting, `chorus-decide`, git/worktrees, Herdr, SQLite, email.
+- `crates/cli` — `egregore` binary and wiring.
+- `crates/integration` — End-to-end tests against local HTTP servers, temp repos, and SQLite.
+- `oneironautics` — Separate binary for storing and searching agent transcripts and pinned facts in SQLite.
+- `skills/`, `commands/` — Shared agent skills and slash commands.
 
 ## Development
-
-You need the Rust toolchain pinned in `rust-toolchain.toml`. To install the binary from a checkout, run `cargo install --path crates/cli`.
-
-Run these checks before you commit:
 
 ```sh
 cargo fmt --all -- --check
@@ -78,4 +69,4 @@ cargo test --workspace --all-targets
 cargo run --package egregore -- diagnose
 ```
 
-[AGENTS.md](AGENTS.md) lists the crate boundaries and the engineering rules that the checks do not enforce.
+See [AGENTS.md](AGENTS.md) for crate boundaries and engineering rules not enforced by the checks above.
