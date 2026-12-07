@@ -5,24 +5,29 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use egregore_adapters::git::LocalGit;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{LinearStates, ProjectConfig, TrackerConfig};
+use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    AgentLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, PullRequestDraft, RepoId, SleepInhibitor,
-    TerminalInfo, WorktreeManager,
+    AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, PullRequestDraft, RepoId,
+    SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
     DaemonDeps, ProjectHandle, WaitOptions, WakeReason, run_pass, sync_sleep_inhibition, wait_for_next_pass,
 };
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+use egregore_engine::lint::LintDeps;
+use support::{
+    ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, lint_deps_without_model,
+    linted_repo_with_change, write_standard_classifiers,
+};
 
 #[test]
 fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
@@ -36,32 +41,71 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
         "tok",
     );
 
+    let checkout = TempRepo::new("create-pr").expect("checkout without lints");
+    let git = LocalGit::default();
+    let lints = lint_deps_without_model(&git);
+
     let bad = create_pr(
         &forge,
-        &TrackerConfig::default(),
+        &checkout.path,
         &PullRequestDraft {
             title: "Bad PR".into(),
             body: "No issue link and an em dash \u{2014} oops".into(),
             head_branch: "cleanup".into(),
             base_branch: "main".into(),
         },
+        &lints,
     );
     assert!(bad.is_err());
     assert!(github_server.requests().is_empty());
 
     let ok = create_pr(
         &forge,
-        &TrackerConfig::default(),
+        &checkout.path,
         &PullRequestDraft {
             title: "Good PR".into(),
             body: "Closes #9\n\n# Description\nAdd feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
             head_branch: "egregore/9-feature".into(),
             base_branch: "main".into(),
         },
+        &lints,
     )
     .expect("opens valid PR");
     assert_eq!(ok.number, 9);
     assert_eq!(github_server.requests().len(), 1);
+}
+
+#[test]
+fn create_pr_refuses_a_failing_lint_before_calling_github() {
+    let github_server =
+        MockServer::start(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+            .expect("mock");
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let checkout = linted_repo_with_change("create-pr-lint").expect("linted checkout");
+    let model = FixedModel::answering("comments", "restates", 0.9, "clean");
+    let connect =
+        |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
+
+    let refused = create_pr(
+        &forge,
+        &checkout.path,
+        &PullRequestDraft {
+            title: "Good PR".into(),
+            body: "Closes #9\n\n# Description\nAdd feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert merge commit.\n".into(),
+            head_branch: "egregore/9-feature".into(),
+            base_branch: "main".into(),
+        },
+        &LintDeps { git: &LocalGit::default(), connect: &connect },
+    );
+
+    let Err(err) = refused else { panic!("a failing lint must refuse the pull request") };
+    assert!(err.to_string().contains("[FAIL] comments             restates 0.10 (needs 0.80)"), "{err}");
+    assert!(github_server.requests().is_empty());
 }
 
 #[test]

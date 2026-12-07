@@ -393,10 +393,13 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 let forge = build_forge(&repo_id, &config)?;
                 let body = fs::read_to_string(&body_file)?;
                 let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
+                let git = LocalGit::for_forge(config.forge.kind);
+                let connect = lint_model(None, None);
                 let created = create_pr(
                     forge.as_ref(),
-                    &config.tracker,
+                    &repo_path,
                     &PullRequestDraft { title, body, head_branch: head, base_branch },
+                    &LintDeps { git: &git, connect: &connect },
                 )?;
                 writeln!(io::stdout().lock(), "Opened PR #{}: {}", created.number, created.url)?;
                 Ok(ExitCode::SUCCESS)
@@ -712,7 +715,8 @@ fn handle_hooks(
                 None => payload.get("body").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
             };
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
-            run_pre_pr(&directory, &body, branch)?
+            let connect = lint_model(None, None);
+            run_pre_pr(&directory, &body, branch, None, &LintDeps { git: &LocalGit::default(), connect: &connect })?
         }
         HookEvent::Stop => {
             if already_sent_back {

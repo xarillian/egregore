@@ -122,7 +122,7 @@ pub fn run_pass(
             None
         };
 
-        let prompt = format_kickoff_prompt(&plan.issue, &worktree, &branch);
+        let prompt = format_kickoff_prompt(&plan.issue, &worktree, &branch, &project.config.default_branch);
         let spec = AgentLaunchSpec {
             name: slug,
             repo: plan.issue.repo.clone(),
@@ -455,11 +455,43 @@ fn is_busy_status(status_state: &str) -> bool {
 
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");
 
-fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str) -> String {
+fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str, default_branch: &str) -> String {
     DAEMON_KICKOFF_PROMPT_TEMPLATE
         .replace("{{issue_id}}", &issue.issue_id.to_string())
         .replace("{{repo}}", &issue.repo.to_string())
         .replace("{{worktree}}", &worktree.display().to_string())
         .replace("{{branch}}", branch)
+        .replace("{{default_branch}}", default_branch)
         .replace("{{title}}", &issue.title)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use egregore_domain::daemon::QueuedIssue;
+    use egregore_domain::labels::Priority;
+    use egregore_domain::ports::{IssueId, RepoId};
+
+    use super::format_kickoff_prompt;
+
+    #[test]
+    fn kickoff_prompt_requires_lints_against_the_remote_default_branch() {
+        let issue = QueuedIssue {
+            repo: RepoId::parse("acme/factory").expect("slug"),
+            issue_id: IssueId::GitHub(12),
+            title: "Add a flag".to_owned(),
+            priority: Priority::Unset,
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+        };
+
+        let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
+
+        assert!(prompt.contains("run `egregore lint --base origin/trunk` and change the code until every lint passes"));
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
 }

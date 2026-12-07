@@ -2,9 +2,17 @@ mod support;
 
 use std::path::Path;
 
+use egregore_adapters::git::LocalGit;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::error::Result;
 use egregore_domain::hooks::HookVerdict;
+use egregore_domain::ports::ClassifierBackend;
 use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_stop};
-use support::{ClassifierSet, TempRepo, create_executable_script, write_standard_classifiers};
+use egregore_engine::lint::LintDeps;
+use support::{
+    ClassifierSet, FixedModel, TempRepo, create_executable_script, lint_deps_without_model, linted_repo_with_change,
+    write_standard_classifiers,
+};
 
 #[test]
 fn pre_edit_refuses_guardrail_paths_and_allows_regular_source_files() {
@@ -39,13 +47,71 @@ None.
 # Reversion
 Revert the merge commit.
 ";
-    assert_eq!(run_pre_pr(&repo.path, valid_pr, "egregore/19-commit-hook").expect("pre_pr"), HookVerdict::Allow);
+    let git = LocalGit::default();
+    let lints = lint_deps_without_model(&git);
+    assert_eq!(
+        run_pre_pr(&repo.path, valid_pr, "egregore/19-commit-hook", None, &lints).expect("pre_pr"),
+        HookVerdict::Allow
+    );
 
     let ai_slop_pr = valid_pr.replace("Add", "Delve into and leverage");
     assert!(matches!(
-        run_pre_pr(&repo.path, &ai_slop_pr, "egregore/19-commit-hook").expect("pre_pr"),
+        run_pre_pr(&repo.path, &ai_slop_pr, "egregore/19-commit-hook", None, &lints).expect("pre_pr"),
         HookVerdict::Refuse(msg) if msg.contains("delve") && msg.contains("leverage")
     ));
+}
+
+const VALID_PR: &str = "Closes #9\n\n# Description\nAdd a feature.\n\n## Differences from the issue\nNone.\n\n# Reversion\nRevert the merge commit.\n";
+
+/// Runs `pre-pr` on a valid body in `repo` with `model` judging its lints.
+fn pre_pr_judged_by(repo: &TempRepo, model: &FixedModel) -> Result<HookVerdict> {
+    let connect =
+        |_: &ProjectConfig| -> Result<Option<Box<dyn ClassifierBackend>>> { Ok(Some(Box::new(model.clone()))) };
+    let lints = LintDeps { git: &LocalGit::default(), connect: &connect };
+    run_pre_pr(&repo.path, VALID_PR, "egregore/9-feature", None, &lints)
+}
+
+#[test]
+fn pre_pr_refuses_a_failing_lint_naming_it_and_its_probability() {
+    let repo = linted_repo_with_change("pre-pr-lint-fail").expect("linted repo");
+    let model = FixedModel::answering("comments", "restates", 0.9, "clean");
+
+    let verdict = pre_pr_judged_by(&repo, &model).expect("pre_pr");
+
+    let HookVerdict::Refuse(reason) = verdict else { panic!("a failing lint must refuse, got {verdict:?}") };
+    assert!(reason.contains("egregore lint --base origin/main"), "{reason}");
+    assert!(reason.contains("[FAIL] comments             restates 0.10 (needs 0.80)"), "{reason}");
+}
+
+#[test]
+fn pre_pr_allows_a_change_every_lint_passes() {
+    let repo = linted_repo_with_change("pre-pr-lint-pass").expect("linted repo");
+    let model = FixedModel::answering("comments", "clean", 0.95, "restates");
+
+    assert_eq!(pre_pr_judged_by(&repo, &model).expect("pre_pr"), HookVerdict::Allow);
+}
+
+#[test]
+fn pre_pr_without_lints_never_reaches_a_decision_model() {
+    let repo = linted_repo_with_change("pre-pr-no-lints").expect("repo");
+    std::fs::remove_dir_all(repo.path.join(".agents/lints")).expect("remove lints");
+
+    let verdict =
+        run_pre_pr(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
+
+    assert_eq!(verdict.expect("pre_pr"), HookVerdict::Allow);
+}
+
+#[test]
+fn pre_pr_refuses_when_its_lints_cannot_run() {
+    let repo = linted_repo_with_change("pre-pr-lint-error").expect("linted repo");
+
+    let verdict =
+        run_pre_pr(&repo.path, VALID_PR, "egregore/9-feature", None, &lint_deps_without_model(&LocalGit::default()));
+
+    let HookVerdict::Refuse(reason) = verdict.expect("pre_pr") else { panic!("lints that cannot run must refuse") };
+    assert!(reason.contains("Lints could not run"), "{reason}");
+    assert!(reason.contains("this test has no decision model"), "{reason}");
 }
 
 #[test]

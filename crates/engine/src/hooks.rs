@@ -10,6 +10,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::hooks::{HookVerdict, validate_commit_message, validate_pr_body};
 
+use crate::lint::{LintDeps, require_passing_lints};
+
 const MAX_OUTPUT_CHARS: usize = 4000;
 
 /// Configures `core.hooksPath` to `.githooks` when `.githooks/` exists in `repo_path`.
@@ -79,16 +81,28 @@ pub fn run_commit_msg(message: &str) -> HookVerdict {
     validate_commit_message(message)
 }
 
-/// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules.
+/// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules, then requires every lint to
+/// pass against `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base CI lints against.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] if `.agents/egregore.toml` exists and cannot be parsed.
-pub fn run_pre_pr(repo_path: &Path, body: &str, head_ref: &str) -> Result<HookVerdict> {
+pub fn run_pre_pr(
+    repo_path: &Path,
+    body: &str,
+    head_ref: &str,
+    base_branch: Option<&str>,
+    lints: &LintDeps<'_>,
+) -> Result<HookVerdict> {
     let config_path = repo_path.join(".agents").join("egregore.toml");
     let config =
         if config_path.is_file() { ProjectConfig::load_from_repo(repo_path)? } else { ProjectConfig::parse("")? };
-    Ok(validate_pr_body(body, head_ref, &config.tracker))
+    let body_verdict = validate_pr_body(body, head_ref, &config.tracker);
+    if body_verdict != HookVerdict::Allow {
+        return Ok(body_verdict);
+    }
+    let base = format!("origin/{}", base_branch.unwrap_or(&config.default_branch));
+    Ok(require_passing_lints(lints, &config, repo_path, &base))
 }
 
 /// Runs the repository's `verify_cmd` when the worktree changed since the last passing check.
