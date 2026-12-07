@@ -1,6 +1,0 @@
-crates/adapters/src/github/mod.rs:386:9: replace <impl CodeForge for GitHubAdapter>::get_pull_request -> Result<PullRequest> with Ok(Default::default())
-crates/adapters/src/gitlab/mod.rs:306:9: replace <impl CodeForge for GitLabAdapter>::get_pull_request -> Result<PullRequest> with Ok(Default::default())
-crates/engine/src/lint.rs:98:5: replace run_lints -> Result<LintOutcome> with Ok(Default::default())
-crates/engine/src/triage/review.rs:271:5: replace decide_pull_request -> Result<ReviewDecision> with Ok(Default::default())
-crates/engine/src/triage/review.rs:357:5: replace review_working_tree -> Result<ReviewVerdict> with Ok(Default::default())
-crates/engine/src/triage/review.rs:498:5: replace change_rules -> Result<Vec<HoldReason>> with Ok(vec![Default::default()])

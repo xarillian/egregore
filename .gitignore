@@ -4,3 +4,4 @@
 *.db-shm
 .agents/worktrees/
 oneironautics/embed/chorus-embed
+mutants.out*/
