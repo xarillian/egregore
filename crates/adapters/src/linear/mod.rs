@@ -8,7 +8,7 @@ use serde::Deserialize;
 use egregore_domain::config::LinearStates;
 use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels::Priority;
+use egregore_domain::labels::{EgregoreLabel, Priority};
 use egregore_domain::ports::{
     CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RepoId,
     TrackerIssue,
@@ -377,6 +377,14 @@ impl IssueTracker for LinearAdapter {
         let raw = self.fetch_raw_issue(identifier)?;
         self.move_to_state(&raw, &self.states.claimed)?;
         Ok(IssueTransition::State { to: self.states.claimed.clone() })
+    }
+
+    fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
+        Err(Error::Tracker("skipping issue triage is not supported on Linear yet".to_owned()))
+    }
+
+    fn refuse_label(&self, _id: &IssueId, _label: EgregoreLabel, _note: &str) -> Result<()> {
+        Err(Error::Tracker("refusing issue labels is not supported on Linear yet".to_owned()))
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {

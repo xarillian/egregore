@@ -278,6 +278,14 @@ impl IssueTracker for GitLabAdapter {
         self.upsert_feedback_note(iid, &body)
     }
 
+    fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
+        Err(Error::Tracker("skipping issue triage is not supported on GitLab yet".to_owned()))
+    }
+
+    fn refuse_label(&self, _id: &IssueId, _label: EgregoreLabel, _note: &str) -> Result<()> {
+        Err(Error::Tracker("refusing issue labels is not supported on GitLab yet".to_owned()))
+    }
+
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/issues");

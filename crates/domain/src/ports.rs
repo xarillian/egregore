@@ -11,7 +11,7 @@ use crate::daemon::QueuedIssue;
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
-use crate::labels::{LabelSpec, Priority};
+use crate::labels::{EgregoreLabel, LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::review_rules::{CheckConclusion, HoldReason};
 
@@ -542,6 +542,21 @@ pub trait IssueTracker {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] if state update or commenting fails.
     fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()>;
+
+    /// Moves `id` to the ready-for-implementation state without triage and posts `note` as the record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on transition or comment failure, or when the tracker cannot skip
+    /// triage.
+    fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()>;
+
+    /// Removes `label` from `id` and posts `note` saying why.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on label or comment failure, or when the tracker cannot refuse labels.
+    fn refuse_label(&self, id: &IssueId, label: EgregoreLabel, note: &str) -> Result<()>;
 
     /// Creates a new issue from `draft` and returns its assigned identifier.
     ///

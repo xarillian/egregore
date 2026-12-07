@@ -114,15 +114,21 @@ impl GitHubAdapter {
         let list_path = format!("/repos/{}/{}/issues/{number}/comments?per_page=100", self.repo.owner, self.repo.name);
         let existing: Vec<RestIssueComment> = self.rest_json("GET", &list_path, Option::<&()>::None)?;
         let found_id = existing.into_iter().rev().find(|c| c.body.contains(FEEDBACK_MARKER)).map(|c| c.id);
-        let payload = serde_json::json!({ "body": body });
 
         if let Some(comment_id) = found_id {
             let patch_path = format!("/repos/{}/{}/issues/comments/{comment_id}", self.repo.owner, self.repo.name);
+            let payload = serde_json::json!({ "body": body });
             let _: serde_json::Value = self.rest_json("PATCH", &patch_path, Some(&payload))?;
         } else {
-            let post_path = format!("/repos/{}/{}/issues/{number}/comments", self.repo.owner, self.repo.name);
-            let _: serde_json::Value = self.rest_json("POST", &post_path, Some(&payload))?;
+            self.post_comment(number, body)?;
         }
+        Ok(())
+    }
+
+    fn post_comment(&self, number: u64, body: &str) -> Result<()> {
+        let path = format!("/repos/{}/{}/issues/{number}/comments", self.repo.owner, self.repo.name);
+        let payload = serde_json::json!({ "body": body });
+        let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
         Ok(())
     }
 
@@ -304,6 +310,21 @@ impl IssueTracker for GitHubAdapter {
             body.push_str(reason);
         }
         self.upsert_feedback_comment(number, &body)
+    }
+
+    fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        for skipped in [EgregoreLabel::Bypass, EgregoreLabel::Triage, EgregoreLabel::UnderSpecified] {
+            self.remove_label(number, skipped.name())?;
+        }
+        self.add_labels(number, &[EgregoreLabel::Implementation.name()])?;
+        self.post_comment(number, note)
+    }
+
+    fn refuse_label(&self, id: &IssueId, label: EgregoreLabel, note: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.remove_label(number, label.name())?;
+        self.post_comment(number, note)
     }
 
     fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
