@@ -477,7 +477,7 @@ mod tests {
     use super::format_kickoff_prompt;
 
     #[test]
-    fn kickoff_prompt_requires_lints_against_the_remote_default_branch() {
+    fn kickoff_prompt_opens_the_pull_request_without_waiting_on_lints() {
         let issue = QueuedIssue {
             repo: RepoId::parse("acme/factory").expect("slug"),
             issue_id: IssueId::GitHub(12),
@@ -492,8 +492,10 @@ mod tests {
 
         let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
 
-        assert!(prompt.contains("run `egregore lint --base origin/trunk` and change the code until every lint passes"));
-        assert!(prompt.contains("review triage holds a pull request while a lint fails"), "{prompt}");
+        assert!(prompt.contains("once the project's verification passes; the lints do not gate it"), "{prompt}");
+        assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
+        assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
+        assert!(!prompt.contains("until every lint passes"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 }
