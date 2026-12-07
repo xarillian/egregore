@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use egregore_adapters::github::GitHubAdapter;
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::DecisionConfig;
 use egregore_domain::ports::RepoId;
@@ -260,7 +260,7 @@ fn local_model_whose_file_and_command_exist_passes_and_is_marked_default() {
     .expect("[decision] table");
     let search_path = dir.path.join("bin").into_os_string();
 
-    let findings = check_decision_models(Ok(Some(&decision)), Some(&search_path));
+    let findings = check_decision_models(Ok(Some(&decision)), None, Some(&search_path));
 
     assert_eq!(
         findings,
@@ -280,7 +280,7 @@ fn local_model_missing_its_file_and_command_fails_naming_both() {
         .expect("[decision] table");
     let empty_path = dir.path.join("bin").into_os_string();
 
-    let findings = check_decision_models(Ok(Some(&decision)), Some(&empty_path));
+    let findings = check_decision_models(Ok(Some(&decision)), None, Some(&empty_path));
 
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].status, CheckStatus::Fail);
@@ -302,7 +302,7 @@ fn command_given_as_a_path_is_checked_at_that_path_without_searching_path() {
     ))
     .expect("[decision] table");
 
-    let findings = check_decision_models(Ok(Some(&decision)), None);
+    let findings = check_decision_models(Ok(Some(&decision)), None, None);
 
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].status, CheckStatus::Pass, "{:?}", findings[0]);
@@ -316,14 +316,15 @@ fn bare_command_with_no_search_path_is_not_found() {
     let decision = decision_config(&format!("[decision.models.m]\npath = \"{}\"\n", dir.path.join("m.gguf").display()))
         .expect("[decision] table");
 
-    let findings = check_decision_models(Ok(Some(&decision)), None);
+    let findings = check_decision_models(Ok(Some(&decision)), None, None);
 
     assert_eq!(findings[0].detail, "`chorus-decide` is not on PATH");
 }
 
 #[test]
 fn unreadable_machine_config_is_a_failed_finding() {
-    let findings = check_decision_models(Err("invalid daemon config: expected `=`"), None);
+    let findings =
+        check_decision_models(Err("invalid daemon config: expected `=`"), Some(ClassifierBackendKind::Local), None);
 
     assert_eq!(
         findings,
@@ -336,6 +337,54 @@ fn unreadable_machine_config_is_a_failed_finding() {
 }
 
 #[test]
-fn machine_without_decision_table_adds_no_findings() {
-    assert!(check_decision_models(Ok(None), None).is_empty());
+fn machine_without_decision_table_adds_no_findings_for_a_jev_project() {
+    assert!(check_decision_models(Ok(None), Some(ClassifierBackendKind::Jev), None).is_empty());
+}
+
+fn local_backend_finding(machine: &str) -> Option<DoctorFinding> {
+    let decision = decision_config(machine);
+    check_decision_models(Ok(decision.as_ref()), Some(ClassifierBackendKind::Local), None)
+        .into_iter()
+        .find(|f| f.check == "local-backend")
+}
+
+#[test]
+fn local_project_fails_on_a_machine_without_a_decision_table() {
+    let finding = local_backend_finding("").expect("local-backend finding");
+
+    assert_eq!(finding.status, CheckStatus::Fail);
+    assert_eq!(
+        finding.detail,
+        "Configuration error: [classifier].backend = \"local\" runs only local decision models, but the machine config \
+         has no [decision] table"
+    );
+}
+
+#[test]
+fn local_project_fails_when_the_machine_default_is_missing_or_jev() {
+    let no_default = local_backend_finding("[decision.models.clef]\npath = \"/m.gguf\"\n").expect("finding");
+    let jev_default =
+        local_backend_finding("[decision]\ndefault = \"jev\"\n[decision.models.clef]\npath = \"/m.gguf\"\n")
+            .expect("finding");
+
+    assert_eq!(no_default.status, CheckStatus::Fail);
+    assert!(no_default.detail.ends_with("the machine config has no [decision].default"), "{}", no_default.detail);
+    assert_eq!(jev_default.status, CheckStatus::Fail);
+    assert!(jev_default.detail.ends_with("the machine's [decision].default is `jev`"), "{}", jev_default.detail);
+}
+
+#[test]
+fn local_project_passes_naming_the_machine_default_it_runs() {
+    let finding = local_backend_finding("[decision]\ndefault = \"clef\"\n[decision.models.clef]\npath = \"/m.gguf\"\n")
+        .expect("finding");
+
+    assert_eq!(finding.status, CheckStatus::Pass);
+    assert_eq!(finding.detail, "triage runs the machine default `clef`");
+}
+
+#[test]
+fn doctor_needs_no_triage_secrets_for_a_local_project() {
+    let finding = triage_secrets_finding("[classifier]\nbackend = \"local\"\n", Err("offline")).expect("finding");
+
+    assert_eq!(finding.status, CheckStatus::Pass);
 }

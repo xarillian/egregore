@@ -166,6 +166,8 @@ pub enum ClassifierBackendKind {
     #[default]
     Jev,
     Harness,
+    /// Runs only decision models declared on the machine, so the project's code never reaches Jev.
+    Local,
     None,
 }
 
@@ -175,7 +177,7 @@ impl ClassifierBackendKind {
     pub const fn required_triage_secrets(self) -> &'static [&'static str] {
         match self {
             Self::Jev => &["TYPESAFE_API_KEY"],
-            Self::Harness | Self::None => &[],
+            Self::Harness | Self::Local | Self::None => &[],
         }
     }
 }
@@ -485,6 +487,7 @@ fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig
         None => match backend {
             ClassifierBackendKind::Jev => DEFAULT_JEV_MODEL.to_owned(),
             ClassifierBackendKind::Harness => "claude".to_owned(),
+            ClassifierBackendKind::Local => "local".to_owned(),
             ClassifierBackendKind::None => "none".to_owned(),
         },
     };

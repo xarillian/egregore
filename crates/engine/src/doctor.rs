@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig};
-use egregore_domain::decision::{DecisionConfig, LocalDecisionModel};
+use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
 use egregore_domain::triage::classifiers::{load_issue_classifiers, load_review_classifiers};
@@ -162,27 +162,47 @@ fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>) -> Doct
 }
 
 /// Checks each local decision model in the machine config: its model file exists and its command resolves on
-/// `search_path`.
+/// `search_path`. A project whose classifier `backend` is `local` also needs the machine's default to name one.
 ///
 /// `machine` is the machine config's `[decision]` table (`None` when it has none), or why the machine config could not
-/// be read.
+/// be read. `backend` is `None` when the project manifest could not be read.
 #[must_use]
 pub fn check_decision_models(
     machine: std::result::Result<Option<&DecisionConfig>, &str>,
+    backend: Option<ClassifierBackendKind>,
     search_path: Option<&OsStr>,
 ) -> Vec<DoctorFinding> {
-    match machine {
-        Err(reason) => vec![DoctorFinding {
-            check: "machine-config".to_owned(),
-            status: CheckStatus::Fail,
-            detail: reason.to_owned(),
-        }],
-        Ok(None) => Vec::new(),
-        Ok(Some(decision)) => decision
+    let decision = match machine {
+        Err(reason) => {
+            return vec![DoctorFinding {
+                check: "machine-config".to_owned(),
+                status: CheckStatus::Fail,
+                detail: reason.to_owned(),
+            }];
+        }
+        Ok(decision) => decision,
+    };
+    let local_default =
+        backend.filter(|kind| *kind == ClassifierBackendKind::Local).map(|_| check_local_default(decision));
+    let models = decision.into_iter().flat_map(|decision| {
+        decision
             .models
             .iter()
             .map(|(name, model)| check_decision_model(name, model, decision.default.as_deref(), search_path))
-            .collect(),
+    });
+    local_default.into_iter().chain(models).collect()
+}
+
+/// Checks that the machine's `[decision].default` names a local model for a project that never runs Jev.
+fn check_local_default(machine: Option<&DecisionConfig>) -> DoctorFinding {
+    let check = "local-backend".to_owned();
+    match choose_local_model(None, machine) {
+        Ok((name, _)) => DoctorFinding {
+            check,
+            status: CheckStatus::Pass,
+            detail: format!("triage runs the machine default `{name}`"),
+        },
+        Err(err) => DoctorFinding { check, status: CheckStatus::Fail, detail: err.to_string() },
     }
 }
 
