@@ -66,7 +66,15 @@ impl HerdrAdapter {
     fn build_agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
         match spec.harness.as_str() {
             "claude" => {
-                let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), "auto".to_owned()];
+                // Empty strings stop Claude Code from signing commits and PR descriptions.
+                let settings = serde_json::json!({ "attribution": { "commit": "", "pr": "" } }).to_string();
+                let mut cmd = vec![
+                    "claude".to_owned(),
+                    "--permission-mode".to_owned(),
+                    "auto".to_owned(),
+                    "--settings".to_owned(),
+                    settings,
+                ];
                 if !spec.model.trim().is_empty() {
                     cmd.extend(["--model".to_owned(), spec.model.clone()]);
                 }
@@ -252,7 +260,35 @@ struct HcStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::{HcListResponse, HcStatusField, HcTerminalDetail};
+    use std::path::PathBuf;
+
+    use egregore_domain::ports::{AgentLaunchSpec, IssueId, RepoId};
+
+    use super::{HcListResponse, HcStatusField, HcTerminalDetail, HerdrAdapter};
+
+    #[test]
+    fn claude_command_turns_off_commit_and_pr_attribution() {
+        let spec = AgentLaunchSpec {
+            name: "egregore-53".to_owned(),
+            repo: RepoId::parse("acme/factory").expect("slug"),
+            harness: "claude".to_owned(),
+            model: "opus".to_owned(),
+            effort: String::new(),
+            issue_id: IssueId::GitHub(53),
+            worktree: PathBuf::from("/work/acme-53"),
+            branch: "egregore/issue-53".to_owned(),
+            prompt: "Implement #53".to_owned(),
+            cargo_target_dir: None,
+        };
+
+        let cmd = HerdrAdapter::build_agent_command(&spec).expect("claude command");
+
+        let settings_flag = cmd.iter().position(|arg| arg == "--settings").expect("--settings flag");
+        let settings: serde_json::Value =
+            serde_json::from_str(cmd.get(settings_flag + 1).expect("settings value")).expect("settings JSON");
+        assert_eq!(settings, serde_json::json!({ "attribution": { "commit": "", "pr": "" } }));
+        assert_eq!(cmd.last(), Some(&spec.prompt));
+    }
 
     #[test]
     fn parses_live_hc_ls_and_get_json_schemas() {
