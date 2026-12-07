@@ -70,7 +70,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
                 });
             }
             let forge = config.as_ref().ok().map(|cfg| cfg.forge.kind);
-            findings.push(check_guardrail_coverage(&patterns, forge, repo_path.join(LINTS_DIR).is_dir()));
+            findings.push(check_guardrail_coverage(&patterns, forge, repo_path));
         }
         Err(err) => findings.push(DoctorFinding {
             check: "guardrails".to_owned(),
@@ -157,16 +157,16 @@ fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> Doct
 /// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
 ///
 /// `forge` is `None` when the manifest failed to load; the manifest check reports that, and the CI path is skipped
-/// rather than guessed. `has_lints` adds `.agents/lints/`, since an agent climbing against a lint must not be able to
-/// weaken it.
-fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, has_lints: bool) -> DoctorFinding {
+/// rather than guessed. A repository at `repo_path` with `.agents/lints/` must cover it too, since an agent climbing
+/// against a lint must not be able to weaken it.
+fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_path: &Path) -> DoctorFinding {
     let ci_entry_point = forge.map(ForgeKind::ci_entry_point);
     let lints_probe = format!("{LINTS_DIR}/rubric.yml");
     let required = [".agents/protected", ".agents/classifiers/issues/scope.yml", ".agents/egregore.toml"];
     let uncovered: Vec<&str> = required
         .into_iter()
         .chain(ci_entry_point)
-        .chain(has_lints.then_some(lints_probe.as_str()))
+        .chain(repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str()))
         .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
         .collect();
     let check = "guardrail-coverage".to_owned();
