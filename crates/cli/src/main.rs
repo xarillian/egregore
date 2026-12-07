@@ -54,8 +54,11 @@ mod snag;
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
 
+/// Holds the `--version` text: the package version and the commit it was built from.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
+
 #[derive(Parser)]
-#[command(name = "egregore", version, about = "Software factory for agent-driven development")]
+#[command(name = "egregore", version = VERSION, about = "Software factory for agent-driven development")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
