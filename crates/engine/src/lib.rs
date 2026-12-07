@@ -3,6 +3,7 @@
 //! Application orchestration workflows for triage, lints, repository sync, and diagnostics.
 
 pub mod authoring;
+mod change;
 pub mod daemon;
 pub mod digest;
 pub mod doctor;

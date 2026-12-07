@@ -51,6 +51,25 @@ impl CheckConclusion {
     }
 }
 
+/// Counts the lines a unified diff adds or removes, as a forge counts a pull request's additions and deletions.
+///
+/// Only lines inside hunks count, so a file header never does, even when a removed line itself starts with `--`.
+#[must_use]
+pub fn changed_lines(diff: &str) -> usize {
+    let mut in_hunk = false;
+    let mut count = 0;
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if line.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk && (line.starts_with('+') || line.starts_with('-')) {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Extracts the linked issue ID from a PR body or branch name according to `tracker`.
 #[must_use]
 pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> Option<IssueId> {
@@ -191,10 +210,23 @@ pub fn parse_rule_command_output(stdout: &str) -> Result<Vec<HoldReason>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off, parse_rule_command_output,
+        HoldReason, SignOff, changed_lines, extract_issue_id, labelled_after_push, maintainer_sign_off,
+        parse_rule_command_output,
     };
     use crate::config::{TrackerConfig, TrackerKind};
     use crate::ports::{IssueEvent, IssueId, PrReview};
+
+    #[test]
+    fn changed_lines_counts_additions_and_removals_inside_hunks_only() {
+        let diff = "diff --git a/x.sql b/x.sql\n--- a/x.sql\n+++ b/x.sql\n@@ -1,3 +1,3 @@\n context\n--- a removed SQL comment\n+-- an added SQL comment\n+select 1;\ndiff --git a/y b/y\nnew file mode 100644\n--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+y\n";
+
+        assert_eq!(changed_lines(diff), 4);
+    }
+
+    #[test]
+    fn changed_lines_of_an_empty_diff_is_zero() {
+        assert_eq!(changed_lines(""), 0);
+    }
 
     #[test]
     fn extracts_github_and_linear_issue_ids_from_body_and_branch() {

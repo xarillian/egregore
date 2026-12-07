@@ -1,0 +1,237 @@
+//! `egregore triage review`: publishes review triage on a pull request, or prints the verdict it would give.
+
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Args;
+
+use egregore_adapters::git::{LocalGit, LocalRuleRunner, current_branch};
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::decision::DecisionChoice;
+use egregore_domain::error::Result;
+use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
+use egregore_domain::triage::review_rules::CheckConclusion;
+use egregore_engine::triage::review::{
+    CommitSource, ReviewDeps, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps, WorkingTreeReview, decide_review,
+    review_working_tree, run_review_triage,
+};
+
+use crate::{build_classifier, build_forge, build_tracker, could_not_run, open_optional_ledger, triage_decision};
+
+#[derive(Args)]
+pub(crate) struct ReviewArgs {
+    /// Repository slug (`owner/repo`).
+    repo: String,
+    /// Pull request number (the merge request IID on GitLab).
+    #[arg(long)]
+    pr: Option<u64>,
+    /// Head commit SHA (used by `workflow_run` triggers).
+    #[arg(long)]
+    head_sha: Option<String>,
+    /// Name of the CI event that triggered triage; `workflow_run` finds the pull request from `--head-sha`.
+    #[arg(long, default_value = "workflow_dispatch")]
+    event: String,
+    /// URL of the CI run the check links to for details.
+    #[arg(long, default_value = "")]
+    run_url: String,
+    /// Maintainer's forge username (defaults to the repository owner).
+    #[arg(long)]
+    maintainer: Option<String>,
+    /// Target repository checkout path.
+    #[arg(long, default_value = ".")]
+    repo_path: PathBuf,
+    /// Path to the SQLite ledger; triage records no verdict without it.
+    #[arg(long, conflicts_with = "dry_run")]
+    ledger: Option<PathBuf>,
+    /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+    #[arg(long)]
+    decision_model: Option<String>,
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Print the verdict instead of publishing it, and exit 0 when the change may merge on its own, 1 when it is held,
+    /// or 2 when triage cannot run. Without `--pr` or `--head-sha`, reviews the working tree's change.
+    #[arg(long)]
+    dry_run: bool,
+    /// Ref the working tree's change branches from (defaults to the manifest's `default_branch`).
+    #[arg(long, requires = "dry_run", conflicts_with_all = ["pr", "head_sha"])]
+    base: Option<String>,
+    /// Issue the working tree's change implements (defaults to the issue its branch or `--description` names).
+    #[arg(long, requires = "dry_run", conflicts_with_all = ["pr", "head_sha"])]
+    issue: Option<String>,
+    /// File holding the pull request description to review the working tree's change with.
+    #[arg(long, requires = "dry_run", conflicts_with_all = ["pr", "head_sha"])]
+    description: Option<PathBuf>,
+}
+
+impl ReviewArgs {
+    /// Checks whether the dry run reviews the working tree, since it names no pull request or head commit.
+    const fn reviews_working_tree(&self) -> bool {
+        self.pr.is_none() && self.head_sha.is_none()
+    }
+}
+
+/// Runs review triage, or prints the verdict it would give when `--dry-run` is set.
+pub(crate) fn handle_review(args: &ReviewArgs) -> Result<ExitCode> {
+    if !args.dry_run {
+        return publish_review(args);
+    }
+    Ok(match dry_run(args) {
+        Ok(code) => code,
+        Err(err) => could_not_run(&err),
+    })
+}
+
+fn publish_review(args: &ReviewArgs) -> Result<ExitCode> {
+    let (config, choice) = load_project(args)?;
+    let ports = ReviewPorts::connect(args, &config, &choice)?;
+    let ledger = open_optional_ledger(args.ledger.as_deref())?;
+    let deps = ports.deps(ledger.as_ref().map(|l| -> &dyn LedgerStore { l }));
+    let conclusion = run_review_triage(&deps, &ports.input(args))?;
+    writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
+    let (config, choice) = load_project(args)?;
+    if args.reviews_working_tree() {
+        return dry_run_working_tree(args, &config, &choice);
+    }
+    let ports = ReviewPorts::connect(args, &config, &choice)?;
+    let verdict = decide_review(&ports.deps(None), &ports.input(args), &config)?.into_verdict()?;
+    print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict, &config)
+}
+
+fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<ExitCode> {
+    let classifier = build_classifier(choice)?;
+    let tracker = build_tracker(&RepoId::parse(&args.repo)?, config)?;
+    let issue = args.issue.as_deref().map(|raw| IssueId::parse_for_tracker(raw, config.tracker.kind)).transpose()?;
+    let description = args.description.as_deref().map(fs::read_to_string).transpose()?.unwrap_or_default();
+    let head_ref = current_branch(&args.repo_path)?;
+    let git = LocalGit::for_forge(config.forge.kind);
+    let deps = WorkingTreeDeps {
+        tracker: tracker.as_ref(),
+        classifier: classifier.as_deref(),
+        git: &git,
+        rules: &LocalRuleRunner,
+    };
+    let review = WorkingTreeReview {
+        repo_path: &args.repo_path,
+        base: args.base.as_deref(),
+        issue,
+        head_ref: &head_ref,
+        description: &description,
+    };
+    let verdict = review_working_tree(&deps, config, &review)?;
+    print_verdict(
+        "Dry run on the working tree: maintainer sign-off, CI, and the external-contributor label need a pull request, \
+         so they were skipped, and the classifiers saw no pull request title.",
+        &verdict,
+        config,
+    )
+}
+
+fn load_project(args: &ReviewArgs) -> Result<(ProjectConfig, DecisionChoice)> {
+    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let choice = triage_decision(args.decision_model.as_deref(), args.config.as_deref(), &config)?;
+    Ok((config, choice))
+}
+
+fn print_verdict(preamble: &str, verdict: &ReviewVerdict, config: &ProjectConfig) -> Result<ExitCode> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{preamble}")?;
+    for line in verdict.lines(config.review.min_probability) {
+        writeln!(out, "{line}")?;
+    }
+    Ok(match verdict.conclusion() {
+        CheckConclusion::Success => ExitCode::SUCCESS,
+        CheckConclusion::ActionRequired => ExitCode::FAILURE,
+    })
+}
+
+/// The adapters review triage reads a pull request through.
+struct ReviewPorts {
+    repo_id: RepoId,
+    forge: Box<dyn CodeForge>,
+    tracker: Box<dyn IssueTracker>,
+    /// Keeps the error from building the backend, so triage can publish it on the check.
+    classifier: Result<Option<Box<dyn ClassifierBackend>>>,
+    git: LocalGit,
+}
+
+impl ReviewPorts {
+    fn connect(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<Self> {
+        let repo_id = RepoId::parse(&args.repo)?;
+        Ok(Self {
+            forge: build_forge(&repo_id, config)?,
+            tracker: build_tracker(&repo_id, config)?,
+            classifier: build_classifier(choice),
+            git: LocalGit::for_forge(config.forge.kind),
+            repo_id,
+        })
+    }
+
+    fn deps<'a>(&'a self, ledger: Option<&'a dyn LedgerStore>) -> ReviewDeps<'a> {
+        ReviewDeps {
+            forge: self.forge.as_ref(),
+            tracker: self.tracker.as_ref(),
+            classifier: self.classifier.as_ref().map(Option::as_deref),
+            git: &self.git,
+            rules: &LocalRuleRunner,
+            ledger,
+        }
+    }
+
+    fn input(&self, args: &ReviewArgs) -> ReviewTriageInput {
+        ReviewTriageInput {
+            pr_number: args.pr,
+            head_sha: args.head_sha.clone(),
+            event_name: args.event.clone(),
+            run_url: args.run_url.clone(),
+            repo_path: args.repo_path.clone(),
+            maintainer: args.maintainer.clone().unwrap_or_else(|| self.repo_id.owner.clone()),
+            commit_source: CommitSource::FetchOrigin,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::ReviewArgs;
+
+    #[derive(Parser)]
+    struct Review {
+        #[command(flatten)]
+        args: ReviewArgs,
+    }
+
+    fn parse(flags: &[&str]) -> Result<ReviewArgs, clap::Error> {
+        Review::try_parse_from(["review", "owner/repo"].iter().chain(flags)).map(|review| review.args)
+    }
+
+    #[test]
+    fn dry_run_naming_no_pull_request_or_commit_reviews_the_working_tree() {
+        assert!(parse(&["--dry-run"]).expect("args").reviews_working_tree());
+    }
+
+    #[test]
+    fn dry_run_naming_a_pull_request_reviews_the_pull_request() {
+        assert!(!parse(&["--dry-run", "--pr", "4"]).expect("args").reviews_working_tree());
+    }
+
+    #[test]
+    fn dry_run_naming_a_head_commit_reviews_its_pull_request() {
+        assert!(!parse(&["--dry-run", "--head-sha", "abc123"]).expect("args").reviews_working_tree());
+    }
+
+    #[test]
+    fn working_tree_flags_need_a_dry_run_without_a_pull_request() {
+        assert!(parse(&["--base", "main"]).is_err(), "--base needs --dry-run");
+        assert!(parse(&["--dry-run", "--pr", "4", "--issue", "12"]).is_err(), "--issue conflicts with --pr");
+        assert!(parse(&["--dry-run", "--ledger", "verdicts.db"]).is_err(), "a dry run records nothing");
+    }
+}

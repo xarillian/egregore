@@ -7,10 +7,11 @@ use egregore_domain::config::{ProbabilityFloor, ProjectConfig};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::{ClassifierBackend, GitInspector};
-use egregore_domain::triage::classifiers::{ClassifierScore, LINTS_DIR, load_lints};
+use egregore_domain::triage::classifiers::{LINTS_DIR, load_lints};
 use egregore_domain::triage::summary::ReviewClassifierSummary;
 
-use crate::triage::review::judge;
+use crate::change::{WorkingChange, working_change};
+use crate::triage::review::{judge, score_line};
 
 /// Builds the project's decision model, or returns `None` when its `[classifier].backend` is `none`.
 pub type ModelConnector<'a> = dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a;
@@ -58,7 +59,7 @@ impl LintOutcome {
             Self::Judged { summary, floor } => {
                 let passing = summary.answers.iter().filter(|score| score.allowed).count();
                 let tally = format!("{passing} of {} lints pass, judged by {}", summary.answers.len(), summary.model);
-                summary.answers.iter().map(|score| lint_line(score, *floor)).chain([tally]).collect()
+                summary.answers.iter().map(|score| score_line(score, *floor)).chain([tally]).collect()
             }
         }
     }
@@ -80,8 +81,7 @@ pub fn run_lints(
         return Ok(LintOutcome::NoLints);
     };
     let base = base.unwrap_or(&config.default_branch);
-    let merge_base = deps.git.merge_base(repo_path, base, "HEAD")?;
-    let diff = deps.git.working_tree_diff(repo_path, &merge_base)?;
+    let WorkingChange { diff, .. } = working_change(deps.git, repo_path, base)?;
     if diff.is_empty() {
         return Ok(LintOutcome::EmptyDiff { base: base.to_owned() });
     }
@@ -108,15 +108,6 @@ pub fn require_passing_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_p
 
 fn nothing_to_judge(reason: &str) -> String {
     format!("[PASS] {:<20} {reason}, so there is nothing to judge", "lints")
-}
-
-fn lint_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
-    let verdict = format!("{} {:.2}", score.choice, score.merging_probability);
-    if score.allowed {
-        format!("[PASS] {:<20} {verdict}", score.name)
-    } else {
-        format!("[FAIL] {:<20} {verdict} (needs {:.2})", score.name, floor.get())
-    }
 }
 
 #[cfg(test)]
@@ -200,6 +191,10 @@ mod tests {
         fn working_tree_diff(&self, _: &Path, base: &str) -> Result<String> {
             self.diffed_from.borrow_mut().push(base.to_owned());
             Ok(self.diff.to_owned())
+        }
+
+        fn snapshot_working_tree(&self, _: &Path) -> Result<String> {
+            Err(Error::Git("lints read the working tree through its diff".to_owned()))
         }
     }
 

@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use egregore_adapters::chorus::ChorusDecideAdapter;
 use egregore_adapters::email::ResendEmailAdapter;
-use egregore_adapters::git::{LocalGit, LocalRuleRunner};
+use egregore_adapters::git::LocalGit;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
@@ -46,10 +46,11 @@ use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_sessi
 use egregore_engine::lint::{LintDeps, run_lints};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
-use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
 
+mod review;
 mod snag;
 
+use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
 
 #[derive(Parser)]
@@ -278,37 +279,7 @@ enum TriageTarget {
         config: Option<PathBuf>,
     },
     /// Evaluate a pull request (a merge request on GitLab) against maintainer sign-off, fixed rules, and review classifiers.
-    Review {
-        /// Repository slug (`owner/repo`).
-        repo: String,
-        /// Pull request number (the merge request IID on GitLab).
-        #[arg(long)]
-        pr: Option<u64>,
-        /// Head commit SHA (used by `workflow_run` triggers).
-        #[arg(long)]
-        head_sha: Option<String>,
-        /// Name of the CI event that triggered triage; `workflow_run` finds the pull request from `--head-sha`.
-        #[arg(long, default_value = "workflow_dispatch")]
-        event: String,
-        /// URL of the CI run the check links to for details.
-        #[arg(long, default_value = "")]
-        run_url: String,
-        /// Maintainer's forge username (defaults to the repository owner).
-        #[arg(long)]
-        maintainer: Option<String>,
-        /// Target repository checkout path.
-        #[arg(long, default_value = ".")]
-        repo_path: PathBuf,
-        /// Path to the SQLite ledger; triage records no verdict without it.
-        #[arg(long)]
-        ledger: Option<PathBuf>,
-        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
-        #[arg(long)]
-        decision_model: Option<String>,
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Review(ReviewArgs),
 }
 
 fn main() -> ExitCode {
@@ -539,68 +510,26 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 }
             }
         }
-        TriageTarget::Review {
-            repo,
-            pr,
-            head_sha,
-            event,
-            run_url,
-            maintainer,
-            repo_path,
-            ledger,
-            decision_model,
-            config: machine_config,
-        } => {
-            let repo_id = RepoId::parse(&repo)?;
-            let config = ProjectConfig::load_from_repo(&repo_path)?;
-            let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
-            let forge = build_forge(&repo_id, &config)?;
-            let tracker = build_tracker(&repo_id, &config)?;
-            let classifier = build_classifier(&choice);
-            let ledger_conn = open_optional_ledger(ledger.as_deref())?;
-            let maintainer_login = maintainer.unwrap_or_else(|| repo_id.owner.clone());
-
-            let git = LocalGit::for_forge(config.forge.kind);
-            let rules = LocalRuleRunner;
-            let deps = ReviewDeps {
-                forge: forge.as_ref(),
-                tracker: tracker.as_ref(),
-                classifier: classifier.as_ref().map(Option::as_deref),
-                git: &git,
-                rules: &rules,
-                ledger: ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l }),
-            };
-
-            let conclusion = run_review_triage(
-                &deps,
-                &ReviewTriageInput {
-                    pr_number: pr,
-                    head_sha,
-                    event_name: event,
-                    run_url,
-                    repo_path,
-                    maintainer: maintainer_login,
-                    commit_source: CommitSource::FetchOrigin,
-                },
-            )?;
-            writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
-            Ok(ExitCode::SUCCESS)
-        }
+        TriageTarget::Review(args) => handle_review(&args),
     }
 }
 
-/// Exit code for lints that could not run, so CI can tell a broken setup from a change that failed a lint.
-const LINTS_COULD_NOT_RUN: u8 = 2;
+/// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
+const COULD_NOT_RUN: u8 = 2;
+
+/// Reports why a command could not run and returns [`COULD_NOT_RUN`].
+fn could_not_run(err: &Error) -> ExitCode {
+    // The exit code already says the command could not run, so a closed stderr loses only the detail.
+    if writeln!(io::stderr().lock(), "Error: {err}").is_err() {
+        return ExitCode::from(COULD_NOT_RUN);
+    }
+    ExitCode::from(COULD_NOT_RUN)
+}
 
 fn handle_lint(base: Option<&str>, repo_path: &Path, flag: Option<&str>, machine_config: Option<&Path>) -> ExitCode {
     match run_lint_command(base, repo_path, flag, machine_config) {
         Ok(code) => code,
-        Err(err) => {
-            if writeln!(io::stderr().lock(), "Error: {err}").is_err() {
-                return ExitCode::from(LINTS_COULD_NOT_RUN);
-            }
-            ExitCode::from(LINTS_COULD_NOT_RUN)
-        }
+        Err(err) => could_not_run(&err),
     }
 }
 
