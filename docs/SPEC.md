@@ -293,7 +293,6 @@ These parts of the design have no code yet:
 - An `egregore init` command that bootstraps a repository's `.agents/` directory.
 - A daemon step that syncs recent PR, check, and review outcomes into SQLite. Review triage records overrides when it runs.
 - A watchdog that bounds agent wall time and repeated `stop` failures, stops runaway terminals, posts the failure on the issue, and swaps `egregore:in-progress` for `egregore:needs-human`.
-- Escalation to `egregore:needs-human`, with a summary comment on the issue and PR, once CI repair attempts run out.
 - Snag capture by the daemon itself on hook, API, worktree, or Herdr failures, and count or severity thresholds before a snag files an issue.
 - Self-improvement analysis of the ledger for repeated workarounds, slow steps, harness failure skew, and high override rates, with proposals in the digest.
 - Digest sections for held PRs, `egregore:needs-human` issues, shipped work, and queue and harness health.
