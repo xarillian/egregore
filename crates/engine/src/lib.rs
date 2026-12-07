@@ -1,12 +1,13 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Application orchestration workflows for triage, repository sync, and diagnostics.
+//! Application orchestration workflows for triage, lints, repository sync, and diagnostics.
 
 pub mod authoring;
 pub mod daemon;
 pub mod digest;
 pub mod doctor;
 pub mod hooks;
+pub mod lint;
 pub mod snags;
 pub mod sync;
 pub mod triage;

@@ -84,6 +84,10 @@ impl GitInspector for LocalGit {
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String> {
         run_git(repo_path, &["diff", base, head])
     }
+
+    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<String> {
+        run_git(repo_path, &["diff", base])
+    }
 }
 
 /// Executes project-defined deterministic review rule commands.

@@ -227,6 +227,12 @@ impl Default for ReviewConfig {
     }
 }
 
+/// Decision-model lint configuration from `[lint]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LintConfig {
+    pub min_probability: ProbabilityFloor,
+}
+
 /// Worktree configuration from `[worktree]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorktreeConfig {
@@ -277,6 +283,7 @@ pub struct ProjectConfig {
     pub tracker: TrackerConfig,
     pub classifier: ClassifierConfig,
     pub review: ReviewConfig,
+    pub lint: LintConfig,
     pub worktree: WorktreeConfig,
     pub triage: TriageConfig,
     pub snags: SnagTarget,
@@ -293,6 +300,7 @@ struct RawProjectConfig {
     tracker: Option<RawTrackerConfig>,
     classifier: Option<RawClassifierConfig>,
     review: Option<RawReviewConfig>,
+    lint: Option<RawLintConfig>,
     worktree: Option<RawWorktreeConfig>,
     triage: Option<RawTriageConfig>,
     snags: Option<RawSnagsConfig>,
@@ -331,6 +339,12 @@ struct RawReviewConfig {
     max_diff_lines: Option<usize>,
     min_probability: Option<f64>,
     auto_merge: Option<AutoMergeMode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLintConfig {
+    min_probability: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -398,6 +412,7 @@ impl ProjectConfig {
         let tracker = parse_tracker(raw.tracker)?;
         let classifier = parse_classifier(raw.classifier)?;
         let review = parse_review(raw.review)?;
+        let lint = parse_lint(raw.lint)?;
         let worktree = match raw.worktree {
             Some(w) => WorktreeConfig { shared_target_dir: w.shared_target_dir.unwrap_or(true) },
             None => WorktreeConfig::default(),
@@ -414,6 +429,7 @@ impl ProjectConfig {
             tracker,
             classifier,
             review,
+            lint,
             worktree,
             triage,
             snags,
@@ -499,6 +515,13 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         None => ProbabilityFloor::default(),
     };
     Ok(ReviewConfig { max_diff_lines, min_probability, auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off) })
+}
+
+fn parse_lint(raw: Option<RawLintConfig>) -> Result<LintConfig> {
+    match raw.and_then(|l| l.min_probability) {
+        Some(value) => Ok(LintConfig { min_probability: ProbabilityFloor::new(value)? }),
+        None => Ok(LintConfig::default()),
+    }
 }
 
 fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
@@ -674,6 +697,23 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[review]\nmax_diff_lines = 0").is_err());
         assert!(ProjectConfig::parse("[review]\nmin_probability = 0.0").is_err());
         assert!(ProjectConfig::parse("review_rules_cmd = []").is_err());
+    }
+
+    #[test]
+    fn lint_floor_defaults_to_review_default_and_reads_its_own_table() {
+        let silent = ProjectConfig::parse("[review]\nmin_probability = 0.6").expect("review only");
+        let named = ProjectConfig::parse("[lint]\nmin_probability = 0.95").expect("lint table");
+
+        assert_eq!(silent.lint.min_probability.get(), 0.8);
+        assert_eq!(named.lint.min_probability.get(), 0.95);
+    }
+
+    #[test]
+    fn lint_floor_is_validated_like_the_review_floor() {
+        assert!(ProjectConfig::parse("[lint]\nmin_probability = 0.0").is_err());
+        assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.5").is_err());
+        assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.0").is_ok());
+        assert!(ProjectConfig::parse("[lint]\nfloor = 0.9").is_err());
     }
 
     #[test]

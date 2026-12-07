@@ -655,7 +655,7 @@ pub trait ClassifierBackend {
     fn evaluate(&self, request: &ClassificationRequest) -> Result<ClassificationResponse>;
 }
 
-/// Local git repository inspection port used by review triage.
+/// Local git repository inspection port used by review triage and lints.
 pub trait GitInspector {
     /// Fetches `base_ref` and `refs/pull/<pr_number>/head` from `origin` without storing credentials.
     ///
@@ -684,6 +684,13 @@ pub trait GitInspector {
     ///
     /// Returns [`Error::Git`] if `git diff` fails.
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String>;
+
+    /// Computes unified diff text from `base` to the working tree's tracked files, staged or not.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `git diff` fails.
+    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<String>;
 }
 
 /// Git worktree lifecycle manager port.

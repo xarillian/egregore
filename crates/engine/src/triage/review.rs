@@ -12,11 +12,12 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
-    CheckRunOutput, CheckRunRequest, CiRun, ClassificationRequest, ClassifierBackend, ClassifierQuestion, CodeForge,
-    GitInspector, IssueEvent, IssueId, IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner,
-    TriageVerdictRecord,
+    CheckRunOutput, CheckRunRequest, CiRun, ClassificationRequest, ClassifierBackend, CodeForge, GitInspector,
+    IssueEvent, IssueId, IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner, TriageVerdictRecord,
 };
-use egregore_domain::triage::classifiers::{load_review_classifiers, score_review_answers};
+use egregore_domain::triage::classifiers::{
+    ReviewClassifier, choice_questions, load_review_classifiers, score_review_answers,
+};
 use egregore_domain::triage::review_rules::{
     CheckConclusion, HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off,
 };
@@ -234,20 +235,6 @@ fn classify_pull_request(
     let issue = deps.tracker.get_issue(issue_id)?;
     let diff = deps.git.diff(repo_path, base_sha, &pr.head_sha)?;
     let classifiers = load_review_classifiers(repo_path)?;
-    let questions: BTreeMap<String, ClassifierQuestion> = classifiers
-        .iter()
-        .map(|(name, c)| {
-            (
-                name.clone(),
-                ClassifierQuestion {
-                    kind: "choice",
-                    instructions: c.instructions.clone(),
-                    criteria: c.criteria.clone(),
-                },
-            )
-        })
-        .collect();
-
     let state = serde_json::json!({
         "issue": {
             "identifier": issue.id.to_string(),
@@ -261,13 +248,23 @@ fn classify_pull_request(
         "diff": diff,
     });
 
-    let response = backend.evaluate(&ClassificationRequest { state, questions })?;
-    let scores = score_review_answers(&classifiers, &response.answers, config.review.min_probability);
-    let failed_names: Vec<String> = scores.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
-
-    let summary_payload =
-        ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers: scores };
+    let summary_payload = judge(backend, &classifiers, state, config.review.min_probability)?;
+    let failed_names: Vec<String> =
+        summary_payload.answers.iter().filter(|s| !s.allowed).map(|s| s.name.clone()).collect();
     Ok((summary_payload, failed_names))
+}
+
+/// Asks `backend` each classifier's question about `state` and scores the answers against `floor`.
+pub(crate) fn judge(
+    backend: &dyn ClassifierBackend,
+    classifiers: &BTreeMap<String, ReviewClassifier>,
+    state: serde_json::Value,
+    floor: ProbabilityFloor,
+) -> Result<ReviewClassifierSummary> {
+    let questions = choice_questions(classifiers);
+    let response = backend.evaluate(&ClassificationRequest { state, questions })?;
+    let answers = score_review_answers(classifiers, &response.answers, floor);
+    Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, answers })
 }
 
 /// Withholds auto-merge, publishes an `action_required` check naming why classification failed, records the hold,

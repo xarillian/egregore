@@ -43,6 +43,7 @@ use egregore_engine::daemon::{
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_pre_edit, run_pre_pr, run_session_start, run_stop};
+use egregore_engine::lint::{LintDeps, run_lints};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
@@ -134,6 +135,24 @@ enum Commands {
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
         /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) whose local decision models to check.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Judge the working tree's changes against the decision-model lints in `.agents/lints/`.
+    ///
+    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run.
+    Lint {
+        /// Branch or commit to diff from: the diff runs from its merge base with `HEAD` to the working tree (defaults to
+        /// `default_branch` in `.agents/egregore.toml`).
+        #[arg(long)]
+        base: Option<String>,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+        #[arg(long)]
+        decision_model: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
         #[arg(long)]
         config: Option<PathBuf>,
     },
@@ -439,6 +458,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        Commands::Lint { base, repo_path, decision_model, config } => {
+            Ok(handle_lint(base.as_deref(), &repo_path, decision_model.as_deref(), config.as_deref()))
+        }
         Commands::Stats { ledger } => {
             let path = match ledger {
                 Some(path) => path,
@@ -596,6 +618,46 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// Exit code for lints that could not run, so CI can tell a broken setup from a change that failed a lint.
+const LINTS_COULD_NOT_RUN: u8 = 2;
+
+fn handle_lint(base: Option<&str>, repo_path: &Path, flag: Option<&str>, machine_config: Option<&Path>) -> ExitCode {
+    match run_lint_command(base, repo_path, flag, machine_config) {
+        Ok(code) => code,
+        Err(err) => {
+            if writeln!(io::stderr().lock(), "Error: {err}").is_err() {
+                return ExitCode::from(LINTS_COULD_NOT_RUN);
+            }
+            ExitCode::from(LINTS_COULD_NOT_RUN)
+        }
+    }
+}
+
+fn run_lint_command(
+    base: Option<&str>,
+    repo_path: &Path,
+    flag: Option<&str>,
+    machine_config: Option<&Path>,
+) -> Result<ExitCode> {
+    let config = ProjectConfig::load_from_repo(repo_path)?;
+    let git = LocalGit::for_forge(config.forge.kind);
+    let connect = lint_model(flag, machine_config);
+    let outcome = run_lints(&LintDeps { git: &git, connect: &connect }, &config, repo_path, base)?;
+    let mut out = io::stdout().lock();
+    for line in outcome.lines() {
+        writeln!(out, "{line}")?;
+    }
+    Ok(if outcome.passed() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Returns a connector to the decision model a project's lints run on, chosen as triage chooses its classifier.
+fn lint_model<'a>(
+    flag: Option<&'a str>,
+    machine_config: Option<&'a Path>,
+) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
+    move |config| build_classifier(&triage_decision(flag, machine_config, config)?)
 }
 
 fn handle_hooks(
