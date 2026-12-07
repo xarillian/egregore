@@ -59,8 +59,8 @@ jobs:
       - name: Run all tests
         run: cargo test --workspace --all-targets --locked
 
-  doctor:
-    name: Doctor
+  diagnose:
+    name: Diagnose
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -74,14 +74,52 @@ jobs:
       - name: Verify self-hosting factory config
         run: cargo run --package egregore --locked -- diagnose
 
+  decision-lints:
+    name: Decision lints
+    # Fork pull requests get no secrets, so their lints cannot reach the decision model.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    environment: Triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: change
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Build egregore from the base branch so the change's own code never runs beside the decision-model key.
+      - name: Checkout trusted Egregore
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        working-directory: trusted
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: trusted
+
+      - name: Run decision-model lints
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          BASE_REF: ${{ github.base_ref }}
+        run: cargo run --manifest-path trusted/Cargo.toml --package egregore --locked -- lint --repo-path change --base "origin/$BASE_REF"
+
   ci:
     name: CI
     if: always()
-    needs: [lint, test, doctor]
+    needs: [lint, test, diagnose, decision-lints]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require every CI job to pass
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
+          allowed-skips: decision-lints
           jobs: ${{ toJSON(needs) }}
