@@ -19,7 +19,7 @@ Keeping domain rules inside each repository ensures any contributor can build an
 - **Workspace architecture:** `egregore` is structured as a 5-crate Rust workspace enforcing clean dependency boundaries at compile time:
   - `crates/domain`: pure domain types, `.agents/egregore.toml` config, guardrail matching, fixed triage rules, classifier scoring, Markdown summary rendering, and port traits.
   - `crates/engine`: orchestration workflows (`triage`, `sync`, `doctor`) depending only on `egregore-domain`.
-  - `crates/adapters`: concrete implementations for GitHub (`CodeForge` and `IssueTracker`), Linear (`IssueTracker`), Jev (`ClassifierBackend`), CLI harness voting (`ClassifierBackend`), local git/rule execution, and SQLite telemetry.
+  - `crates/adapters`: concrete implementations for GitHub (`CodeForge` and `IssueTracker`), Linear (`IssueTracker`), Jev (`ClassifierBackend`), CLI harness voting (`ClassifierBackend`), local decision models through `chorus-decide` (`ClassifierBackend`), local git/rule execution, and SQLite telemetry.
   - `crates/cli`: the `egregore` CLI binary wiring concrete adapters from project configuration.
   - `crates/integration`: walking-skeleton integration tests against local HTTP servers, temp git repos, and SQLite.
 - **Public repository:** `xarillian/egregore` is public so target repositories can call centralized GitHub Reusable Workflows (`issue-triage.yml`, `review-triage.yml`, `approval.yml`) via `workflow_call`.
@@ -91,6 +91,7 @@ kind = "github" # "github" | "linear"
 # The four states must all differ.
 
 [classifier]
+# Naming a backend here beats the machine's [decision].default; leaving it out lets the machine choose.
 backend = "jev" # "jev" | "harness" | "none"
 model = "jev-1.14.0"
 # When backend = "harness":
@@ -120,13 +121,37 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
 # project = "Tech Debt"
 ```
 
+## Local decision models
+
+A machine can run triage with a decision model of its own instead of Jev. The models live in the optional `[decision]` table of `~/.config/egregore/config.toml`, so they never reach CI or another machine. Without that table nothing changes.
+
+```toml
+[decision]
+default = "t-decision" # optional: "jev" or a name under [decision.models]
+
+[decision.models.t-decision]
+path = "/Users/me/models/T-Decision-1-4B-SystemOne-Q4_K_M.gguf" # required, absolute
+command = ["chorus-decide"]                                      # optional, defaults to ["chorus-decide"]
+```
+
+The name `jev` is reserved for Jev, so no local model may take it. A triage run picks its classifier in this order:
+
+1. `--decision-model <name>` on `egregore triage issue` or `egregore triage review`.
+2. The manifest's `[classifier]`, when it names a `backend`.
+3. The machine's `[decision].default`.
+4. The manifest's `[classifier]` defaults, which mean Jev.
+
+A name that is neither `jev` nor a configured model is a configuration error that lists the known names. CI has no machine config, so it always runs the manifest's classifier.
+
+For each request Egregore runs `<command...> <path>`, writes the request as one JSON line to stdin, and closes stdin. `chorus-decide` loads the model, answers with one line, either `{"answers": {...}, "usage": {...}}` or `{"error": {"code": "...", "message": "..."}}`, and exits 0. A model that fails to load exits non-zero with the reason on stderr. An error line, a non-zero exit, output that is not a decision line, or a run longer than 300 seconds fails triage with a message naming the model. Triage feedback names the local model, and the review check reports it as `chorus:<name>`.
+
 ## CLI and daemon subcommands
 
-1. **`egregore triage issue <owner/repo> <number>`**
-   Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with Jev (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and Jev's top concern.
+1. **`egregore triage issue <owner/repo> <number> [--decision-model <name>] [--config <path>]`**
+   Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with the chosen decision model, Jev by default (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and the model's top concern.
 
-2. **`egregore triage review <owner/repo> <pr>`**
-   Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA or applied `egregore:bypass` after the head commit's CI run was created. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, linked GitHub issue present, and optional `review_rules_cmd` passes), runs Jev against `.agents/classifiers/review/*.yml`, posts the `Review triage` check run with an action-first summary, and enables GitHub auto-merge when `success` and `auto_merge != "off"`.
+2. **`egregore triage review <owner/repo> <pr> [--decision-model <name>] [--config <path>]`**
+   Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA or applied `egregore:bypass` after the head commit's CI run was created. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, linked GitHub issue present, and optional `review_rules_cmd` passes), runs the chosen decision model, Jev by default, against `.agents/classifiers/review/*.yml`, posts the `Review triage` check run with an action-first summary, and enables GitHub auto-merge when `success` and `auto_merge != "off"`.
 
 3. **`egregore run [--once]`**
    Local multi-project daemon configured by `~/.config/egregore/config.toml`. Each pass executes six steps in order:
@@ -147,7 +172,7 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
    Captures tool failures, stale documentation, host quirks, and workflow friction into SQLite and drives the self-repair and self-improvement loops. `snag report` files a new snag where the `[snags]` table of the reporting checkout points (`--project`, the current directory by default). A checkout without `.agents/egregore.toml` keeps its snags in the local ledger, so a private repository's friction never reaches a public tracker by default.
 
 7. **`egregore init`, `egregore sync`, `egregore doctor`, `egregore digest`, `egregore stats`, and `egregore labels`**
-   Bootstraps repositories, reconciles labels and reusable workflow stubs, verifies local and GitHub readiness (`gh`, `TYPESAFE_API_KEY`, `hc`, guardrail coverage, branch protection), sends email digests, and prints tuning metrics.
+   Bootstraps repositories, reconciles labels and reusable workflow stubs, verifies local and GitHub readiness (`gh`, `TYPESAFE_API_KEY`, `hc`, guardrail coverage, branch protection, and each local decision model's file and command), sends email digests, and prints tuning metrics.
 
 ## Usage optimization
 

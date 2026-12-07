@@ -12,13 +12,15 @@ use crate::ports::RepoId;
 const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_MAX_DIFF_LINES: usize = 500;
 const DEFAULT_MIN_PROBABILITY: f64 = 0.8;
-const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
 const DEFAULT_HARNESS_SAMPLES: usize = 3;
 const DEFAULT_LINEAR_TRIAGE_STATE: &str = "Queued";
 const DEFAULT_LINEAR_READY_STATE: &str = "Agent Queue";
 const DEFAULT_LINEAR_CLAIMED_STATE: &str = "In Progress";
 const DEFAULT_LINEAR_NOT_READY_STATE: &str = "Todo";
 const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
+
+/// Names the Jev model triage asks for when the manifest names none.
+pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
 
 /// Validated probability floor in the half-open interval `(0.0, 1.0]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,6 +176,8 @@ pub struct ClassifierConfig {
     pub model: String,
     pub command: Option<Vec<String>>,
     pub samples: NonZeroUsize,
+    /// Records whether the manifest named `backend`, since a manifest that does not lets the machine's default decide.
+    pub(crate) explicit_backend: bool,
 }
 
 impl Default for ClassifierConfig {
@@ -183,11 +187,19 @@ impl Default for ClassifierConfig {
             model: DEFAULT_JEV_MODEL.to_owned(),
             command: None,
             samples: NonZeroUsize::MIN.saturating_add(DEFAULT_HARNESS_SAMPLES - 1),
+            explicit_backend: false,
         }
     }
 }
 
 impl ClassifierConfig {
+    /// Returns this configuration switched to Jev, keeping the manifest's model only when it already names a Jev model.
+    pub(crate) fn as_jev(&self) -> Self {
+        let model =
+            if self.backend == ClassifierBackendKind::Jev { self.model.clone() } else { DEFAULT_JEV_MODEL.to_owned() };
+        Self { backend: ClassifierBackendKind::Jev, model, ..self.clone() }
+    }
+
     /// Returns the configured CLI command for [`ClassifierBackendKind::Harness`], defaulting to `["claude", "-p"]`.
     #[must_use]
     pub fn effective_harness_command(&self) -> Vec<String> {
@@ -451,6 +463,7 @@ fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig
     let Some(c) = raw else {
         return Ok(ClassifierConfig::default());
     };
+    let explicit_backend = c.backend.is_some();
     let backend = c.backend.unwrap_or(ClassifierBackendKind::Jev);
     validate_optional_cmd("classifier.command", c.command.as_deref())?;
     let model = match c.model {
@@ -468,7 +481,7 @@ fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig
     let samples = NonZeroUsize::new(raw_samples)
         .ok_or_else(|| Error::Config("classifier.samples must be greater than zero".to_owned()))?;
 
-    Ok(ClassifierConfig { backend, model, command: c.command, samples })
+    Ok(ClassifierConfig { backend, model, command: c.command, samples, explicit_backend })
 }
 
 fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
@@ -632,6 +645,17 @@ shared_target_dir = false
         assert_eq!(config.review.min_probability.get(), 0.8);
         assert_eq!(config.review.auto_merge, AutoMergeMode::Off);
         assert!(config.worktree.shared_target_dir);
+    }
+
+    #[test]
+    fn classifier_records_whether_the_manifest_named_a_backend() {
+        let named = ProjectConfig::parse("[classifier]\nbackend = \"jev\"").expect("named backend");
+        let model_only = ProjectConfig::parse("[classifier]\nmodel = \"jev-2.0.0\"").expect("model only");
+        let silent = ProjectConfig::parse("").expect("empty manifest");
+
+        assert!(named.classifier.explicit_backend);
+        assert!(!model_only.classifier.explicit_backend);
+        assert!(!silent.classifier.explicit_backend);
     }
 
     #[test]
