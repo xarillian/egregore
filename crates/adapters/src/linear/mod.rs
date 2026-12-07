@@ -10,7 +10,8 @@ use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
-    CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker, RepoId, TrackerIssue,
+    CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RepoId,
+    TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 
@@ -371,10 +372,11 @@ impl IssueTracker for LinearAdapter {
             .collect())
     }
 
-    fn claim_issue(&self, id: &IssueId) -> Result<()> {
+    fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        self.move_to_state(&raw, &self.states.claimed)
+        self.move_to_state(&raw, &self.states.claimed)?;
+        Ok(IssueTransition::State { to: self.states.claimed.clone() })
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {

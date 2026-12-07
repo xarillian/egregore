@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
+use egregore_adapters::daemon_log::{self, DaemonLogWriter};
 use egregore_adapters::email::ResendEmailAdapter;
 use egregore_adapters::git::LocalGit;
 use egregore_adapters::github::GitHubAdapter;
@@ -38,7 +39,8 @@ use egregore_domain::ports::{
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
 use egregore_engine::daemon::{
-    DaemonDeps, ProjectHandle, WaitOptions, run_pass, sync_sleep_inhibition, wait_for_next_pass,
+    DaemonDeps, ProjectHandle, WaitOptions, log_failure, record_pass_end, run_pass, sync_sleep_inhibition,
+    wait_for_next_pass,
 };
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
@@ -800,48 +802,49 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
         })
         .collect();
 
-    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger };
+    let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
+    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
     let mut inhibitor = SystemSleepInhibitor::default();
+    let interval = match mode {
+        RunMode::Once => None,
+        RunMode::Loop(interval_override) => {
+            Some(interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs)))
+        }
+    };
 
     loop {
-        let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let regina_hour = u8::try_from((now_secs.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
-        let summary = run_pass(&daemon_cfg, &handles, &deps, regina_hour, now_secs)?;
-        sync_sleep_inhibition(&mut inhibitor, summary.active_runs)?;
-        maybe_send_scheduled_digest(&daemon_cfg, &ledger, regina_hour, now_secs)?;
-        {
-            let mut out = io::stdout().lock();
-            writeln!(
-                out,
-                "Pass complete: {} launched, {} repaired, {} cleaned, {} paused (default branch red), {} rate-limited, {} active.",
-                summary.launched.len(),
-                summary.repaired_prs.len(),
-                summary.cleaned_worktrees.len(),
-                summary.paused_repos.len(),
-                summary.rate_limited_harnesses.len(),
-                summary.active_runs
-            )?;
-        }
-        match mode {
-            RunMode::Once => return Ok(ExitCode::SUCCESS),
-            RunMode::Loop(interval_override) => {
-                let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
-                let _wake = wait_for_next_pass(
-                    &daemon_cfg,
-                    &launcher,
-                    &ledger,
-                    &mut inhibitor,
-                    WaitOptions {
-                        initial_active_runs: summary.active_runs,
-                        interval,
-                        poll_step: Duration::from_secs(30),
-                        now_epoch_secs: || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-                        sleep_fn: thread::sleep,
-                    },
-                )?;
-            }
-        }
+        let started_at = now_epoch_secs();
+        let regina_hour = u8::try_from((started_at.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
+        let summary = run_pass(&daemon_cfg, &handles, &deps, regina_hour, started_at)?;
+        log_failure(&log, None, "hold sleep inhibitor", sync_sleep_inhibition(&mut inhibitor, summary.active_runs))?;
+        let digest = maybe_send_scheduled_digest(&daemon_cfg, &ledger, regina_hour, started_at);
+        log_failure(&log, None, "send digest", digest)?;
+
+        let finished_at = now_epoch_secs();
+        let next_pass_at = interval.map(|wait| finished_at.saturating_add(wait.as_secs()));
+        record_pass_end(&log, &summary, finished_at.saturating_sub(started_at), next_pass_at)?;
+        let Some(interval) = interval else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        let wait = wait_for_next_pass(
+            &daemon_cfg,
+            &launcher,
+            &ledger,
+            &mut inhibitor,
+            WaitOptions {
+                initial_active_runs: summary.active_runs,
+                interval,
+                poll_step: Duration::from_secs(30),
+                now_epoch_secs,
+                sleep_fn: thread::sleep,
+            },
+        );
+        let _wake = log_failure(&log, None, "wait for next pass", wait)?;
     }
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {

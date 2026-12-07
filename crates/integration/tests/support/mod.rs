@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use egregore_adapters::daemon_log::DaemonLogWriter;
 use egregore_adapters::git::LocalGit;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
@@ -261,6 +262,28 @@ pub(crate) fn create_executable_script(repo_path: &Path, rel: &str, body: &str) 
         fs::set_permissions(&path, perms)?;
     }
     Ok(())
+}
+
+/// Daemon log under `dir` whose console is the file `stdout` and whose log file is `state/egregore/daemon.log`.
+pub(crate) fn daemon_log_in(dir: &Path) -> Result<DaemonLogWriter<fs::File>> {
+    let console = fs::File::create(dir.join("stdout"))?;
+    DaemonLogWriter::new(console, dir.join("state/egregore/daemon.log"))
+}
+
+/// Splits each line of `text` into its leading local time and the message after it.
+pub(crate) fn stamped_lines(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(|line| {
+            let (stamp, message) = line.split_once(' ').unwrap_or((line, ""));
+            (stamp.to_owned(), message.to_owned())
+        })
+        .collect()
+}
+
+/// Returns whether `stamp` is an RFC 3339 local time with its UTC offset, such as `2026-12-07T15:45:46-06:00`.
+pub(crate) fn is_local_time(stamp: &str) -> bool {
+    let shape = stamp.chars().map(|c| if c.is_ascii_digit() { 'd' } else { c }).collect::<String>();
+    shape == "dddd-dd-ddTdd:dd:dd-dd:dd" || shape == "dddd-dd-ddTdd:dd:dd+dd:dd"
 }
 
 /// Lint dependencies for a checkout whose lints must never reach a decision model.

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::QueuedIssue;
+use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
 use crate::labels::{LabelSpec, Priority};
@@ -406,6 +407,7 @@ pub struct OpenPrCiStatus {
     pub head_sha: String,
     pub head_ref: String,
     pub workflow_name: String,
+    pub run_url: String,
     pub failed_at_epoch_secs: u64,
     pub has_newer_run: bool,
 }
@@ -497,6 +499,13 @@ pub struct RunRecord {
     pub started_at: String,
 }
 
+/// Change an [`IssueTracker`] made to an issue's labels or workflow state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueTransition {
+    Labels { removed: Vec<String>, added: Vec<String> },
+    State { to: String },
+}
+
 /// Issue tracker port implemented for GitHub Issues and Linear.
 pub trait IssueTracker {
     /// Fetches a normalized issue snapshot by ID.
@@ -513,12 +522,12 @@ pub trait IssueTracker {
     /// Returns [`Error::Tracker`] or [`Error::Http`] on query failure.
     fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>>;
 
-    /// Marks an issue as actively claimed (`egregore:in-progress` or Linear `In Progress`).
+    /// Marks an issue as actively claimed (`egregore:in-progress` or Linear `In Progress`) and returns the change.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
-    fn claim_issue(&self, id: &IssueId) -> Result<()>;
+    fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition>;
 
     /// Moves `id` into the ready-for-implementation state after passing triage.
     ///
@@ -582,12 +591,13 @@ pub trait CodeForge {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>>;
 
-    /// Returns whether the latest completed CI run on `branch` succeeded (or `true` if no CI workflow exists).
+    /// Returns the URL of the latest completed CI run on `branch` when it failed, or `None` when it passed or no CI
+    /// workflow exists.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn default_branch_ci_green(&self, branch: &str) -> Result<bool>;
+    fn default_branch_failure(&self, branch: &str) -> Result<Option<String>>;
 
     /// Returns the state of pull requests for `branch`.
     ///
@@ -835,6 +845,16 @@ pub trait SleepInhibitor {
 
     /// Returns whether the sleep inhibitor is currently active.
     fn is_active(&self) -> bool;
+}
+
+/// Log the daemon writes as it acts, one timestamped line per event.
+pub trait DaemonLog {
+    /// Writes `event` as one line that starts with the current local time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if the line cannot be written.
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<()>;
 }
 
 /// Project-specific deterministic rule runner port.

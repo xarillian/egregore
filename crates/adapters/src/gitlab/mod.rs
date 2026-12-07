@@ -13,8 +13,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     BranchRuleset, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest, IssueComment,
-    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview, PullRequest,
-    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
+    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPrCiStatus, PrReview,
+    PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::CheckConclusion;
@@ -249,9 +249,11 @@ impl IssueTracker for GitLabAdapter {
         Ok(out)
     }
 
-    fn claim_issue(&self, id: &IssueId) -> Result<()> {
+    fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
-        self.update_issue_labels(iid, &[EgregoreLabel::InProgress.name()], &[EgregoreLabel::Implementation.name()])
+        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
+        self.update_issue_labels(iid, &[added], &[removed])?;
+        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
     }
 
     fn mark_ready(&self, id: &IssueId) -> Result<()> {
@@ -379,17 +381,13 @@ impl CodeForge for GitLabAdapter {
             .map(|p| CiRun { conclusion: map_pipeline_conclusion(&p.status), created_at: p.created_at }))
     }
 
-    fn default_branch_ci_green(&self, branch: &str) -> Result<bool> {
+    fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let project = self.encoded_project();
         let enc_branch = percent_encode_component(branch);
         let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let Some(latest) =
-            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
-        else {
-            return Ok(true);
-        };
-        Ok(latest.status == "success")
+        let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"));
+        Ok(latest.filter(|p| p.status != "success").map(|p| p.web_url))
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
@@ -436,6 +434,7 @@ impl CodeForge for GitLabAdapter {
                 head_sha: mr.sha,
                 head_ref: mr.source_branch,
                 workflow_name: "CI".to_owned(),
+                run_url: latest_completed.web_url,
                 failed_at_epoch_secs,
                 has_newer_run,
             });
@@ -686,6 +685,7 @@ struct GitLabLabelEvent {
 #[derive(Debug, Deserialize)]
 struct GitLabPipeline {
     status: String,
+    web_url: String,
     created_at: String,
     updated_at: Option<String>,
 }
