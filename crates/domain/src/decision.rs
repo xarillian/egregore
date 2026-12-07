@@ -1,0 +1,312 @@
+//! Local decision models declared in the machine config, and the choice of which classifier a triage run asks.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+use crate::config::ClassifierConfig;
+use crate::error::{Error, Result};
+
+/// Names Jev wherever a decision model name is accepted, so no local model may take it.
+pub const JEV: &str = "jev";
+
+const DEFAULT_DECIDE_COMMAND: &str = "chorus-decide";
+
+/// Local decision models configured under `[decision]` in `~/.config/egregore/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionConfig {
+    /// Names the model triage uses when neither the command line nor the project chooses one.
+    pub default: Option<String>,
+    #[serde(default)]
+    pub models: BTreeMap<String, LocalDecisionModel>,
+}
+
+/// Decision model served on this machine by a `chorus-decide`-compatible command.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalDecisionModel {
+    /// Absolute path to the model file, passed to `command` as its last argument.
+    pub path: PathBuf,
+    #[serde(default = "default_decide_command")]
+    pub command: Vec<String>,
+}
+
+/// Classifier a triage run asks, after weighing the command line, the project manifest, and the machine config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionChoice {
+    /// Runs a `[classifier]` backend: the project's own table, or Jev chosen by name.
+    Classifier(ClassifierConfig),
+    /// Runs a model from `[decision.models]` on this machine.
+    Local { name: String, model: LocalDecisionModel },
+}
+
+impl DecisionConfig {
+    /// Checks that each model has a usable name, path, and command, and that `default` names a known model.
+    pub(crate) fn validate(&self) -> Result<()> {
+        for (name, model) in &self.models {
+            validate_model(name, model)?;
+        }
+        match self.default.as_deref() {
+            Some(name) if name != JEV && !self.models.contains_key(name) => Err(unknown_model(name, Some(self))),
+            Some(_) | None => Ok(()),
+        }
+    }
+}
+
+/// Chooses the classifier for one triage run.
+///
+/// The `--decision-model` flag wins, then a project manifest whose `[classifier]` names a backend, then the machine's
+/// `[decision].default`, then the manifest's defaults (Jev). CI has no machine config, so without the flag it always
+/// runs the project's `[classifier]`.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when the chosen name is neither `jev` nor a model under `[decision.models]`.
+pub fn choose_decision_model(
+    flag: Option<&str>,
+    project: &ClassifierConfig,
+    machine: Option<&DecisionConfig>,
+) -> Result<DecisionChoice> {
+    if let Some(name) = flag {
+        return choice_named(name, project, machine);
+    }
+    if project.explicit_backend {
+        return Ok(DecisionChoice::Classifier(project.clone()));
+    }
+    match machine.and_then(|decision| decision.default.as_deref()) {
+        Some(name) => choice_named(name, project, machine),
+        None => Ok(DecisionChoice::Classifier(project.clone())),
+    }
+}
+
+fn choice_named(name: &str, project: &ClassifierConfig, machine: Option<&DecisionConfig>) -> Result<DecisionChoice> {
+    if name == JEV {
+        return Ok(DecisionChoice::Classifier(project.as_jev()));
+    }
+    machine
+        .and_then(|decision| decision.models.get(name))
+        .map(|model| DecisionChoice::Local { name: name.to_owned(), model: model.clone() })
+        .ok_or_else(|| unknown_model(name, machine))
+}
+
+fn unknown_model(name: &str, machine: Option<&DecisionConfig>) -> Error {
+    let mut known = vec![JEV];
+    known.extend(machine.into_iter().flat_map(|decision| decision.models.keys().map(String::as_str)));
+    Error::Config(format!("unknown decision model `{name}`; known models: {}", known.join(", ")))
+}
+
+fn validate_model(name: &str, model: &LocalDecisionModel) -> Result<()> {
+    let field = format!("decision.models.{name}");
+    if name == JEV {
+        return Err(Error::Config(format!("[{field}]: the name `{JEV}` is reserved for Jev; pick another name")));
+    }
+    if name.trim().is_empty() {
+        return Err(Error::Config("decision model names must not be empty".to_owned()));
+    }
+    if !model.path.is_absolute() {
+        return Err(Error::Config(format!(
+            "{field}.path must be an absolute path to the model file, got `{}`",
+            model.path.display()
+        )));
+    }
+    if model.command.is_empty() || model.command.iter().any(|part| part.trim().is_empty()) {
+        return Err(Error::Config(format!("{field}.command must be a non-empty command array")));
+    }
+    Ok(())
+}
+
+fn default_decide_command() -> Vec<String> {
+    vec![DEFAULT_DECIDE_COMMAND.to_owned()]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{DecisionChoice, DecisionConfig, LocalDecisionModel, choose_decision_model};
+    use crate::config::{ClassifierBackendKind, ClassifierConfig, ProjectConfig};
+    use crate::daemon::DaemonConfig;
+    use crate::error::Error;
+
+    const MACHINE: &str = r#"
+[decision]
+default = "t-decision"
+
+[decision.models.t-decision]
+path = "/models/t-decision.gguf"
+
+[decision.models.clef]
+path = "/models/clef.gguf"
+command = ["/opt/chorus/bin/chorus-decide", "--context-size", "8192"]
+"#;
+
+    fn machine() -> DecisionConfig {
+        DaemonConfig::parse(MACHINE).expect("machine config").decision.expect("[decision] table")
+    }
+
+    fn project(manifest: &str) -> ClassifierConfig {
+        ProjectConfig::parse(manifest).expect("manifest").classifier
+    }
+
+    fn local(name: &str, path: &str) -> DecisionChoice {
+        DecisionChoice::Local {
+            name: name.to_owned(),
+            model: LocalDecisionModel { path: PathBuf::from(path), command: vec!["chorus-decide".to_owned()] },
+        }
+    }
+
+    fn config_error(toml: &str) -> String {
+        match DaemonConfig::parse(toml) {
+            Err(Error::Config(message)) => message,
+            other => panic!("expected a config error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn flag_beats_a_project_that_names_its_backend() {
+        let harness_project = project("[classifier]\nbackend = \"harness\"");
+
+        let choice = choose_decision_model(Some("t-decision"), &harness_project, Some(&machine())).expect("choice");
+
+        assert_eq!(choice, local("t-decision", "/models/t-decision.gguf"));
+    }
+
+    #[test]
+    fn flag_naming_jev_beats_the_machine_default_and_asks_for_the_default_jev_model() {
+        let harness_project = project("[classifier]\nbackend = \"harness\"\nmodel = \"claude-sonnet\"");
+
+        let choice = choose_decision_model(Some("jev"), &harness_project, Some(&machine())).expect("choice");
+
+        let DecisionChoice::Classifier(classifier) = choice else { panic!("expected Jev, got {choice:?}") };
+        assert_eq!(classifier.backend, ClassifierBackendKind::Jev);
+        assert_eq!(classifier.model, "jev-1.14.0");
+    }
+
+    #[test]
+    fn project_that_names_jev_beats_the_machine_default() {
+        let jev_project = project("[classifier]\nbackend = \"jev\"");
+
+        let choice = choose_decision_model(None, &jev_project, Some(&machine())).expect("choice");
+
+        assert_eq!(choice, DecisionChoice::Classifier(jev_project));
+    }
+
+    #[test]
+    fn silent_project_falls_through_to_the_machine_default() {
+        let silent_project = project("");
+
+        let choice = choose_decision_model(None, &silent_project, Some(&machine())).expect("choice");
+
+        assert_eq!(choice, local("t-decision", "/models/t-decision.gguf"));
+    }
+
+    #[test]
+    fn silent_project_keeps_its_jev_model_when_the_machine_default_is_jev() {
+        let silent_project = project("[classifier]\nmodel = \"jev-2.0.0\"");
+        let jev_default = DaemonConfig::parse("[decision]\ndefault = \"jev\"").expect("config").decision;
+
+        let choice = choose_decision_model(None, &silent_project, jev_default.as_ref()).expect("choice");
+
+        let DecisionChoice::Classifier(classifier) = choice else { panic!("expected Jev, got {choice:?}") };
+        assert_eq!(classifier.backend, ClassifierBackendKind::Jev);
+        assert_eq!(classifier.model, "jev-2.0.0");
+    }
+
+    #[test]
+    fn without_flag_or_machine_default_triage_runs_the_project_classifier() {
+        let silent_project = project("");
+        let no_default = DaemonConfig::parse("[decision.models.t-decision]\npath = \"/m.gguf\"").expect("config");
+
+        let without_default = choose_decision_model(None, &silent_project, no_default.decision.as_ref());
+        let without_machine_config = choose_decision_model(None, &silent_project, None);
+
+        let expected = DecisionChoice::Classifier(ClassifierConfig::default());
+        assert_eq!(without_default.expect("choice"), expected);
+        assert_eq!(without_machine_config.expect("choice"), expected);
+    }
+
+    #[test]
+    fn unknown_flag_names_every_known_model() {
+        let result = choose_decision_model(Some("t-decison"), &project(""), Some(&machine()));
+
+        let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
+        assert_eq!(message, "unknown decision model `t-decison`; known models: jev, clef, t-decision");
+    }
+
+    #[test]
+    fn local_flag_without_machine_config_is_unknown() {
+        let result = choose_decision_model(Some("t-decision"), &project(""), None);
+
+        let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
+        assert_eq!(message, "unknown decision model `t-decision`; known models: jev");
+    }
+
+    #[test]
+    fn decision_table_parses_models_with_default_and_explicit_commands() {
+        let decision = machine();
+
+        assert_eq!(decision.default.as_deref(), Some("t-decision"));
+        assert_eq!(decision.models["t-decision"].command, vec!["chorus-decide"]);
+        assert_eq!(decision.models["clef"].path, PathBuf::from("/models/clef.gguf"));
+        assert_eq!(decision.models["clef"].command, vec!["/opt/chorus/bin/chorus-decide", "--context-size", "8192"]);
+    }
+
+    #[test]
+    fn machine_config_without_decision_table_has_no_decision_models() {
+        assert_eq!(DaemonConfig::parse("").expect("empty config").decision, None);
+    }
+
+    #[test]
+    fn default_may_name_jev() {
+        let decision = DaemonConfig::parse("[decision]\ndefault = \"jev\"").expect("config").decision;
+
+        assert_eq!(decision.and_then(|d| d.default).as_deref(), Some("jev"));
+    }
+
+    #[test]
+    fn model_named_jev_is_rejected_as_reserved() {
+        let message = config_error("[decision.models.jev]\npath = \"/m.gguf\"");
+
+        assert!(message.contains("`jev` is reserved"), "{message}");
+    }
+
+    #[test]
+    fn unknown_default_is_rejected_naming_the_known_models() {
+        let message = config_error("[decision]\ndefault = \"clef\"\n[decision.models.t-decision]\npath = \"/m.gguf\"");
+
+        assert_eq!(message, "unknown decision model `clef`; known models: jev, t-decision");
+    }
+
+    #[test]
+    fn model_without_path_is_rejected() {
+        let message = config_error("[decision.models.t-decision]\ncommand = [\"chorus-decide\"]");
+
+        assert!(message.contains("missing field `path`"), "{message}");
+    }
+
+    #[test]
+    fn relative_model_path_is_rejected() {
+        let message = config_error("[decision.models.t-decision]\npath = \"models/m.gguf\"");
+
+        assert!(message.contains("decision.models.t-decision.path must be an absolute path"), "{message}");
+    }
+
+    #[test]
+    fn empty_or_blank_commands_are_rejected() {
+        let empty = config_error("[decision.models.t-decision]\npath = \"/m.gguf\"\ncommand = []");
+        let blank =
+            config_error("[decision.models.t-decision]\npath = \"/m.gguf\"\ncommand = [\"chorus-decide\", \" \"]");
+
+        assert!(empty.contains("decision.models.t-decision.command must be a non-empty command array"), "{empty}");
+        assert!(blank.contains("decision.models.t-decision.command must be a non-empty command array"), "{blank}");
+    }
+
+    #[test]
+    fn blank_model_name_is_rejected() {
+        let message = config_error("[decision.models.\" \"]\npath = \"/m.gguf\"");
+
+        assert_eq!(message, "decision model names must not be empty");
+    }
+}
