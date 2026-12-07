@@ -61,7 +61,7 @@ Egregore reads forge and tracker state directly: GitHub or GitLab for code, and 
 | `egregore:implementation` | Issue | Issue passed readiness triage and awaits pickup |
 | `egregore:in-progress` | Issue | Issue is claimed by an active worktree and agent |
 | `egregore:review` | Pull request | Maintainer requests review triage on an external PR or current head commit |
-| `egregore:bypass` | Pull request | Maintainer signs off the current head commit to bypass review triage |
+| `egregore:bypass` | Issue, pull request | Maintainer skips issue triage on an issue, or signs off the current head commit to bypass review triage on a pull request |
 | `p0`, `p1`, `p2`, `p3` | Issue | Priority from urgent (`p0`) to low (`p3`). Unlabelled issues sort last |
 
 ### Native GitHub metadata
@@ -208,6 +208,14 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
 1. **`egregore triage issue <owner/repo> <number> [--decision-model <name>] [--config <path>]`**
    Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with the chosen decision model, Jev by default (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and the model's top concern.
+
+   **Skipping issue triage.** `egregore triage issue-label <owner/repo> <number> --label <name> --sender <login>` runs on the other issue label events the caller stub watches. The repository owner is the maintainer.
+
+   - **The maintainer's `egregore:bypass`:** removes `egregore:bypass`, `egregore:triage`, and `egregore:under-specified`, adds `egregore:implementation`, and comments that the maintainer skipped issue triage.
+   - **Anyone else's `egregore:bypass`:** removes that label and comments that only the maintainer skips issue triage. The issue's other labels stay.
+   - **Anyone else's `egregore:implementation`:** removes it and comments that the issue goes through `egregore:triage`. The stub skips the maintainer's own `egregore:implementation`. Issue triage applies the label with the workflow's `GITHUB_TOKEN`, and GitHub starts no workflow for that event, so triage's verdict never reaches the gate.
+
+   Skipping issue triage works on GitHub only for now: the GitLab and Linear trackers refuse `issue-label` with an error.
 
 2. **`egregore triage review <owner/repo> --pr <number> [--dry-run] [--decision-model <name>] [--config <path>]`**
    Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, lints, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA or applied `egregore:bypass` after the head commit's CI run was created. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines outside [generated files](#generated-files) within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, no model attribution in its commits or description, linked tracker issue present, and optional `review_rules_cmd` passes), runs the chosen decision model, Jev by default, against `.agents/classifiers/review/*.yml` and the [lints](#decision-model-lints) in `.agents/lints/*.yml`, posts the `Review triage` commit status on the head commit, and enables auto-merge when `success` and `auto_merge != "off"`. The status carries the verdict and its hold reasons in its 140-character description and links to the triage run, whose job summary holds the action-first summary: each hold reason, the classifier and lint scores, and how to override. Unlike a check run, which GitHub files into whichever check suite the commit already has and hides with that suite, a commit status always shows in the merge box.
