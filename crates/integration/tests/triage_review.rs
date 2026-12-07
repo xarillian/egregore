@@ -645,17 +645,27 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
 
 /// Starts a repository and GitHub mock whose pull request passes every fixed rule, so triage reaches the classifier.
 fn pr_ready_for_classifier(name: &str) -> io::Result<(TempRepo, String, MockServer)> {
-    auto_merging_pr(name, "success", 201)
+    auto_merging_pr(name, ForgeAnswers::PASSING)
+}
+
+/// Chooses how the GitHub mock in [`auto_merging_pr`] answers the requests review triage makes.
+#[derive(Clone, Copy)]
+struct ForgeAnswers {
+    ci_conclusion: &'static str,
+    check_run_status: u16,
+    disable_auto_merge_status: u16,
+}
+
+impl ForgeAnswers {
+    /// Passes CI and accepts every write.
+    const PASSING: Self = Self { ci_conclusion: "success", check_run_status: 201, disable_auto_merge_status: 200 };
+    /// Fails CI, so fixed rules hold the pull request, and accepts every write.
+    const FAILING_CI: Self = Self { ci_conclusion: "failure", ..Self::PASSING };
 }
 
 /// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
-///
-/// The mock answers check run creation with `check_run_status`.
-fn auto_merging_pr(
-    name: &str,
-    ci_conclusion: &'static str,
-    check_run_status: u16,
-) -> io::Result<(TempRepo, String, MockServer)> {
+fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, String, MockServer)> {
+    let ForgeAnswers { ci_conclusion, check_run_status, disable_auto_merge_status } = answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
@@ -686,6 +696,9 @@ fn auto_merging_pr(
         ),
         ("GET", "/repos/xarillian/egregore/pulls/42/reviews?per_page=100")
         | ("GET", "/repos/xarillian/egregore/issues/42/events?per_page=100") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("disablePullRequestAutoMerge") => {
+            (disable_auto_merge_status, serde_json::json!({ "data": {} }).to_string())
+        }
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
@@ -822,7 +835,9 @@ fn rejected_classifier_key_publishes_the_failure_without_the_key() {
 
 #[test]
 fn classifier_failure_names_the_publish_failure_when_the_check_cannot_publish() {
-    let (repo, _head_sha, github_server) = auto_merging_pr("review-no-key-no-check", "success", 403).expect("fixture");
+    let (repo, _head_sha, github_server) =
+        auto_merging_pr("review-no-key-no-check", ForgeAnswers { check_run_status: 403, ..ForgeAnswers::PASSING })
+            .expect("fixture");
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
         &github_server.base_url,
@@ -845,12 +860,14 @@ fn classifier_failure_names_the_publish_failure_when_the_check_cannot_publish() 
 
     let message = err.to_string();
     assert!(message.contains("TYPESAFE_API_KEY must be set"), "error names the classifier failure: {message}");
-    assert!(message.contains("publishing the Review triage check also failed"), "error names the publish: {message}");
+    assert!(message.contains("publishing the Review triage check failed"), "error names the publish: {message}");
+    assert!(disabled_auto_merge(&github_server), "a failed publish must not leave auto-merge on");
 }
 
 #[test]
 fn held_pull_request_turns_off_auto_merge_from_an_earlier_push() {
-    let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-auto-merge", "failure", 201).expect("fixture");
+    let (repo, _head_sha, github_server) =
+        auto_merging_pr("review-hold-auto-merge", ForgeAnswers::FAILING_CI).expect("fixture");
     let github = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
         &github_server.base_url,
@@ -995,4 +1012,50 @@ impl LedgerStore for VerdictLedger {
     fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
         Err(unused_ledger_method())
     }
+}
+
+#[test]
+fn fixed_rules_hold_turns_off_auto_merge_when_the_check_cannot_publish() {
+    let answers = ForgeAnswers { check_run_status: 403, ..ForgeAnswers::FAILING_CI };
+    let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-no-check", answers).expect("fixture");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps =
+        ReviewDeps { forge: &github, tracker: &github, classifier: Ok(None), git: &git, rules: &rules, ledger: None };
+
+    let err = run_review_triage(&deps, &dispatch_input(&repo)).expect_err("triage fails");
+
+    let message = err.to_string();
+    assert!(message.contains("publishing the Review triage check failed"), "error names the publish: {message}");
+    assert!(disabled_auto_merge(&github_server), "a failed publish must not leave auto-merge on");
+}
+
+#[test]
+fn hold_still_publishes_the_check_when_auto_merge_cannot_be_turned_off() {
+    let answers = ForgeAnswers { disable_auto_merge_status: 502, ..ForgeAnswers::FAILING_CI };
+    let (repo, _head_sha, github_server) = auto_merging_pr("review-hold-no-disable", answers).expect("fixture");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let deps =
+        ReviewDeps { forge: &github, tracker: &github, classifier: Ok(None), git: &git, rules: &rules, ledger: None };
+
+    let err = run_review_triage(&deps, &dispatch_input(&repo)).expect_err("triage fails");
+
+    let message = err.to_string();
+    assert!(message.contains("turning off auto-merge failed"), "error names the auto-merge failure: {message}");
+    assert!(!message.contains("publishing the Review triage check failed"), "the check published: {message}");
+    let check = published_check(&github_server).expect("Review triage check published");
+    assert_eq!(check["conclusion"], "action_required");
 }

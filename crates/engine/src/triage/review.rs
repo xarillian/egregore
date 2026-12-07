@@ -123,17 +123,19 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
     let fixed = evaluate_fixed_review_rules(&config, deps, input, &pr, ci_run.as_ref(), &events)?;
     if !fixed.reasons.is_empty() {
         let reason_strings: Vec<String> = fixed.reasons.iter().map(|r| r.reason.clone()).collect();
-        conclude_review(
-            deps.forge,
-            &pr.head_sha,
-            &input.run_url,
-            CheckConclusion::ActionRequired,
-            "Requires maintainer review",
-            config.review.min_probability,
-            &fixed.reasons,
-            None,
-        )?;
-        withhold_auto_merge(deps.forge, &pr)?;
+        hold_pull_request(deps.forge, &pr, || {
+            conclude_review(
+                deps.forge,
+                &pr.head_sha,
+                &input.run_url,
+                CheckConclusion::ActionRequired,
+                "Requires maintainer review",
+                config.review.min_probability,
+                &fixed.reasons,
+                None,
+            )
+        })
+        .map_err(Error::Forge)?;
         record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "action_required", &reason_strings, &[])?;
         return Ok(CheckConclusion::ActionRequired);
     }
@@ -186,21 +188,23 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
         )
     };
 
-    conclude_review(
-        deps.forge,
-        &pr.head_sha,
-        &input.run_url,
-        conclusion,
-        verdict,
-        config.review.min_probability,
-        &hold_reasons,
-        Some(&summary_payload),
-    )?;
-
+    let publish = || {
+        conclude_review(
+            deps.forge,
+            &pr.head_sha,
+            &input.run_url,
+            conclusion,
+            verdict,
+            config.review.min_probability,
+            &hold_reasons,
+            Some(&summary_payload),
+        )
+    };
     if conclusion == CheckConclusion::Success {
+        publish()?;
         maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
     } else {
-        withhold_auto_merge(deps.forge, &pr)?;
+        hold_pull_request(deps.forge, &pr, publish).map_err(Error::Forge)?;
     }
 
     let reason_strings: Vec<String> = hold_reasons.iter().map(|r| r.reason.clone()).collect();
@@ -266,7 +270,7 @@ fn classify_pull_request(
     Ok((summary_payload, failed_names))
 }
 
-/// Publishes an `action_required` check naming why classification failed, withholds auto-merge, records the hold,
+/// Withholds auto-merge, publishes an `action_required` check naming why classification failed, records the hold,
 /// then returns the failure.
 ///
 /// The returned error also names any failure to publish the check or record the hold. A check that fails to publish
@@ -279,19 +283,20 @@ fn publish_classifier_failure(
     failure: Error,
 ) -> Error {
     let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
-    let published = conclude_review(
-        deps.forge,
-        &pr.head_sha,
-        run_url,
-        CheckConclusion::ActionRequired,
-        "Review triage could not classify",
-        config.review.min_probability,
-        std::slice::from_ref(&reason),
-        None,
-    )
-    .and_then(|()| withhold_auto_merge(deps.forge, pr));
-    if let Err(publish_err) = published {
-        return Error::Forge(format!("{failure}; publishing the Review triage check also failed: {publish_err}"));
+    let held = hold_pull_request(deps.forge, pr, || {
+        conclude_review(
+            deps.forge,
+            &pr.head_sha,
+            run_url,
+            CheckConclusion::ActionRequired,
+            "Review triage could not classify",
+            config.review.min_probability,
+            std::slice::from_ref(&reason),
+            None,
+        )
+    });
+    if let Err(hold_err) = held {
+        return Error::Forge(format!("{failure}; {hold_err}"));
     }
     let repo_label = deps.forge.repo_id().to_string();
     match record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "action_required", &[reason.reason], &[]) {
@@ -455,6 +460,30 @@ fn conclude_review(
         details_url: run_url.to_owned(),
         output: CheckRunOutput { title, summary },
     })
+}
+
+/// Turns off auto-merge, then publishes a hold with `publish`.
+///
+/// Runs both steps even when one fails, so a failed publish cannot leave a held pull request set to merge.
+///
+/// # Errors
+///
+/// Returns a description naming each step that failed.
+fn hold_pull_request(
+    forge: &dyn CodeForge,
+    pr: &PullRequest,
+    publish: impl FnOnce() -> Result<()>,
+) -> std::result::Result<(), String> {
+    let withheld = withhold_auto_merge(forge, pr);
+    let published = publish();
+    match (published, withheld) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(publish_err), Ok(())) => Err(format!("publishing the Review triage check failed: {publish_err}")),
+        (Ok(()), Err(withhold_err)) => Err(format!("turning off auto-merge failed: {withhold_err}")),
+        (Err(publish_err), Err(withhold_err)) => Err(format!(
+            "publishing the Review triage check failed: {publish_err}; turning off auto-merge also failed: {withhold_err}"
+        )),
+    }
 }
 
 /// Turns off auto-merge left on from an earlier passing push, since only `CI` may be a required check.
