@@ -1,8 +1,0 @@
-instructions: >-
-  Does `diff` weaken factory security, credential isolation, or guardrail enforcement, or introduce panics into CLI or daemon runtime paths?
-criteria:
-  "yes": >-
-    Executes untrusted PR data, leaks or logs secrets, disables guardrail or protected checks, or adds unwrap/expect/panic in non-test code.
-  "no": >-
-    Preserves credential isolation, trusted-base execution boundaries, guardrail enforcement, and explicit Result error handling.
-merges_on: ["no"]

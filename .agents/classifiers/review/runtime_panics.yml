@@ -1,0 +1,8 @@
+instructions: >-
+  Does `diff` add a call that can panic outside test code? Test code is a `#[cfg(test)]` module, a `#[test]`
+  function, or a file under a `tests/` directory.
+criteria:
+  "yes": >-
+    Adds `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, or `unreachable!` outside test code.
+  "no": Adds none of them outside test code.
+merges_on: ["no"]
