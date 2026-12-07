@@ -9,6 +9,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{AutoMergeMode, ProbabilityFloor, ProjectConfig};
+use egregore_domain::diff::ChangeDiff;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
@@ -20,7 +21,7 @@ use egregore_domain::triage::classifiers::{
     ClassifierScore, ReviewClassifier, choice_questions, load_lints, load_review_classifiers, score_review_answers,
 };
 use egregore_domain::triage::review_rules::{
-    CheckConclusion, HoldReason, SignOff, changed_lines, extract_issue_id, labelled_after_push, maintainer_sign_off,
+    CheckConclusion, HoldReason, SignOff, extract_issue_id, labelled_after_push, maintainer_sign_off,
 };
 use egregore_domain::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
 
@@ -282,12 +283,8 @@ fn decide_pull_request(
         deps.git.fetch_pr_refs(&input.repo_path, &pr.base_ref, pr.number)?;
     }
     let merge_base = deps.git.merge_base(&input.repo_path, &pr.base_sha, &pr.head_sha)?;
-    let change = Change {
-        repo_path: &input.repo_path,
-        merge_base: &merge_base,
-        head: &pr.head_sha,
-        changed_lines: pr.additions + pr.deletions,
-    };
+    let diff = deps.git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
+    let change = Change { repo_path: &input.repo_path, merge_base: &merge_base, head: &pr.head_sha, diff: &diff };
     let mut reasons = pull_request_rules(&input.maintainer, &pr, ci_run.as_ref(), &events);
     reasons.extend(change_rules(config, deps.git, deps.rules, &change)?);
     let issue_id = match FixedRules::judge(reasons, extract_issue_id(&pr.body, &pr.head_ref, &config.tracker)) {
@@ -304,8 +301,8 @@ fn decide_pull_request(
         Ok(None) => return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::FixedRulesOnly }),
         Err(failure) => return Ok(ReviewDecision::Unclassified { pr, failure }),
     };
-    let diff = deps.git.diff(&input.repo_path, &merge_base, &pr.head_sha)?;
-    let proposal = Proposal { issue_id: &issue_id, title: &pr.title, description: &pr.body, diff: &diff };
+    let model_diff = diff.for_model();
+    let proposal = Proposal { issue_id: &issue_id, title: &pr.title, description: &pr.body, diff: &model_diff };
     Ok(match judges.judge(deps.tracker, &input.repo_path, config, &proposal) {
         Ok(judgement) => ReviewDecision::Decided { pr, verdict: ReviewVerdict::Classified(judgement) },
         Err(failure) => ReviewDecision::Unclassified { pr, failure },
@@ -360,12 +357,7 @@ pub fn review_working_tree(
     let base = review.base.unwrap_or(&config.default_branch);
     let WorkingChange { merge_base, diff } = working_change(deps.git, review.repo_path, base)?;
     let head = deps.git.snapshot_working_tree(review.repo_path)?;
-    let change = Change {
-        repo_path: review.repo_path,
-        merge_base: &merge_base,
-        head: &head,
-        changed_lines: changed_lines(&diff),
-    };
+    let change = Change { repo_path: review.repo_path, merge_base: &merge_base, head: &head, diff: &diff };
     let reasons = change_rules(config, deps.git, deps.rules, &change)?;
     let named_issue =
         review.issue.clone().or_else(|| extract_issue_id(review.description, review.head_ref, &config.tracker));
@@ -377,7 +369,8 @@ pub fn review_working_tree(
         return Ok(ReviewVerdict::FixedRulesOnly);
     };
     let tracker = (deps.tracker)()?;
-    let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &diff };
+    let model_diff = diff.for_model();
+    let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &model_diff };
     judges.judge(tracker.as_ref(), review.repo_path, config, &proposal).map(ReviewVerdict::Classified)
 }
 
@@ -436,7 +429,7 @@ struct Change<'a> {
     repo_path: &'a Path,
     merge_base: &'a str,
     head: &'a str,
-    changed_lines: usize,
+    diff: &'a ChangeDiff,
 }
 
 /// What a change says about itself to the classifiers: the issue it implements, its pull request text, and its diff.
@@ -504,9 +497,12 @@ fn change_rules(
 ) -> Result<Vec<HoldReason>> {
     let mut reasons = Vec::new();
     let max_lines = config.review.max_diff_lines.get();
-    if change.changed_lines > max_lines {
+    let changed_lines = change.diff.changed_lines();
+    if changed_lines > max_lines {
+        let uncounted =
+            change.diff.generated_files().map_or_else(String::new, |files| format!(" ({files} not counted)"));
         reasons.push(HoldReason {
-            reason: format!("changes {} lines, over the limit of {max_lines}", change.changed_lines),
+            reason: format!("changes {changed_lines} lines, over the limit of {max_lines}{uncounted}"),
             findings: Vec::new(),
         });
     }

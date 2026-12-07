@@ -396,8 +396,6 @@ impl CodeForge for GitHubAdapter {
             base_sha: raw.base.sha,
             author: raw.user.login,
             labels: raw.labels.into_iter().map(|l| l.name).collect(),
-            additions: raw.additions,
-            deletions: raw.deletions,
             auto_merge_enabled: raw.auto_merge.is_some(),
         })
     }
@@ -709,8 +707,6 @@ struct RestPullRequest {
     base: RestGitRef,
     user: RestLogin,
     labels: Vec<NamedNode>,
-    additions: usize,
-    deletions: usize,
     #[serde(default)]
     auto_merge: Option<serde_json::Value>,
 }

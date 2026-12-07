@@ -55,7 +55,29 @@ fn checkout_matching_its_base_has_nothing_to_judge() {
 
     let outcome = lint(&repo, &model, Some("HEAD")).expect("lint run");
 
-    assert!(matches!(outcome, LintOutcome::EmptyDiff { ref base } if base == "HEAD"), "{outcome:?}");
+    assert!(matches!(outcome, LintOutcome::EmptyDiff { ref base, generated: None } if base == "HEAD"), "{outcome:?}");
+    assert!(model.diffs_seen().is_empty());
+}
+
+#[test]
+fn changes_to_generated_files_alone_leave_nothing_to_judge() {
+    let repo = linted_repo_with_change("lint-generated").expect("linted repo");
+    repo.git(&["checkout", "--quiet", "--", "src/lib.rs"]).expect("drop the uncommitted edit");
+    repo.write(".gitattributes", "*.pb.go gitlab-generated\n").expect("attributes");
+    repo.write("api/service.pb.go", "// generated\n").expect("generated file");
+    repo.git(&["add", ".gitattributes", "api/service.pb.go"]).expect("stage");
+    repo.git(&["commit", "--quiet", "-m", "mark protobuf output generated"]).expect("commit");
+    repo.write("api/service.pb.go", "// regenerated\n").expect("regenerate");
+    let model = FixedModel::answering("comments", "clean", 0.9, "restates");
+
+    let outcome = lint(&repo, &model, Some("HEAD")).expect("lint run");
+
+    assert_eq!(
+        outcome.lines(),
+        [
+            "[PASS] lints                no changes since the merge base with HEAD, apart from 1 generated file, so there is nothing to judge"
+        ]
+    );
     assert!(model.diffs_seen().is_empty());
 }
 

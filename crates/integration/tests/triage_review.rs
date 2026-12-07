@@ -32,8 +32,6 @@ struct PrFixture<'a> {
     head_sha: &'a str,
     head_ref: &'a str,
     labels: &'a [&'a str],
-    additions: usize,
-    deletions: usize,
 }
 
 fn pr_payload(pr: &PrFixture<'_>) -> String {
@@ -46,9 +44,7 @@ fn pr_payload(pr: &PrFixture<'_>) -> String {
         "head": { "sha": pr.head_sha, "ref": pr.head_ref },
         "base": { "sha": pr.base_sha, "ref": "main" },
         "user": { "login": pr.author },
-        "labels": label_objs,
-        "additions": pr.additions,
-        "deletions": pr.deletions
+        "labels": label_objs
     })
     .to_string()
 }
@@ -86,8 +82,6 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
                 head_sha: &head_clone,
                 head_ref: "egregore/12-update-ok",
                 labels: &[],
-                additions: 1,
-                deletions: 1,
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (
@@ -215,8 +209,6 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
                 head_sha: &head_clone,
                 head_ref: "feature/eng-197-return-2",
                 labels: &[],
-                additions: 1,
-                deletions: 1,
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (
@@ -338,8 +330,6 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
                 head_sha,
                 head_ref: "egregore/12-x",
                 labels: &[],
-                additions: 1,
-                deletions: 0,
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (200, serde_json::json!({ "workflow_runs": [] }).to_string()),
@@ -429,6 +419,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
     let base_sha = repo.init_git_with_base("main").expect("init");
 
     repo.write("Cargo.toml", "[package]\nname = \"y\"\n").expect("edit cargo");
+    repo.write("notes.txt", &"note\n".repeat(24)).expect("write notes");
     let head_sha = repo.commit_branch("cleanup-branch", "edit Cargo.toml").expect("commit");
     repo.git(&["checkout", "--quiet", "main"]).expect("checkout");
 
@@ -446,8 +437,6 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
                 head_sha: &head_clone,
                 head_ref: "cleanup-branch",
                 labels: &[],
-                additions: 20,
-                deletions: 5,
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (
@@ -539,8 +528,6 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
                 head_sha: &head_clone,
                 head_ref: "egregore/12-something",
                 labels: &["egregore:bypass"],
-                additions: 1,
-                deletions: 1,
             }),
         ),
         ("GET", p) if p.contains("/actions/runs") => (
@@ -660,24 +647,37 @@ struct ForgeAnswers {
     disable_auto_merge_status: u16,
     /// Lines the pull request deletes, beside the one it adds.
     deletions: usize,
+    /// Lines the pull request adds to a file `.gitattributes` on the base marks generated.
+    generated_lines: usize,
 }
 
 impl ForgeAnswers {
     /// Passes CI and accepts every write.
-    const PASSING: Self =
-        Self { ci_conclusion: "success", check_run_status: 201, disable_auto_merge_status: 200, deletions: 1 };
+    const PASSING: Self = Self {
+        ci_conclusion: "success",
+        check_run_status: 201,
+        disable_auto_merge_status: 200,
+        deletions: 1,
+        generated_lines: 0,
+    };
     /// Fails CI, so fixed rules hold the pull request, and accepts every write.
     const FAILING_CI: Self = Self { ci_conclusion: "failure", ..Self::PASSING };
 }
 
 /// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
 fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, String, MockServer)> {
-    let ForgeAnswers { ci_conclusion, check_run_status, disable_auto_merge_status, deletions } = answers;
+    let ForgeAnswers { ci_conclusion, check_run_status, disable_auto_merge_status, deletions, generated_lines } =
+        answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
-    repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n")?;
+    let removed = "// removed\n".repeat(deletions.saturating_sub(1));
+    repo.write("src/lib.rs", &format!("pub fn ok() -> u8 {{ 1 }}\n{removed}"))?;
+    repo.write(".gitattributes", "*.pb.go linguist-generated\n")?;
     let base_sha = repo.init_git_with_base("main")?;
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 2 }\n")?;
+    if generated_lines > 0 {
+        repo.write("api/service.pb.go", &"// generated\n".repeat(generated_lines))?;
+    }
     let head_sha = repo.commit_branch("egregore/12-update-ok", "feat: return 2")?;
     repo.git(&["checkout", "--quiet", "main"])?;
 
@@ -691,8 +691,6 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
             head_sha: &head_clone,
             head_ref: "egregore/12-update-ok",
             labels: &[],
-            additions: 1,
-            deletions,
         })),
         ("GET", p) if p.contains("/actions/runs") => (
             200,
@@ -1139,7 +1137,7 @@ fn dry_run_passes_a_classified_pull_request_without_enabling_auto_merge_or_publi
 }
 
 #[test]
-fn pull_request_over_the_line_limit_is_held_counting_additions_and_deletions() {
+fn pull_request_over_the_line_limit_is_held_counting_the_lines_its_diff_changes() {
     let answers = ForgeAnswers { deletions: 500, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-over-limit", answers).expect("fixture");
 
@@ -1150,6 +1148,16 @@ fn pull_request_over_the_line_limit_is_held_counting_additions_and_deletions() {
         lines.contains(&"[FAIL] fixed rules          changes 501 lines, over the limit of 500".to_owned()),
         "{lines:?}"
     );
+}
+
+#[test]
+fn generated_files_in_a_pull_request_do_not_count_toward_the_line_limit() {
+    let answers = ForgeAnswers { deletions: 499, generated_lines: 600, ..ForgeAnswers::PASSING };
+    let (repo, _head_sha, server) = auto_merging_pr("review-generated", answers).expect("fixture");
+
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
 }
 
 #[test]

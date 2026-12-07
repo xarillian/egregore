@@ -149,25 +149,6 @@ impl GitLabAdapter {
         read_json_response("GET", path, response)
     }
 
-    fn rest_get_optional<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
-        let url = format!("{}{path}", self.api_base_url);
-        let mut response =
-            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 404 {
-            return Ok(None);
-        }
-        if !(200..300).contains(&status) {
-            let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {text}")));
-        }
-        let parsed = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Forge(format!("invalid JSON on GET {path}: {err}")))?;
-        Ok(Some(parsed))
-    }
-
     fn rest_post<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: &B) -> Result<T> {
         let url = format!("{}{path}", self.api_base_url);
         let response =
@@ -326,10 +307,6 @@ impl CodeForge for GitLabAdapter {
         let mr_path = format!("/projects/{project}/merge_requests/{number}");
         let raw: GitLabMergeRequest = self.rest_get(&mr_path)?;
 
-        let changes_path = format!("/projects/{project}/merge_requests/{number}/changes");
-        let changes_opt: Option<GitLabMrChangesResponse> = self.rest_get_optional(&changes_path)?;
-        let (additions, deletions) = changes_opt.map_or((0, 0), |c| count_unified_diff_stats(&c.changes));
-
         let head_sha = raw.diff_refs.as_ref().and_then(|d| d.head_sha.clone()).unwrap_or(raw.sha);
         let base_sha = raw.diff_refs.as_ref().and_then(|d| d.base_sha.clone()).unwrap_or_default();
 
@@ -344,8 +321,6 @@ impl CodeForge for GitLabAdapter {
             base_sha,
             author: raw.author.username,
             labels: raw.labels,
-            additions,
-            deletions,
             auto_merge_enabled: raw.merge_when_pipeline_succeeds,
         })
     }
@@ -577,21 +552,6 @@ fn infer_issue_type(labels: &[String], api_type: Option<&str>) -> Option<IssueTy
     api_type.filter(|t| !t.eq_ignore_ascii_case("issue")).map(IssueType::from_name)
 }
 
-fn count_unified_diff_stats(changes: &[GitLabDiffChange]) -> (usize, usize) {
-    let mut additions = 0usize;
-    let mut deletions = 0usize;
-    for change in changes {
-        for line in change.diff.lines() {
-            if line.starts_with('+') && !line.starts_with("+++") {
-                additions += 1;
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                deletions += 1;
-            }
-        }
-    }
-    (additions, deletions)
-}
-
 fn percent_encode_component(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {
@@ -661,17 +621,6 @@ struct GitLabMergeRequest {
     diff_refs: Option<GitLabDiffRefs>,
     #[serde(default)]
     merge_when_pipeline_succeeds: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct GitLabMrChangesResponse {
-    #[serde(default)]
-    changes: Vec<GitLabDiffChange>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GitLabDiffChange {
-    diff: String,
 }
 
 #[derive(Debug, Deserialize)]

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use egregore_domain::config::ForgeKind;
+use egregore_domain::diff::ChangeDiff;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{GitInspector, RuleRunner};
 use egregore_domain::triage::review_rules::{HoldReason, parse_rule_command_output};
@@ -81,12 +82,12 @@ impl GitInspector for LocalGit {
         Ok(paths)
     }
 
-    fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<String> {
-        run_git(repo_path, &["diff", base, head])
+    fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<ChangeDiff> {
+        split_generated(repo_path, base, &[base, head])
     }
 
-    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<String> {
-        run_git(repo_path, &["diff", base])
+    fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff> {
+        split_generated(repo_path, base, &[base])
     }
 
     fn snapshot_working_tree(&self, repo_path: &Path) -> Result<String> {
@@ -98,6 +99,35 @@ impl GitInspector for LocalGit {
             sha => Ok(sha.to_owned()),
         }
     }
+}
+
+/// Pathspecs matching every file `.gitattributes` marks generated, as GitLab and GitHub's Linguist read the attributes:
+/// set bare or to `true`.
+const GENERATED: [&str; 4] = [
+    ":(top,attr:gitlab-generated)",
+    ":(top,attr:gitlab-generated=true)",
+    ":(top,attr:linguist-generated)",
+    ":(top,attr:linguist-generated=true)",
+];
+
+/// Pathspecs matching every file [`GENERATED`] does not.
+const AUTHORED: [&str; 5] = [
+    ":(top)",
+    ":(top,exclude,attr:gitlab-generated)",
+    ":(top,exclude,attr:gitlab-generated=true)",
+    ":(top,exclude,attr:linguist-generated)",
+    ":(top,exclude,attr:linguist-generated=true)",
+];
+
+/// Diffs `revisions` into the authored diff and the generated files, reading attributes from `attr_source`.
+fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> Result<ChangeDiff> {
+    let attr_source = format!("--attr-source={attr_source}");
+    let diff = [attr_source.as_str(), "diff"];
+    let authored = run_git(repo_path, &[diff.as_slice(), revisions, &["--"], &AUTHORED].concat())?;
+    let names =
+        run_git(repo_path, &[diff.as_slice(), &["-z", "--name-only"], revisions, &["--"], &GENERATED].concat())?;
+    let generated = names.split('\0').filter(|name| !name.is_empty()).map(PathBuf::from).collect();
+    Ok(ChangeDiff { authored, generated })
 }
 
 /// Executes project-defined deterministic review rule commands.
