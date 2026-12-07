@@ -80,7 +80,7 @@ fn preflight_refuses_a_failing_lint_naming_it_and_its_probability() {
 
     let HookVerdict::Refuse(reason) = verdict else { panic!("a failing lint must refuse, got {verdict:?}") };
     assert!(reason.contains("egregore lint --base origin/main"), "{reason}");
-    assert!(reason.contains("[FAIL] comments             restates 0.10 (needs 0.80)"), "{reason}");
+    assert!(reason.contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"), "{reason}");
 }
 
 #[test]

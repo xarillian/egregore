@@ -108,7 +108,7 @@ fn clean_change_passes_when_its_classifier_allows_it() {
         lines(&verdict),
         [
             "[PASS] fixed rules          none hold the change",
-            "[PASS] diff                 same_intent 0.95",
+            "[PASS] diff                 same_intent; passing choices 0.95",
             "Verdict: May merge on its own",
         ]
     );
@@ -122,7 +122,9 @@ fn classifier_holding_the_change_holds_it() {
     let verdict = review(&repo, &model, BRANCH, "").expect("review");
 
     assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
-    assert!(lines(&verdict).contains(&"[FAIL] diff                 different 0.10 (needs 0.80)".to_owned()));
+    assert!(
+        lines(&verdict).contains(&"[FAIL] diff                 different; passing choices 0.10, needs 0.80".to_owned())
+    );
 }
 
 #[test]

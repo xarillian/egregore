@@ -133,7 +133,7 @@ fn passing_lints_exit_zero_judged_by_the_local_model() {
     let output = checkout.lint(&[]).expect("run egregore lint");
 
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
-    assert!(stdout(&output).contains("[PASS] comments             clean 0.90"), "{}", stdout(&output));
+    assert!(stdout(&output).contains("[PASS] comments             clean; passing choices 0.90"), "{}", stdout(&output));
     assert!(stdout(&output).contains("judged by chorus:fake"), "{}", stdout(&output));
 }
 
@@ -144,7 +144,11 @@ fn failing_lint_exits_one() {
     let output = checkout.lint(&[]).expect("run egregore lint");
 
     assert_eq!(output.status.code(), Some(1), "{}{}", stdout(&output), stderr(&output));
-    assert!(stdout(&output).contains("[FAIL] comments             clean 0.20 (needs 0.80)"), "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("[FAIL] comments             clean; passing choices 0.20, needs 0.80"),
+        "{}",
+        stdout(&output)
+    );
 }
 
 #[test]
@@ -186,7 +190,11 @@ fn preflight_hook_refuses_a_pull_request_whose_lint_fails() {
     let output = checkout.preflight_hook().expect("run preflight hook");
 
     assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
-    assert!(stderr(&output).contains("[FAIL] comments             clean 0.20 (needs 0.80)"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("[FAIL] comments             clean; passing choices 0.20, needs 0.80"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]

@@ -343,7 +343,7 @@ mod tests {
         assert!(outcome.passed());
         assert_eq!(
             outcome.lines(),
-            ["[PASS] comments             clean 0.80", "1 of 1 lints pass, judged by fake-model"]
+            ["[PASS] comments             clean; passing choices 0.80", "1 of 1 lints pass, judged by fake-model"]
         );
     }
 
@@ -356,7 +356,10 @@ mod tests {
         assert!(!outcome.passed());
         assert_eq!(
             outcome.lines(),
-            ["[FAIL] comments             clean 0.79 (needs 0.80)", "0 of 1 lints pass, judged by fake-model"]
+            [
+                "[FAIL] comments             clean; passing choices 0.79, needs 0.80",
+                "0 of 1 lints pass, judged by fake-model"
+            ]
         );
     }
 
@@ -368,7 +371,7 @@ mod tests {
         let outcome = lint_with(&clean_at(0.85), &repo, &FakeGit::serving(DIFF), manifest).expect("lint run");
 
         assert!(!outcome.passed());
-        assert_eq!(outcome.lines()[0], "[FAIL] comments             clean 0.85 (needs 0.90)");
+        assert_eq!(outcome.lines()[0], "[FAIL] comments             clean; passing choices 0.85, needs 0.90");
     }
 
     #[test]
@@ -385,8 +388,8 @@ mod tests {
         assert_eq!(
             outcome.lines(),
             [
-                "[FAIL] comments             restates 0.10 (needs 0.80)",
-                "[PASS] names                clear 0.95",
+                "[FAIL] comments             restates; passing choices 0.10, needs 0.80",
+                "[PASS] names                clear; passing choices 0.95",
                 "1 of 2 lints pass, judged by fake-model",
             ]
         );
@@ -436,7 +439,7 @@ mod tests {
             verdict,
             HookVerdict::Refuse(
                 "Lints failed. Change the code until `egregore lint --base origin/main` passes:\n\
-                 [FAIL] comments             clean 0.30 (needs 0.80)\n\
+                 [FAIL] comments             clean; passing choices 0.30, needs 0.80\n\
                  0 of 1 lints pass, judged by fake-model"
                     .to_owned()
             )

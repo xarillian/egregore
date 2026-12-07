@@ -169,13 +169,14 @@ impl ReviewVerdict {
 
 const FIXED_RULES: &str = "fixed rules";
 
-/// Renders a lint or review classifier's score as a doctor-style line: its top choice and `merges_on` probability.
+/// Renders a lint or review classifier's score as a doctor-style line: its top choice, then the probability mass on
+/// its passing (`merges_on`) choices.
 pub(crate) fn score_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
-    let verdict = format!("{} {:.2}", score.choice, score.merging_probability);
+    let verdict = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
     if score.allowed {
         format!("[PASS] {:<20} {verdict}", score.name)
     } else {
-        format!("[FAIL] {:<20} {verdict} (needs {:.2})", score.name, floor.get())
+        format!("[FAIL] {:<20} {verdict}, needs {:.2}", score.name, floor.get())
     }
 }
 

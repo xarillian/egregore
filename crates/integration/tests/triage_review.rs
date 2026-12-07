@@ -1128,7 +1128,7 @@ fn dry_run_passes_a_classified_pull_request_without_enabling_auto_merge_or_publi
 
     assert_eq!(verdict.conclusion(), CheckConclusion::Success);
     let lines = verdict.lines(ProbabilityFloor::default());
-    assert!(lines.contains(&"[PASS] diff                 same_intent 0.95".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"[PASS] diff                 same_intent; passing choices 0.95".to_owned()), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("Verdict: May merge on its own"));
     assert_eq!(model.diffs_seen().len(), 1, "the classifiers judged the pull request");
     assert_eq!(forge_writes(&server), Vec::<String>::new());

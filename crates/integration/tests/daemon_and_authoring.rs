@@ -104,7 +104,10 @@ fn create_pr_refuses_a_failing_lint_before_calling_github() {
     );
 
     let Err(err) = refused else { panic!("a failing lint must refuse the pull request") };
-    assert!(err.to_string().contains("[FAIL] comments             restates 0.10 (needs 0.80)"), "{err}");
+    assert!(
+        err.to_string().contains("[FAIL] comments             restates; passing choices 0.10, needs 0.80"),
+        "{err}"
+    );
     assert!(github_server.requests().is_empty());
 }
 
