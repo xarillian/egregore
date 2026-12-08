@@ -20,7 +20,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender, HarnessLauncher,
     IssueId, LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, RunRecord, SleepInhibitor,
-    SnagInput, SnagRecord, SpecSubmission, StatusVerdict, TerminalActivity, TerminalInfo, TriageVerdictRecord,
+    SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict, TerminalActivity, TerminalInfo,
+    TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -320,6 +321,12 @@ impl LedgerStore for FaultyLedger {
     }
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()> {
         self.inner.save_project_mirror(repo, state)
+    }
+    fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
+        self.inner.record_stacked_base(repo, pr_number, base_ref, recorded_at)
+    }
+    fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
+        self.inner.stacked_bases(repo)
     }
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         self.inner.upsert_snag(fingerprint, input)
