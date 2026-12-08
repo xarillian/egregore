@@ -67,7 +67,7 @@ Egregore reads forge and tracker state directly: GitHub or GitLab for code, and 
 ### Native GitHub metadata
 
 - **Issue types:** Code triage skips non-code GitHub Issue Types (`Decision`, `Research`).
-- **Dependencies:** Pickup queries GitHub GraphQL `blockedBy` nodes and skips any issue with an open blocker.
+- **Dependencies:** Pickup queries GitHub GraphQL `blockedBy` nodes and skips any issue with an open blocker. Issue triage names those blockers on an issue it passes, as described under `triage issue`.
 - **Collapsible blocks:** `## Open` section parsing ends at the next Markdown heading, a line starting with `<details` (case-insensitive), or `+++`.
 - **PR-to-issue linking:** Review triage extracts the linked issue from `Closes #N`, `Fixes #N`, or `Resolves #N` in the PR body, falling back to the branch name (`egregore/<n>-<slug>` or `feature/<n>-<slug>`).
 
@@ -207,7 +207,7 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 ## CLI and daemon subcommands
 
 1. **`egregore triage issue <owner/repo> <number> [--decision-model <name>] [--config <path>]`**
-   Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with the chosen decision model, Jev by default (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and the model's top concern.
+   Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with the chosen decision model, Jev by default (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. Blockers never decide the verdict and never reach the decision model, but a passing issue with open blockers gets a feedback comment, built from the tracker's blocker list, that names each blocker and says the daemon starts the issue once they all close, because pickup waits for them. The comment replaces an earlier feedback comment on GitHub and GitLab, while Linear adds a new one as it does for a failed issue. A passing issue without open blockers gets no comment. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and the model's top concern.
 
    **Skipping issue triage.** `egregore triage issue-label <owner/repo> <number> --label <name> --sender <login>` runs on the other issue label events the caller stub watches. The repository owner is the maintainer.
 
