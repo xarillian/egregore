@@ -20,7 +20,8 @@ use egregore_domain::ports::{
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
-    CommitSource, ReviewDeps, ReviewTriageInput, ReviewVerdict, decide_review, run_review_triage,
+    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, decide_review,
+    run_review_triage,
 };
 use support::{
     COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script,
@@ -176,7 +177,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
     )
     .expect("review triage succeeds");
 
-    assert_eq!(conclusion, CheckConclusion::Success);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::Success));
     assert_eq!(jev_server.requests().len(), 1);
     let reqs = github_server.requests();
     assert!(
@@ -312,7 +313,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
     )
     .expect("cross-system review succeeds");
 
-    assert_eq!(conclusion, CheckConclusion::Success);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::Success));
     assert_eq!(linear_server.requests().len(), 1);
     assert!(jev_server.requests()[0].body.contains("ENG-197"));
 }
@@ -399,7 +400,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
     )
     .expect("approval triage");
 
-    assert_eq!(conclusion, CheckConclusion::Success);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::Success));
     assert!(jev_server.requests().is_empty());
 
     let stats = ledger.classifier_override_stats().expect("stats");
@@ -496,7 +497,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
     )
     .expect("fixed hold completes");
 
-    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
     assert!(jev_server.requests().is_empty());
 
     let status = published_check(&github_server).expect("Review triage status published");
@@ -630,7 +631,7 @@ fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
     )
     .expect("jev hold");
 
-    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
     assert_eq!(jev_server.requests().len(), 1);
 
     let status = published_check(&github_server).expect("Review triage status published");
@@ -929,7 +930,7 @@ fn held_pull_request_turns_off_auto_merge_from_an_earlier_push() {
 
     let conclusion = run_review_triage(&deps, &dispatch_input(&repo)).expect("triage holds");
 
-    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
     assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
 }
 
@@ -1171,6 +1172,53 @@ fn hold_still_publishes_the_status_when_auto_merge_cannot_be_turned_off() {
     assert_eq!(check["state"], "failure");
 }
 
+#[test]
+fn workflow_run_for_a_commit_no_open_pull_request_heads_is_stale_and_publishes_nothing() {
+    let (repo, head_sha, _pr_server) = auto_merging_pr("review-stale", ForgeAnswers::PASSING).expect("fixture");
+    let merged = head_sha.clone();
+    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", p) if p.contains("/commits/") && p.ends_with("/pulls") => {
+            (200, serde_json::json!([{ "number": 42, "state": "closed", "head": { "sha": merged } }]).to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/xarillian/egregore/pulls?state=open") => {
+            (200, serde_json::json!([{ "number": 43, "state": "open", "head": { "sha": "0123abc" } }]).to_string())
+        }
+        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "tok",
+    );
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+    let git = LocalGit::default();
+    let ledger = VerdictLedger::default();
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(&model)),
+        git: &git,
+        rules: &LocalRuleRunner,
+        ledger: Some(&ledger),
+    };
+    let input = ReviewTriageInput {
+        pr_number: None,
+        head_sha: Some(head_sha.clone()),
+        event_name: "workflow_run".to_owned(),
+        ..dispatch_input(&repo)
+    };
+
+    let outcome = run_review_triage(&deps, &input).expect("a stale run is not an error");
+
+    assert_eq!(outcome, ReviewOutcome::Stale { head_sha });
+    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert!(ledger.verdicts.borrow().is_empty(), "a stale run records no verdict");
+    assert!(model.requests_seen().is_empty());
+}
+
 /// Decides review triage on pull request 42 the way `triage review --dry-run --pr 42` does, with a ledger that would
 /// show any verdict recorded.
 fn dry_run(
@@ -1196,7 +1244,11 @@ fn dry_run(
         ledger: Some(ledger),
     };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
-    decide_review(&deps, &dispatch_input(repo), &config)?.into_verdict()
+    match decide_review(&deps, &dispatch_input(repo), &config)? {
+        ReviewDecision::Decided { verdict, .. } => Ok(verdict),
+        ReviewDecision::Unclassified { failure, .. } => Err(failure),
+        ReviewDecision::Stale { head_sha } => Err(Error::Validation(format!("{head_sha} is stale"))),
+    }
 }
 
 /// Lists the requests that change something on the forge: anything but a read or a GraphQL query.
@@ -1571,7 +1623,7 @@ fn publish_without_a_model(
     repo: &TempRepo,
     server: &MockServer,
 ) -> egregore_domain::error::Result<(
-    egregore_domain::error::Result<CheckConclusion>,
+    egregore_domain::error::Result<ReviewOutcome>,
     Option<serde_json::Value>,
     VerdictLedger,
 )> {
@@ -1620,7 +1672,7 @@ fn project_without_lints_or_a_model_passes_on_fixed_rules_alone() {
 
     let (outcome, check, _ledger) = publish_without_a_model(&repo, &server).expect("forge adapter");
 
-    assert_eq!(outcome.expect("triage concludes"), CheckConclusion::Success);
+    assert_eq!(outcome.expect("triage concludes"), ReviewOutcome::Concluded(CheckConclusion::Success));
     assert_eq!(check.expect("check")["description"], "May merge on its own (fixed rules only)");
 }
 

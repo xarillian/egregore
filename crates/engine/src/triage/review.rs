@@ -77,27 +77,22 @@ impl fmt::Debug for ReviewDeps<'_> {
 /// What review triage decided about a pull request, before anything is published.
 #[derive(Debug)]
 pub enum ReviewDecision {
-    /// A `workflow_run` names a head commit that no open pull request carries.
-    NoPullRequest { head_sha: String },
+    /// A `workflow_run` names a commit that is no longer the head of an open pull request, because the pull request
+    /// merged, closed, or moved on to a newer head while CI ran.
+    Stale { head_sha: String },
     /// The pull request has a verdict.
     Decided { pr: Box<PullRequest>, verdict: ReviewVerdict },
     /// The pull request passed the fixed rules, but its classifiers or lints could not run.
     Unclassified { pr: Box<PullRequest>, failure: Error },
 }
 
-impl ReviewDecision {
-    /// Returns the verdict, which holds when no pull request carries the head commit.
-    ///
-    /// # Errors
-    ///
-    /// Returns the classifier failure when the classifiers could not run.
-    pub fn into_verdict(self) -> Result<ReviewVerdict> {
-        match self {
-            Self::NoPullRequest { head_sha } => Ok(ReviewVerdict::Held(vec![no_pull_request(&head_sha)])),
-            Self::Decided { verdict, .. } => Ok(verdict),
-            Self::Unclassified { failure, .. } => Err(failure),
-        }
-    }
+/// What a published review triage run did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewOutcome {
+    /// Triage published a `Review triage` status with this conclusion.
+    Concluded(CheckConclusion),
+    /// The commit is no longer the head of an open pull request, so triage published nothing.
+    Stale { head_sha: String },
 }
 
 /// Why review triage lets a change merge on its own or holds it for the maintainer.
@@ -225,20 +220,23 @@ fn hold_line(reason: &HoldReason) -> String {
 
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, review classifiers, and lints.
 ///
-/// Publishes the `Review triage` commit status on the head commit and enables auto-merge when configured.
-/// When the classifiers or lints cannot run, the status concludes `action_required`, names the failure, and holds the
-/// merge.
+/// Publishes the `Review triage` commit status on the head commit and enables auto-merge when configured. Failing
+/// lints appear on the status without holding the merge. When the classifiers or lints cannot run, the status
+/// concludes `action_required`, names the failure, and holds the merge. A `workflow_run` whose commit is no longer
+/// the head of an open pull request publishes nothing and records nothing.
 ///
 /// # Errors
 ///
 /// Returns an error if config, classifiers, git commands, or forge, tracker, or classifier calls fail. A classifier
 /// failure still returns an error after its status publishes, because the failed job is the only signal that reaches the
 /// maintainer when GitHub sends no notification for the status and runs in Actions have no ledger.
-pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Result<CheckConclusion> {
+pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Result<ReviewOutcome> {
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
     match decide_review(deps, input, &config)? {
-        ReviewDecision::NoPullRequest { head_sha } => publish_missing_pull_request(deps, input, &head_sha),
-        ReviewDecision::Decided { pr, verdict } => publish_verdict(deps, input, &config, &pr, &verdict),
+        ReviewDecision::Stale { head_sha } => Ok(ReviewOutcome::Stale { head_sha }),
+        ReviewDecision::Decided { pr, verdict } => {
+            publish_verdict(deps, input, &config, &pr, &verdict).map(ReviewOutcome::Concluded)
+        }
         ReviewDecision::Unclassified { pr, failure } => Err(publish_classifier_failure(deps, &pr, input, failure)),
     }
 }
@@ -264,7 +262,7 @@ pub fn decide_review(
             .ok_or_else(|| Error::Validation("head_sha is required when event is workflow_run".to_owned()))?;
         match deps.forge.find_open_pr_for_commit(head_sha)? {
             Some(number) => number,
-            None => return Ok(ReviewDecision::NoPullRequest { head_sha: head_sha.to_owned() }),
+            None => return Ok(ReviewDecision::Stale { head_sha: head_sha.to_owned() }),
         }
     } else {
         input
@@ -656,43 +654,6 @@ fn record_override(
         method: method.to_owned(),
         classifiers_json: held_json,
     })
-}
-
-/// Holds a `workflow_run` head commit that no open pull request carries, recording the hold against pull request 0.
-fn publish_missing_pull_request(
-    deps: &ReviewDeps<'_>,
-    input: &ReviewTriageInput,
-    head_sha: &str,
-) -> Result<CheckConclusion> {
-    let reason = no_pull_request(head_sha);
-    conclude_review(
-        deps.forge,
-        input,
-        head_sha,
-        CheckConclusion::ActionRequired,
-        "Requires maintainer review",
-        std::slice::from_ref(&reason),
-        None,
-    )?;
-    let repo_label = deps.forge.repo_id().to_string();
-    let reasons = [reason.reason];
-    record_verdict(
-        deps.ledger,
-        &VerdictRecord {
-            kind: "review",
-            repo: &repo_label,
-            target_number: 0,
-            head_sha: Some(head_sha),
-            verdict: "action_required",
-            reasons: &reasons,
-            classifiers: &[],
-        },
-    )?;
-    Ok(CheckConclusion::ActionRequired)
-}
-
-fn no_pull_request(head_sha: &str) -> HoldReason {
-    HoldReason { reason: format!("no open pull request has head commit {head_sha}"), findings: Vec::new() }
 }
 
 /// Withholds auto-merge, publishes an `action_required` status naming why classification failed, records the hold,

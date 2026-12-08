@@ -13,7 +13,7 @@ use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::authoring::create_pr;
 use egregore_engine::sync::sync_labels;
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
-use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewTriageInput, run_review_triage};
+use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage};
 use support::{ClassifierSet, MockServer, TempRepo, lint_deps_without_model, write_standard_classifiers};
 
 #[test]
@@ -147,7 +147,7 @@ auto_merge = "squash"
         },
     )
     .expect("review triage succeeds");
-    assert_eq!(conclusion, CheckConclusion::Success);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::Success));
 
     let reqs = gl_server.requests();
     let status_req = reqs.iter().find(|r| r.method == "POST" && r.path.contains("/statuses/")).expect("status commit");
