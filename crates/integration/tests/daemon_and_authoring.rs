@@ -16,8 +16,8 @@ use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, PullRequestDraft, RepoId,
-    SleepInhibitor, TerminalActivity, TerminalInfo, WorktreeManager,
+    AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
+    PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
@@ -353,7 +353,7 @@ default_effort = "high"
     let lines = stamped_lines(&stdout);
     assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{stdout}");
     let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 9, "{stdout}");
+    assert_eq!(messages.len(), 10, "{stdout}");
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
     assert_eq!(
         messages[1],
@@ -376,14 +376,18 @@ default_effort = "high"
     );
     assert_eq!(
         messages[5],
-        "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
+        "Herdr tab of terminal t42 (lgbp-2) is not named yet: the daemon runs outside a Herdr space."
     );
     assert_eq!(
         messages[6],
+        "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
+    );
+    assert_eq!(
+        messages[7],
         "Skipped xarillian/green#12 because mallory, not the maintainer or issue triage, applied egregore:implementation."
     );
-    assert_eq!(messages[7], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
-    let next_pass = messages[8]
+    assert_eq!(messages[8], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
+    let next_pass = messages[9]
         .strip_prefix(
             "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
              active. Next pass by ",
@@ -595,7 +599,7 @@ impl HarnessLauncher for MockWaitLauncher {
     }
 
     fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
-        Ok(LaunchOutcome::Launched { terminal_address: "unused".into() })
+        Ok(LaunchOutcome::Launched { terminal_address: "unused".into(), tab: TabNaming::Named })
     }
 
     fn send(&self, _address: &str, _text: &str) -> Result<()> {
@@ -604,6 +608,10 @@ impl HarnessLauncher for MockWaitLauncher {
 
     fn kill_and_remove(&self, _address: &str) -> Result<()> {
         Ok(())
+    }
+
+    fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+        Ok(Vec::new())
     }
 }
 

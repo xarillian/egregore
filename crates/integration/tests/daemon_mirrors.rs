@@ -172,7 +172,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
     }
 
     let launches = std::fs::read_to_string(work.path.join("hc_runs")).expect("hc runs");
-    assert_eq!(launches.matches("--name\n").count(), 1, "agent launched only once across restart: {launches}");
+    assert_eq!(launches.matches("--no-parent\n").count(), 1, "agent launched only once across restart: {launches}");
     let claim_posts = server
         .requests()
         .into_iter()

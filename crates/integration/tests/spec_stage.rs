@@ -357,6 +357,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let [spec_run] = runs.as_slice() else { panic!("one launch: {runs:?}") };
     assert!(spec_run.contains("egregore.stage=spec\n") && spec_run.contains("egregore.issue=#21\n"), "{spec_run}");
     assert!(spec_run.contains("egregore spec submit 21 --file <path>"), "{spec_run}");
+    assert!(spec_run.contains("--name\n(#21) Add a flag\n"), "spec agent heading: {spec_run}");
     let cwd = |run: &str| run.lines().skip_while(|line| *line != "--cwd").nth(1).map(str::to_owned);
     let worktree = cwd(spec_run).expect("spec agent cwd");
     assert!(worktree.ends_with(".agents/worktrees/issue-21"), "{spec_run}");
@@ -400,6 +401,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let runs = hc_runs(&work).expect("hc runs");
     let [_, implement_run] = runs.as_slice() else { panic!("two launches: {runs:?}") };
     assert!(implement_run.contains("egregore.stage=implement\n"), "{implement_run}");
+    assert!(implement_run.contains("--name\n(#21) Add a flag\n"), "implementing agent heading: {implement_run}");
     assert_eq!(cwd(implement_run), Some(worktree.clone()), "same worktree: {implement_run}");
     assert!(implement_run.contains("<summary>Spec</summary>"), "{implement_run}");
     assert!(implement_run.contains("1. Add `--flag`."), "{implement_run}");

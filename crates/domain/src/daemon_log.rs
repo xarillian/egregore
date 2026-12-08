@@ -66,6 +66,14 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         verdict: &'a StatusVerdict,
     },
+    TabNotNamed {
+        agent: &'a AgentTerminal,
+        reason: &'a str,
+    },
+    TabNamed {
+        address: &'a str,
+        name: &'a str,
+    },
     WorktreeRemoved {
         worktree: &'a Path,
         branch: &'a str,
@@ -203,6 +211,10 @@ impl DaemonEvent<'_> {
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
                 verdict.state, verdict.description
             ),
+            Self::TabNotNamed { agent, reason } => {
+                format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
+            }
+            Self::TabNamed { address, name } => format!("Named the Herdr tab of terminal {address} {name}."),
             Self::WorktreeRemoved { worktree, branch, reason } => {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }
@@ -512,6 +524,17 @@ mod tests {
             "Told terminal t10p that review triage on acme/green pull request #106 is now success: Bypassed by the \
              maintainer"
         );
+    }
+
+    #[test]
+    fn a_tab_left_unnamed_gives_the_reason_and_a_named_tab_its_name() {
+        let agent = agent();
+
+        let pending = describe(&DaemonEvent::TabNotNamed { agent: &agent, reason: "the Herdr app did not answer" });
+        let named = describe(&DaemonEvent::TabNamed { address: "t42", name: "hndvrycm" });
+
+        assert_eq!(pending, "Herdr tab of terminal t42 (issue-11) is not named yet: the Herdr app did not answer.");
+        assert_eq!(named, "Named the Herdr tab of terminal t42 hndvrycm.");
     }
 
     #[test]

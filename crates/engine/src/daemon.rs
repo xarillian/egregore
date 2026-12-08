@@ -15,8 +15,8 @@ use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssu
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
-    WorktreeManager,
+    CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, NamedTab, RepoId, SleepInhibitor,
+    TerminalInfo, WorktreeManager,
 };
 
 use crate::digest::{DigestDelivery, send_due_digest};
@@ -195,9 +195,24 @@ pub fn run_pass_with(
             reason,
         })?;
     }
+    name_pending_tabs(deps, &observed.snapshot.terminals)?;
     summary.active_runs =
         view.active_terminals().filter(|t| t.labels.contains_key(HARNESS_LABEL) && view.is_terminal_busy(t)).count();
     Ok(summary)
+}
+
+/// Names the Herdr tabs that earlier launches left unnamed, logging each tab it names.
+fn name_pending_tabs(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<()> {
+    // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass or skip the digest.
+    match deps.launcher.name_pending_tabs(terminals) {
+        Ok(named) => {
+            for NamedTab { address, name } in &named {
+                deps.log.record(&DaemonEvent::TabNamed { address, name })?;
+            }
+            Ok(())
+        }
+        Err(error) => deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "name Herdr tabs", error: &error }),
+    }
 }
 
 /// Writes the line that closes a pass, reporting its counts, duration, and the latest time the next pass starts.

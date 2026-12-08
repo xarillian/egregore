@@ -640,6 +640,7 @@ mod tests {
             &AgentLaunchSpec {
                 name: "sigil-2".to_owned(),
                 title: "#9: Work".to_owned(),
+                heading: "(#9) Work".to_owned(),
                 repo: green.clone(),
                 harness: "antigravity".to_owned(),
                 model: "gemini".to_owned(),
@@ -674,6 +675,7 @@ mod tests {
             &AgentLaunchSpec {
                 name: "fxc".to_owned(),
                 title: "PR #47: Fix CI".to_owned(),
+                heading: "(PR #47) Fix CI".to_owned(),
                 repo: repo("acme/green"),
                 harness: "claude".to_owned(),
                 model: "opus".to_owned(),
