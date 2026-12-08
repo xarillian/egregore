@@ -109,7 +109,7 @@ pub enum ReviewVerdict {
     Held(Vec<HoldReason>),
     /// Fixed rules pass and the project runs no classifier and has no lints.
     FixedRulesOnly,
-    /// Fixed rules pass and the classifiers, and the lints when there are any, judged the change.
+    /// Fixed rules pass and the classifiers judged the change. Any lints were judged too, but only as feedback.
     Classified(ReviewJudgement),
 }
 
@@ -162,10 +162,10 @@ impl ReviewVerdict {
         }
     }
 
-    /// Returns the classifiers and lints that held the change, lints named `lint:<name>`.
+    /// Returns the classifiers that held the change.
     fn held_classifiers(&self) -> Vec<String> {
         self.judgement().map_or_else(Vec::new, |judgement| {
-            judgement.summaries().flat_map(failing).map(|score| score.name.clone()).collect()
+            failing(&judgement.classifiers).map(|score| score.name.clone()).collect()
         })
     }
 
@@ -177,14 +177,24 @@ impl ReviewVerdict {
     }
 }
 
-/// Names one hold for the classifiers that held the change, then one per failing lint with its score.
+/// Names one hold for the classifiers that held the change.
 fn judgement_holds(judgement: &ReviewJudgement) -> Vec<HoldReason> {
     let held: Vec<&str> = failing(&judgement.classifiers).map(|score| score.name.as_str()).collect();
-    let classifier_hold = (!held.is_empty()).then(|| format!("Classifier held {}", held.join(", ")));
-    let lint_holds = judgement.lints.iter().flat_map(|lints| {
-        failing(lints).map(|score| format!("{} failed ({})", score.name, score_detail(score, lints.floor)))
-    });
-    classifier_hold.into_iter().chain(lint_holds).map(|reason| HoldReason { reason, findings: Vec::new() }).collect()
+    (!held.is_empty())
+        .then(|| HoldReason { reason: format!("Classifier held {}", held.join(", ")), findings: Vec::new() })
+        .into_iter()
+        .collect()
+}
+
+/// Names each failing lint with its choice, score, and floor, for the implementing agent to fix. A lint never holds.
+fn lint_feedback(judgement: &ReviewJudgement) -> Vec<String> {
+    judgement
+        .lints
+        .iter()
+        .flat_map(|lints| {
+            failing(lints).map(|score| format!("{} failed ({})", score.name, score_detail(score, lints.floor)))
+        })
+        .collect()
 }
 
 fn failing(summary: &ReviewClassifierSummary) -> impl Iterator<Item = &ClassifierScore> {
@@ -746,14 +756,9 @@ fn conclude_review(
         file.write_all(render_summary(verdict, reasons, judgement).as_bytes())?;
     }
 
-    let title_full = if reasons.is_empty() {
-        verdict.to_owned()
-    } else {
-        let joined: Vec<&str> = reasons.iter().map(|r| r.reason.as_str()).collect();
-        format!("{verdict}: {}", joined.join("; "))
-    };
-    // GitHub refuses a commit status description longer than 140 characters.
-    let description: String = title_full.chars().take(140).collect();
+    // GitHub refuses a commit status description longer than 140 characters, so lint feedback goes last, where the cut
+    // can never hide a hold reason.
+    let description: String = status_description(verdict, reasons, judgement).chars().take(140).collect();
 
     forge.create_commit_status(&CommitStatusRequest {
         context: REVIEW_TRIAGE.to_owned(),
@@ -762,6 +767,14 @@ fn conclude_review(
         target_url: input.run_url.clone(),
         description,
     })
+}
+
+/// Joins the verdict, its hold reasons after `: `, then each failing lint after `; `.
+fn status_description(verdict: &str, reasons: &[HoldReason], judgement: Option<&ReviewJudgement>) -> String {
+    let holds = reasons.iter().map(|reason| reason.reason.as_str()).collect::<Vec<_>>().join("; ");
+    let held = if holds.is_empty() { verdict.to_owned() } else { format!("{verdict}: {holds}") };
+    let feedback = judgement.into_iter().flat_map(lint_feedback);
+    iter::once(held).chain(feedback).collect::<Vec<_>>().join("; ")
 }
 
 /// Turns off auto-merge, then publishes a hold with `publish`.

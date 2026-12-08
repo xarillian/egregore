@@ -1416,22 +1416,23 @@ struct Published {
 }
 
 #[test]
-fn failing_lint_holds_published_triage_naming_the_lint_on_the_status_and_in_the_ledger() {
+fn failing_lint_passes_published_triage_naming_the_lint_on_the_status_for_the_agent() {
     let model = classifier_passing_and_lint_clean_at(0.3);
 
-    let (published, verdict) = publish_linted("review-lint-hold", &model).expect("triage publishes");
+    let (published, verdict) = publish_linted("review-lint-feedback", &model).expect("triage publishes");
 
-    assert_eq!(published.status["state"], "failure");
+    assert_eq!(published.status["state"], "success");
     assert_eq!(
         published.status["description"],
-        "Requires maintainer review: lint:comments failed (clean; passing choices 0.30, needs 0.80)"
+        "May merge on its own; lint:comments failed (clean; passing choices 0.30, needs 0.80)"
     );
     let summary = &published.summary;
     assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
-    assert!(summary.contains("**1 of 1 lint fell below the 80% merge threshold:**"), "{summary}");
-    assert!(summary.contains("| Hold | `lint:comments` |"), "{summary}");
-    assert_eq!(verdict.reasons_json, r#"["lint:comments failed (clean; passing choices 0.30, needs 0.80)"]"#);
-    assert_eq!(verdict.classifiers_json, r#"["lint:comments"]"#);
+    assert!(summary.contains("**1 of 1 lint fell below the 80% lint floor:**"), "{summary}");
+    assert!(summary.contains("| Fail | `lint:comments` |"), "{summary}");
+    assert!(!summary.contains("egregore:bypass"), "a lint needs no override: {summary}");
+    assert_eq!(verdict.reasons_json, "[]");
+    assert_eq!(verdict.classifiers_json, "[]");
 }
 
 #[test]
@@ -1465,7 +1466,7 @@ fn passing_lint_lets_published_triage_merge() {
 }
 
 #[test]
-fn classifier_and_lint_holding_together_are_each_named() {
+fn classifier_hold_names_a_failing_lint_after_the_hold() {
     let model = FixedModel::answering("diff", "different", 0.9, "same_intent")
         .and_answering("comments", "clean", 0.3, "restates");
 
@@ -1476,7 +1477,7 @@ fn classifier_and_lint_holding_together_are_each_named() {
         "Requires maintainer review: Classifier held diff; lint:comments failed (clean; passing choices 0.30, needs \
          0.80)"
     );
-    assert_eq!(verdict.classifiers_json, r#"["diff","lint:comments"]"#);
+    assert_eq!(verdict.classifiers_json, r#"["diff"]"#);
 }
 
 #[test]
@@ -1499,21 +1500,21 @@ fn linted_pr(name: &str, manifest: &str) -> io::Result<(TempRepo, MockServer)> {
 }
 
 #[test]
-fn dry_run_holds_a_pull_request_whose_lint_fails_without_publishing() {
+fn dry_run_passes_a_pull_request_whose_lint_fails_without_publishing() {
     let (repo, server) = linted_pr("review-dry-run-lint", "default_branch = \"main\"\n").expect("fixture");
     let ledger = VerdictLedger::default();
 
     let verdict =
         dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.3)), &ledger).expect("dry run decides");
 
-    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
     assert_eq!(
         verdict.lines(),
         [
             "[PASS] fixed rules          none hold the change",
             "[PASS] diff                 same_intent; passing choices 0.95",
             "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
-            "Verdict: Requires maintainer review",
+            "Verdict: May merge on its own",
         ]
     );
     assert_eq!(forge_writes(&server), Vec::<String>::new());
@@ -1521,14 +1522,14 @@ fn dry_run_holds_a_pull_request_whose_lint_fails_without_publishing() {
 }
 
 #[test]
-fn lint_between_the_floors_fails_under_a_higher_lint_floor() {
+fn lint_between_the_floors_fails_under_a_higher_lint_floor_without_holding() {
     let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.5\n[lint]\nmin_probability = 0.9\n";
     let (repo, server) = linted_pr("review-lint-floor-high", manifest).expect("fixture");
 
     let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.85)), &VerdictLedger::default())
         .expect("dry run decides");
 
-    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
     assert!(
         verdict.lines().contains(&"[FAIL] lint:comments        clean; passing choices 0.85, needs 0.90".to_owned()),
         "{:?}",

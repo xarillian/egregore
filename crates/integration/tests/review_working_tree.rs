@@ -261,7 +261,7 @@ fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
 }
 
 #[test]
-fn failing_lint_holds_the_working_tree_judged_on_the_classifiers_diff() {
+fn failing_lint_passes_the_working_tree_judged_on_the_classifiers_diff() {
     let repo = repo_with_lint_and_change("review-wt-lint").expect("repo");
     let model = passing_model().and_answering("comments", "clean", 0.3, "restates");
 
@@ -273,7 +273,7 @@ fn failing_lint_holds_the_working_tree_judged_on_the_classifiers_diff() {
             "[PASS] fixed rules          none hold the change",
             "[PASS] diff                 same_intent; passing choices 0.95",
             "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
-            "Verdict: Requires maintainer review",
+            "Verdict: May merge on its own",
         ]
     );
     let requests = model.requests_seen();

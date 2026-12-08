@@ -84,7 +84,7 @@ fn preflight_allows_a_failing_lint_with_an_advisory_naming_it_and_its_probabilit
     assert!(notice.starts_with("Lints failed. Lints are advisory here"), "{notice}");
     assert!(
         notice.contains(
-            "review triage holds the pull request while a lint fails. `egregore lint --base origin/main` judges them again"
+            "Review triage names a failing lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again"
         ),
         "{notice}"
     );
