@@ -286,6 +286,8 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
 GitHub blocks a merge while review triage does not pass, for everyone except the maintainer.
 
+Agents never merge their own pull requests, whatever their harness. Review triage's auto-merge merges a pull request it passes when `[review] auto_merge` allows it. The daemon will merge once its merge watcher lands (#71). The maintainer merges by hand, past a hold too.
+
 - **The rule:** a ruleset that applies to the default branch requires the `Review triage` status from GitHub Actions. Pinning the check to the GitHub Actions app means a status that anyone else posts under the same name, an agent with a token included, does not satisfy it.
 - **The bypass:** the repository admin role is the only bypass actor, with `pull_request` mode, so the maintainer can merge a pull request past a hold without gaining direct pushes to the branch. Approving the head commit or adding `egregore:bypass` still turns the status to `success` without a bypass.
 - **`egregore sync`:** adds the required check and the admin bypass to the first of the repository's own rulesets that applies to the default branch, replacing a `Review triage` check that is not pinned to GitHub Actions and keeping every other rule and bypass actor. Without such a ruleset it creates `Require review triage` on the default branch. Sync leaves a ruleset that already blocks merges unchanged. `--labels-only` and GitLab skip the rule.
