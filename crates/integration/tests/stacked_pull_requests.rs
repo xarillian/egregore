@@ -15,8 +15,9 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{BranchPullRequest, BranchPullRequestState, CodeForge, IssueTracker, RepoId};
-use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_domain::daemon::reconciler::DEFAULT_RECONCILERS;
+use egregore_domain::ports::{BranchPullRequest, BranchPullRequestState, CodeForge, IssueTracker, LedgerStore, RepoId};
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass_with};
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines, written_field,
 };
@@ -28,16 +29,22 @@ const RECORDED_BASE: &str = "egregore/issue-87";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// What the fake forge reports: whether #87 under #105 has merged, and which branch #105 targets.
+/// What the fake forge reports: whether #87 under #105 has merged, which branch #105 targets, and whether
+/// another pull request sits open on `egregore/issue-90`, a branch whose pull request lookup fails.
 struct Stack {
     underneath_merged: bool,
     stacked_base: String,
+    unreadable_neighbour: Option<u64>,
 }
 
 type SharedStack = Arc<Mutex<Stack>>;
 
 fn shared_stack() -> SharedStack {
-    Arc::new(Mutex::new(Stack { underneath_merged: false, stacked_base: RECORDED_BASE.to_owned() }))
+    Arc::new(Mutex::new(Stack {
+        underneath_merged: false,
+        stacked_base: RECORDED_BASE.to_owned(),
+        unreadable_neighbour: None,
+    }))
 }
 
 fn lock(stack: &SharedStack) -> MutexGuard<'_, Stack> {
@@ -51,7 +58,7 @@ struct BaseChange {
     field: &'static str,
 }
 
-/// A checkout of `acme/app` with #105's branch in a managed worktree and an idle agent working in it.
+/// A checkout of `acme/app` with #87's and #105's branches in managed worktrees, and an idle agent working on #105.
 struct Factory {
     repo: TempRepo,
 }
@@ -72,7 +79,10 @@ impl Factory {
         repo.git(&["push", "--quiet", "-u", "origin", "main"])?;
         write_fake_hc(&repo.path)?;
 
-        let worktree = fs::canonicalize(&repo.path)?.join(".agents/worktrees/issue-105");
+        let worktrees = fs::canonicalize(&repo.path)?.join(".agents/worktrees");
+        let underneath = worktrees.join("issue-87");
+        repo.git(&["worktree", "add", "--quiet", "-b", RECORDED_BASE, &underneath.display().to_string()])?;
+        let worktree = worktrees.join("issue-105");
         repo.git(&["worktree", "add", "--quiet", "-b", STACKED_BRANCH, &worktree.display().to_string()])?;
         let terminals = serde_json::json!({ "terminals": [{ "address": "t7", "cwd": worktree, "status": "idle" }] });
         fs::write(repo.path.join("terminals.json"), terminals.to_string())?;
@@ -80,6 +90,15 @@ impl Factory {
     }
 
     fn pass<F: CodeForge + IssueTracker>(&self, forge: &F, ledger: &SqliteLedger) -> TestResult {
+        self.pass_with(forge, ledger, ReadPolicy::Strict)
+    }
+
+    fn pass_with<F: CodeForge + IssueTracker>(
+        &self,
+        forge: &F,
+        ledger: &SqliteLedger,
+        policy: ReadPolicy,
+    ) -> TestResult {
         let config = DaemonConfig::parse(&format!(
             "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
              [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
@@ -100,7 +119,7 @@ impl Factory {
         );
         let log = daemon_log_in(&self.repo.path)?;
         let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
-        run_pass(&config, &projects, &deps, 14, NOW)?;
+        run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, policy, 14, NOW)?;
         Ok(())
     }
 
@@ -199,6 +218,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
         ("GET", p) if p.contains("/pulls?head=acme%3Aegregore%2Fissue-87&") => {
             (200, github_underneath(&lock(&served)).to_string())
         }
+        ("GET", p) if p.contains("/pulls?head=acme%3Aegregore%2Fissue-90&") => (502, "{}".to_owned()),
         ("GET", p)
             if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/issues/comments") =>
         {
@@ -211,7 +231,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
             (200, "{}".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, github_open_pull_requests(&lock(&served).stacked_base).to_string())
+            (200, github_open_pull_requests(&lock(&served)).to_string())
         }
         ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
         ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
@@ -228,12 +248,23 @@ fn github_underneath(stack: &Stack) -> serde_json::Value {
     }
 }
 
-fn github_open_pull_requests(base: &str) -> serde_json::Value {
-    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [{
-        "number": 105,
-        "title": "Build on #87",
-        "headRefOid": "sha-105",
-        "headRefName": STACKED_BRANCH,
+fn github_open_pull_requests(stack: &Stack) -> serde_json::Value {
+    let mut nodes = vec![github_open_node(105, STACKED_BRANCH, &stack.stacked_base)];
+    if !stack.underneath_merged {
+        nodes.push(github_open_node(87, RECORDED_BASE, "main"));
+    }
+    if let Some(number) = stack.unreadable_neighbour {
+        nodes.push(github_open_node(number, &format!("egregore/issue-{number}"), "egregore/issue-90"));
+    }
+    serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } })
+}
+
+fn github_open_node(number: u64, head: &str, base: &str) -> serde_json::Value {
+    serde_json::json!({
+        "number": number,
+        "title": format!("Pull request {number}"),
+        "headRefOid": format!("sha-{number}"),
+        "headRefName": head,
         "baseRefName": base,
         "labels": { "nodes": [] },
         "commits": { "nodes": [{ "commit": { "status": null, "checkSuites": { "nodes": [{
@@ -241,9 +272,9 @@ fn github_open_pull_requests(base: &str) -> serde_json::Value {
             "conclusion": "SUCCESS",
             "createdAt": "2026-12-04T11:00:00Z",
             "updatedAt": "2026-12-04T11:00:00Z",
-            "workflowRun": { "url": "https://ci.example/105", "workflow": { "name": "CI" } }
+            "workflowRun": { "url": format!("https://ci.example/{number}"), "workflow": { "name": "CI" } }
         }] } } }] }
-    }] } } } })
+    })
 }
 
 fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
@@ -251,18 +282,9 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
     let pipeline = serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]);
     MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/pipelines?") => (200, pipeline.to_string()),
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => (
-            200,
-            serde_json::json!([{
-                "iid": 105,
-                "title": "Build on !87",
-                "sha": "sha-105",
-                "source_branch": STACKED_BRANCH,
-                "target_branch": lock(&served).stacked_base,
-                "labels": []
-            }])
-            .to_string(),
-        ),
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => {
+            (200, gitlab_open_merge_requests(&lock(&served)).to_string())
+        }
         ("GET", p) if p.contains("/merge_requests?source_branch=egregore%2Fissue-87&") => {
             (200, gitlab_underneath(&lock(&served)).to_string())
         }
@@ -282,6 +304,15 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
         }
         _ => (404, "{}".to_owned()),
     })
+}
+
+fn gitlab_open_merge_requests(stack: &Stack) -> serde_json::Value {
+    let open = |iid: u64, source: &str, target: &str| serde_json::json!({ "iid": iid, "title": format!("Merge request {iid}"), "sha": format!("sha-{iid}"), "source_branch": source, "target_branch": target, "labels": [] });
+    let mut mrs = vec![open(105, STACKED_BRANCH, &stack.stacked_base)];
+    if !stack.underneath_merged {
+        mrs.push(open(87, RECORDED_BASE, "main"));
+    }
+    serde_json::Value::Array(mrs)
 }
 
 fn gitlab_underneath(stack: &Stack) -> serde_json::Value {
@@ -315,6 +346,29 @@ fn gitlab_moves_a_stacked_merge_request_onto_main_and_tells_its_agent_once_when_
     let change = BaseChange { method: "PUT", path: "/projects/acme%2Fapp/merge_requests/105", field: "/target_branch" };
 
     settles_once_across_a_restart(&factory, &forge, &server, &stack, &change)
+}
+
+#[test]
+fn a_stacked_pull_request_settles_while_another_ones_base_cannot_be_read() -> TestResult {
+    let factory = Factory::new("stack-unreadable")?;
+    let stack = shared_stack();
+    {
+        let mut stack = lock(&stack);
+        stack.underneath_merged = true;
+        stack.unreadable_neighbour = Some(110);
+    }
+    let server = github_forge(&stack)?;
+    let repo = RepoId::parse("acme/app")?;
+    let forge = GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let ledger = factory.ledger()?;
+    ledger.record_stacked_base(&repo, 105, RECORDED_BASE, NOW)?;
+    ledger.record_stacked_base(&repo, 110, "egregore/issue-90", NOW)?;
+
+    factory.pass_with(&forge, &ledger, ReadPolicy::BestEffort)?;
+
+    assert_eq!(lock(&stack).stacked_base, "main");
+    assert_eq!(factory.sends()?.len(), 1);
+    Ok(())
 }
 
 #[test]

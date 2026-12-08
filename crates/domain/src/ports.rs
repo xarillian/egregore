@@ -1318,14 +1318,15 @@ pub trait LedgerStore {
     /// Returns [`Error::Database`] on write failure.
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()>;
 
-    /// Records that pull request `pr_number` in `repo` is stacked on `base_ref`, replacing its earlier base.
+    /// Records that pull request `pr_number` in `repo` is stacked on `base_ref`, keeping the bases it was recorded on
+    /// before.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] on write failure.
     fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()>;
 
-    /// Returns every pull request in `repo` recorded as stacked, with the base it was last recorded on.
+    /// Returns every base each pull request in `repo` was recorded as stacked on, oldest first per pull request.
     ///
     /// # Errors
     ///

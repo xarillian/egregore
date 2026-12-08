@@ -218,7 +218,7 @@ fn read_project(
 
     let stacked_prs = match open_prs.as_ref() {
         Some(open) if resources.includes(Resource::StackedPrs) => {
-            record_slice("read stacked base pull request", read_stacked_prs(project, stacked_bases, open), &mut errors)
+            Observed::Fresh(read_stacked_prs(project, stacked_bases, open, &mut errors))
         }
         Some(_) | None => Observed::Skipped,
     };
@@ -242,22 +242,26 @@ fn read_project(
 }
 
 /// Looks up the pull request whose head is the recorded base of each stacked pull request that is still open.
+///
+/// A failed lookup leaves out only its own entry, so one unreadable base does not hold back the project's other stacks.
 fn read_stacked_prs(
     project: &ProjectHandle<'_>,
     stacked_bases: &[StackedBase],
     open_prs: &[OpenPullRequest],
-) -> Result<Vec<StackedPullRequest>> {
-    stacked_bases
-        .iter()
-        .filter(|base| open_prs.iter().any(|pr| pr.number == base.pr_number))
-        .map(|base| {
-            Ok(StackedPullRequest {
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Vec<StackedPullRequest> {
+    let mut stacked = Vec::new();
+    for base in stacked_bases.iter().filter(|base| open_prs.iter().any(|pr| pr.number == base.pr_number)) {
+        match project.forge.pull_request_for_branch(&base.base_ref) {
+            Ok(underneath) => stacked.push(StackedPullRequest {
                 pr_number: base.pr_number,
                 recorded_base: base.base_ref.clone(),
-                underneath: project.forge.pull_request_for_branch(&base.base_ref)?,
-            })
-        })
-        .collect()
+                underneath,
+            }),
+            Err(err) => errors.push(("read stacked base pull request", err)),
+        }
+    }
+    stacked
 }
 
 fn record_slice<T>(call: &'static str, result: Result<T>, errors: &mut Vec<(&'static str, Error)>) -> Observed<T> {

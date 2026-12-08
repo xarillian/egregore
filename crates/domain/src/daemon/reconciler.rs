@@ -134,14 +134,17 @@ impl Reconciler for StackedPullRequests {
     }
 }
 
-fn record_intents(project: &ProjectWorld) -> impl Iterator<Item = Intent> + '_ {
+/// Records each factory pull request whose base is the head branch of another open factory pull request, once per
+/// base it sits on.
+fn record_intents(project: &ProjectWorld) -> Vec<Intent> {
+    let factory = project.factory_pull_requests();
     let recorded = project.stacked_prs.as_ref().map_or(&[][..], Vec::as_slice);
-    project
-        .factory_pull_requests()
-        .into_iter()
-        .filter(|pr| pr.base_ref != project.default_branch)
+    factory
+        .iter()
+        .filter(|pr| factory.iter().any(|underneath| underneath.head_ref == pr.base_ref))
         .filter(|pr| !recorded.iter().any(|entry| entry.pr_number == pr.number && entry.recorded_base == pr.base_ref))
         .map(|pr| Intent::record_stacked_base(project.repo.clone(), pr.number, pr.base_ref.clone()))
+        .collect()
 }
 
 fn settle_intents(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
@@ -157,7 +160,7 @@ fn settle_intents(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> 
             }
             StackOutcome::Merged { new_base, .. } if pr.base_ref == *new_base => {}
             StackOutcome::Closed if on_recorded_base => {}
-            // Someone restacked the pull request by hand onto a third branch, and the next record replaces its row.
+            // The pull request moved on, by hand or one level down a stack, and a later row tracks its new base.
             StackOutcome::Merged { .. } | StackOutcome::Closed => continue,
         }
         intents.extend(hand_over(world, settlement));
@@ -1385,18 +1388,20 @@ default_effort = "high"
     }
 
     #[test]
-    fn only_factory_pull_requests_off_the_default_branch_are_recorded_as_stacked() {
+    fn only_factory_pull_requests_based_on_another_open_factory_pull_request_are_recorded_as_stacked() {
         let green = repo("acme/green");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
                 open_prs: Observed::Fresh(vec![
+                    open_pr(87, RECORDED_BASE, "main"),
                     open_pr(105, STACKED_BRANCH, RECORDED_BASE),
-                    open_pr(106, "egregore/issue-106", "main"),
                     open_pr(107, "hand/no-worktree", RECORDED_BASE),
+                    open_pr(108, "egregore/issue-108", "develop"),
                 ]),
                 worktrees: Observed::Fresh(vec![
+                    managed("/repo/.agents/worktrees/issue-87", RECORDED_BASE),
                     managed(STACKED_WORKTREE, STACKED_BRANCH),
-                    managed("/repo/.agents/worktrees/issue-106", "egregore/issue-106"),
+                    managed("/repo/.agents/worktrees/issue-108", "egregore/issue-108"),
                 ]),
                 ..plain_project(&green, Vec::new())
             }],
@@ -1414,12 +1419,46 @@ default_effort = "high"
         assert_eq!(intents[0].key, None);
     }
 
+    /// #87 sat on `egregore/issue-80` and merged into it, so #105 now targets `egregore/issue-80`, under the still open
+    /// #80. The ledger holds both of #105's bases.
+    fn one_level_down_world() -> WorldSnapshot {
+        let mut world = stacked_world("egregore/issue-80", merged_into_main(), Some("idle"));
+        let project = &mut world.projects[0];
+        let open_80 =
+            BranchPullRequest { number: 80, base_ref: "main".to_owned(), state: BranchPullRequestState::Open };
+        if let Observed::Fresh(stacked) = &mut project.stacked_prs {
+            stacked[0].underneath.as_mut().expect("merged #87").base_ref = "egregore/issue-80".to_owned();
+            stacked.push(StackedPullRequest {
+                pr_number: 105,
+                recorded_base: "egregore/issue-80".to_owned(),
+                underneath: Some(open_80),
+            });
+        }
+        if let Observed::Fresh(prs) = &mut project.open_prs {
+            prs.push(open_pr(80, "egregore/issue-80", "main"));
+        }
+        if let Observed::Fresh(worktrees) = &mut project.worktrees {
+            worktrees.push(managed("/repo/.agents/worktrees/issue-80", "egregore/issue-80"));
+        }
+        world
+    }
+
+    #[test]
+    fn a_pull_request_moved_one_level_down_a_stack_still_hears_of_the_merge_after_its_new_base_is_recorded() {
+        let intents = reconcile_stacks(&one_level_down_world());
+
+        assert_eq!(intents.len(), 1, "{intents:?}");
+        assert_eq!(intents[0].key, handover_key("merged"));
+        assert!(message_text(&intents[0]).contains("now targets `egregore/issue-80`"));
+    }
+
     #[test]
     fn a_base_already_recorded_is_not_written_again() {
-        let world = stacked_world(RECORDED_BASE, None, Some("idle"));
+        let mut world = one_level_down_world();
+        if let Observed::Fresh(stacked) = &mut world.projects[0].stacked_prs {
+            stacked.remove(0);
+        }
 
-        let intents = reconcile_stacks(&world);
-
-        assert_eq!(intents, Vec::new());
+        assert_eq!(reconcile_stacks(&world), Vec::new());
     }
 }

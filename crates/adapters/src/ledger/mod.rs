@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS stacked_pull_requests (
     pr_number INTEGER NOT NULL,
     base_ref TEXT NOT NULL,
     recorded_at INTEGER NOT NULL,
-    PRIMARY KEY (repo, pr_number)
+    PRIMARY KEY (repo, pr_number, base_ref)
 );
 ";
 
@@ -562,10 +562,8 @@ impl LedgerStore for SqliteLedger {
     fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO stacked_pull_requests (repo, pr_number, base_ref, recorded_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(repo, pr_number) DO UPDATE SET
-                     base_ref = excluded.base_ref,
-                     recorded_at = excluded.recorded_at",
+                "INSERT OR IGNORE INTO stacked_pull_requests (repo, pr_number, base_ref, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4)",
                 params![repo.to_string(), pr_number_param(pr_number)?, base_ref, epoch_to_sql(recorded_at)?],
             )
             .map_err(|err| Error::Database(err.to_string()))?;
@@ -575,7 +573,7 @@ impl LedgerStore for SqliteLedger {
     fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT pr_number, base_ref FROM stacked_pull_requests WHERE repo = ?1 ORDER BY pr_number")
+            .prepare("SELECT pr_number, base_ref FROM stacked_pull_requests WHERE repo = ?1 ORDER BY pr_number, recorded_at, base_ref")
             .map_err(|err| Error::Database(err.to_string()))?;
         let rows = stmt
             .query_map(params![repo.to_string()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
@@ -799,20 +797,22 @@ mod tests {
     }
 
     #[test]
-    fn a_stacked_pull_request_keeps_only_its_latest_base_within_its_own_project() {
+    fn a_stacked_pull_request_keeps_every_base_it_was_recorded_on_within_its_own_project() {
         let ledger = SqliteLedger::open_in_memory().expect("ledger");
         let (app, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
 
         ledger.record_stacked_base(&app, 105, "egregore/issue-87", 100).expect("record");
         ledger.record_stacked_base(&app, 101, "egregore/issue-87", 100).expect("record");
-        ledger.record_stacked_base(&app, 105, "egregore/issue-99", 200).expect("restack");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-80", 200).expect("one level down");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-87", 300).expect("again");
         ledger.record_stacked_base(&other, 7, "feature/base", 100).expect("record");
 
         assert_eq!(
             ledger.stacked_bases(&app).expect("bases"),
             vec![
                 StackedBase { pr_number: 101, base_ref: "egregore/issue-87".to_owned() },
-                StackedBase { pr_number: 105, base_ref: "egregore/issue-99".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-87".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-80".to_owned() },
             ]
         );
         assert_eq!(ledger.stacked_bases(&other).expect("bases").len(), 1);
