@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RunRecord, SnagInput, SnagKind, SnagRecord,
-    TriageVerdictRecord,
+    ClassifierOverrideStat, DigestSnapshot, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
+    RunRecord, SnagInput, SnagKind, SnagRecord, StatusVerdict, TriageVerdictRecord,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -90,6 +91,32 @@ CREATE TABLE IF NOT EXISTS digests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sent_at TEXT NOT NULL,
     cursor_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daemon_actions (
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    event TEXT NOT NULL,
+    applied_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, subject, event)
+);
+
+CREATE TABLE IF NOT EXISTS mirror_cursors (
+    repo TEXT PRIMARY KEY,
+    comments_cursor INTEGER,
+    closed_prs_cursor INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS observed_prs (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    head_ref TEXT NOT NULL,
+    base_ref TEXT NOT NULL,
+    ci_key TEXT NOT NULL,
+    review_triage_state TEXT,
+    review_triage_description TEXT,
+    PRIMARY KEY (repo, pr_number)
 );
 ";
 
@@ -335,6 +362,115 @@ impl LedgerStore for SqliteLedger {
         u32::try_from(updated).map_err(|err| Error::Database(format!("repair attempt count overflow: {err}")))
     }
 
+    fn is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM daemon_actions WHERE kind = ?1 AND subject = ?2 AND event = ?3)",
+                params![key.kind, key.subject, key.event],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))
+    }
+
+    fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()> {
+        let applied_at = epoch_to_sql(applied_at)?;
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO daemon_actions (kind, subject, event, applied_at) VALUES (?1, ?2, ?3, ?4)",
+                params![key.kind, key.subject, key.event, applied_at],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn count_effects(&self, kind: &str, subject: &str) -> Result<u64> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM daemon_actions WHERE kind = ?1 AND subject = ?2",
+                params![kind, subject],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        u64::try_from(count).map_err(|err| Error::Database(format!("negative effect count: {err}")))
+    }
+
+    fn load_project_mirror(&self, repo: &RepoId) -> Result<ProjectMirrorState> {
+        let repo_key = repo.to_string();
+        let cursors: Option<(Option<i64>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT comments_cursor, closed_prs_cursor FROM mirror_cursors WHERE repo = ?1",
+                params![repo_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let (comments_cursor, closed_prs_cursor) = match cursors {
+            Some((c, p)) => (sql_to_opt_epoch(c)?, sql_to_opt_epoch(p)?),
+            None => (None, None),
+        };
+
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT pr_number, head_sha, head_ref, base_ref, ci_key, review_triage_state, review_triage_description
+                 FROM observed_prs WHERE repo = ?1 ORDER BY pr_number",
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let mut rows = stmt.query(params![repo_key]).map_err(|err| Error::Database(err.to_string()))?;
+        let mut observed_prs = Vec::new();
+        while let Some(row) = rows.next().map_err(|err| Error::Database(err.to_string()))? {
+            let number_i64: i64 = row.get(0).map_err(|err| Error::Database(err.to_string()))?;
+            let number = u64::try_from(number_i64).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
+            let state: Option<String> = row.get(5).map_err(|err| Error::Database(err.to_string()))?;
+            let description: Option<String> = row.get(6).map_err(|err| Error::Database(err.to_string()))?;
+            let review_triage =
+                state.map(|state| StatusVerdict { state, description: description.unwrap_or_default() });
+            observed_prs.push(ObservedPr {
+                number,
+                head_sha: row.get(1).map_err(|err| Error::Database(err.to_string()))?,
+                head_ref: row.get(2).map_err(|err| Error::Database(err.to_string()))?,
+                base_ref: row.get(3).map_err(|err| Error::Database(err.to_string()))?,
+                ci_key: row.get(4).map_err(|err| Error::Database(err.to_string()))?,
+                review_triage,
+            });
+        }
+
+        Ok(ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs })
+    }
+
+    fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()> {
+        let repo_key = repo.to_string();
+        let comments_cursor = state.comments_cursor.map(epoch_to_sql).transpose()?;
+        let closed_prs_cursor = state.closed_prs_cursor.map(epoch_to_sql).transpose()?;
+        let tx = self.conn.unchecked_transaction().map_err(|err| Error::Database(err.to_string()))?;
+        tx.execute(
+            "INSERT INTO mirror_cursors (repo, comments_cursor, closed_prs_cursor) VALUES (?1, ?2, ?3)
+             ON CONFLICT(repo) DO UPDATE SET
+                 comments_cursor = excluded.comments_cursor,
+                 closed_prs_cursor = excluded.closed_prs_cursor",
+            params![repo_key, comments_cursor, closed_prs_cursor],
+        )
+        .map_err(|err| Error::Database(err.to_string()))?;
+        tx.execute("DELETE FROM observed_prs WHERE repo = ?1", params![repo_key])
+            .map_err(|err| Error::Database(err.to_string()))?;
+        for pr in &state.observed_prs {
+            let number =
+                i64::try_from(pr.number).map_err(|err| Error::Validation(format!("PR number overflow: {err}")))?;
+            let triage_state = pr.review_triage.as_ref().map(|v| v.state.as_str());
+            let triage_desc = pr.review_triage.as_ref().map(|v| v.description.as_str());
+            tx.execute(
+                "INSERT INTO observed_prs (
+                    repo, pr_number, head_sha, head_ref, base_ref, ci_key, review_triage_state, review_triage_description
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![repo_key, number, pr.head_sha, pr.head_ref, pr.base_ref, pr.ci_key, triage_state, triage_desc],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        }
+        tx.commit().map_err(|err| Error::Database(err.to_string()))
+    }
+
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         let row = self
             .conn
@@ -479,11 +615,60 @@ fn parse_snag_kind(raw: &str) -> SnagKind {
     if raw.eq_ignore_ascii_case("improvement") { SnagKind::Improvement } else { SnagKind::Repair }
 }
 
+fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
+    i64::try_from(epoch_secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))
+}
+
+fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
+    raw.map(|at| u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))).transpose()
+}
+
 #[cfg(test)]
 mod tests {
-    use egregore_domain::ports::{ClassifierOverrideStat, LedgerStore, OverrideRecord, TriageVerdictRecord};
+    use egregore_domain::daemon::effect::EffectKey;
+    use egregore_domain::ports::{
+        ClassifierOverrideStat, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId, StatusVerdict,
+        TriageVerdictRecord,
+    };
 
     use super::SqliteLedger;
+
+    #[test]
+    fn applied_effects_and_mirror_states_round_trip_per_project() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let first = EffectKey { kind: "claim", subject: "acme/app #7".to_owned(), event: "episode 0".to_owned() };
+        let second = EffectKey { kind: "claim", subject: "acme/app #7".to_owned(), event: "episode 1".to_owned() };
+
+        ledger.record_effect(&first, 100).expect("record");
+        ledger.record_effect(&first, 200).expect("idempotent insert");
+        ledger.record_effect(&second, 300).expect("record second");
+
+        assert!(ledger.is_effect_applied(&first).expect("query"));
+        assert_eq!(ledger.count_effects("claim", "acme/app #7").expect("count"), 2);
+
+        let repo = RepoId::parse("acme/app").expect("repo");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("empty mirror"), ProjectMirrorState::default());
+
+        let state = ProjectMirrorState {
+            comments_cursor: Some(500),
+            closed_prs_cursor: Some(450),
+            observed_prs: vec![ObservedPr {
+                number: 9,
+                head_sha: "abc".to_owned(),
+                head_ref: "feat/x".to_owned(),
+                base_ref: "main".to_owned(),
+                ci_key: "passed".to_owned(),
+                review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+            }],
+        };
+        ledger.save_project_mirror(&repo, &state).expect("save mirror");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("load mirror"), state);
+
+        let replaced =
+            ProjectMirrorState { comments_cursor: Some(600), closed_prs_cursor: Some(600), observed_prs: Vec::new() };
+        ledger.save_project_mirror(&repo, &replaced).expect("replace mirror");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("reload"), replaced);
+    }
 
     #[test]
     fn records_verdicts_and_aggregates_classifier_override_stats() {

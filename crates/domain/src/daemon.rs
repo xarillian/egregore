@@ -1,6 +1,7 @@
 //! Multi-project daemon configuration and quota/complexity-aware dispatch scheduling.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -9,9 +10,13 @@ use serde::Deserialize;
 
 use crate::decision::DecisionConfig;
 use crate::error::{Error, Result};
-use crate::labels::Priority;
+use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
+
+pub mod effect;
+pub mod reconciler;
+pub mod world;
 
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -194,11 +199,42 @@ impl DaemonConfig {
     }
 }
 
-/// Ready, unblocked issue candidate collected from a project's tracker.
+/// Lifecycle stage of an open issue tracked by the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IssueStage {
+    Triage,
+    UnderSpecified,
+    Ready,
+    InProgress,
+}
+
+impl IssueStage {
+    /// Lifecycle stages ordered from earliest to latest.
+    pub const ALL: [Self; 4] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress];
+
+    /// Returns the `egregore:*` label matching this stage.
+    #[must_use]
+    pub const fn label(self) -> EgregoreLabel {
+        match self {
+            Self::Triage => EgregoreLabel::Triage,
+            Self::UnderSpecified => EgregoreLabel::UnderSpecified,
+            Self::Ready => EgregoreLabel::Implementation,
+            Self::InProgress => EgregoreLabel::InProgress,
+        }
+    }
+
+    /// Returns the latest stage named in `labels`, or `None` when none carries a stage label.
+    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        labels.into_iter().filter_map(|label| Self::ALL.into_iter().find(|stage| stage.label().name() == label)).max()
+    }
+}
+
+/// Issue candidate at an egregore stage collected from a project's tracker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedIssue {
     pub repo: RepoId,
     pub issue_id: IssueId,
+    pub stage: IssueStage,
     pub title: String,
     pub priority: Priority,
     pub issue_type: Option<IssueType>,
@@ -225,6 +261,40 @@ pub struct DispatchPlan {
     pub effort: String,
 }
 
+/// Reason a ready issue waits instead of being dispatched in a pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitReason {
+    DefaultBranchRed,
+    OpenBlockers(Vec<String>),
+    ProjectFull { limit: usize },
+    NoFreeHarness,
+}
+
+impl fmt::Display for WaitReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DefaultBranchRed => f.write_str("default branch CI is red"),
+            Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),
+            Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
+            Self::NoFreeHarness => f.write_str("no free harness slot"),
+        }
+    }
+}
+
+/// Ready issue left undispatched and why it waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingIssue {
+    pub issue: QueuedIssue,
+    pub reason: WaitReason,
+}
+
+/// Ready-queue forecast split into launches planned now and remaining issues with wait reasons.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DispatchForecast {
+    pub dispatched: Vec<DispatchPlan>,
+    pub waiting: Vec<WaitingIssue>,
+}
+
 /// Stale failed PR eligible for closed-loop CI repair dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiRepairCandidate {
@@ -236,6 +306,7 @@ pub struct CiRepairCandidate {
     pub workflow_name: String,
     pub run_url: String,
     pub failed_at_epoch_secs: u64,
+    pub attempt: u32,
 }
 
 /// Filters failed open PRs that stayed red past `delay_minutes` without newer CI runs or active workers.
@@ -270,6 +341,7 @@ pub fn select_ci_repairs(
             workflow_name: status.workflow_name.clone(),
             run_url: status.run_url.clone(),
             failed_at_epoch_secs: status.failed_at_epoch_secs,
+            attempt: attempts.saturating_add(1),
         });
     }
     selected
@@ -329,6 +401,46 @@ pub fn select_next_dispatch(
     }
 
     None
+}
+
+/// Explains why each remaining ready issue in `queued_issues` is not dispatched right now.
+#[must_use]
+pub fn waiting_issues(
+    config: &DaemonConfig,
+    active_harnesses: &[ActiveHarnessState],
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    green_repos: &BTreeSet<RepoId>,
+    queued_issues: &[QueuedIssue],
+    current_hour: u8,
+) -> Vec<WaitingIssue> {
+    queued_issues
+        .iter()
+        .filter_map(|issue| {
+            let reason = project_hold(config, active_repo_counts, green_repos, issue).or_else(|| {
+                pick_harness_for_issue(config, active_harnesses, issue, current_hour)
+                    .is_none()
+                    .then_some(WaitReason::NoFreeHarness)
+            })?;
+            Some(WaitingIssue { issue: issue.clone(), reason })
+        })
+        .collect()
+}
+
+fn project_hold(
+    config: &DaemonConfig,
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    green_repos: &BTreeSet<RepoId>,
+    issue: &QueuedIssue,
+) -> Option<WaitReason> {
+    if !green_repos.contains(&issue.repo) {
+        return Some(WaitReason::DefaultBranchRed);
+    }
+    if !issue.open_blockers.is_empty() {
+        return Some(WaitReason::OpenBlockers(issue.open_blockers.clone()));
+    }
+    let limit = config.projects.iter().find(|p| p.repo == issue.repo.to_string()).and_then(|p| p.max_concurrent)?;
+    (active_repo_counts.get(&issue.repo).copied().unwrap_or(0) >= limit.get())
+        .then_some(WaitReason::ProjectFull { limit: limit.get() })
 }
 
 fn pick_harness_for_issue(
@@ -421,7 +533,7 @@ const fn default_digest_enabled() -> bool {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{ActiveHarnessState, DaemonConfig, QueuedIssue, select_next_dispatch};
+    use super::{ActiveHarnessState, DaemonConfig, IssueStage, QueuedIssue, select_next_dispatch};
     use crate::labels::Priority;
     use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
     use crate::triage::issue_rules::IssueType;
@@ -468,6 +580,7 @@ effort = "low"
             QueuedIssue {
                 repo: other.clone(),
                 issue_id: IssueId::GitHub(1),
+                stage: IssueStage::Ready,
                 title: "Red branch issue".into(),
                 priority: Priority::P0,
                 issue_type: Some(IssueType::Bug),
@@ -479,6 +592,7 @@ effort = "low"
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(2),
+                stage: IssueStage::Ready,
                 title: "Blocked p0".into(),
                 priority: Priority::P0,
                 issue_type: Some(IssueType::Feature),
@@ -490,6 +604,7 @@ effort = "low"
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(3),
+                stage: IssueStage::Ready,
                 title: "Docs task".into(),
                 priority: Priority::P2,
                 issue_type: Some(IssueType::Docs),
@@ -501,6 +616,7 @@ effort = "low"
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(4),
+                stage: IssueStage::Ready,
                 title: "High priority feature".into(),
                 priority: Priority::P1,
                 issue_type: Some(IssueType::Feature),
@@ -573,6 +689,19 @@ effort = "low"
         let selected = select_ci_repairs(&candidates, &busy, 10, 2, now);
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].pr_number, 6);
+        assert_eq!(selected[0].attempt, 2);
+    }
+
+    #[test]
+    fn an_issue_stage_comes_from_its_lifecycle_label_and_the_latest_stage_wins() {
+        assert_eq!(IssueStage::from_labels(["p1", "egregore:triage"]), Some(IssueStage::Triage));
+        assert_eq!(IssueStage::from_labels(["egregore:under-specified"]), Some(IssueStage::UnderSpecified));
+        assert_eq!(
+            IssueStage::from_labels(["egregore:implementation", "egregore:in-progress"]),
+            Some(IssueStage::InProgress)
+        );
+        assert_eq!(IssueStage::from_labels(["egregore:implementation"]), Some(IssueStage::Ready));
+        assert_eq!(IssueStage::from_labels(["egregore:bypass", "p0"]), None);
     }
 
     #[test]

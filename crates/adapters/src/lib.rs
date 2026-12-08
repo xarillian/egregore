@@ -22,10 +22,18 @@ pub mod linear;
 pub mod sleep;
 pub mod worktree;
 
-/// Parses an RFC 3339 timestamp into Unix epoch seconds.
+/// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds.
 pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
-    let ts: jiff::Timestamp = iso.parse().ok()?;
+    let ts: jiff::Timestamp = iso.trim().parse().ok()?;
     u64::try_from(ts.as_second()).ok()
+}
+
+/// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp string.
+pub(crate) fn format_rfc3339_utc(epoch_secs: u64) -> Result<String> {
+    let secs = i64::try_from(epoch_secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
+    let ts =
+        jiff::Timestamp::from_second(secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
+    Ok(ts.to_string())
 }
 
 /// Resolves `$<env_var>/egregore/<leaf>`, falling back to `$HOME/<fallback_under_home...>/egregore/<leaf>`.
@@ -59,13 +67,14 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_path_segment, parse_rfc3339_epoch_secs};
+    use super::{encode_path_segment, format_rfc3339_utc, parse_rfc3339_epoch_secs};
 
     #[test]
-    fn parses_rfc3339_timestamps_with_utc_or_numeric_offsets() {
-        assert_eq!(parse_rfc3339_epoch_secs("2023-11-14T22:13:20Z"), Some(1_700_000_000));
-        assert_eq!(parse_rfc3339_epoch_secs("2023-11-14T16:13:20-06:00"), Some(1_700_000_000));
+    fn parses_and_formats_rfc3339_timestamps() {
+        assert_eq!(parse_rfc3339_epoch_secs("2026-12-07T00:00:00Z"), Some(1_796_601_600));
+        assert_eq!(parse_rfc3339_epoch_secs("2026-12-06T18:00:00-06:00"), Some(1_796_601_600));
         assert_eq!(parse_rfc3339_epoch_secs("not-a-timestamp"), None);
+        assert_eq!(format_rfc3339_utc(1_796_601_600).expect("format"), "2026-12-07T00:00:00Z");
     }
 
     #[test]

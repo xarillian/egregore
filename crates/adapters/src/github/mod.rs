@@ -1,21 +1,23 @@
 //! GitHub REST and GraphQL adapter implementing [`CodeForge`] and [`IssueTracker`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use egregore_domain::config::AutoMergeMode;
-use egregore_domain::daemon::QueuedIssue;
+use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, Bypasser, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest,
-    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPrCiStatus,
-    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
+    BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind,
+    CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
+    IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
-use egregore_domain::triage::review_rules::CheckConclusion;
+use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 
 const DEFAULT_REST_URL: &str = "https://api.github.com";
 const DEFAULT_GRAPHQL_URL: &str = "https://api.github.com/graphql";
@@ -108,6 +110,26 @@ impl GitHubAdapter {
         }
         let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
         Err(Error::Forge(format!("DELETE {path} failed with HTTP {status}: {body}")))
+    }
+
+    fn open_blocker_names(&self, blockers: Nodes<BlockerNode>) -> Vec<String> {
+        let own = self.repo.to_string();
+        blockers
+            .nodes
+            .into_iter()
+            .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
+            .map(|b| match b.repository {
+                Some(repo) if repo.name_with_owner != own => format!("{}#{}", repo.name_with_owner, b.number),
+                _ => format!("#{}", b.number),
+            })
+            .collect()
+    }
+
+    fn closed_issues_labelled(&self, label: &str) -> Result<Vec<RestClosedIssue>> {
+        let (owner, name, encoded) = (&self.repo.owner, &self.repo.name, crate::encode_path_segment(label));
+        let path = format!("/repos/{owner}/{name}/issues?state=closed&labels={encoded}&per_page=100");
+        let issues: Vec<RestClosedIssue> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(issues.into_iter().filter(|issue| issue.pull_request.is_none()).collect())
     }
 
     fn upsert_feedback_comment(&self, number: u64, body: &str) -> Result<()> {
@@ -212,7 +234,7 @@ impl IssueTracker for GitHubAdapter {
                   body
                   issueType { name }
                   labels(first: 50) { nodes { name } }
-                  blockedBy(first: 50) { nodes { number state } }
+                  blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }
                   comments(first: 100) {
                     nodes {
                       body
@@ -265,13 +287,7 @@ impl IssueTracker for GitHubAdapter {
             })
             .collect();
 
-        let open_blockers = raw
-            .blocked_by
-            .nodes
-            .into_iter()
-            .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
-            .map(|b| format!("#{}", b.number))
-            .collect();
+        let open_blockers = self.open_blocker_names(raw.blocked_by);
 
         Ok(TrackerIssue {
             id: IssueId::GitHub(raw.number),
@@ -306,18 +322,18 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &body)
     }
 
-    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let query = r"
-            query($owner: String!, $name: String!, $label: String!) {
+            query($owner: String!, $name: String!, $labels: [String!]) {
               repository(owner: $owner, name: $name) {
-                issues(first: 100, states: OPEN, labels: [$label]) {
+                issues(first: 100, states: OPEN, labels: $labels) {
                   nodes {
                     number
                     title
                     createdAt
                     issueType { name }
                     labels(first: 20) { nodes { name } }
-                    blockedBy(first: 20) { nodes { number state } }
+                    blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
                   }
                 }
               }
@@ -326,25 +342,21 @@ impl IssueTracker for GitHubAdapter {
         let variables = serde_json::json!({
             "owner": self.repo.owner,
             "name": self.repo.name,
-            "label": EgregoreLabel::Implementation.name(),
+            "labels": IssueStage::ALL.map(|stage| stage.label().name()),
         });
-        let data: GraphQlReadyIssuesData = self.graphql(query, &variables)?;
+        let data: GraphQlOpenIssuesData = self.graphql(query, &variables)?;
         let nodes = data.repository.map(|r| r.issues.nodes).unwrap_or_default();
         Ok(nodes
             .into_iter()
-            .map(|node| {
+            .filter_map(|node| {
                 let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
+                let stage = IssueStage::from_labels(labels.iter().map(String::as_str))?;
                 let priority = Priority::from_labels(labels.iter().map(String::as_str));
-                let open_blockers = node
-                    .blocked_by
-                    .nodes
-                    .into_iter()
-                    .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
-                    .map(|b| format!("#{}", b.number))
-                    .collect();
-                QueuedIssue {
+                let open_blockers = self.open_blocker_names(node.blocked_by);
+                Some(QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitHub(node.number),
+                    stage,
                     title: node.title,
                     priority,
                     issue_type: node.issue_type.map(|t| IssueType::from_name(&t.name)),
@@ -352,7 +364,7 @@ impl IssueTracker for GitHubAdapter {
                     created_at: node.created_at,
                     branch_hint: None,
                     open_blockers,
-                }
+                })
             })
             .collect())
     }
@@ -363,6 +375,28 @@ impl IssueTracker for GitHubAdapter {
         self.remove_label(number, removed)?;
         self.add_labels(number, &[added])?;
         Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+    }
+
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
+        let stage_labels = [EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name()];
+        let mut closed: Vec<ClosedIssue> = Vec::new();
+        for label in stage_labels {
+            for issue in self.closed_issues_labelled(label)? {
+                let id = IssueId::GitHub(issue.number);
+                if closed.iter().any(|seen| seen.id == id) {
+                    continue;
+                }
+                let labels =
+                    issue.labels.into_iter().map(|l| l.name).filter(|name| stage_labels.contains(&name.as_str()));
+                closed.push(ClosedIssue { id, closed_at: issue.closed_at, labels: labels.collect() });
+            }
+        }
+        Ok(closed)
+    }
+
+    fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        labels.iter().try_for_each(|label| self.remove_label(number, label))
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
@@ -483,41 +517,87 @@ impl CodeForge for GitHubAdapter {
         Ok(PullRequestBranchState::None)
     }
 
-    fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>> {
-        let prs_path = format!("/repos/{}/{}/pulls?state=open&per_page=50", self.repo.owner, self.repo.name);
-        let open_prs: Vec<RestOpenPrSummary> = self.rest_json("GET", &prs_path, Option::<&()>::None)?;
-        let mut out = Vec::new();
-        for pr in open_prs {
-            let runs_path = format!(
-                "/repos/{}/{}/actions/runs?head_sha={}&per_page=20",
-                self.repo.owner, self.repo.name, pr.head.sha
-            );
-            let runs: RestWorkflowRuns = self.rest_json("GET", &runs_path, Option::<&()>::None)?;
-            let non_triage: Vec<RestWorkflowRun> =
-                runs.workflow_runs.into_iter().filter(|r| !r.name.eq_ignore_ascii_case("review triage")).collect();
-            let has_newer_run = non_triage.iter().any(|r| r.conclusion.is_none());
-            let Some(latest_completed) = non_triage.into_iter().find(|r| r.conclusion.is_some()) else {
-                continue;
-            };
-            if latest_completed.conclusion.as_deref() != Some("failure") {
-                continue;
+    fn list_open_pull_requests(&self, comments_since: Option<u64>) -> Result<Vec<OpenPullRequest>> {
+        let query = r"
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(first: 50, states: OPEN) {
+                  nodes {
+                    number
+                    title
+                    headRefOid
+                    headRefName
+                    baseRefName
+                    labels(first: 50) { nodes { name } }
+                    commits(last: 1) {
+                      nodes {
+                        commit {
+                          status { contexts { context state description } }
+                          checkSuites(last: 20) {
+                            nodes {
+                              status
+                              conclusion
+                              createdAt
+                              updatedAt
+                              workflowRun { url workflow { name } }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
-            let failed_at = latest_completed.updated_at.as_deref().unwrap_or(&latest_completed.created_at);
-            let Some(failed_at_epoch_secs) = crate::parse_rfc3339_epoch_secs(failed_at) else {
-                continue;
-            };
-            out.push(OpenPrCiStatus {
-                pr_number: pr.number,
+        ";
+        let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name });
+        let data: GraphQlOpenPrsData = self.graphql(query, &variables)?;
+        let nodes = data.repository.map(|r| r.pull_requests.nodes).unwrap_or_default();
+        let mut comments = match comments_since {
+            Some(since) if !nodes.is_empty() => self.comments_by_issue_since(since)?,
+            _ => BTreeMap::new(),
+        };
+
+        let mut out = Vec::with_capacity(nodes.len());
+        for pr in nodes {
+            let head_commit = pr.commits.nodes.into_iter().next().map(|n| n.commit);
+            let ci = parse_graphql_head_ci(head_commit.as_ref())?;
+            let review_triage = head_commit.as_ref().and_then(parse_graphql_review_triage);
+            out.push(OpenPullRequest {
+                number: pr.number,
                 title: pr.title,
-                head_sha: pr.head.sha,
-                head_ref: pr.head.ref_name,
-                workflow_name: latest_completed.name,
-                run_url: latest_completed.html_url,
-                failed_at_epoch_secs,
-                has_newer_run,
+                head_sha: pr.head_ref_oid,
+                head_ref: pr.head_ref_name,
+                base_ref: pr.base_ref_name,
+                labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
+                ci,
+                review_triage,
+                new_comments: comments.remove(&pr.number).unwrap_or_default(),
             });
         }
         Ok(out)
+    }
+
+    fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
+        let path = format!(
+            "/repos/{}/{}/pulls?state=closed&sort=updated&direction=desc&per_page=50",
+            self.repo.owner, self.repo.name
+        );
+        let closed: Vec<RestClosedPr> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(closed
+            .into_iter()
+            .filter_map(|pr| {
+                let closed_at = pr.closed_at.as_deref().and_then(crate::parse_rfc3339_epoch_secs)?;
+                (closed_at >= since).then(|| ClosedPullRequest {
+                    number: pr.number,
+                    head_ref: pr.head.ref_name,
+                    base_ref: pr.base.ref_name,
+                    labels: pr.labels.into_iter().map(|l| l.name).collect(),
+                    merged: pr.merged_at.is_some(),
+                    closed_at_epoch_secs: closed_at,
+                })
+            })
+            .collect())
     }
 
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
@@ -701,6 +781,96 @@ fn require_check(rules: &mut Vec<RestRule>, check: &RequiredCheck) -> Result<()>
     Ok(())
 }
 
+impl GitHubAdapter {
+    /// Groups conversation comments on the repository posted at or after `since` by issue or pull request number.
+    fn comments_by_issue_since(&self, since: u64) -> Result<BTreeMap<u64, Vec<IssueComment>>> {
+        let since_rfc3339 = crate::format_rfc3339_utc(since)?;
+        let path = format!(
+            "/repos/{}/{}/issues/comments?since={}&per_page=100",
+            self.repo.owner,
+            self.repo.name,
+            crate::encode_path_segment(&since_rfc3339),
+        );
+        let comments: Vec<RestRepoComment> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let mut by_issue: BTreeMap<u64, Vec<IssueComment>> = BTreeMap::new();
+        for comment in comments {
+            let number = comment
+                .issue_url
+                .rsplit('/')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| Error::Forge(format!("comment names no issue number in {}", comment.issue_url)))?;
+            let author_kind =
+                if comment.user.kind == "Bot" { CommentAuthorKind::Bot } else { CommentAuthorKind::Human };
+            by_issue.entry(number).or_default().push(IssueComment {
+                author: comment.user.login,
+                body: comment.body,
+                created_at: comment.created_at,
+                author_kind,
+            });
+        }
+        Ok(by_issue)
+    }
+}
+
+fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Result<HeadCi> {
+    let Some(commit) = commit else {
+        return Ok(HeadCi::Unfinished);
+    };
+    let suites: Vec<(&GraphQlCheckSuite, String, &str)> = commit
+        .check_suites
+        .nodes
+        .iter()
+        .filter_map(|suite| {
+            let run = suite.workflow_run.as_ref()?;
+            let workflow_name = run.workflow.as_ref().map_or("CI", |wf| wf.name.as_str());
+            if workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE) {
+                return None;
+            }
+            Some((suite, workflow_name.to_owned(), run.url.as_str()))
+        })
+        .collect();
+
+    let has_newer_run =
+        suites.iter().any(|(s, _, _)| s.conclusion.is_none() || !s.status.eq_ignore_ascii_case("COMPLETED"));
+    let latest = suites
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (s, _, _))| s.conclusion.is_some())
+        .max_by_key(|(idx, (s, _, _))| {
+            let ts = s.updated_at.as_deref().unwrap_or(&s.created_at);
+            (crate::parse_rfc3339_epoch_secs(ts).unwrap_or(0), *idx)
+        })
+        .map(|(_, entry)| entry);
+
+    let Some((suite, workflow_name, run_url)) = latest else {
+        return Ok(HeadCi::Unfinished);
+    };
+    let conclusion = suite.conclusion.as_deref().unwrap_or_default().to_ascii_lowercase();
+    match conclusion.as_str() {
+        "success" => Ok(HeadCi::Passed),
+        "failure" => {
+            let failed_at = suite.updated_at.as_deref().unwrap_or(&suite.created_at);
+            let failed_at_epoch_secs = crate::parse_rfc3339_epoch_secs(failed_at)
+                .ok_or_else(|| Error::Forge(format!("workflow run {run_url} has an unreadable time")))?;
+            Ok(HeadCi::Failed(CiFailure {
+                workflow_name,
+                run_url: run_url.to_owned(),
+                failed_at_epoch_secs,
+                has_newer_run,
+            }))
+        }
+        _ => Ok(HeadCi::Other(conclusion)),
+    }
+}
+
+fn parse_graphql_review_triage(commit: &GraphQlPrHeadCommit) -> Option<StatusVerdict> {
+    let contexts = &commit.status.as_ref()?.contexts;
+    contexts.iter().find(|ctx| ctx.context == REVIEW_TRIAGE).map(|ctx| StatusVerdict {
+        state: ctx.state.to_ascii_lowercase(),
+        description: ctx.description.clone().unwrap_or_default(),
+    })
+}
 #[derive(Debug, Deserialize)]
 struct GraphQlEnvelope<T> {
     data: Option<T>,
@@ -739,6 +909,12 @@ struct Nodes<T> {
     nodes: Vec<T>,
 }
 
+impl<T> Default for Nodes<T> {
+    fn default() -> Self {
+        Self { nodes: Vec::new() }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct NamedNode {
     name: String,
@@ -748,6 +924,23 @@ struct NamedNode {
 struct BlockerNode {
     number: u64,
     state: String,
+    #[serde(default)]
+    repository: Option<BlockerRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlockerRepository {
+    name_with_owner: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestClosedIssue {
+    number: u64,
+    closed_at: String,
+    labels: Vec<NamedNode>,
+    #[serde(default)]
+    pull_request: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -803,10 +996,35 @@ struct RestPrSummary {
 }
 
 #[derive(Debug, Deserialize)]
-struct RestOpenPrSummary {
+struct RestBranchName {
+    #[serde(rename = "ref")]
+    ref_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestClosedPr {
     number: u64,
-    title: String,
-    head: RestGitRef,
+    head: RestBranchName,
+    base: RestBranchName,
+    #[serde(default)]
+    labels: Vec<NamedNode>,
+    merged_at: Option<String>,
+    closed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestRepoComment {
+    issue_url: String,
+    body: String,
+    created_at: String,
+    user: RestCommentUser,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestCommentUser {
+    login: String,
+    #[serde(rename = "type", default)]
+    kind: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -852,7 +1070,6 @@ struct RestWorkflowRun {
     html_url: String,
     conclusion: Option<String>,
     created_at: String,
-    updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -976,22 +1193,86 @@ struct RestCreatedPullRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct GraphQlReadyIssuesData {
-    repository: Option<GraphQlReadyRepository>,
+struct GraphQlOpenIssuesData {
+    repository: Option<GraphQlOpenIssuesRepository>,
 }
 
 #[derive(Debug, Deserialize)]
-struct GraphQlReadyRepository {
-    issues: Nodes<GraphQlReadyIssue>,
+struct GraphQlOpenIssuesRepository {
+    issues: Nodes<GraphQlOpenIssue>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GraphQlReadyIssue {
+struct GraphQlOpenIssue {
     number: u64,
     title: String,
     created_at: String,
     issue_type: Option<NamedNode>,
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
+}
+#[derive(Debug, Deserialize)]
+struct GraphQlOpenPrsData {
+    repository: Option<GraphQlOpenPrsRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlOpenPrsRepository {
+    pull_requests: Nodes<GraphQlOpenPr>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlOpenPr {
+    number: u64,
+    title: String,
+    head_ref_oid: String,
+    head_ref_name: String,
+    base_ref_name: String,
+    labels: Nodes<NamedNode>,
+    commits: Nodes<GraphQlCommitNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlCommitNode {
+    commit: GraphQlPrHeadCommit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlPrHeadCommit {
+    status: Option<GraphQlCommitStatus>,
+    #[serde(default)]
+    check_suites: Nodes<GraphQlCheckSuite>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlCommitStatus {
+    contexts: Vec<GraphQlStatusContext>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlStatusContext {
+    context: String,
+    state: String,
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlCheckSuite {
+    #[serde(default)]
+    status: String,
+    conclusion: Option<String>,
+    created_at: String,
+    updated_at: Option<String>,
+    workflow_run: Option<GraphQlWorkflowRun>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlWorkflowRun {
+    url: String,
+    workflow: Option<NamedNode>,
 }

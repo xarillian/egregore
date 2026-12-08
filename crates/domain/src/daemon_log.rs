@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::daemon::WaitReason;
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{IssueId, IssueTransition, RepoId};
@@ -40,6 +41,17 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         transition: &'a IssueTransition,
     },
+    IssueReleased {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        removed: &'a [String],
+    },
+    IssueWaiting {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        title: &'a str,
+        reason: &'a WaitReason,
+    },
     ProjectPaused {
         repo: &'a RepoId,
         failed_run_url: &'a str,
@@ -53,6 +65,17 @@ pub enum DaemonEvent<'a> {
         repo: Option<&'a RepoId>,
         call: &'a str,
         error: &'a Error,
+    },
+    WatcherSkipped {
+        watcher: &'a str,
+        repo: Option<&'a RepoId>,
+        call: &'a str,
+        error: &'a Error,
+    },
+    SourceFailed {
+        repo: &'a RepoId,
+        call: &'a str,
+        error: &'a str,
     },
 }
 
@@ -108,6 +131,12 @@ impl DaemonEvent<'_> {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }
             Self::IssueClaimed { repo, issue_id, transition } => describe_claim(&issue_ref(repo, issue_id), transition),
+            Self::IssueReleased { repo, issue_id, removed } => {
+                format!("Released closed {}: removed {}.", issue_ref(repo, issue_id), removed.join(", "))
+            }
+            Self::IssueWaiting { repo, issue_id, title, reason } => {
+                format!("Waiting: {} \"{title}\": {reason}.", issue_ref(repo, issue_id))
+            }
             Self::ProjectPaused { repo, failed_run_url } => {
                 format!("Paused dispatch to {repo} because its default branch CI failed in {failed_run_url}.")
             }
@@ -118,6 +147,13 @@ impl DaemonEvent<'_> {
                 Some(repo) => format!("Stopping: {call} failed for {repo}: {error}"),
                 None => format!("Stopping: {call} failed: {error}"),
             },
+            Self::WatcherSkipped { watcher, repo, call, error } => match repo {
+                Some(repo) => format!("Skipping {watcher} for {repo} this pass: {call} failed: {error}"),
+                None => format!("Skipping {watcher} this pass: {call} failed: {error}"),
+            },
+            Self::SourceFailed { repo, call, error } => {
+                format!("Skipping {repo} ({call}) this pass: {error}")
+            }
         };
         one_line(&text)
     }
@@ -181,6 +217,7 @@ mod tests {
     use std::path::Path;
 
     use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally};
+    use crate::daemon::WaitReason;
     use crate::error::Error;
     use crate::labels::Priority;
     use crate::ports::{IssueId, IssueTransition, RepoId};
@@ -334,5 +371,52 @@ mod tests {
 
         assert_eq!(for_project, "Stopping: list ready issues failed for acme/green: Code forge error: 502 Bad Gateway");
         assert_eq!(for_daemon, "Stopping: list terminals failed: Code forge error: 502 Bad Gateway");
+    }
+
+    #[test]
+    fn a_skipped_watcher_or_source_failure_names_its_target_call_and_error() {
+        let green = repo("acme/green");
+        let error = Error::Forge("502 Bad Gateway".to_owned());
+
+        let with_repo = describe(&DaemonEvent::WatcherSkipped {
+            watcher: "dispatch",
+            repo: Some(&green),
+            call: "claim issue",
+            error: &error,
+        });
+        let without_repo = describe(&DaemonEvent::WatcherSkipped {
+            watcher: "dispatch",
+            repo: None,
+            call: "reconcile",
+            error: &error,
+        });
+        let source =
+            describe(&DaemonEvent::SourceFailed { repo: &green, call: "list open pull requests", error: "502" });
+
+        assert_eq!(
+            with_repo,
+            "Skipping dispatch for acme/green this pass: claim issue failed: Code forge error: 502 Bad Gateway"
+        );
+        assert_eq!(without_repo, "Skipping dispatch this pass: reconcile failed: Code forge error: 502 Bad Gateway");
+        assert_eq!(source, "Skipping acme/green (list open pull requests) this pass: 502");
+    }
+
+    #[test]
+    fn a_release_names_the_labels_it_removed_and_a_wait_names_its_reason() {
+        let green = repo("acme/green");
+        let removed = ["egregore:in-progress".to_owned()];
+        let reason = WaitReason::OpenBlockers(vec!["#3".to_owned(), "acme/other#4".to_owned()]);
+
+        let released =
+            describe(&DaemonEvent::IssueReleased { repo: &green, issue_id: &IssueId::GitHub(5), removed: &removed });
+        let waiting = describe(&DaemonEvent::IssueWaiting {
+            repo: &green,
+            issue_id: &IssueId::GitHub(6),
+            title: "Add a flag",
+            reason: &reason,
+        });
+
+        assert_eq!(released, "Released closed acme/green#5: removed egregore:in-progress.");
+        assert_eq!(waiting, "Waiting: acme/green#6 \"Add a flag\": blocked by #3, acme/other#4.");
     }
 }

@@ -44,7 +44,7 @@ Run `egregore <command> --help` for flags.
 |---|---|
 | `triage issue` / `triage review` | Judge an issue or PR (`--dry-run` checks local changes without publishing). |
 | `lint` | Check the working tree diff against `.agents/lints/`. |
-| `run` | Start the daemon (`--once` for a single pass). |
+| `run` / `status` | Start the daemon (`--once` for a single pass) / print live agents, stalled claims, queue order, and open factory PRs. |
 | `hook` | Lifecycle hook handler for Claude Code, Antigravity, and Pi. |
 | `file` / `open` | File a tracker issue / validate and open a PR. |
 | `sync` / `diagnose` | Provision labels, merge rule, and workflow / verify repo config, secrets, merge rule, and local models. |

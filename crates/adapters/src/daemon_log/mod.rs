@@ -19,7 +19,8 @@ const LOCAL_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
 #[derive(Debug)]
 pub struct DaemonLogWriter<W> {
     console: Mutex<W>,
-    path: PathBuf,
+    /// `None` when a command reads the factory without acting on it, leaving lines out of `daemon.log`.
+    path: Option<PathBuf>,
     zone: TimeZone,
 }
 
@@ -44,7 +45,12 @@ impl<W: Write> DaemonLogWriter<W> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        Ok(Self { console: Mutex::new(console), path, zone: TimeZone::system() })
+        Ok(Self { console: Mutex::new(console), path: Some(path), zone: TimeZone::system() })
+    }
+
+    /// Writes each line to `console` alone without touching `daemon.log`.
+    pub fn console_only(console: W) -> Self {
+        Self { console: Mutex::new(console), path: None, zone: TimeZone::system() }
     }
 
     fn local_time(&self, epoch_secs: u64) -> String {
@@ -59,7 +65,10 @@ impl<W: Write> DaemonLogWriter<W> {
     }
 
     fn append_to_file(&self, line: &str) -> Result<()> {
-        let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
         file.write_all(line.as_bytes())?;
         Ok(())
     }
@@ -130,7 +139,7 @@ mod tests {
     fn times_are_local_rfc_3339_with_the_utc_offset() {
         let log = DaemonLogWriter {
             console: Mutex::new(Vec::new()),
-            path: std::env::temp_dir().join("unused-daemon.log"),
+            path: Some(std::env::temp_dir().join("unused-daemon.log")),
             zone: TimeZone::fixed(tz::offset(-6)),
         };
 
