@@ -117,7 +117,7 @@ fn find_linear_key_in_text(text: &str, team_key: &str) -> Option<String> {
     None
 }
 
-/// Returns whether the maintainer approved `head_sha` or applied `egregore:bypass` after the commit's CI run.
+/// Returns whether the maintainer approved `head_sha` or keeps `egregore:bypass` on the pull request.
 #[must_use]
 pub fn maintainer_sign_off(
     maintainer: &str,
@@ -125,7 +125,6 @@ pub fn maintainer_sign_off(
     reviews: &[PrReview],
     events: &[IssueEvent],
     labels: &[String],
-    ci_created_at: Option<&str>,
 ) -> Option<SignOff> {
     let latest_review =
         reviews.iter().rfind(|r| r.author == maintainer && r.state != "COMMENTED" && r.state != "PENDING");
@@ -136,11 +135,23 @@ pub fn maintainer_sign_off(
         return Some(SignOff::ApprovedByMaintainer);
     }
 
-    if labelled_after_push(EgregoreLabel::Bypass.name(), maintainer, labels, events, ci_created_at) {
+    if bypassed_by_maintainer(maintainer, labels, events) {
         return Some(SignOff::BypassedByMaintainer);
     }
 
     None
+}
+
+/// Returns whether `egregore:bypass` is on the pull request and the maintainer added it most recently.
+///
+/// The bypass outlives new commits on purpose: the maintainer ends it by removing the label.
+fn bypassed_by_maintainer(maintainer: &str, labels: &[String], events: &[IssueEvent]) -> bool {
+    let bypass = EgregoreLabel::Bypass.name();
+    labels.iter().any(|label| label == bypass)
+        && events
+            .iter()
+            .rfind(|event| event.event == "labeled" && event.label.as_deref() == Some(bypass))
+            .is_some_and(|event| event.actor.as_deref() == Some(maintainer))
 }
 
 /// Returns whether `label_name` is present on the PR and was added by `maintainer` after `ci_created_at`.
@@ -262,42 +273,76 @@ mod tests {
         assert_eq!(extract_issue_id("No body link", "feature/other", &linear), None);
     }
 
+    fn label_event(event: &str, actor: &str, created_at: &str) -> IssueEvent {
+        IssueEvent {
+            event: event.to_owned(),
+            label: Some("egregore:bypass".to_owned()),
+            actor: Some(actor.to_owned()),
+            created_at: created_at.to_owned(),
+        }
+    }
+
+    fn review(state: &str, commit_id: &str) -> PrReview {
+        PrReview { author: "xarillian".to_owned(), state: state.to_owned(), commit_id: commit_id.to_owned() }
+    }
+
     #[test]
-    fn sign_off_requires_matching_head_approval_or_post_push_bypass() {
-        let reviews = vec![
-            PrReview { author: "xarillian".into(), state: "APPROVED".into(), commit_id: "oldsha".into() },
-            PrReview { author: "xarillian".into(), state: "COMMENTED".into(), commit_id: "headsha".into() },
-        ];
-        let labels = vec!["egregore:bypass".into()];
-        let stale_events = vec![IssueEvent {
-            event: "labeled".into(),
-            label: Some("egregore:bypass".into()),
-            actor: Some("xarillian".into()),
-            created_at: "2026-12-04T10:00:00Z".into(),
-        }];
+    fn approval_of_the_head_commit_signs_off() {
+        let reviews = [review("APPROVED", "headsha")];
 
         assert_eq!(
-            maintainer_sign_off("xarillian", "headsha", &reviews, &stale_events, &labels, Some("2026-12-04T10:05:00Z"),),
-            None
-        );
-
-        let fresh_events = vec![IssueEvent {
-            event: "labeled".into(),
-            label: Some("egregore:bypass".into()),
-            actor: Some("xarillian".into()),
-            created_at: "2026-12-04T10:10:00Z".into(),
-        }];
-        assert_eq!(
-            maintainer_sign_off("xarillian", "headsha", &reviews, &fresh_events, &labels, Some("2026-12-04T10:05:00Z"),),
-            Some(SignOff::BypassedByMaintainer)
-        );
-
-        let approved =
-            vec![PrReview { author: "xarillian".into(), state: "APPROVED".into(), commit_id: "headsha".into() }];
-        assert_eq!(
-            maintainer_sign_off("xarillian", "headsha", &approved, &[], &[], None),
+            maintainer_sign_off("xarillian", "headsha", &reviews, &[], &[]),
             Some(SignOff::ApprovedByMaintainer)
         );
+    }
+
+    #[test]
+    fn approval_of_an_older_commit_does_not_sign_off() {
+        let reviews = [review("APPROVED", "oldsha"), review("COMMENTED", "headsha")];
+
+        assert_eq!(maintainer_sign_off("xarillian", "headsha", &reviews, &[], &[]), None);
+    }
+
+    #[test]
+    fn bypass_added_before_newer_commits_still_signs_off() {
+        let reviews = [review("APPROVED", "oldsha")];
+        let labels = ["egregore:bypass".to_owned()];
+        let events = [label_event("labeled", "xarillian", "2026-12-04T10:00:00Z")];
+
+        assert_eq!(
+            maintainer_sign_off("xarillian", "headsha", &reviews, &events, &labels),
+            Some(SignOff::BypassedByMaintainer)
+        );
+    }
+
+    #[test]
+    fn removed_bypass_does_not_sign_off() {
+        let events = [
+            label_event("labeled", "xarillian", "2026-12-04T10:00:00Z"),
+            label_event("unlabeled", "xarillian", "2026-12-04T11:00:00Z"),
+        ];
+
+        assert_eq!(maintainer_sign_off("xarillian", "headsha", &[], &events, &[]), None);
+    }
+
+    #[test]
+    fn bypass_added_by_someone_else_does_not_sign_off() {
+        let labels = ["egregore:bypass".to_owned()];
+        let events = [label_event("labeled", "contributor", "2026-12-04T10:00:00Z")];
+
+        assert_eq!(maintainer_sign_off("xarillian", "headsha", &[], &events, &labels), None);
+    }
+
+    #[test]
+    fn bypass_re_added_by_someone_else_after_the_maintainer_does_not_sign_off() {
+        let labels = ["egregore:bypass".to_owned()];
+        let events = [
+            label_event("labeled", "xarillian", "2026-12-04T10:00:00Z"),
+            label_event("unlabeled", "contributor", "2026-12-04T11:00:00Z"),
+            label_event("labeled", "contributor", "2026-12-04T12:00:00Z"),
+        ];
+
+        assert_eq!(maintainer_sign_off("xarillian", "headsha", &[], &events, &labels), None);
     }
 
     #[test]
