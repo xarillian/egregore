@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::{AutoMergeMode, TrackerKind};
+use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
@@ -157,6 +157,7 @@ pub struct ProjectWorld {
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
     pub auto_merge: AutoMergeMode,
     pub default_branch: String,
+    pub forge: ForgeKind,
     pub tracker: TrackerKind,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
@@ -833,6 +834,7 @@ mod tests {
             repo: repo("acme/green"),
             spec_enabled: false,
             default_branch: "main".to_owned(),
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues,
@@ -1048,6 +1050,7 @@ mod tests {
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -1111,6 +1114,7 @@ mod tests {
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -1225,6 +1229,7 @@ mod tests {
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -1316,6 +1321,7 @@ mod tests {
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),

@@ -1328,6 +1328,7 @@ mod tests {
     fn an_update_notice_names_the_terminal_the_pull_request_and_both_heads() {
         let notice = BranchUpdateNotice {
             repo: repo("acme/app"),
+            forge: crate::config::ForgeKind::GitHub,
             pr_number: 7,
             head_ref: "egregore/issue-7".to_owned(),
             default_branch: "main".to_owned(),

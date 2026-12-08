@@ -5,6 +5,7 @@
 //! its new head before it can merge. Once a later pass sees that head, the agent on the branch hears of the update, so
 //! it pulls before it pushes again.
 
+use crate::config::ForgeKind;
 use crate::daemon::effect::{EffectKey, Intent, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
@@ -43,6 +44,8 @@ pub fn notice_key(repo: &RepoId, pr_number: u64, old_head_sha: &str) -> EffectKe
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchUpdateNotice {
     pub repo: RepoId,
+    /// Forge that brought the default branch in: GitHub merges it into the branch, and GitLab rebases the branch.
+    pub forge: ForgeKind,
     pub pr_number: u64,
     pub head_ref: String,
     pub default_branch: String,
@@ -52,13 +55,19 @@ pub struct BranchUpdateNotice {
 
 /// Formats the single-line message telling an agent that the default branch came into its branch.
 ///
-/// It names no merge or rebase, since GitHub merges the default branch in and GitLab rebases onto it.
+/// The pull it asks for matches what the forge did. After GitHub merges the default branch in, the agent merges too.
+/// GitLab rebases the branch, which rewrites its commits, so the agent rebases its own onto them: merging would
+/// duplicate every rebased commit.
 #[must_use]
 pub fn format_branch_update_message(notice: &BranchUpdateNotice) -> String {
-    let BranchUpdateNotice { repo, pr_number, head_ref, default_branch, old_head_sha, new_head_sha } = notice;
+    let BranchUpdateNotice { repo, forge, pr_number, head_ref, default_branch, old_head_sha, new_head_sha } = notice;
+    let pull = match forge {
+        ForgeKind::GitHub => "git pull --no-rebase",
+        ForgeKind::GitLab => "git pull --rebase",
+    };
     format!(
         "egregore brought `{default_branch}` into branch `{head_ref}` of {repo} pull request #{pr_number}, moving its \
-         head from {old_head_sha} to {new_head_sha}. Run `git pull --no-rebase` on `{head_ref}` before you push again."
+         head from {old_head_sha} to {new_head_sha}. Run `{pull}` on `{head_ref}` before you push again."
     )
 }
 
@@ -157,6 +166,7 @@ fn update_notices(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> 
 fn landed_notice(project: &ProjectWorld, pr: &OpenPullRequest, update: &BranchUpdate) -> BranchUpdateNotice {
     BranchUpdateNotice {
         repo: project.repo.clone(),
+        forge: project.forge,
         pr_number: pr.number,
         head_ref: pr.head_ref.clone(),
         default_branch: project.default_branch.clone(),
@@ -171,7 +181,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{BranchUpdateNotice, MergeQueue, format_branch_update_message, notice_key};
-    use crate::config::{AutoMergeMode, MergeMethod, TrackerKind};
+    use crate::config::{AutoMergeMode, ForgeKind, MergeMethod, TrackerKind};
     use crate::daemon::DaemonConfig;
     use crate::daemon::effect::{Effect, Intent};
     use crate::daemon::reconciler::Reconciler;
@@ -241,6 +251,7 @@ mod tests {
             spec_enabled: false,
             auto_merge: AutoMergeMode::Squash,
             default_branch: "main".to_owned(),
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
@@ -447,6 +458,7 @@ mod tests {
     fn notice() -> BranchUpdateNotice {
         BranchUpdateNotice {
             repo: repo(),
+            forge: ForgeKind::GitHub,
             pr_number: 7,
             head_ref: "egregore/issue-7".to_owned(),
             default_branch: "main".to_owned(),
@@ -492,13 +504,26 @@ mod tests {
     }
 
     #[test]
-    fn the_update_message_names_the_pull_request_both_heads_and_a_merging_pull() {
+    fn after_a_github_branch_update_the_message_names_the_pull_request_both_heads_and_a_merging_pull() {
         let message = format_branch_update_message(&notice());
 
         assert_eq!(
             message,
             "egregore brought `main` into branch `egregore/issue-7` of acme/app pull request #7, moving its head from \
              sha-old to sha-7. Run `git pull --no-rebase` on `egregore/issue-7` before you push again."
+        );
+    }
+
+    #[test]
+    fn after_a_gitlab_rebase_the_message_asks_for_a_rebasing_pull() {
+        let rebased = BranchUpdateNotice { forge: ForgeKind::GitLab, ..notice() };
+
+        let message = format_branch_update_message(&rebased);
+
+        assert_eq!(
+            message,
+            "egregore brought `main` into branch `egregore/issue-7` of acme/app pull request #7, moving its head from \
+             sha-old to sha-7. Run `git pull --rebase` on `egregore/issue-7` before you push again."
         );
     }
 }

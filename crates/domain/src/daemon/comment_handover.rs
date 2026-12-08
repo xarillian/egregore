@@ -421,6 +421,7 @@ mod tests {
             merge_state: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch: "main".to_owned(),
             default_branch_failure: Observed::Fresh(None),

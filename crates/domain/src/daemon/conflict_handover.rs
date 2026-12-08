@@ -142,6 +142,7 @@ mod tests {
             spec_enabled: false,
             auto_merge: AutoMergeMode::Off,
             default_branch: "main".to_owned(),
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),

@@ -583,7 +583,7 @@ fn gitlab_rebases_a_merge_request_behind_main_and_tells_its_agent_once_the_new_h
 
     // Review triage passing on the old head also reaches the agent, so only the branch-update notices count here.
     let notices = || -> TestResult<Vec<String>> {
-        Ok(factory.sends()?.into_iter().filter(|send| send.contains("git pull --no-rebase")).collect())
+        Ok(factory.sends()?.into_iter().filter(|send| send.contains("egregore brought")).collect())
     };
 
     factory.pass(&forge, &ledger)?;
@@ -596,7 +596,7 @@ fn gitlab_rebases_a_merge_request_behind_main_and_tells_its_agent_once_the_new_h
 
     let sends = notices()?;
     assert_eq!(sends.len(), 1, "{sends:?}");
-    for fact in [HEAD, UPDATED_HEAD, "pull request #7"] {
+    for fact in [HEAD, UPDATED_HEAD, "pull request #7", "git pull --rebase"] {
         assert!(sends[0].contains(fact), "{fact} missing from {}", sends[0]);
     }
     assert_eq!(writes_to(&server, GITLAB_MERGE), Vec::<String>::new(), "the rebased head waits on review triage");
