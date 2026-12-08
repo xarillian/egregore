@@ -220,7 +220,7 @@ esac
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] },
-                                    "timelineItems": { "nodes": [ready_mark("User", "xarillian")] }
+                                    "labeled": { "nodes": [ready_mark("User", "xarillian")] }
                                 },
                                 {
                                     "number": 11,
@@ -229,7 +229,7 @@ esac
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [] },
-                                    "timelineItems": { "nodes": [ready_mark("Bot", "github-actions")] }
+                                    "labeled": { "nodes": [ready_mark("Bot", "github-actions")] }
                                 },
                                 {
                                     "number": 12,
@@ -238,7 +238,7 @@ esac
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [] },
-                                    "timelineItems": { "nodes": [ready_mark("Bot", "github-actions"), ready_mark("User", "mallory")] }
+                                    "labeled": { "nodes": [ready_mark("Bot", "github-actions"), ready_mark("User", "mallory")] }
                                 }
                             ]
                         }
@@ -403,11 +403,7 @@ default_effort = "high"
 
 /// Returns a GitHub timeline `LabeledEvent` in which `login` applied `egregore:implementation`.
 fn ready_mark(typename: &str, login: &str) -> serde_json::Value {
-    serde_json::json!({
-        "__typename": "LabeledEvent",
-        "label": { "name": "egregore:implementation" },
-        "actor": { "__typename": typename, "login": login }
-    })
+    serde_json::json!({ "label": { "name": "egregore:implementation" }, "actor": { "__typename": typename, "login": login } })
 }
 
 #[test]

@@ -730,12 +730,8 @@ fn claim_release_removes_stage_labels_from_closed_issues_once() {
     assert_eq!(deletes, 1);
 }
 
-fn label_event(typename: &str, label: &str, actor_type: &str, login: &str) -> serde_json::Value {
-    serde_json::json!({
-        "__typename": typename,
-        "label": { "name": label },
-        "actor": { "__typename": actor_type, "login": login }
-    })
+fn label_event(label: &str, actor_type: &str, login: &str) -> serde_json::Value {
+    serde_json::json!({ "label": { "name": label }, "actor": { "__typename": actor_type, "login": login } })
 }
 
 #[test]
@@ -752,19 +748,20 @@ fn a_label_issue_triage_changes_between_passes_is_logged_naming_who_changed_it()
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }
         ("POST", "/graphql") => {
-            let (labels, timeline) = if triaged_srv.load(Ordering::Relaxed) {
+            let (labels, labeled, unlabeled) = if triaged_srv.load(Ordering::Relaxed) {
                 (
                     vec![serde_json::json!({ "name": "egregore:under-specified" })],
                     vec![
-                        label_event("LabeledEvent", "egregore:triage", "User", "xarillian"),
-                        label_event("UnlabeledEvent", "egregore:triage", "Bot", "github-actions"),
-                        label_event("LabeledEvent", "egregore:under-specified", "Bot", "github-actions"),
+                        label_event("egregore:triage", "User", "xarillian"),
+                        label_event("egregore:under-specified", "Bot", "github-actions"),
                     ],
+                    vec![label_event("egregore:triage", "Bot", "github-actions")],
                 )
             } else {
                 (
                     vec![serde_json::json!({ "name": "egregore:triage" })],
-                    vec![label_event("LabeledEvent", "egregore:triage", "User", "xarillian")],
+                    vec![label_event("egregore:triage", "User", "xarillian")],
+                    Vec::new(),
                 )
             };
             let issue = serde_json::json!({
@@ -774,7 +771,8 @@ fn a_label_issue_triage_changes_between_passes_is_logged_naming_who_changed_it()
                 "issueType": null,
                 "labels": { "nodes": labels },
                 "blockedBy": { "nodes": [] },
-                "timelineItems": { "nodes": timeline }
+                "labeled": { "nodes": labeled },
+                "unlabeled": { "nodes": unlabeled }
             });
             (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [issue] } } } }).to_string())
         }

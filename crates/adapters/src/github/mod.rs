@@ -374,12 +374,11 @@ impl IssueTracker for GitHubAdapter {
                     issueType { name }
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
-                    timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
-                      nodes {
-                        __typename
-                        ... on LabeledEvent { label { name } actor { __typename login } }
-                        ... on UnlabeledEvent { label { name } actor { __typename login } }
-                      }
+                    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
+                    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
                     }
                   }
                 }
@@ -400,7 +399,7 @@ impl IssueTracker for GitHubAdapter {
                 let stage = IssueStage::from_labels(labels.iter().map(String::as_str))?;
                 let priority = Priority::from_labels(labels.iter().map(String::as_str));
                 let open_blockers = self.open_blocker_names(node.blocked_by);
-                let label_actors = latest_label_actors(node.timeline_items.nodes);
+                let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes);
                 let marked_ready_by = last_ready_marker(&label_actors);
                 Some(QueuedIssue {
                     repo: self.repo.clone(),
@@ -580,12 +579,11 @@ impl CodeForge for GitHubAdapter {
                     headRefName
                     baseRefName
                     labels(first: 50) { nodes { name } }
-                    timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 50) {
-                      nodes {
-                        __typename
-                        ... on LabeledEvent { label { name } actor { __typename login } }
-                        ... on UnlabeledEvent { label { name } actor { __typename login } }
-                      }
+                    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 25) {
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
+                    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 25) {
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
                     }
                     commits(last: 1) {
                       nodes {
@@ -631,7 +629,7 @@ impl CodeForge for GitHubAdapter {
                 ci,
                 review_triage,
                 new_comments: comments.remove(&pr.number).unwrap_or_default(),
-                label_actors: latest_label_actors(pr.timeline_items.nodes),
+                label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes),
             });
         }
         Ok(out)
@@ -1298,39 +1296,37 @@ struct GraphQlOpenIssue {
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
     #[serde(default)]
-    timeline_items: Nodes<GraphQlLabelEvent>,
+    labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    unlabeled: Nodes<GraphQlLabelEvent>,
 }
 
-/// Timeline `LabeledEvent` or `UnlabeledEvent`.
+/// Timeline `LabeledEvent` or `UnlabeledEvent`. Each kind comes in its own list, so removals never push the
+/// application that marked an issue ready out of its window.
 #[derive(Debug, Deserialize)]
 struct GraphQlLabelEvent {
-    #[serde(rename = "__typename")]
-    typename: String,
     label: Option<NamedNode>,
     actor: Option<GraphQlActor>,
 }
 
-impl GraphQlLabelEvent {
-    fn change(&self) -> Option<LabelChangeKind> {
-        match self.typename.as_str() {
-            "LabeledEvent" => Some(LabelChangeKind::Added),
-            "UnlabeledEvent" => Some(LabelChangeKind::Removed),
-            _ => None,
-        }
-    }
+/// Returns who last applied and who last removed each label, from `labeled` and `unlabeled` events each listed oldest
+/// first, as the REST API names them.
+fn latest_label_actors(labeled: Vec<GraphQlLabelEvent>, unlabeled: Vec<GraphQlLabelEvent>) -> Vec<LabelActor> {
+    [(labeled, LabelChangeKind::Added), (unlabeled, LabelChangeKind::Removed)]
+        .into_iter()
+        .flat_map(|(events, change)| latest_per_label(events, change))
+        .collect()
 }
 
-/// Returns who last applied and who last removed each label among `events`, oldest first, as the REST API names them.
-fn latest_label_actors(events: Vec<GraphQlLabelEvent>) -> Vec<LabelActor> {
+fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Vec<LabelActor> {
     let mut latest: Vec<LabelActor> = Vec::new();
     for event in events.into_iter().rev() {
-        let (Some(change), Some(label)) = (event.change(), event.label) else {
+        let Some(label) = event.label else {
             continue;
         };
-        if latest.iter().any(|seen| seen.label == label.name && seen.change == change) {
-            continue;
+        if !latest.iter().any(|seen| seen.label == label.name) {
+            latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor) });
         }
-        latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor) });
     }
     latest
 }
@@ -1373,7 +1369,9 @@ struct GraphQlOpenPr {
     base_ref_name: String,
     labels: Nodes<NamedNode>,
     #[serde(default)]
-    timeline_items: Nodes<GraphQlLabelEvent>,
+    labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    unlabeled: Nodes<GraphQlLabelEvent>,
     commits: Nodes<GraphQlCommitNode>,
 }
 
@@ -1425,16 +1423,14 @@ mod tests {
 
     use super::{GraphQlLabelEvent, last_ready_marker, latest_label_actors};
 
-    fn event(typename: &str, label: &str, actor_type: &str, login: &str) -> serde_json::Value {
-        serde_json::json!({
-            "__typename": typename,
-            "label": { "name": label },
-            "actor": { "__typename": actor_type, "login": login }
-        })
-    }
-
-    fn parse(events: &[serde_json::Value]) -> Vec<GraphQlLabelEvent> {
-        serde_json::from_value(serde_json::Value::Array(events.to_vec())).expect("timeline events")
+    fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
+        let nodes = changes
+            .iter()
+            .map(|(label, actor_type, login)| {
+                serde_json::json!({ "label": { "name": label }, "actor": { "__typename": actor_type, "login": login } })
+            })
+            .collect();
+        serde_json::from_value(serde_json::Value::Array(nodes)).expect("timeline events")
     }
 
     fn actor(label: &str, change: LabelChangeKind, actor: &str) -> LabelActor {
@@ -1443,34 +1439,29 @@ mod tests {
 
     #[test]
     fn the_latest_application_and_removal_of_each_label_names_its_actor() {
-        let events = parse(&[
-            event("LabeledEvent", "egregore:triage", "User", "xarillian"),
-            event("UnlabeledEvent", "egregore:triage", "User", "mallory"),
-            event("UnlabeledEvent", "egregore:triage", "Bot", "github-actions"),
-            event("LabeledEvent", "egregore:implementation", "Bot", "github-actions"),
-        ]);
+        let labeled =
+            events(&[("egregore:triage", "User", "xarillian"), ("egregore:implementation", "Bot", "github-actions")]);
+        let unlabeled = events(&[("egregore:triage", "User", "mallory"), ("egregore:triage", "Bot", "github-actions")]);
 
-        let actors = latest_label_actors(events);
+        let actors = latest_label_actors(labeled, unlabeled);
 
         assert_eq!(
             actors,
             [
                 actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]"),
-                actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]"),
                 actor("egregore:triage", LabelChangeKind::Added, "xarillian"),
+                actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]"),
             ]
         );
     }
 
     #[test]
     fn the_ready_marker_is_whoever_last_applied_implementation_not_whoever_removed_it() {
-        let events = parse(&[
-            event("LabeledEvent", "egregore:implementation", "User", "mallory"),
-            event("LabeledEvent", "egregore:implementation", "User", "xarillian"),
-            event("UnlabeledEvent", "egregore:implementation", "User", "mallory"),
-        ]);
+        let labeled =
+            events(&[("egregore:implementation", "User", "mallory"), ("egregore:implementation", "User", "xarillian")]);
+        let unlabeled = events(&[("egregore:implementation", "User", "mallory")]);
 
-        assert_eq!(last_ready_marker(&latest_label_actors(events)).as_deref(), Some("xarillian"));
+        assert_eq!(last_ready_marker(&latest_label_actors(labeled, unlabeled)).as_deref(), Some("xarillian"));
         assert_eq!(last_ready_marker(&[]), None);
     }
 }
