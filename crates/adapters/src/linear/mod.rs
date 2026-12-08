@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use egregore_domain::config::LinearStates;
+use egregore_domain::config::{AssigneeFilter, LinearStates, TrackerConfig};
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, Priority};
@@ -58,6 +58,7 @@ pub struct LinearAdapter {
     graphql_url: String,
     team_key: Option<String>,
     project: Option<String>,
+    assignee: AssigneeFilter,
     states: LinearStates,
     agent: ureq::Agent,
 }
@@ -69,6 +70,7 @@ impl fmt::Debug for LinearAdapter {
             .field("graphql_url", &self.graphql_url)
             .field("team_key", &self.team_key)
             .field("project", &self.project)
+            .field("assignee", &self.assignee)
             .field("states", &self.states)
             .finish()
     }
@@ -86,7 +88,24 @@ impl LinearAdapter {
     pub fn with_graphql_url(auth: LinearAuth, graphql_url: impl Into<String>, states: LinearStates) -> Self {
         let config =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
-        Self { auth, graphql_url: graphql_url.into(), team_key: None, project: None, states, agent: config.into() }
+        Self {
+            auth,
+            graphql_url: graphql_url.into(),
+            team_key: None,
+            project: None,
+            assignee: AssigneeFilter::Any,
+            states,
+            agent: config.into(),
+        }
+    }
+
+    /// Scopes the adapter to the team, project, and assignee filter that `[tracker]` names.
+    #[must_use]
+    pub fn with_tracker(mut self, tracker: &TrackerConfig) -> Self {
+        self.team_key.clone_from(&tracker.team_key);
+        self.project.clone_from(&tracker.project);
+        self.assignee = tracker.assignee;
+        self
     }
 
     /// Sets the Linear team key used when listing queued issues or creating new issues.
@@ -96,7 +115,7 @@ impl LinearAdapter {
         self
     }
 
-    /// Sets the Linear project, by name, that created issues join.
+    /// Sets the Linear project, by name, that listed issues come from and created issues join.
     #[must_use]
     pub fn with_project(mut self, project: Option<String>) -> Self {
         self.project = project;
@@ -165,6 +184,7 @@ impl LinearAdapter {
                 title
                 description
                 state { name }
+                assignee { id }
                 labels { nodes { name } }
                 comments { nodes { body createdAt user { name app } } }
                 inverseRelations { nodes { type issue { identifier state { type } } } }
@@ -177,17 +197,27 @@ impl LinearAdapter {
     }
 
     fn move_to_state(&self, raw: &RawLinearIssue, target_state: &str) -> Result<()> {
+        self.update_issue(raw, target_state, None)
+    }
+
+    /// Moves the issue to `target_state` and, when `assignee_id` is set, assigns it in the same update.
+    fn update_issue(&self, raw: &RawLinearIssue, target_state: &str, assignee_id: Option<&str>) -> Result<()> {
         let state_id =
             raw.team.states.nodes.iter().find(|s| s.name == target_state).map(|s| s.id.as_str()).ok_or_else(|| {
                 Error::Tracker(format!("Linear team for {} has no state named `{target_state}`", raw.identifier))
             })?;
 
+        let mut input = serde_json::Map::new();
+        input.insert("stateId".to_owned(), state_id.into());
+        if let Some(assignee_id) = assignee_id {
+            input.insert("assigneeId".to_owned(), assignee_id.into());
+        }
         let mutation = r"
-            mutation($id: String!, $state: String!) {
-              issueUpdate(id: $id, input: {stateId: $state}) { success }
+            mutation($id: String!, $input: IssueUpdateInput!) {
+              issueUpdate(id: $id, input: $input) { success }
             }
         ";
-        let data: IssueUpdateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "state": state_id }))?;
+        let data: IssueUpdateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "input": input }))?;
         if !data.issue_update.success {
             return Err(Error::Tracker(format!("Linear refused moving {} to `{target_state}`", raw.identifier)));
         }
@@ -205,6 +235,42 @@ impl LinearAdapter {
             return Err(Error::Tracker(format!("Linear refused creating comment on {}", raw.identifier)));
         }
         Ok(())
+    }
+
+    /// Returns the viewer that a passing triage assigns, or none when the filter or an existing assignee says to leave it.
+    fn assignee_on_ready(&self, raw: &RawLinearIssue) -> Result<Option<String>> {
+        match (self.assignee, &raw.assignee) {
+            (AssigneeFilter::ViewerOrNull, None) => self.viewer_id().map(Some),
+            (AssigneeFilter::ViewerOrNull, Some(_)) | (AssigneeFilter::Any, _) => Ok(None),
+        }
+    }
+
+    fn viewer_id(&self) -> Result<String> {
+        let data: ViewerData = self.graphql("query { viewer { id } }", &serde_json::json!({}))?;
+        Ok(data.viewer.id)
+    }
+
+    /// Builds the `IssueFilter` for the team's staged issues, narrowed by the configured project and assignee.
+    fn open_issues_filter(&self, team_key: &str) -> Result<serde_json::Value> {
+        let states = [
+            self.states.triage.as_str(),
+            self.states.not_ready.as_str(),
+            self.states.ready.as_str(),
+            self.states.claimed.as_str(),
+        ];
+        let mut filter = serde_json::Map::new();
+        filter.insert("team".to_owned(), serde_json::json!({ "key": { "eq": team_key } }));
+        filter.insert("state".to_owned(), serde_json::json!({ "name": { "in": states } }));
+        if let Some(name) = &self.project {
+            filter.insert("project".to_owned(), serde_json::json!({ "id": { "eq": self.project_id(name)? } }));
+        }
+        if self.assignee == AssigneeFilter::ViewerOrNull {
+            filter.insert(
+                "or".to_owned(),
+                serde_json::json!([{ "assignee": { "null": true } }, { "assignee": { "isMe": { "eq": true } } }]),
+            );
+        }
+        Ok(filter.into())
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
@@ -300,7 +366,8 @@ impl IssueTracker for LinearAdapter {
     fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        self.move_to_state(&raw, &self.states.ready)?;
+        let assignee = self.assignee_on_ready(&raw)?;
+        self.update_issue(&raw, &self.states.ready, assignee.as_deref())?;
         match note {
             Some(note) => self.create_comment(&raw, note),
             None => Ok(()),
@@ -328,8 +395,8 @@ impl IssueTracker for LinearAdapter {
             .as_deref()
             .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))?;
         let query = r"
-            query($team: String!, $states: [String!]) {
-              issues(first: 100, filter: {team: {key: {eq: $team}}, state: {name: {in: $states}}}) {
+            query($filter: IssueFilter!) {
+              issues(first: 100, filter: $filter) {
                 nodes {
                   identifier
                   title
@@ -343,14 +410,8 @@ impl IssueTracker for LinearAdapter {
               }
             }
         ";
-        let states = [
-            self.states.triage.as_str(),
-            self.states.not_ready.as_str(),
-            self.states.ready.as_str(),
-            self.states.claimed.as_str(),
-        ];
-        let data: OpenLinearIssuesData =
-            self.graphql(query, &serde_json::json!({ "team": team_key, "states": states }))?;
+        let filter = self.open_issues_filter(team_key)?;
+        let data: OpenLinearIssuesData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
         let placeholder_repo = RepoId::parse("linear/workspace")?;
         Ok(data
             .issues
@@ -500,6 +561,7 @@ struct RawLinearIssue {
     title: String,
     description: Option<String>,
     state: NamedNode,
+    assignee: Option<IdNode>,
     labels: Nodes<NamedNode>,
     comments: Nodes<RawLinearComment>,
     inverse_relations: Nodes<RawInverseRelation>,
@@ -614,6 +676,11 @@ struct OpenLinearIssueNode {
 #[derive(Debug, Deserialize)]
 struct TeamLookupData {
     teams: Nodes<IdNode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ViewerData {
+    viewer: IdNode,
 }
 
 #[derive(Debug, Deserialize)]

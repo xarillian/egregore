@@ -100,6 +100,8 @@ kind = "github" # "github" | "gitlab" | "linear"
 # claimed_state = "In Progress" # an agent is working on it
 # not_ready_state = "Todo"      # failed triage, with a comment saying why
 # The four states must all differ.
+# project = "Factory"           # optional: only issues in this Linear project, looked up by name
+# assignee = "viewer_or_null"   # optional: "any" (the default) | "viewer_or_null" (assigned to the credentials' user or to nobody)
 
 [classifier]
 # Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.
@@ -209,6 +211,8 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 1. **`egregore triage issue <owner/repo> <number> [--decision-model <name>] [--config <path>]`**
    Runs on `egregore:triage` label events in GitHub Actions. Evaluates fixed rules (presence of `egregore:triage`, non-code `issueType` exclusion, empty `## Open` section), then scores `.agents/classifiers/issues/*.yml` with the chosen decision model, Jev by default (excluding bot and app comments so prior verdicts do not bias scoring). On pass, replaces `egregore:triage` (and `egregore:under-specified` if set) with `egregore:implementation`. Blockers never decide the verdict and never reach the decision model, but a passing issue with open blockers gets a feedback comment, built from the tracker's blocker list, that names each blocker and says the daemon starts the issue once they all close, because pickup waits for them. The comment replaces an earlier feedback comment on GitHub and GitLab, while Linear adds a new one as it does for a failed issue. A passing issue without open blockers gets no comment. On fail, replaces `egregore:triage` with `egregore:under-specified` and updates a single feedback comment listing failed checks and the model's top concern.
 
+   On Linear, a pass moves the issue to `ready_state` and a fail moves it to `not_ready_state` with a comment saying why. With `assignee = "viewer_or_null"`, a pass on an unassigned issue also assigns it to Linear's viewer, the user the credentials belong to, in the same update. An issue with an assignee keeps it, and a failed issue stays unassigned. Triage reads the named issue whatever its project or assignee.
+
    **Skipping issue triage.** `egregore triage issue-label <owner/repo> <number> --label <name> --sender <login>` runs on the other issue label events the caller stub watches. The repository owner is the maintainer.
 
    - **The maintainer's `egregore:bypass`:** removes `egregore:bypass`, `egregore:triage`, and `egregore:under-specified`, adds `egregore:implementation`, and comments that the maintainer skipped issue triage.
@@ -232,6 +236,8 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
      2. Worktree cleanup removes clean, non-occupied worktrees whose pull requests merged or closed.
      3. CI repair resumes agents on open pull requests whose CI failure has settled. See [Closed-loop CI repair](#closed-loop-ci-repair).
      4. Dispatch records red-branch pauses and routes ready, unblocked issues in green projects to `(harness, model, effort)`, launching agents and claiming issues (`egregore:in-progress` or the Linear `claimed_state`).
+
+        On Linear, the daemon picks up issues from the manifest's `team_key`. A `[tracker] project` narrows that to one Linear project, and `assignee = "viewer_or_null"` to issues assigned to the viewer or to nobody. Both filters apply to every stage the daemon lists, so an issue someone else takes after an agent claimed it drops out of the daemon's view and `egregore status`. A project that matches no Linear project, or more than one, fails the listing instead of leaving the queue empty. Issues egregore files on this tracker, such as snags with `target = "tracker"`, join the configured project.
    - **Executor:** applies primitive effects in order, updating an in-pass `PassOverlay` rather than mutating `WorldSnapshot`. Recorded effect keys in SQLite prevent duplicate execution for the same event, including after a daemon restart. A rate-limited launch records a harness cooldown for `default_cooldown_minutes` (default `30`) and re-evaluates only the active reconciler. When an effect call fails for one project, the executor logs the failure, skips that reconciler's remaining intents for that project, and leaves other projects and reconcilers running.
    - **Verdict handover:** for each open PR whose `Review triage` status differs from the last one handed over for that head, sends it with `hc send` to the idle or done agent terminal working in the innermost checkout of the PR's head branch, and records the handed-over verdict in SQLite. A busy agent receives the message on a later pass. An agent in `error` or a checkout without an agent receives none. In loop mode, a failure on one project logs a skipped handover and holds that project's mirror cursors without stopping other projects.
 
