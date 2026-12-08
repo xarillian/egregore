@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use egregore_domain::daemon::comment_handover::{
     AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
 };
-use egregore_domain::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose};
+use egregore_domain::daemon::effect::{
+    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent,
+};
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
@@ -154,6 +156,7 @@ impl Executor<'_> {
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
+            Effect::MoveIssueLabels(relabel) => self.move_issue_labels(&intent.repo, relabel, overlay, summary)?,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
         };
         if applied == Applied::Done
@@ -443,6 +446,32 @@ impl Executor<'_> {
         attempt("release issue", project.tracker.release_issue(issue_id, labels))?;
         self.log(&DaemonEvent::IssueReleased { repo, issue_id, removed: labels })?;
         summary.released_issues.push((repo.clone(), issue_id.clone()));
+        Ok(Applied::Done)
+    }
+
+    /// Claims a reclaimed issue in the overlay too, so dispatch launches no agent on it in the same pass.
+    fn move_issue_labels(
+        &self,
+        repo: &RepoId,
+        relabel: &LabelMove,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let LabelMove { issue_id, pr_number, cause, removed, added } = relabel;
+        let project = self.project(repo)?;
+        let transition = attempt("move issue labels", project.tracker.move_issue_labels(issue_id, removed, added))?;
+        let event = DaemonEvent::IssueRelabelled {
+            repo,
+            issue_id,
+            pr_number: *pr_number,
+            cause: *cause,
+            transition: &transition,
+        };
+        self.log(&event)?;
+        if *cause == PullRequestEvent::Reopened {
+            overlay.claim_issue(repo, issue_id);
+        }
+        summary.relabelled_issues.push((repo.clone(), issue_id.clone()));
         Ok(Applied::Done)
     }
 
