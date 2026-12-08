@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
-use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler};
+use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, ResourceSet, WorldView, is_busy_status};
-use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue};
+use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    CodeForge, DaemonLog, HarnessLauncher, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
+    CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
     WorktreeManager,
 };
 
@@ -61,8 +61,12 @@ impl DaemonDeps<'_> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
+    /// Closed issues whose factory stage labels were removed in this pass.
+    pub released_issues: Vec<(RepoId, IssueId)>,
     pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
+    /// Ready issues not dispatched in this pass, paired with why each waits.
+    pub waiting: Vec<WaitingIssue>,
     pub repaired_prs: Vec<u64>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
@@ -139,6 +143,15 @@ pub fn run_pass_with(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
+    summary.waiting = forecast_dispatch(&view).waiting;
+    for WaitingIssue { issue, reason } in &summary.waiting {
+        deps.log.record(&DaemonEvent::IssueWaiting {
+            repo: &issue.repo,
+            issue_id: &issue.issue_id,
+            title: &issue.title,
+            reason,
+        })?;
+    }
     summary.active_runs = view
         .active_terminals()
         .filter(|t| t.labels.contains_key(HARNESS_LABEL) && is_busy_status(&t.status_state))

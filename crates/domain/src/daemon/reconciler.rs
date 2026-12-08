@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::daemon::effect::Intent;
 use crate::daemon::world::{HARNESS_LABEL, Observed, WorktreeState, WorldView, is_busy_status};
 use crate::daemon::{
-    ActiveHarnessState, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs, select_next_dispatch,
-    select_repair_harness,
+    ActiveHarnessState, DispatchForecast, IssueStage, QueuedIssue, select_ci_repairs, select_next_dispatch,
+    select_repair_harness, waiting_issues,
 };
 use crate::daemon_log::CleanupReason;
 use crate::ports::{HeadCi, OpenPrCiStatus, PullRequestBranchState, RepoId};
@@ -20,8 +20,12 @@ pub trait Reconciler {
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent>;
 }
 
-/// Default daemon reconcilers in execution order: cleanup frees slots before repairs and dispatch claim them.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 3] = [&WorktreeCleanup, &CiRepair, &Dispatch];
+/// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 4] = [&ClaimRelease, &WorktreeCleanup, &CiRepair, &Dispatch];
+
+/// Releases factory stage labels from closed issues.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClaimRelease;
 
 /// Reconciles finished managed worktrees whose pull requests merged or closed.
 #[derive(Debug, Clone, Copy, Default)]
@@ -34,6 +38,25 @@ pub struct CiRepair;
 /// Reconciles red default branches and ready queued issues into agent launches and claims.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Dispatch;
+
+impl Reconciler for ClaimRelease {
+    fn name(&self) -> &'static str {
+        "claim release"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut intents = Vec::new();
+        for project in &world.snapshot.projects {
+            let Observed::Fresh(closed_issues) = &project.closed_issues else {
+                continue;
+            };
+            for issue in closed_issues {
+                intents.push(Intent::release_issue(project.repo.clone(), issue.clone()));
+            }
+        }
+        intents
+    }
+}
 
 impl Reconciler for WorktreeCleanup {
     fn name(&self) -> &'static str {
@@ -156,7 +179,7 @@ impl Reconciler for Dispatch {
             })
             .collect();
 
-        for plan in forecast_dispatch(world) {
+        for plan in forecast_dispatch(world).dispatched {
             let repo = plan.issue.repo.clone();
             let issue_id = plan.issue.issue_id.clone();
             let episode = world.claim_episode(&repo, &issue_id);
@@ -167,9 +190,9 @@ impl Reconciler for Dispatch {
     }
 }
 
-/// Computes the ordered list of issue launches dispatch would make from `world`.
+/// Computes the ready-queue forecast split into launches planned now and waiting issues with reasons.
 #[must_use]
-pub fn forecast_dispatch(world: &WorldView<'_>) -> Vec<DispatchPlan> {
+pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     let green_repos: BTreeSet<RepoId> = world
         .snapshot
         .projects
@@ -201,7 +224,15 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> Vec<DispatchPlan> {
         queued.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
         dispatched.push(plan);
     }
-    dispatched
+    let waiting = waiting_issues(
+        world.config,
+        &slots.harnesses,
+        &slots.repo_counts,
+        &green_repos,
+        &queued,
+        world.snapshot.current_hour,
+    );
+    DispatchForecast { dispatched, waiting }
 }
 
 struct Slots {
@@ -247,14 +278,15 @@ mod tests {
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, WorktreeState, WorldDiff, WorldSnapshot,
         WorldView,
     };
-    use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+    use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
     use crate::daemon_log::CleanupReason;
     use crate::labels::Priority;
     use crate::ports::{
-        CiFailure, HeadCi, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalInfo,
+        CiFailure, ClosedIssue, HeadCi, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId,
+        TerminalActivity, TerminalInfo,
     };
 
-    use super::{CiRepair, Dispatch, Reconciler, WorktreeCleanup};
+    use super::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup, forecast_dispatch};
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
@@ -310,6 +342,7 @@ default_effort = "high"
                 repo: green.clone(),
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(vec![
@@ -326,6 +359,7 @@ default_effort = "high"
                     cwd: PathBuf::from("/wt/merged"),
                     status_state: "done".to_owned(),
                     labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+                    activity: TerminalActivity::default(),
                 },
                 TerminalInfo {
                     address: "t-human".to_owned(),
@@ -333,6 +367,7 @@ default_effort = "high"
                     cwd: PathBuf::from("/wt/human"),
                     status_state: "idle".to_owned(),
                     labels: BTreeMap::new(),
+                    activity: TerminalActivity::default(),
                 },
             ],
             current_hour: 14,
@@ -370,6 +405,7 @@ default_effort = "high"
                 repo: green.clone(),
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(vec![OpenPullRequest {
                     number: 12,
                     title: "Fix bug".to_owned(),
@@ -432,6 +468,7 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                     }]),
+                    closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
@@ -451,6 +488,7 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                     }]),
+                    closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
@@ -474,5 +512,80 @@ default_effort = "high"
         assert_eq!(intents[0].effect, Effect::RecordPause { failed_run_url: "https://ci.example/red".to_owned() });
         assert_eq!(intents[1].key.as_ref().map(|k| k.event.as_str()), Some("episode 2"));
         assert_eq!(intents[2], Intent::claim_issue(green, IssueId::GitHub(8), 2));
+    }
+
+    #[test]
+    fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
+        let green = repo("acme/green");
+        let red = repo("acme/red");
+        let closed = ClosedIssue {
+            id: IssueId::GitHub(4),
+            closed_at: "2026-12-07T01:00:00Z".to_owned(),
+            labels: vec!["egregore:in-progress".to_owned()],
+        };
+        let snapshot = WorldSnapshot {
+            projects: vec![
+                ProjectWorld {
+                    repo: red.clone(),
+                    default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
+                    issues: Observed::Fresh(vec![QueuedIssue {
+                        repo: red,
+                        issue_id: IssueId::GitHub(1),
+                        stage: IssueStage::Ready,
+                        title: "Blocked by red".to_owned(),
+                        priority: Priority::P0,
+                        issue_type: None,
+                        labels: Vec::new(),
+                        created_at: "2026-12-07T00:00:00Z".to_owned(),
+                        branch_hint: None,
+                        open_blockers: Vec::new(),
+                    }]),
+                    closed_issues: Observed::Fresh(vec![closed.clone()]),
+                    open_prs: Observed::Fresh(Vec::new()),
+                    closed_prs: Observed::Fresh(Vec::new()),
+                    worktrees: Observed::Fresh(Vec::new()),
+                },
+                ProjectWorld {
+                    repo: green.clone(),
+                    default_branch_failure: Observed::Fresh(None),
+                    issues: Observed::Fresh(vec![QueuedIssue {
+                        repo: green.clone(),
+                        issue_id: IssueId::GitHub(9),
+                        stage: IssueStage::Ready,
+                        title: "Blocked issue".to_owned(),
+                        priority: Priority::P1,
+                        issue_type: None,
+                        labels: Vec::new(),
+                        created_at: "2026-12-07T00:00:00Z".to_owned(),
+                        branch_hint: None,
+                        open_blockers: vec!["#2".to_owned()],
+                    }]),
+                    closed_issues: Observed::Fresh(Vec::new()),
+                    open_prs: Observed::Fresh(Vec::new()),
+                    closed_prs: Observed::Fresh(Vec::new()),
+                    worktrees: Observed::Fresh(Vec::new()),
+                },
+            ],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+
+        let cfg = base_config();
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let releases = ClaimRelease.reconcile(&view);
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].effect, Effect::RemoveIssueLabels { issue_id: closed.id, labels: closed.labels });
+
+        let forecast = forecast_dispatch(&view);
+        assert!(forecast.dispatched.is_empty());
+        assert_eq!(forecast.waiting.len(), 2);
+        assert_eq!(forecast.waiting[0].reason, WaitReason::DefaultBranchRed);
+        assert_eq!(forecast.waiting[1].reason, WaitReason::OpenBlockers(vec!["#2".to_owned()]));
+        assert_eq!(green, forecast.waiting[1].issue.repo);
     }
 }

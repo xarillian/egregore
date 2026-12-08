@@ -2,7 +2,7 @@
 
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
-use crate::ports::{IssueId, ManagedWorktree, RepoId};
+use crate::ports::{ClosedIssue, IssueId, ManagedWorktree, RepoId};
 
 /// Effect kind used to count launch/claim episodes per issue.
 pub const CLAIM: &str = "claim";
@@ -28,6 +28,7 @@ pub enum Effect {
     RemoveWorktree { worktree: ManagedWorktree, reason: CleanupReason, terminals: Vec<String> },
     LaunchAgent(LaunchIntent),
     ClaimIssue { issue_id: IssueId },
+    RemoveIssueLabels { issue_id: IssueId, labels: Vec<String> },
     RecordPause { failed_run_url: String },
 }
 
@@ -97,6 +98,17 @@ impl Intent {
         let key =
             EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue_id), event: format!("episode {episode}") };
         Self { repo, key: Some(key), effect: Effect::ClaimIssue { issue_id } }
+    }
+
+    /// Constructs a closed-issue label release intent keyed by issue and close timestamp.
+    #[must_use]
+    pub fn release_issue(repo: RepoId, issue: ClosedIssue) -> Self {
+        let key = EffectKey {
+            kind: "release",
+            subject: issue_subject(&repo, &issue.id),
+            event: format!("closed at {}", issue.closed_at),
+        };
+        Self { repo, key: Some(key), effect: Effect::RemoveIssueLabels { issue_id: issue.id, labels: issue.labels } }
     }
 }
 

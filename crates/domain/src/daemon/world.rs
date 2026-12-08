@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, ClosedPullRequest, HeadCi, IssueComment, IssueId, ManagedWorktree, OpenPullRequest,
-    ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalInfo,
+    AgentLaunchSpec, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId, ManagedWorktree, OpenPullRequest,
+    ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -23,6 +23,7 @@ pub const MODEL_LABEL: &str = "egregore.model";
 pub enum Resource {
     BranchCi,
     OpenIssues,
+    ClosedIssues,
     OpenPrs,
     Comments,
     ClosedPrs,
@@ -34,10 +35,11 @@ impl Resource {
         match self {
             Self::BranchCi => 1 << 0,
             Self::OpenIssues => 1 << 1,
-            Self::OpenPrs => 1 << 2,
-            Self::Comments => 1 << 3,
-            Self::ClosedPrs => 1 << 4,
-            Self::Worktrees => 1 << 5,
+            Self::ClosedIssues => 1 << 2,
+            Self::OpenPrs => 1 << 3,
+            Self::Comments => 1 << 4,
+            Self::ClosedPrs => 1 << 5,
+            Self::Worktrees => 1 << 6,
         }
     }
 }
@@ -51,6 +53,7 @@ impl ResourceSet {
     pub const DAEMON_PASS: Self = Self(
         Resource::BranchCi.bit()
             | Resource::OpenIssues.bit()
+            | Resource::ClosedIssues.bit()
             | Resource::OpenPrs.bit()
             | Resource::Comments.bit()
             | Resource::ClosedPrs.bit()
@@ -118,6 +121,7 @@ pub struct ProjectWorld {
     pub repo: RepoId,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
+    pub closed_issues: Observed<Vec<ClosedIssue>>,
     pub open_prs: Observed<Vec<OpenPullRequest>>,
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,
     pub worktrees: Observed<Vec<WorktreeState>>,
@@ -285,6 +289,7 @@ impl PassOverlay {
             cwd: spec.worktree.clone(),
             status_state: "working".to_owned(),
             labels,
+            activity: TerminalActivity::default(),
         });
         self.launched_branches.insert((spec.repo.clone(), spec.branch.clone()));
     }
@@ -418,7 +423,7 @@ mod tests {
     use crate::ports::{
         AgentLaunchSpec, CiFailure, ClosedPullRequest, CommentAuthorKind, HeadCi, IssueComment, IssueId,
         ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
-        StatusVerdict, TerminalInfo,
+        StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     use super::{
@@ -454,6 +459,7 @@ mod tests {
                 repo: green.clone(),
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(vec![OpenPullRequest {
                     number: 7,
                     title: "Add feature".to_owned(),
@@ -511,6 +517,7 @@ mod tests {
                 repo: green.clone(),
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(vec![WorktreeState {
@@ -532,6 +539,7 @@ mod tests {
                     (HARNESS_LABEL.to_owned(), "claude".to_owned()),
                     (REPO_LABEL.to_owned(), green.to_string()),
                 ]),
+                activity: TerminalActivity::default(),
             }],
             current_hour: 14,
             now_epoch_secs: 200,

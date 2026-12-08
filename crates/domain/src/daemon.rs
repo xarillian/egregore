@@ -1,6 +1,7 @@
 //! Multi-project daemon configuration and quota/complexity-aware dispatch scheduling.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -260,6 +261,40 @@ pub struct DispatchPlan {
     pub effort: String,
 }
 
+/// Reason a ready issue waits instead of being dispatched in a pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitReason {
+    DefaultBranchRed,
+    OpenBlockers(Vec<String>),
+    ProjectFull { limit: usize },
+    NoFreeHarness,
+}
+
+impl fmt::Display for WaitReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DefaultBranchRed => f.write_str("default branch CI is red"),
+            Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),
+            Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
+            Self::NoFreeHarness => f.write_str("no free harness slot"),
+        }
+    }
+}
+
+/// Ready issue left undispatched and why it waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingIssue {
+    pub issue: QueuedIssue,
+    pub reason: WaitReason,
+}
+
+/// Ready-queue forecast split into launches planned now and remaining issues with wait reasons.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DispatchForecast {
+    pub dispatched: Vec<DispatchPlan>,
+    pub waiting: Vec<WaitingIssue>,
+}
+
 /// Stale failed PR eligible for closed-loop CI repair dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiRepairCandidate {
@@ -366,6 +401,46 @@ pub fn select_next_dispatch(
     }
 
     None
+}
+
+/// Explains why each remaining ready issue in `queued_issues` is not dispatched right now.
+#[must_use]
+pub fn waiting_issues(
+    config: &DaemonConfig,
+    active_harnesses: &[ActiveHarnessState],
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    green_repos: &BTreeSet<RepoId>,
+    queued_issues: &[QueuedIssue],
+    current_hour: u8,
+) -> Vec<WaitingIssue> {
+    queued_issues
+        .iter()
+        .filter_map(|issue| {
+            let reason = project_hold(config, active_repo_counts, green_repos, issue).or_else(|| {
+                pick_harness_for_issue(config, active_harnesses, issue, current_hour)
+                    .is_none()
+                    .then_some(WaitReason::NoFreeHarness)
+            })?;
+            Some(WaitingIssue { issue: issue.clone(), reason })
+        })
+        .collect()
+}
+
+fn project_hold(
+    config: &DaemonConfig,
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    green_repos: &BTreeSet<RepoId>,
+    issue: &QueuedIssue,
+) -> Option<WaitReason> {
+    if !green_repos.contains(&issue.repo) {
+        return Some(WaitReason::DefaultBranchRed);
+    }
+    if !issue.open_blockers.is_empty() {
+        return Some(WaitReason::OpenBlockers(issue.open_blockers.clone()));
+    }
+    let limit = config.projects.iter().find(|p| p.repo == issue.repo.to_string()).and_then(|p| p.max_concurrent)?;
+    (active_repo_counts.get(&issue.repo).copied().unwrap_or(0) >= limit.get())
+        .then_some(WaitReason::ProjectFull { limit: limit.get() })
 }
 
 fn pick_harness_for_issue(

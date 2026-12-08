@@ -11,7 +11,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::effect::Intent;
-use egregore_domain::daemon::reconciler::{CiRepair, Dispatch, Reconciler, WorktreeCleanup};
+use egregore_domain::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
 use egregore_domain::daemon::world::{WorldDiff, WorldView};
 use egregore_domain::daemon::{DaemonConfig, IssueStage};
 use egregore_domain::error::Result;
@@ -111,6 +111,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
                 .to_string(),
         ),
         ("DELETE", "/repos/acme/app/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         ("POST", "/repos/acme/app/issues/11/labels") => {
             if fail_claim_srv.load(Ordering::Relaxed) {
                 (500, r#"{"message":"claim outage"}"#.to_owned())
@@ -195,6 +196,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         ("DELETE", "/repos/acme/bad/issues/1/labels/egregore%3Aimplementation") => (500, "{}".to_owned()),
         ("DELETE", "/repos/acme/good/issues/3/labels/egregore%3Aimplementation") => (204, String::new()),
         ("POST", "/repos/acme/good/issues/3/labels") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock");
@@ -292,6 +294,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         ),
         ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock");
@@ -359,6 +362,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         ),
         ("DELETE", "/repos/acme/good/issues/5/labels/egregore%3Aimplementation") => (204, String::new()),
         ("POST", "/repos/acme/good/issues/5/labels") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
     })
@@ -496,6 +500,7 @@ fn world_diff_reports_ci_triage_comment_and_close_transitions_across_passes() {
             }])
             .to_string(),
         ),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("mock");
@@ -638,4 +643,61 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     assert_eq!(closed_mrs.len(), 1);
     assert_eq!(closed_mrs[0].number, 6);
     assert!(closed_mrs[0].merged);
+}
+
+#[test]
+fn claim_release_removes_stage_labels_from_closed_issues_once() {
+    let (_bare, work) = setup_repo("claim-release").expect("setup");
+    let hc_bin = fake_hc(&work).expect("fake hc");
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+        }
+        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+        ("GET", "/repos/acme/app/issues?state=closed&labels=egregore%3Ain-progress&per_page=100") => (
+            200,
+            serde_json::json!([{
+                "number": 15,
+                "closed_at": "2026-12-07T00:05:00Z",
+                "labels": [{ "name": "egregore:in-progress" }, { "name": "p1" }]
+            }])
+            .to_string(),
+        ),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
+        ("DELETE", "/repos/acme/app/issues/15/labels/egregore%3Ain-progress") => (204, String::new()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock");
+
+    let cfg = daemon_config_for(&[("acme/app", &work)]).expect("cfg");
+    let adapter = github_adapter("acme/app", &server).expect("adapter");
+    let projects = [ProjectHandle {
+        repo: RepoId::parse("acme/app").expect("repo"),
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("cfg"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let wt_mgr = LocalWorktreeManager;
+    let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&work.path).expect("log");
+    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let first =
+        run_pass_with(&cfg, &projects, &deps, &[&ClaimRelease], ReadPolicy::Strict, 14, 1_796_601_800).expect("pass 1");
+    assert_eq!(first.released_issues, vec![(RepoId::parse("acme/app").expect("repo"), IssueId::GitHub(15))]);
+
+    let second =
+        run_pass_with(&cfg, &projects, &deps, &[&ClaimRelease], ReadPolicy::Strict, 14, 1_796_601_860).expect("pass 2");
+    assert!(second.released_issues.is_empty(), "same closed event must only release once");
+
+    let deletes = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "DELETE" && r.path == "/repos/acme/app/issues/15/labels/egregore%3Ain-progress")
+        .count();
+    assert_eq!(deletes, 1);
 }

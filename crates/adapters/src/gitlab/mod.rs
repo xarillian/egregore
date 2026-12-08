@@ -1,6 +1,6 @@
 //! GitLab REST v4 adapter implementing [`CodeForge`] and [`IssueTracker`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatusRequest,
+    BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatusRequest,
     CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker,
     IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel,
     RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
@@ -96,6 +96,11 @@ impl GitLabAdapter {
         let body = serde_json::Value::Object(payload);
         let _: serde_json::Value = self.rest_put(&path, Some(&body))?;
         Ok(())
+    }
+
+    fn issues_labelled<T: DeserializeOwned>(&self, state: &str, label: &str) -> Result<Vec<T>> {
+        let (project, label) = (self.encoded_project(), percent_encode_component(label));
+        self.rest_get(&format!("/projects/{project}/issues?state={state}&labels={label}&per_page=100"))
     }
 
     fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
@@ -227,13 +232,10 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-        let project = self.encoded_project();
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for stage in IssueStage::ALL {
-            let label = percent_encode_component(stage.label().name());
-            let path = format!("/projects/{project}/issues?state=opened&labels={label}&per_page=100");
-            let raw: Vec<GitLabIssue> = self.rest_get(&path)?;
+            let raw: Vec<GitLabIssue> = self.issues_labelled("opened", stage.label().name())?;
             for issue in raw {
                 if !seen.insert(issue.iid) {
                     continue;
@@ -266,6 +268,29 @@ impl IssueTracker for GitLabAdapter {
         let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
         self.update_issue_labels(iid, &[added], &[removed])?;
         Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+    }
+
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
+        let stage_labels = [EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name()];
+        let mut by_iid = BTreeMap::new();
+        for label in stage_labels {
+            let raw: Vec<GitLabClosedIssue> = self.issues_labelled("closed", label)?;
+            by_iid.extend(raw.into_iter().map(|issue| (issue.iid, issue)));
+        }
+        Ok(by_iid
+            .into_values()
+            .map(|issue| ClosedIssue {
+                id: IssueId::GitLab(issue.iid),
+                closed_at: issue.closed_at,
+                labels: issue.labels.into_iter().filter(|name| stage_labels.contains(&name.as_str())).collect(),
+            })
+            .collect())
+    }
+
+    fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.update_issue_labels(iid, &[], &labels)
     }
 
     fn mark_ready(&self, id: &IssueId) -> Result<()> {
@@ -677,6 +702,13 @@ struct GitLabIssue {
     labels: Vec<String>,
     issue_type: Option<String>,
     created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabClosedIssue {
+    iid: u64,
+    closed_at: String,
+    labels: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

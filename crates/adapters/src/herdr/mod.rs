@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{AgentLaunchSpec, HarnessLauncher, LaunchOutcome, TerminalInfo};
+use egregore_domain::ports::{AgentLaunchSpec, HarnessLauncher, LaunchOutcome, TerminalActivity, TerminalInfo};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -109,16 +109,29 @@ impl HarnessLauncher for HerdrAdapter {
             .map(|t| {
                 let mut status_state = t.status.as_ref().map(|s| s.state().to_owned()).unwrap_or_default();
                 let mut labels = t.labels;
-                // `hc ls --json` omits terminal labels; hydrate them via `hc get --json` for slot/repo accounting.
-                if labels.is_empty()
-                    && let Some(detail) = self.get_terminal_detail(&t.address)
-                {
-                    labels = detail.labels;
+                let mut activity = TerminalActivity::default();
+                // `hc ls --json` omits labels and timings, which only `hc get --json` reports.
+                if let Some(detail) = self.get_terminal_detail(&t.address) {
+                    if labels.is_empty() {
+                        labels = detail.labels;
+                    }
                     if status_state.is_empty() {
                         status_state = detail.status.as_ref().map(|s| s.state().to_owned()).unwrap_or_default();
                     }
+                    activity = TerminalActivity {
+                        started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
+                        status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
+                        status_message: detail.status.as_ref().and_then(HcStatusField::msg).map(str::to_owned),
+                    };
                 }
-                TerminalInfo { address: t.address, name: t.name, cwd: PathBuf::from(t.cwd), status_state, labels }
+                TerminalInfo {
+                    address: t.address,
+                    name: t.name,
+                    cwd: PathBuf::from(t.cwd),
+                    status_state,
+                    labels,
+                    activity,
+                }
             })
             .collect())
     }
@@ -143,6 +156,9 @@ impl HarnessLauncher for HerdrAdapter {
             "--label",
             &format!("egregore.title={}", spec.title),
         ]);
+        if !spec.model.trim().is_empty() {
+            cmd.args(["--label", &format!("egregore.model={}", spec.model)]);
+        }
         if let Some(space) = self.resolve_herdr_space() {
             cmd.args(["--label", &format!("herdr.space={space}")]);
         }
@@ -219,6 +235,8 @@ struct HcTerminalEntry {
 struct HcTerminalDetail {
     address: String,
     parent: Option<String>,
+    created_ms: Option<u64>,
+    status_ms: Option<u64>,
     #[serde(default)]
     status: Option<HcStatusField>,
     #[serde(default)]
