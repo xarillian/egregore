@@ -6,26 +6,15 @@ use std::process::Command;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{Checkout, CommitMessage, WorktreeManager};
 
-use crate::git::{COMMIT_LOG_FORMAT, parse_commit_log};
+use crate::git::{COMMIT_LOG_FORMAT, main_checkout_root, parse_commit_log};
 
-/// Manages isolated git worktrees under `<common_root>/.agents/worktrees/`.
+/// Manages isolated git worktrees under `.agents/worktrees/` of the main checkout.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalWorktreeManager;
 
-impl LocalWorktreeManager {
-    fn common_root(repo_path: &Path) -> Result<PathBuf> {
-        let common = run_git(repo_path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let common_path = PathBuf::from(common.trim());
-        common_path
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| Error::Git(format!("unexpected git-common-dir: {}", common_path.display())))
-    }
-}
-
 impl WorktreeManager for LocalWorktreeManager {
     fn list_managed(&self, repo_path: &Path) -> Result<Vec<Checkout>> {
-        let worktree_root = Self::common_root(repo_path)?.join(".agents").join("worktrees");
+        let worktree_root = main_checkout_root(repo_path)?.join(".agents").join("worktrees");
         let checkouts = self.list_checkouts(repo_path)?;
         Ok(checkouts.into_iter().filter(|c| c.path.starts_with(&worktree_root)).collect())
     }
@@ -36,7 +25,7 @@ impl WorktreeManager for LocalWorktreeManager {
     }
 
     fn open_or_reuse(&self, repo_path: &Path, default_branch: &str, slug: &str, branch: &str) -> Result<PathBuf> {
-        let root = Self::common_root(repo_path)?;
+        let root = main_checkout_root(repo_path)?;
         let worktree = root.join(".agents").join("worktrees").join(slug);
         if worktree.is_dir() {
             return Ok(worktree);
@@ -72,7 +61,7 @@ impl WorktreeManager for LocalWorktreeManager {
     }
 
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {
-        let root = Self::common_root(repo_path)?;
+        let root = main_checkout_root(repo_path)?;
         let wt_str = worktree.to_string_lossy().into_owned();
         let _rm = run_git(&root, &["worktree", "remove", &wt_str])?;
         let _branch = run_git(&root, &["branch", "--quiet", "-D", branch])?;
@@ -80,7 +69,7 @@ impl WorktreeManager for LocalWorktreeManager {
     }
 
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
-        Self::common_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()).join(".agents").join("target")
+        main_checkout_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()).join(".agents").join("target")
     }
 }
 

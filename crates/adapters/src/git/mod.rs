@@ -182,6 +182,20 @@ pub fn checkout_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(run_git(path, &["rev-parse", "--show-toplevel"])?.trim()))
 }
 
+/// Returns the top-level directory of the main checkout of the repository that contains `path`. A worktree resolves
+/// to the main checkout it was added from.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if `path` is not inside a git checkout.
+pub fn main_checkout_root(path: &Path) -> Result<PathBuf> {
+    let common = PathBuf::from(run_git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim());
+    common
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| Error::Git(format!("unexpected git-common-dir: {}", common.display())))
+}
+
 /// Returns the name of the branch checked out at `repo_path`, or `HEAD` when it is detached.
 ///
 /// # Errors
