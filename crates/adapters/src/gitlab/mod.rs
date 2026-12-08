@@ -280,10 +280,19 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
-        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
-        self.update_issue_labels(iid, &[added], &[removed])?;
-        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name()).collect::<Vec<_>>();
+        self.update_issue_labels(iid, &names(added), &names(removed))?;
+        Ok(IssueTransition::moved(removed, added))
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -532,6 +541,7 @@ impl CodeForge for GitLabAdapter {
                 labels: mr.labels,
                 ci: self.head_ci(&mr.sha)?,
                 review_triage: self.review_triage_verdict(&mr.sha)?,
+                body: mr.description.unwrap_or_default(),
             });
         }
         Ok(out)
@@ -589,6 +599,7 @@ impl CodeForge for GitLabAdapter {
                     labels: mr.labels,
                     merged: mr.state == "merged",
                     closed_at_epoch_secs: closed_at,
+                    body: mr.description.unwrap_or_default(),
                 })
             })
             .collect())
@@ -982,6 +993,7 @@ struct GitLabOpenMr {
     target_branch: String,
     #[serde(default)]
     labels: Vec<String>,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -995,6 +1007,7 @@ struct GitLabUpdatedMr {
     labels: Vec<String>,
     merged_at: Option<String>,
     closed_at: Option<String>,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

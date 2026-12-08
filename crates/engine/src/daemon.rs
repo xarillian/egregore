@@ -69,6 +69,8 @@ pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
     /// Closed issues whose factory stage labels were removed in this pass.
     pub released_issues: Vec<(RepoId, IssueId)>,
+    /// Open issues whose stage labels moved in this pass because the pull request closing them closed or reopened.
+    pub relabelled_issues: Vec<(RepoId, IssueId)>,
     pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
     /// Ready issues not dispatched in this pass, paired with why each waits.

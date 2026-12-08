@@ -278,6 +278,8 @@ pub struct LedgerSnapshot {
     pub resolved_branches: BTreeSet<(RepoId, String)>,
     /// Keys of snapshot comments already handed to an agent or skipped.
     pub handled_comments: BTreeSet<EffectKey>,
+    /// Closes of each open pull request that returned its issue to implementation, by repository and number.
+    pub returns: BTreeMap<(RepoId, u64), u64>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -499,6 +501,13 @@ impl<'a> WorldView<'a> {
         self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
+    /// Counts the closes of pull request `pr_number` in `repo` that returned its issue, or 0 for a pull request the
+    /// mirror did not list as open.
+    #[must_use]
+    pub fn returns_of(&self, repo: &RepoId, pr_number: u64) -> u64 {
+        self.ledger.returns.get(&(repo.clone(), pr_number)).copied().unwrap_or(0)
+    }
+
     /// Returns whether `repo`'s manifest enables the `[spec]` stage.
     #[must_use]
     pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
@@ -610,6 +619,7 @@ mod tests {
                         has_newer_run: false,
                     }),
                     review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+                    body: String::new(),
                 }]),
                 closed_prs: Observed::Fresh(vec![ClosedPullRequest {
                     number: 5,
@@ -618,6 +628,7 @@ mod tests {
                     labels: Vec::new(),
                     merged: true,
                     closed_at_epoch_secs: 180,
+                    body: String::new(),
                 }]),
                 worktrees: Observed::Fresh(Vec::new()),
                 comments: Observed::Fresh(Vec::new()),

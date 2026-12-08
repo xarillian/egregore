@@ -572,6 +572,8 @@ pub struct OpenPullRequest {
     pub labels: Vec<String>,
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
+    /// Description, empty when the pull request has none.
+    pub body: String,
 }
 
 /// Pull or merge request closed or merged since the previous mirror cursor.
@@ -583,6 +585,8 @@ pub struct ClosedPullRequest {
     pub labels: Vec<String>,
     pub merged: bool,
     pub closed_at_epoch_secs: u64,
+    /// Description, empty when the pull request has none.
+    pub body: String,
 }
 
 /// Compact summary of one open pull request stored across passes to detect transitions.
@@ -827,6 +831,15 @@ pub enum IssueTransition {
     State { to: String },
 }
 
+impl IssueTransition {
+    /// Names each label as the tracker shows it, the form the daemon log prints.
+    #[must_use]
+    pub fn moved(removed: &[EgregoreLabel], added: &[EgregoreLabel]) -> Self {
+        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name().to_owned()).collect();
+        Self::Labels { removed: names(removed), added: names(added) }
+    }
+}
+
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
@@ -863,6 +876,19 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition>;
+
+    /// Removes the `removed` labels from `id`, adds the `added` labels, and returns the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure, or when the tracker tracks
+    /// stages without labels.
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition>;
 
     /// Moves `id` into the ready-for-implementation state after passing triage, and posts or updates `note` as its
     /// triage feedback when there is one.

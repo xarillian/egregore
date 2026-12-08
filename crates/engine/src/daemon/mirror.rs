@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::comment_handover::{comment_key, watched_targets};
-use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
+use egregore_domain::daemon::effect::{CLAIM, RETURN, handover_key, issue_subject, pr_subject};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest, WorktreeState,
     WorldDiff, WorldSnapshot, WorldView,
@@ -394,6 +394,7 @@ fn load_ledger_snapshot(
     let mut claim_episodes = BTreeMap::new();
     let mut awaiting_handover = BTreeMap::new();
     let mut handled_comments = BTreeSet::new();
+    let mut returns = BTreeMap::new();
     for project in &snapshot.projects {
         for comment in project.comments.as_ref().into_iter().flatten() {
             let key = comment_key(&project.repo, comment);
@@ -412,6 +413,12 @@ fn load_ledger_snapshot(
                     )?;
                     ci_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
                 }
+                let count = deps.check(
+                    Some(&project.repo),
+                    "count return effects",
+                    deps.ledger.count_effects(RETURN, &pr_subject(&project.repo, pr.number)),
+                )?;
+                returns.insert((project.repo.clone(), pr.number), count);
             }
         }
         if let Some(issues) = project.issues.as_ref() {
@@ -440,6 +447,7 @@ fn load_ledger_snapshot(
         claim_episodes,
         awaiting_handover,
         handled_comments,
+        returns,
         resolved_branches,
     })
 }
