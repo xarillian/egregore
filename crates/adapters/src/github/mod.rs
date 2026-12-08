@@ -508,6 +508,7 @@ impl CodeForge for GitHubAdapter {
             };
             out.push(OpenPrCiStatus {
                 pr_number: pr.number,
+                title: pr.title,
                 head_sha: pr.head.sha,
                 head_ref: pr.head.ref_name,
                 workflow_name: latest_completed.name,
@@ -816,6 +817,7 @@ struct RestPrSummary {
 #[derive(Debug, Deserialize)]
 struct RestOpenPrSummary {
     number: u64,
+    title: String,
     head: RestGitRef,
 }
 
