@@ -9,14 +9,18 @@ use std::path::Path;
 
 use crate::daemon::{IssueStage, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, ClosedPullRequest, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId,
-    TerminalInfo,
+    AgentLaunchSpec, ClosedIssue, ClosedPullRequest, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState,
+    RepoId, TerminalActivity, TerminalInfo,
 };
 
 /// Terminal label naming the harness of an agent the daemon launched.
 pub const HARNESS_LABEL: &str = "egregore.harness";
 /// Terminal label naming the repository of an agent the daemon launched.
 pub const REPO_LABEL: &str = "egregore.repo";
+/// Terminal label naming the issue an agent the daemon launched works on.
+pub const ISSUE_LABEL: &str = "egregore.issue";
+/// Terminal label naming the model of an agent the daemon launched.
+pub const MODEL_LABEL: &str = "egregore.model";
 
 /// Everything one pass knows, as of the moment it read the world.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +41,7 @@ pub struct ProjectSnapshot {
     /// The failed run that turned the default branch red, or `None` while it is green.
     pub default_branch_failure: Option<String>,
     pub issues: Vec<QueuedIssue>,
+    pub closed_issues: Vec<ClosedIssue>,
     pub open_prs: Vec<OpenPullRequest>,
     /// Pull requests closed or merged since the previous pass; empty on the first pass.
     pub closed_prs: Vec<ClosedPullRequest>,
@@ -102,7 +107,8 @@ impl Snapshot {
             (REPO_LABEL.to_owned(), spec.repo.to_string()),
         ]);
         let cwd = spec.worktree.clone();
-        self.terminals.push(TerminalInfo { address, cwd, status_state: "working".to_owned(), labels });
+        let status_state = "working".to_owned();
+        self.terminals.push(TerminalInfo { address, cwd, status_state, labels, activity: TerminalActivity::default() });
         self.launched_branches.insert((spec.repo.clone(), spec.branch.clone()));
     }
 

@@ -379,6 +379,24 @@ pub struct TerminalInfo {
     pub cwd: PathBuf,
     pub status_state: String,
     pub labels: BTreeMap<String, String>,
+    pub activity: TerminalActivity,
+}
+
+/// When a terminal started and what it last reported, where the launcher knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalActivity {
+    pub started_at_epoch_secs: Option<u64>,
+    pub status_since_epoch_secs: Option<u64>,
+    pub status_message: Option<String>,
+}
+
+/// Closed issue that still carries `egregore:implementation` or `egregore:in-progress`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedIssue {
+    pub id: IssueId,
+    pub closed_at: String,
+    /// The factory stage labels the issue still carries.
+    pub labels: Vec<String>,
 }
 
 /// Parameters required to spawn an agent in a worktree.
@@ -575,6 +593,21 @@ pub trait IssueTracker {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on query failure.
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>>;
+
+    /// Lists closed issues that still carry `egregore:implementation` or `egregore:in-progress`. A Linear issue holds
+    /// its stage as a workflow state that closing it replaces, so a Linear tracker lists none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on query failure.
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>>;
+
+    /// Removes `labels` from issue `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure.
+    fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()>;
 
     /// Marks an issue as actively claimed (`egregore:in-progress` or Linear `In Progress`) and returns the change.
     ///
@@ -853,6 +886,13 @@ pub trait WorktreeManager {
     ///
     /// Returns [`Error::Git`] if git status fails.
     fn is_dirty(&self, worktree: &Path) -> Result<bool>;
+
+    /// Lists the commits checked out in `worktree` that no remote-tracking branch holds, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `git log` fails.
+    fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>>;
 
     /// Removes `worktree` and deletes its local `branch`.
     ///

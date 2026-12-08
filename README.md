@@ -9,7 +9,7 @@ See [docs/SPEC.md](docs/SPEC.md) for the full spec on labels, manifests, the dae
 ## Pipeline
 
 1. **Issue triage.** Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`. Failing ones move to `egregore:under-specified` with a comment listing what's missing.
-2. **Dispatch.** `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal.
+2. **Dispatch.** `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. `egregore status` shows every agent, stalled claim, and queued issue, and why each one waits.
 3. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and PR descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
 4. **Review & merge.** After CI, `egregore triage review` evaluates the PR with its review classifiers and lints, using rules from the *default branch*, and enables auto-merge if it passes. Approve the head commit or add `egregore:bypass` to skip classifiers and lints.
 5. **CI repair.** On CI failure, the daemon resumes an agent in the PR's worktree to fix it (up to 2 attempts per head commit by default).

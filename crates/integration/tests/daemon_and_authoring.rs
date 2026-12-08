@@ -17,7 +17,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, PullRequestDraft, RepoId,
-    SleepInhibitor, TerminalInfo, WorktreeManager,
+    SleepInhibitor, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
@@ -215,6 +215,17 @@ esac
         ),
         ("DELETE", "/repos/xarillian/green/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
         ("POST", "/repos/xarillian/green/issues/11/labels") => (200, "[]".to_owned()),
+        // Closed #30 still carries egregore:in-progress, which the pass removes; #31 is a pull request.
+        ("GET", "/repos/xarillian/green/issues?state=closed&labels=egregore%3Ain-progress&per_page=100") => (
+            200,
+            serde_json::json!([
+                { "number": 30, "closed_at": "2026-12-03T00:00:00Z", "labels": [{ "name": "p1" }, { "name": "egregore:in-progress" }] },
+                { "number": 31, "closed_at": "2026-12-03T00:00:00Z", "labels": [{ "name": "egregore:in-progress" }], "pull_request": {} }
+            ])
+            .to_string(),
+        ),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+        ("DELETE", "/repos/xarillian/green/issues/30/labels/egregore%3Ain-progress") => (204, String::new()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -300,6 +311,7 @@ default_effort = "high"
     assert_eq!(summary.active_runs, 1);
     assert_eq!(summary.launched[0].issue.issue_id, IssueId::GitHub(11));
     assert_eq!(summary.launched[0].harness, "antigravity");
+    assert_eq!(summary.released_issues, vec![(green_id.clone(), IssueId::GitHub(30))]);
 
     // Cooldown persisted in SQLite for claude
     use egregore_domain::ports::LedgerStore;
@@ -310,9 +322,18 @@ default_effort = "high"
     assert_eq!(stdout, log_file);
     let lines = stamped_lines(&stdout);
     assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{stdout}");
-    let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 7, "{stdout}");
+    let mut messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
+    assert_eq!(messages.len(), 11, "{stdout}");
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
+    assert_eq!(messages.remove(1), "Released closed xarillian/green#30: removed egregore:in-progress.");
+    assert_eq!(
+        messages.drain(6..9).collect::<Vec<_>>(),
+        [
+            "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.",
+            "Waiting: xarillian/red#10 \"Blocked p0\": default branch CI is red.",
+            "Waiting: xarillian/red#11 \"Eligible p1\": default branch CI is red.",
+        ]
+    );
     assert_eq!(
         messages[1],
         format!("Removed worktree {} (branch egregore/issue-1) because its pull request merged.", clean_wt.display())
@@ -549,7 +570,14 @@ impl HarnessLauncher for MockWaitLauncher {
 fn active_terminal() -> TerminalInfo {
     let mut labels = BTreeMap::new();
     labels.insert("egregore.harness".into(), "claude".into());
-    TerminalInfo { address: "t1".into(), cwd: PathBuf::from("/tmp/wt"), status_state: "working".into(), labels }
+    let activity = TerminalActivity::default();
+    TerminalInfo {
+        address: "t1".into(),
+        cwd: PathBuf::from("/tmp/wt"),
+        status_state: "working".into(),
+        labels,
+        activity,
+    }
 }
 
 #[test]

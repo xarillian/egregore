@@ -145,7 +145,9 @@ fn route(req: &RecordedRequest, fail_claims: &AtomicBool, claims: &Claims) -> (u
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
-        "GET" if path.contains("/pulls?") || path.contains("/issues/comments?") => (200, "[]".to_owned()),
+        "GET" if path.contains("/pulls?") || path.contains("/issues/comments?") || path.contains("/issues?state=closed") => {
+            (200, "[]".to_owned())
+        }
         "POST" if path == "/graphql" => (200, issues_for(req, claims)),
         "DELETE" if path.contains("/labels/egregore%3Aimplementation") => {
             if path.starts_with("/repos/acme/one/") && fail_claims.load(Ordering::SeqCst) {
@@ -267,10 +269,10 @@ impl Watcher for IssueCounter {
 fn a_watcher_that_only_reads_the_snapshot_adds_no_forge_calls() -> TestResult {
     let (plain, probed) = (Factory::new("watchers-plain")?, Factory::new("watchers-probed")?);
     let counter = IssueCounter::default();
-    let [cleanup, repair, dispatch] = DEFAULT_WATCHERS;
+    let [release, cleanup, repair, dispatch] = DEFAULT_WATCHERS;
 
     plain.pass(&DEFAULT_WATCHERS, NOW)?;
-    probed.pass(&[cleanup, repair, &counter, dispatch], NOW)?;
+    probed.pass(&[release, cleanup, repair, &counter, dispatch], NOW)?;
 
     let calls = |factory: &Factory| -> Vec<String> {
         factory.github.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect()

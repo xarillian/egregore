@@ -8,17 +8,17 @@ use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::snapshot::{HARNESS_LABEL, is_busy_status};
-use egregore_domain::daemon::watchers::{DEFAULT_WATCHERS, Watcher};
-use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue};
+use egregore_domain::daemon::watchers::{DEFAULT_WATCHERS, Watcher, forecast_dispatch};
+use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    CodeForge, DaemonLog, HarnessLauncher, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
+    CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
     WorktreeManager,
 };
 
 mod executor;
-mod snapshot;
+pub(crate) mod snapshot;
 
 /// Managed repository handle passed into [`run_pass`].
 pub struct ProjectHandle<'a> {
@@ -50,7 +50,7 @@ impl fmt::Debug for DaemonDeps<'_> {
 }
 
 impl DaemonDeps<'_> {
-    fn check<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
+    pub(crate) fn check<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
         log_failure(self.log, repo, call, result)
     }
 }
@@ -59,8 +59,12 @@ impl DaemonDeps<'_> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
+    /// Closed issues whose factory stage labels the pass removed.
+    pub released_issues: Vec<(RepoId, IssueId)>,
     pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
+    /// Ready issues the pass did not dispatch, with the reason each waits.
+    pub waiting: Vec<WaitingIssue>,
     pub repaired_prs: Vec<u64>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
@@ -113,9 +117,15 @@ pub fn run_pass_with(
     let repos: Vec<RepoId> = projects.iter().map(|project| project.repo.clone()).collect();
     deps.log.record(&DaemonEvent::PassStarted { projects: &repos })?;
 
-    let mut snapshot = snapshot::read(config, projects, deps, current_hour, now_epoch_secs)?;
+    let mut snapshot = snapshot::read_for_pass(config, projects, deps, current_hour, now_epoch_secs)?;
     let mut summary = PassSummary::default();
     executor::Executor { config, projects, deps, now_epoch_secs }.run(watchers, &mut snapshot, &mut summary)?;
+
+    summary.waiting = forecast_dispatch(config, &snapshot).waiting;
+    for WaitingIssue { issue, reason } in &summary.waiting {
+        let (repo, issue_id, title) = (&issue.repo, &issue.issue_id, issue.title.as_str());
+        deps.log.record(&DaemonEvent::IssueWaiting { repo, issue_id, title, reason })?;
+    }
 
     summary.paused_repos = snapshot
         .projects
