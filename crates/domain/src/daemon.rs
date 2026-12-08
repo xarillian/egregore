@@ -370,10 +370,7 @@ pub fn select_repair_harness(
     repo: &RepoId,
     current_hour: u8,
 ) -> Option<(String, String, String)> {
-    let cap = config.projects.iter().find(|p| p.repo == repo.to_string()).and_then(|p| p.max_concurrent);
-    if let Some(limit) = cap
-        && active_repo_counts.get(repo).copied().unwrap_or(0) >= limit.get()
-    {
+    if project_full(config, active_repo_counts, repo).is_some() {
         return None;
     }
     for pool in &config.harnesses {
@@ -382,6 +379,22 @@ pub fn select_repair_harness(
         }
     }
     None
+}
+
+/// Routes `issue` to `(harness, model, effort)` as dispatch does, or `None` when its project or every routed harness
+/// is full.
+#[must_use]
+pub fn select_issue_harness(
+    config: &DaemonConfig,
+    active_harnesses: &[ActiveHarnessState],
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    issue: &QueuedIssue,
+    current_hour: u8,
+) -> Option<(String, String, String)> {
+    if project_full(config, active_repo_counts, &issue.repo).is_some() {
+        return None;
+    }
+    pick_harness_for_issue(config, active_harnesses, issue, current_hour)
 }
 
 /// Selects the highest-priority eligible issue and best available `(harness, model, effort)`.
@@ -397,13 +410,7 @@ pub fn select_next_dispatch(
     let mut eligible: Vec<&QueuedIssue> = queued_issues
         .iter()
         .filter(|issue| green_repos.contains(&issue.repo) && issue.open_blockers.is_empty())
-        .filter(|issue| {
-            let cap = config.projects.iter().find(|p| p.repo == issue.repo.to_string()).and_then(|p| p.max_concurrent);
-            match cap {
-                Some(limit) => active_repo_counts.get(&issue.repo).copied().unwrap_or(0) < limit.get(),
-                None => true,
-            }
-        })
+        .filter(|issue| project_full(config, active_repo_counts, &issue.repo).is_none())
         .collect();
 
     eligible.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.created_at.cmp(&b.created_at)));
@@ -452,8 +459,16 @@ fn project_hold(
     if !issue.open_blockers.is_empty() {
         return Some(WaitReason::OpenBlockers(issue.open_blockers.clone()));
     }
-    let limit = config.projects.iter().find(|p| p.repo == issue.repo.to_string()).and_then(|p| p.max_concurrent)?;
-    (active_repo_counts.get(&issue.repo).copied().unwrap_or(0) >= limit.get())
+    project_full(config, active_repo_counts, &issue.repo)
+}
+
+fn project_full(
+    config: &DaemonConfig,
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    repo: &RepoId,
+) -> Option<WaitReason> {
+    let limit = config.projects.iter().find(|p| p.repo == repo.to_string()).and_then(|p| p.max_concurrent)?;
+    (active_repo_counts.get(repo).copied().unwrap_or(0) >= limit.get())
         .then_some(WaitReason::ProjectFull { limit: limit.get() })
 }
 

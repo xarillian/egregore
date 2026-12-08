@@ -193,6 +193,18 @@ esac
             200,
             serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
         ),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "issue": {
+                "number": 11,
+                "title": "Eligible p1",
+                "body": "Add the flag.",
+                "labels": { "nodes": [] },
+                "blockedBy": { "nodes": [] },
+                "comments": { "nodes": [] }
+            } } } })
+            .to_string(),
+        ),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({

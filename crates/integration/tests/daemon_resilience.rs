@@ -19,8 +19,8 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender, HarnessLauncher,
-    LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, RunRecord, SleepInhibitor, SnagInput,
-    SnagRecord, StatusVerdict, TerminalActivity, TerminalInfo, TriageVerdictRecord,
+    IssueId, LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, RunRecord, SleepInhibitor,
+    SnagInput, SnagRecord, SpecSubmission, StatusVerdict, TerminalActivity, TerminalInfo, TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -28,6 +28,19 @@ use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
     write_standard_classifiers,
 };
+
+/// Answers the issue read a launch makes for the kickoff prompt's description.
+fn issue_read_response() -> String {
+    serde_json::json!({ "data": { "repository": { "issue": {
+        "number": 5,
+        "title": "Work",
+        "body": "Do the work.",
+        "labels": { "nodes": [] },
+        "blockedBy": { "nodes": [] },
+        "comments": { "nodes": [] }
+    } } } })
+    .to_string()
+}
 
 fn setup_repo(prefix: &str) -> Result<(TempRepo, TempRepo)> {
     let bare = TempRepo::new(&format!("{prefix}-origin"))?;
@@ -248,6 +261,12 @@ impl LedgerStore for FaultyLedger {
     fn record_run_start(&self, record: &RunRecord) -> Result<()> {
         self.inner.record_run_start(record)
     }
+    fn record_spec_submission(&self, submission: &SpecSubmission) -> Result<()> {
+        self.inner.record_spec_submission(submission)
+    }
+    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
+        self.inner.spec_submitted(repo, issue, episode)
+    }
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
         let call = self.cooldown_calls.fetch_add(1, Ordering::Relaxed) + 1;
         if self.fail_cooldown_on_call == Some(call) {
@@ -372,6 +391,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
         ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"bad\"") => (
             200,
             serde_json::json!({
@@ -500,6 +520,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     let (_bare, work) = setup_repo("global-failure").expect("repo");
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }

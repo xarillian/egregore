@@ -22,6 +22,19 @@ use support::{
     write_standard_classifiers,
 };
 
+/// Answers the issue read a launch makes for the kickoff prompt's description.
+fn issue_read_response() -> String {
+    serde_json::json!({ "data": { "repository": { "issue": {
+        "number": 1,
+        "title": "Work",
+        "body": "Do the work.",
+        "labels": { "nodes": [] },
+        "blockedBy": { "nodes": [] },
+        "comments": { "nodes": [] }
+    } } } })
+    .to_string()
+}
+
 fn github_adapter(slug: &str, server: &MockServer) -> Result<GitHubAdapter> {
     Ok(GitHubAdapter::with_urls(RepoId::parse(slug)?, &server.base_url, format!("{}/graphql", server.base_url), "tok"))
 }
@@ -102,6 +115,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
     let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }
@@ -176,6 +190,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => green_ci(),
         ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }
@@ -267,6 +282,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
 
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
             serde_json::json!({
@@ -348,6 +364,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
         ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }
@@ -427,6 +444,7 @@ fn world_diff_reports_ci_triage_comment_and_close_transitions_across_passes() {
     let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             let is_two = pass_two_srv.load(Ordering::Relaxed);
             let conclusion = if is_two { "FAILURE" } else { "SUCCESS" };
@@ -651,6 +669,7 @@ fn claim_release_removes_stage_labels_from_closed_issues_once() {
     let hc_bin = fake_hc(&work).expect("fake hc");
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }

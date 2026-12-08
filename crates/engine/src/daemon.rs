@@ -569,15 +569,39 @@ pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: u
 }
 
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");
+const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("daemon_spec_prompt.md");
 
-fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str, default_branch: &str) -> String {
-    DAEMON_KICKOFF_PROMPT_TEMPLATE
-        .replace("{{issue_id}}", &issue.issue_id.to_string())
-        .replace("{{repo}}", &issue.repo.to_string())
-        .replace("{{worktree}}", &worktree.display().to_string())
-        .replace("{{branch}}", branch)
-        .replace("{{default_branch}}", default_branch)
-        .replace("{{title}}", &issue.title)
+/// Issue and checkout an issue agent's kickoff prompt names.
+struct IssueKickoff<'a> {
+    issue: &'a QueuedIssue,
+    description: &'a str,
+    worktree: &'a Path,
+    branch: &'a str,
+    default_branch: &'a str,
+}
+
+impl IssueKickoff<'_> {
+    fn implement_prompt(&self) -> String {
+        self.fill(DAEMON_KICKOFF_PROMPT_TEMPLATE)
+    }
+
+    fn spec_prompt(&self) -> String {
+        self.fill(DAEMON_SPEC_PROMPT_TEMPLATE)
+    }
+
+    /// Fills the description in last, so placeholder-like text a maintainer wrote in it stays as written.
+    fn fill(&self, template: &str) -> String {
+        let issue_id = self.issue.issue_id.to_string();
+        template
+            .replace("{{issue_id}}", &issue_id)
+            .replace("{{issue_arg}}", issue_id.trim_start_matches('#'))
+            .replace("{{repo}}", &self.issue.repo.to_string())
+            .replace("{{worktree}}", &self.worktree.display().to_string())
+            .replace("{{branch}}", self.branch)
+            .replace("{{default_branch}}", self.default_branch)
+            .replace("{{title}}", &self.issue.title)
+            .replace("{{description}}", self.description.trim())
+    }
 }
 
 #[cfg(test)]
@@ -588,11 +612,10 @@ mod tests {
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{IssueId, RepoId};
 
-    use super::format_kickoff_prompt;
+    use super::IssueKickoff;
 
-    #[test]
-    fn kickoff_prompt_opens_the_pull_request_without_waiting_on_lints() {
-        let issue = QueuedIssue {
+    fn issue() -> QueuedIssue {
+        QueuedIssue {
             repo: RepoId::parse("acme/factory").expect("slug"),
             issue_id: IssueId::GitHub(12),
             stage: IssueStage::Ready,
@@ -604,9 +627,24 @@ mod tests {
             branch_hint: None,
             open_blockers: Vec::new(),
             marked_ready_by: None,
-        };
+        }
+    }
 
-        let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
+    fn kickoff<'a>(issue: &'a QueuedIssue, description: &'a str) -> IssueKickoff<'a> {
+        IssueKickoff {
+            issue,
+            description,
+            worktree: Path::new("/work/acme-12"),
+            branch: "egregore/12-flag",
+            default_branch: "trunk",
+        }
+    }
+
+    #[test]
+    fn kickoff_prompt_opens_the_pull_request_without_waiting_on_lints() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
 
         assert!(
             prompt.contains("once the project's verification passes. Lints do not block pull request creation."),
@@ -616,5 +654,29 @@ mod tests {
         assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_reads_the_issue_description_spec_section_included() {
+        let issue = issue();
+        let description =
+            "# Description\n\nAdd a flag.\n\n<details><summary>Spec</summary>\n\n1. Edit {{title}}.\n</details>";
+
+        let prompt = kickoff(&issue, description).implement_prompt();
+
+        assert!(prompt.ends_with(&format!("## Issue description\n\n{description}\n")), "{prompt}");
+        assert!(prompt.contains("1. Edit {{title}}."), "a description keeps its own braces: {prompt}");
+    }
+
+    #[test]
+    fn the_spec_agent_submits_its_spec_or_a_block_for_the_bare_issue_number() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "Add a flag.").spec_prompt();
+
+        assert!(prompt.starts_with("# Spec #12 (acme/factory)"), "{prompt}");
+        assert!(prompt.contains("`egregore spec submit 12 --file <path>`"), "{prompt}");
+        assert!(prompt.contains("`egregore spec submit 12 --blocked \"<reason>\"`"), "{prompt}");
+        assert!(prompt.ends_with("## Issue description\n\nAdd a flag.\n"), "{prompt}");
     }
 }

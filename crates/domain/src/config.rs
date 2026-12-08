@@ -295,6 +295,13 @@ impl Default for TriageConfig {
     }
 }
 
+/// Spec stage configuration from `[spec]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpecConfig {
+    /// Whether a spec agent writes the pathway for each ready issue before an implementing agent starts.
+    pub enabled: bool,
+}
+
 /// Destination for issues filed by `egregore report`, from `[snags]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SnagTarget {
@@ -324,6 +331,7 @@ pub struct ProjectConfig {
     pub worktree: WorktreeConfig,
     pub triage: TriageConfig,
     pub snags: SnagTarget,
+    pub spec: SpecConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -341,6 +349,7 @@ struct RawProjectConfig {
     worktree: Option<RawWorktreeConfig>,
     triage: Option<RawTriageConfig>,
     snags: Option<RawSnagsConfig>,
+    spec: Option<RawSpecConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -408,6 +417,12 @@ struct RawSnagsConfig {
     project: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSpecConfig {
+    enabled: Option<bool>,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RawSnagTargetKind {
@@ -472,6 +487,7 @@ impl ProjectConfig {
         };
         let triage = parse_triage(raw.triage)?;
         let snags = parse_snags(raw.snags)?;
+        let spec = SpecConfig { enabled: raw.spec.and_then(|s| s.enabled).unwrap_or(false) };
 
         Ok(Self {
             default_branch,
@@ -486,6 +502,7 @@ impl ProjectConfig {
             worktree,
             triage,
             snags,
+            spec,
         })
     }
 }
@@ -667,7 +684,7 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 mod tests {
     use super::{
         AssigneeFilter, AutoMergeMode, ClassifierBackendKind, ForgeKind, LintFallback, ProbabilityFloor, ProjectConfig,
-        SnagTarget, TrackerKind,
+        SnagTarget, SpecConfig, TrackerKind,
     };
     use crate::error::Error;
     use crate::ports::RepoId;
@@ -819,6 +836,14 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[triage]\nenvironment = \" \"").is_err());
         assert!(ProjectConfig::parse("[triage]\nenvironment = \"Triage\\n  injected: true\"").is_err());
         assert!(ProjectConfig::parse("[triage]\nenvironment = \"a: b\"").is_err());
+    }
+
+    #[test]
+    fn the_spec_stage_stays_off_unless_the_manifest_enables_it() {
+        assert_eq!(ProjectConfig::parse("").expect("no table").spec, SpecConfig { enabled: false });
+        assert_eq!(ProjectConfig::parse("[spec]").expect("empty table").spec, SpecConfig { enabled: false });
+        assert_eq!(ProjectConfig::parse("[spec]\nenabled = true").expect("enabled").spec, SpecConfig { enabled: true });
+        assert!(ProjectConfig::parse("[spec]\nmodel = \"opus\"").is_err(), "[spec] carries no model settings");
     }
 
     #[test]

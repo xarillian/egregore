@@ -10,8 +10,8 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassifierOverrideStat, DigestSnapshot, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-    RunRecord, SnagInput, SnagKind, SnagRecord, StatusVerdict, TriageVerdictRecord,
+    ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
+    RepoId, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -109,6 +109,15 @@ CREATE TABLE IF NOT EXISTS daemon_actions (
     event TEXT NOT NULL,
     applied_at INTEGER NOT NULL,
     PRIMARY KEY (kind, subject, event)
+);
+
+CREATE TABLE IF NOT EXISTS spec_submissions (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    commit_sha TEXT NOT NULL,
+    submitted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, issue, episode)
 );
 
 CREATE TABLE IF NOT EXISTS mirror_cursors (
@@ -404,6 +413,34 @@ impl LedgerStore for SqliteLedger {
         Ok(())
     }
 
+    fn record_spec_submission(&self, submission: &SpecSubmission) -> Result<()> {
+        let SpecSubmission { repo, issue, episode, commit } = submission;
+        let episode =
+            i64::try_from(*episode).map_err(|err| Error::Database(format!("claim episode overflow: {err}")))?;
+        self.conn
+            .execute(
+                "INSERT INTO spec_submissions (repo, issue, episode, commit_sha) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(repo, issue, episode) DO UPDATE SET
+                     commit_sha = excluded.commit_sha,
+                     submitted_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+                params![repo.to_string(), issue.to_string(), episode, commit],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
+        let episode =
+            i64::try_from(episode).map_err(|err| Error::Database(format!("claim episode overflow: {err}")))?;
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM spec_submissions WHERE repo = ?1 AND issue = ?2 AND episode = ?3)",
+                params![repo.to_string(), issue.to_string(), episode],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))
+    }
+
     fn is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
         self.conn
             .query_row(
@@ -672,8 +709,8 @@ fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
 mod tests {
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
-        ClassifierOverrideStat, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId, StatusVerdict,
-        TriageVerdictRecord,
+        ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
+        SpecSubmission, StatusVerdict, TriageVerdictRecord,
     };
 
     use super::SqliteLedger;
@@ -695,6 +732,31 @@ mod tests {
         assert_eq!(ledger.handed_over_verdict("acme/app", 106, "sha-1").expect("read"), Some(bypassed));
         assert_eq!(ledger.handed_over_verdict("acme/app", 106, "sha-2").expect("read"), Some(held));
         assert_eq!(ledger.handed_over_verdict("acme/app", 107, "sha-1").expect("read"), None);
+    }
+
+    #[test]
+    fn a_spec_submission_counts_only_for_its_own_issue_and_claim_episode() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let submission = |commit: &str| SpecSubmission {
+            repo: repo.clone(),
+            issue: IssueId::GitHub(7),
+            episode: 1,
+            commit: commit.to_owned(),
+        };
+
+        ledger.record_spec_submission(&submission("aaa")).expect("first submission");
+        ledger.record_spec_submission(&submission("bbb")).expect("resubmission replaces it");
+
+        assert!(ledger.spec_submitted(&repo, &IssueId::GitHub(7), 1).expect("query"));
+        assert!(!ledger.spec_submitted(&repo, &IssueId::GitHub(7), 0).expect("earlier episode"));
+        assert!(!ledger.spec_submitted(&repo, &IssueId::GitHub(8), 1).expect("other issue"));
+        let commits: Vec<String> = ledger
+            .conn
+            .prepare("SELECT commit_sha FROM spec_submissions")
+            .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
+            .expect("rows");
+        assert_eq!(commits, ["bbb"]);
     }
 
     #[test]

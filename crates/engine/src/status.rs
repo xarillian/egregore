@@ -2,8 +2,8 @@
 
 use egregore_domain::daemon::reconciler::forecast_dispatch;
 use egregore_domain::daemon::world::{
-    HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, ResourceSet,
-    WorldSnapshot, WorldView,
+    HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
+    ResourceSet, STAGE_LABEL, WorldSnapshot, WorldView,
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
 use egregore_domain::error::Result;
@@ -32,6 +32,10 @@ pub struct ProjectStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningAgent {
     pub issue: Option<String>,
+    /// Pull request number a CI repair agent works on.
+    pub pull_request: Option<String>,
+    /// `spec`, `implement` or `repair`; `None` for agents launched before the daemon labelled stages.
+    pub stage: Option<String>,
     pub terminal: String,
     pub harness: String,
     pub model: Option<String>,
@@ -119,6 +123,8 @@ fn running_agent(terminal: &TerminalInfo, now_epoch_secs: u64) -> RunningAgent {
     let since = |at: Option<u64>| at.map(|at| now_epoch_secs.saturating_sub(at));
     RunningAgent {
         issue: label(ISSUE_LABEL),
+        pull_request: label(PULL_REQUEST_LABEL),
+        stage: label(STAGE_LABEL),
         terminal: terminal.address.clone(),
         harness: label(HARNESS_LABEL).unwrap_or_else(|| "?".to_owned()),
         model: label(MODEL_LABEL),
@@ -211,7 +217,12 @@ fn queue_line(issue: &QueuedIssue, outlook: &str) -> String {
 
 impl RunningAgent {
     fn line(&self) -> String {
-        let issue = self.issue.as_deref().unwrap_or("unlabelled issue");
+        let work = match (&self.pull_request, &self.issue, self.stage.as_deref()) {
+            (Some(pr), _, _) => format!("pull request #{pr}"),
+            (None, Some(issue), Some("spec")) => format!("{issue} being specced"),
+            (None, Some(issue), _) => issue.clone(),
+            (None, None, _) => "unlabelled issue".to_owned(),
+        };
         let model = self.model.as_deref().unwrap_or("default model");
         let running = self.running_secs.map(|secs| format!(", running {}", duration(secs))).unwrap_or_default();
         let state = match self.state_secs {
@@ -219,7 +230,7 @@ impl RunningAgent {
             None => self.state.clone(),
         };
         let message = self.message.as_deref().map(|msg| format!(": {msg}")).unwrap_or_default();
-        format!("{issue} in {}: {}, {model}{running}, {state}{message}", self.terminal, self.harness)
+        format!("{work} in {}: {}, {model}{running}, {state}{message}", self.terminal, self.harness)
     }
 }
 

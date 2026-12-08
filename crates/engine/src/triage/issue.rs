@@ -5,7 +5,7 @@ use std::path::Path;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueTracker, LedgerStore,
+    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueTracker, LedgerStore, SentBackBy,
 };
 use egregore_domain::triage::blocker_note::blocker_note;
 use egregore_domain::triage::classifiers::{issue_choice_questions, load_issue_classifiers, score_issue_answers};
@@ -91,7 +91,7 @@ pub fn run_issue_triage(
         )?;
         Ok(IssueTriageOutcome::Ready)
     } else {
-        tracker.mark_not_ready(issue_id, &reasons)?;
+        tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, &reasons)?;
         record_verdict(
             ledger,
             &VerdictRecord {

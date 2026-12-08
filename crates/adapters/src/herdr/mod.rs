@@ -152,10 +152,11 @@ impl HarnessLauncher for HerdrAdapter {
             "--label",
             &format!("egregore.harness={}", spec.harness),
             "--label",
-            &format!("egregore.issue={}", spec.issue_id),
-            "--label",
             &format!("egregore.title={}", spec.title),
         ]);
+        for (key, value) in spec.work.labels() {
+            cmd.args(["--label", &format!("{key}={value}")]);
+        }
         if !spec.model.trim().is_empty() {
             cmd.args(["--label", &format!("egregore.model={}", spec.model)]);
         }

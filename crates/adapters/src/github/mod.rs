@@ -14,8 +14,9 @@ use egregore_domain::ports::{
     BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
     IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
+    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue,
 };
+use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 
@@ -318,18 +319,31 @@ impl IssueTracker for GitHubAdapter {
         }
     }
 
-    fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
         let number = Self::require_github_number(id)?;
         self.remove_label(number, EgregoreLabel::Triage.name())?;
+        self.remove_label(number, EgregoreLabel::InProgress.name())?;
         self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
 
         let mut body = String::from(FEEDBACK_MARKER);
-        body.push_str("\nIssue triage moved this issue to `egregore:under-specified`. Fix these checks and re-apply `egregore:triage`:\n");
+        body.push_str(&format!(
+            "\n{} moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`:\n",
+            by.name()
+        ));
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
         self.upsert_feedback_comment(number, &body)
+    }
+
+    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
+        let current: RestIssueBody = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
+        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&serde_json::json!({ "body": body })))?;
+        Ok(())
     }
 
     fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {
@@ -1230,6 +1244,11 @@ impl RestBypassActor {
 #[derive(Debug, Deserialize)]
 struct RestCreatedIssue {
     number: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestIssueBody {
+    body: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

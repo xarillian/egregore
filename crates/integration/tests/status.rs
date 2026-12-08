@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use egregore_adapters::daemon_log::DaemonLogWriter;
 use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
@@ -224,4 +225,95 @@ esac
     assert!(!paths.iter().any(|p| p.contains("/issues?state=closed")), "status skips closed issues: {paths:?}");
     assert!(!paths.iter().any(|p| p.contains("/issues/comments")), "status skips comments: {paths:?}");
     assert!(!paths.iter().any(|p| p.contains("/pulls?state=closed")), "status skips closed PRs: {paths:?}");
+}
+
+fn gitlab_issue(iid: u64, title: &str) -> serde_json::Value {
+    serde_json::json!({
+        "iid": iid,
+        "title": title,
+        "description": "Work.",
+        "labels": ["egregore:in-progress"],
+        "issue_type": "issue",
+        "created_at": "2026-12-04T00:00:00Z"
+    })
+}
+
+#[test]
+fn status_tells_a_repair_agent_on_a_merge_request_from_the_agent_for_the_issue_with_the_same_number() {
+    let work = TempRepo::new("status-gitlab").expect("work");
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
+    work.write(
+        ".agents/egregore.toml",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+    )
+    .expect("manifest");
+    work.init_git_with_base("main").expect("init base");
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        r##"#!/usr/bin/env sh
+set -eu
+case "$1" in
+  ls) echo '{"terminals":[{"address":"t-fix","name":"fix","cwd":"/tmp/mr-47","status":"working","labels":{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"repair","egregore.pull_request":"47"}},{"address":"t-spec","name":"spec","cwd":"/tmp/issue-48","status":"working","labels":{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"spec","egregore.issue":"#48"}}]}' ;;
+  get) echo '{"address":"t-x","parent":null,"status":{"state":"working"},"labels":{}}' ;;
+esac
+"##,
+    )
+    .expect("fake hc");
+    let gitlab = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/projects/acme%2Fapp/pipelines?ref=main&per_page=20") => {
+            (200, serde_json::json!([{ "status": "success", "web_url": "https://gl.example/p/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
+        }
+        ("GET", "/projects/acme%2Fapp/issues?state=opened&labels=egregore%3Ain-progress&per_page=100") => {
+            (200, serde_json::json!([gitlab_issue(47, "Fix the parser"), gitlab_issue(48, "Add a flag")]).to_string())
+        }
+        ("GET", p) if p.starts_with("/projects/acme%2Fapp/issues?state=opened") => (200, "[]".to_owned()),
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => (
+            200,
+            serde_json::json!([{ "iid": 47, "title": "Speed up CI", "sha": "sha-47", "source_branch": "ci/speed", "target_branch": "main", "labels": [] }])
+                .to_string(),
+        ),
+        ("GET", p) if p.contains("/pipelines?sha=") || p.contains("/statuses") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("gitlab mock");
+
+    let config = DaemonConfig::parse(&format!(
+        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n",
+        work.path.display()
+    ))
+    .expect("daemon cfg");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter = GitLabAdapter::with_api_base(repo.clone(), &gitlab.base_url, "gl-tok");
+    let projects = [ProjectHandle {
+        repo,
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let launcher = HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(20),
+    );
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = DaemonLogWriter::console_only(Vec::new());
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
+
+    assert_eq!(
+        status.lines(),
+        vec![
+            "acme/app (default branch green)".to_owned(),
+            "  Agents".to_owned(),
+            "    pull request #47 in t-fix: claude, default model, working".to_owned(),
+            "    #48 being specced in t-spec: claude, default model, working".to_owned(),
+            "  Stalled".to_owned(),
+            "    #47 Fix the parser: claimed, but no agent runs it, no worktree".to_owned(),
+            "  Queue: none".to_owned(),
+            "  Pull requests: none".to_owned(),
+        ]
+    );
 }

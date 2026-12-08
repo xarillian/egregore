@@ -83,7 +83,8 @@ pub fn check_issue(issue: &TrackerIssue) -> Vec<String> {
 /// Returns every non-blank line inside any Markdown `Open` section in `body`.
 ///
 /// An `Open` section begins at a Markdown ATX heading whose first word is `open`
-/// (case-insensitive) and ends at the next Markdown heading, a `<details` tag, or `+++`.
+/// (case-insensitive) and ends at the next Markdown heading, a `<details` tag, or a Linear collapsible line
+/// (`+++` or `>>>`, which Linear writes depending on where the description was edited).
 #[must_use]
 pub fn open_entries(body: &str) -> Vec<&str> {
     let mut entries = Vec::new();
@@ -127,7 +128,7 @@ fn starts_collapsible_block(trimmed_line: &str) -> bool {
         .as_bytes()
         .get(..details_prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(details_prefix));
-    starts_with_details || trimmed_line.starts_with("+++")
+    starts_with_details || trimmed_line.starts_with("+++") || trimmed_line.starts_with(">>>")
 }
 
 #[cfg(test)]
@@ -180,9 +181,14 @@ AC1. `cargo xtask clippy` refuses `std::process::exit`.
         let issue = snapshot(Some(&body), IssueReadinessState::ReadyForTriage, Some(IssueType::Feature));
         assert!(check_issue(&issue).is_empty());
 
-        let linear_body = "## Open\n\n+++ Notes for Agents\n- Open `Cargo.toml`\n+++";
-        let linear_issue = snapshot(Some(linear_body), IssueReadinessState::ReadyForTriage, Some(IssueType::Feature));
-        assert!(check_issue(&linear_issue).is_empty());
+        for linear_body in [
+            "## Open\n\n+++ Notes for Agents\n- Open `Cargo.toml`\n+++",
+            "## Open\n\n>>> Spec\n- Open `Cargo.toml`\n>>>",
+        ] {
+            let linear_issue =
+                snapshot(Some(linear_body), IssueReadinessState::ReadyForTriage, Some(IssueType::Feature));
+            assert!(check_issue(&linear_issue).is_empty(), "{linear_body}");
+        }
     }
 
     #[test]

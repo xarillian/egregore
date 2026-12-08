@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use egregore_domain::daemon::effect::{CLAIM, issue_subject};
+use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState, WorldDiff,
     WorldSnapshot,
@@ -11,8 +11,8 @@ use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClosedPullRequest, HeadCi, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
-    WorktreeManager,
+    ClosedPullRequest, HeadCi, IssueId, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
+    RepoId, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -84,6 +84,7 @@ pub fn observe_world(
                 ProjectReadResult {
                     world: ProjectWorld {
                         repo: project.repo.clone(),
+                        spec_enabled: project.config.spec.enabled,
                         default_branch_failure: Observed::Skipped,
                         issues: Observed::Skipped,
                         closed_issues: Observed::Skipped,
@@ -195,6 +196,7 @@ fn read_project(
     ProjectReadResult {
         world: ProjectWorld {
             repo: project.repo.clone(),
+            spec_enabled: project.config.spec.enabled,
             default_branch_failure,
             issues,
             closed_issues,
@@ -303,6 +305,7 @@ fn load_ledger_snapshot(
 
     let mut ci_repair_attempts = BTreeMap::new();
     let mut claim_episodes = BTreeMap::new();
+    let mut awaiting_handover = BTreeMap::new();
     for project in &snapshot.projects {
         if let Some(open_prs) = project.open_prs.as_ref() {
             let repo_str = project.repo.to_string();
@@ -326,10 +329,31 @@ fn load_ledger_snapshot(
                 )?;
                 claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
             }
+            if project.spec_enabled {
+                for issue in issues.iter().filter(|issue| issue.stage == IssueStage::InProgress) {
+                    if let Some(episode) = specced_episode(deps, &project.repo, &issue.issue_id)? {
+                        awaiting_handover.insert((project.repo.clone(), issue.issue_id.clone()), episode);
+                    }
+                }
+            }
         }
     }
 
-    Ok(LedgerSnapshot { cooling_harnesses, ci_repair_attempts, claim_episodes })
+    Ok(LedgerSnapshot { cooling_harnesses, ci_repair_attempts, claim_episodes, awaiting_handover })
+}
+
+/// Returns the issue's current claim episode when its spec is submitted and no implementing agent has taken it over.
+fn specced_episode(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Result<Option<u64>> {
+    let claims = deps.ledger.count_effects(CLAIM, &issue_subject(repo, issue_id));
+    let Some(episode) = deps.check(Some(repo), "count claim effects", claims)?.checked_sub(1) else {
+        return Ok(None);
+    };
+    let submitted = deps.ledger.spec_submitted(repo, issue_id, episode);
+    if !deps.check(Some(repo), "read spec submissions", submitted)? {
+        return Ok(None);
+    }
+    let handed_over = deps.ledger.is_effect_applied(&handover_key(repo, issue_id, episode));
+    Ok((!deps.check(Some(repo), "read applied effects", handed_over)?).then_some(episode))
 }
 
 /// Persists updated per-project mirror cursors and observed PR states once a pass finishes cleanly for each repo.

@@ -11,8 +11,9 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, Priority};
 use egregore_domain::ports::{
     ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, RepoId, TrackerIssue,
+    IssueTransition, RepoId, SentBackBy, TrackerIssue,
 };
+use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 
 const DEFAULT_GRAPHQL_URL: &str = "https://api.linear.app/graphql";
@@ -374,19 +375,39 @@ impl IssueTracker for LinearAdapter {
         }
     }
 
-    fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         self.move_to_state(&raw, &self.states.not_ready)?;
 
-        let mut body =
-            format!("Issue triage moved this issue back to {}. It is not ready for an agent:\n", self.states.not_ready);
+        let mut body = format!(
+            "{} moved this issue back to {}. It is not ready for an agent:\n",
+            by.name(),
+            self.states.not_ready
+        );
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
         body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
         self.create_comment(&raw, &body)
+    }
+
+    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let description = with_spec(raw.description.as_deref().unwrap_or_default(), spec, Collapsible::Linear);
+        let mutation = r"
+            mutation($id: String!, $description: String!) {
+              issueUpdate(id: $id, input: {description: $description}) { success }
+            }
+        ";
+        let variables = serde_json::json!({ "id": raw.id, "description": description });
+        let data: IssueUpdateData = self.graphql(mutation, &variables)?;
+        if !data.issue_update.success {
+            return Err(Error::Tracker(format!("Linear refused writing the spec into {}", raw.identifier)));
+        }
+        Ok(())
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {

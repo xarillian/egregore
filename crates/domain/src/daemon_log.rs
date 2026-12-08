@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::daemon::WaitReason;
 use crate::error::Error;
 use crate::labels::Priority;
-use crate::ports::{IssueId, IssueTransition, RepoId, StatusVerdict};
+use crate::ports::{AgentStage, IssueId, IssueTransition, RepoId, StatusVerdict};
 
 /// One action or outcome of a daemon pass, written as one line of the daemon log.
 #[derive(Debug)]
@@ -27,7 +27,25 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         title: &'a str,
         priority: Priority,
+        stage: AgentStage,
         agent: &'a AgentTerminal,
+    },
+    SpecHandedOver {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        closed: &'a [String],
+        agent: &'a AgentTerminal,
+    },
+    SpecSubmitted {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        episode: u64,
+        commit: &'a str,
+    },
+    SpecBlocked {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        reason: &'a str,
     },
     RepairLaunched {
         repo: &'a RepoId,
@@ -142,12 +160,31 @@ impl DaemonEvent<'_> {
             Self::PassFailed { took_secs, next_pass_at } => {
                 describe_pass_failure(*took_secs, next_pass_at.map(local_time))
             }
-            Self::AgentLaunched { repo, issue_id, title, priority, agent } => format!(
-                "Launched {} \"{title}\" ({}) {}.",
+            Self::AgentLaunched { repo, issue_id, title, priority, stage, agent } => format!(
+                "Launched {}{} \"{title}\" ({}) {}.",
+                launch_role(*stage),
                 issue_ref(repo, issue_id),
                 priority.name().unwrap_or("no priority"),
                 describe_agent(agent)
             ),
+            Self::SpecHandedOver { repo, issue_id, closed, agent } => {
+                let closed = match closed {
+                    [] => String::new(),
+                    addresses => format!(", closing spec agent terminal {},", addresses.join(", ")),
+                };
+                format!(
+                    "Handed the spec of {}{closed} to an implementing agent {}.",
+                    issue_ref(repo, issue_id),
+                    describe_agent(agent)
+                )
+            }
+            Self::SpecSubmitted { repo, issue_id, episode, commit } => format!(
+                "Spec submitted for {} in claim episode {episode}, written against {commit}.",
+                issue_ref(repo, issue_id)
+            ),
+            Self::SpecBlocked { repo, issue_id, reason } => {
+                format!("Spec agent sent {} back to under-specified: {reason}", issue_ref(repo, issue_id))
+            }
             Self::RepairLaunched { repo, pr_number, failed_run_url, agent } => format!(
                 "Repairing {repo} pull request #{pr_number}, whose CI failed in {failed_run_url}, {}.",
                 describe_agent(agent)
@@ -233,6 +270,13 @@ fn describe_pass_failure(took_secs: u64, next_pass_at: Option<String>) -> String
     format!("Pass failed in {took_secs}s. {next}")
 }
 
+const fn launch_role(stage: AgentStage) -> &'static str {
+    match stage {
+        AgentStage::Spec => "a spec agent for ",
+        AgentStage::Implement | AgentStage::Repair => "",
+    }
+}
+
 fn describe_agent(agent: &AgentTerminal) -> String {
     let AgentTerminal { address, name, harness, model, effort, branch } = agent;
     format!("in terminal {address} ({name}) with {harness}, model {model}, effort {effort}, on branch {branch}")
@@ -268,7 +312,7 @@ mod tests {
     use crate::daemon::WaitReason;
     use crate::error::Error;
     use crate::labels::Priority;
-    use crate::ports::{IssueId, IssueTransition, RepoId, StatusVerdict};
+    use crate::ports::{AgentStage, IssueId, IssueTransition, RepoId, StatusVerdict};
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("slug")
@@ -333,6 +377,7 @@ mod tests {
                 issue_id,
                 title: "Add a flag",
                 priority,
+                stage: AgentStage::Implement,
                 agent: &agent,
             })
         };
@@ -346,6 +391,62 @@ mod tests {
             launched(&IssueId::Linear("OPS-7".to_owned()), Priority::Unset)
                 .starts_with("Launched acme/green OPS-7 \"Add a flag\" (no priority) in terminal t42")
         );
+    }
+
+    #[test]
+    fn a_spec_launch_says_a_spec_agent_took_the_issue() {
+        let (green, agent) = (repo("acme/green"), agent());
+
+        let line = describe(&DaemonEvent::AgentLaunched {
+            repo: &green,
+            issue_id: &IssueId::GitHub(11),
+            title: "Add a flag",
+            priority: Priority::P2,
+            stage: AgentStage::Spec,
+            agent: &agent,
+        });
+
+        assert!(
+            line.starts_with("Launched a spec agent for acme/green#11 \"Add a flag\" (p2) in terminal t42"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_handover_names_the_spec_agents_it_closed_and_the_implementing_agent() {
+        let (green, agent) = (repo("acme/green"), agent());
+        let handed = |closed: &[String]| {
+            describe(&DaemonEvent::SpecHandedOver {
+                repo: &green,
+                issue_id: &IssueId::GitHub(11),
+                closed,
+                agent: &agent,
+            })
+        };
+
+        assert_eq!(
+            handed(&["t7".to_owned()]),
+            "Handed the spec of acme/green#11, closing spec agent terminal t7, to an implementing agent in terminal t42 \
+             (issue-11) with claude, model opus, effort high, on branch egregore/issue-11."
+        );
+        assert!(handed(&[]).starts_with("Handed the spec of acme/green#11 to an implementing agent in terminal t42"));
+    }
+
+    #[test]
+    fn a_spec_submission_names_its_episode_and_commit_and_a_block_its_reason() {
+        let green = repo("acme/green");
+        let issue_id = IssueId::GitHub(11);
+
+        let submitted =
+            describe(&DaemonEvent::SpecSubmitted { repo: &green, issue_id: &issue_id, episode: 2, commit: "abc123" });
+        let blocked = describe(&DaemonEvent::SpecBlocked {
+            repo: &green,
+            issue_id: &issue_id,
+            reason: "AC2 contradicts\nthe ledger schema",
+        });
+
+        assert_eq!(submitted, "Spec submitted for acme/green#11 in claim episode 2, written against abc123.");
+        assert_eq!(blocked, "Spec agent sent acme/green#11 back to under-specified: AC2 contradicts the ledger schema");
     }
 
     #[test]

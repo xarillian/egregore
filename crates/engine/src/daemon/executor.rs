@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 use egregore_domain::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
-use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig};
+use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{AgentLaunchSpec, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord};
+use egregore_domain::ports::{
+    AgentLaunchSpec, AgentStage, AgentWork, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord,
+};
 use egregore_domain::servitor::Servitor;
 
-use super::{DaemonDeps, PassSummary, ProjectHandle, format_kickoff_prompt};
+use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
 
@@ -186,26 +188,14 @@ impl Executor<'_> {
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let spec = match launch {
-            LaunchIntent::Issue(plan) => {
-                let project = self.project(&plan.issue.repo)?;
-                let slug = plan.issue.issue_id.worktree_slug();
-                let branch = plan.issue.branch_hint.clone().unwrap_or_else(|| format!("egregore/{slug}"));
-                let worktree = self.open_worktree(project, &slug, &branch)?;
-                let taken = self.taken_names(snapshot, overlay);
-                let servitor = Servitor::for_issue(&plan.issue.issue_id, &plan.issue.title, &taken);
-                AgentLaunchSpec {
-                    name: servitor.name,
-                    title: servitor.title,
-                    repo: plan.issue.repo.clone(),
-                    harness: plan.harness.clone(),
-                    model: plan.model.clone(),
-                    effort: plan.effort.clone(),
-                    issue_id: plan.issue.issue_id.clone(),
-                    prompt: format_kickoff_prompt(&plan.issue, &worktree, &branch, &project.config.default_branch),
-                    worktree,
-                    branch,
-                    cargo_target_dir: self.cargo_target_dir(project),
+            LaunchIntent::Spec(plan) => self.issue_agent(plan, AgentStage::Spec, snapshot, overlay)?,
+            LaunchIntent::Implement(plan) => self.issue_agent(plan, AgentStage::Implement, snapshot, overlay)?,
+            LaunchIntent::HandOver { plan, spec_agents } => {
+                for address in spec_agents {
+                    attempt("close spec agent", self.deps.launcher.kill_and_remove(address))?;
                 }
+                overlay.close_terminals(spec_agents);
+                self.issue_agent(plan, AgentStage::Implement, snapshot, overlay)?
             }
             LaunchIntent::CiRepair { candidate, checkout, harness, model, effort } => {
                 let project = self.project(&candidate.repo)?;
@@ -222,7 +212,7 @@ impl Executor<'_> {
                     harness: harness.clone(),
                     model: model.clone(),
                     effort: effort.clone(),
-                    issue_id: IssueId::GitHub(candidate.pr_number),
+                    work: AgentWork::Repair { pr_number: candidate.pr_number },
                     prompt: format_ci_repair_prompt(candidate, &worktree),
                     worktree,
                     branch: candidate.head_ref.clone(),
@@ -238,21 +228,27 @@ impl Executor<'_> {
             LaunchOutcome::RateLimited { reason } => return self.cool_down(&spec.harness, &reason, overlay, summary),
         };
 
+        let agent = agent_terminal(&spec, &terminal_address);
         match launch {
-            LaunchIntent::Issue(plan) => {
+            LaunchIntent::Spec(plan) | LaunchIntent::Implement(plan) => {
                 self.log(&DaemonEvent::AgentLaunched {
                     repo: &plan.issue.repo,
                     issue_id: &plan.issue.issue_id,
                     title: &plan.issue.title,
                     priority: plan.issue.priority,
-                    agent: &agent_terminal(&spec, &terminal_address),
+                    stage: spec.work.stage(),
+                    agent: &agent,
                 })?;
-                attempt(
-                    "record run start",
-                    self.deps.ledger.record_run_start(&run_record(&spec, self.now_epoch_secs)),
-                )?;
-                overlay.add_agent(&spec, terminal_address);
-                summary.launched.push(plan.clone());
+                self.record_issue_run(plan, &spec, terminal_address, overlay, summary)?;
+            }
+            LaunchIntent::HandOver { plan, spec_agents } => {
+                self.log(&DaemonEvent::SpecHandedOver {
+                    repo: &plan.issue.repo,
+                    issue_id: &plan.issue.issue_id,
+                    closed: spec_agents,
+                    agent: &agent,
+                })?;
+                self.record_issue_run(plan, &spec, terminal_address, overlay, summary)?;
             }
             LaunchIntent::CiRepair { candidate, .. } => {
                 self.record_repair_attempt(candidate)?;
@@ -260,13 +256,72 @@ impl Executor<'_> {
                     repo: &candidate.repo,
                     pr_number: candidate.pr_number,
                     failed_run_url: &candidate.run_url,
-                    agent: &agent_terminal(&spec, &terminal_address),
+                    agent: &agent,
                 })?;
                 overlay.add_agent(&spec, terminal_address);
                 summary.repaired_prs.push(candidate.pr_number);
             }
         }
         Ok(Applied::Done)
+    }
+
+    /// Builds the launch of a spec or implementing agent in the issue's worktree, its prompt carrying the description
+    /// as the tracker holds it now.
+    fn issue_agent(
+        &self,
+        plan: &DispatchPlan,
+        stage: AgentStage,
+        snapshot: &WorldSnapshot,
+        overlay: &PassOverlay,
+    ) -> Outcome<AgentLaunchSpec> {
+        let issue = &plan.issue;
+        let project = self.project(&issue.repo)?;
+        let slug = issue.issue_id.worktree_slug();
+        let branch = issue.branch_hint.clone().unwrap_or_else(|| format!("egregore/{slug}"));
+        let worktree = self.open_worktree(project, &slug, &branch)?;
+        let description = attempt("read issue", project.tracker.get_issue(&issue.issue_id))?.body.unwrap_or_default();
+        let kickoff = IssueKickoff {
+            issue,
+            description: &description,
+            worktree: &worktree,
+            branch: &branch,
+            default_branch: &project.config.default_branch,
+        };
+        let (work, prompt) = match stage {
+            AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), kickoff.spec_prompt()),
+            AgentStage::Implement | AgentStage::Repair => {
+                (AgentWork::Implement(issue.issue_id.clone()), kickoff.implement_prompt())
+            }
+        };
+        let servitor = Servitor::for_issue(&issue.issue_id, &issue.title, &self.taken_names(snapshot, overlay));
+        Ok(AgentLaunchSpec {
+            name: servitor.name,
+            title: servitor.title,
+            repo: issue.repo.clone(),
+            harness: plan.harness.clone(),
+            model: plan.model.clone(),
+            effort: plan.effort.clone(),
+            work,
+            prompt,
+            worktree,
+            branch,
+            cargo_target_dir: self.cargo_target_dir(project),
+        })
+    }
+
+    fn record_issue_run(
+        &self,
+        plan: &DispatchPlan,
+        spec: &AgentLaunchSpec,
+        terminal_address: String,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<()> {
+        let run = run_record(spec, &plan.issue.issue_id, self.now_epoch_secs);
+        attempt("record run start", self.deps.ledger.record_run_start(&run))?;
+        overlay.add_agent(spec, terminal_address);
+        summary.launched.push(plan.clone());
+        Ok(())
     }
 
     fn message_agent(
@@ -387,10 +442,10 @@ fn agent_terminal(spec: &AgentLaunchSpec, address: &str) -> AgentTerminal {
     }
 }
 
-fn run_record(spec: &AgentLaunchSpec, started_at: u64) -> RunRecord {
+fn run_record(spec: &AgentLaunchSpec, issue_id: &IssueId, started_at: u64) -> RunRecord {
     RunRecord {
         repo: spec.repo.to_string(),
-        issue_number: spec.issue_id.telemetry_number(),
+        issue_number: issue_id.telemetry_number(),
         harness: spec.harness.clone(),
         model: spec.model.clone(),
         effort: spec.effort.clone(),
