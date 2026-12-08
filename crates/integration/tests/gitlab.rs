@@ -91,7 +91,7 @@ auto_merge = "squash"
                         "labels": { "nodes": [{ "name": "Enhancement" }] },
                         "comments": { "nodes": [] },
                         "inverseRelations": { "nodes": [] },
-                        "team": { "states": { "nodes": [] } }
+                        "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [] } }
                     }
                 }
             })
@@ -253,7 +253,12 @@ backend = "none"
     let sync_report = sync_labels(&adapter).expect("sync labels");
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
-    assert_eq!(sync_report.created_labels.len(), 8);
+    assert_eq!(sync_report.created_labels.len(), 9);
+    assert!(
+        sync_report.created_labels.iter().any(|name| name == "egregore:duplicate"),
+        "{:?}",
+        sync_report.created_labels
+    );
 }
 
 #[test]
@@ -303,6 +308,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             labels: Vec::new(),
             ci: egregore_domain::ports::HeadCi::Unfinished,
             review_triage: Some(expected.clone()),
+            body: String::new(),
             label_actors: Vec::new(),
         }]
     );

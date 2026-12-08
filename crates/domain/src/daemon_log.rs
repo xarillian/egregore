@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
+use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
 use crate::error::Error;
 use crate::labels::Priority;
@@ -52,6 +53,11 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
         reason: &'a str,
+    },
+    IssueResolved {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        episode: u64,
     },
     RepairLaunched {
         repo: &'a RepoId,
@@ -114,6 +120,13 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
         removed: &'a [String],
+    },
+    IssueRelabelled {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        pr_number: u64,
+        cause: PullRequestEvent,
+        transition: &'a IssueTransition,
     },
     IssueWaiting {
         repo: &'a RepoId,
@@ -202,6 +215,7 @@ pub struct AgentTerminal {
 pub enum CleanupReason {
     PullRequestMerged,
     PullRequestClosed,
+    IssueResolved,
 }
 
 impl DaemonEvent<'_> {
@@ -247,6 +261,10 @@ impl DaemonEvent<'_> {
             Self::SpecBlocked { repo, issue_id, reason } => {
                 format!("Spec agent sent {} back to under-specified: {reason}", issue_ref(repo, issue_id))
             }
+            Self::IssueResolved { repo, issue_id, episode } => format!(
+                "Closed {} as already solved (egregore:duplicate) in claim episode {episode}.",
+                issue_ref(repo, issue_id)
+            ),
             Self::RepairLaunched { repo, pr_number, failed_run_url, agent } => format!(
                 "Repairing {repo} pull request #{pr_number}, whose CI failed in {failed_run_url}, {}.",
                 describe_agent(agent)
@@ -292,6 +310,9 @@ impl DaemonEvent<'_> {
             Self::IssueClaimed { repo, issue_id, transition } => describe_claim(&issue_ref(repo, issue_id), transition),
             Self::IssueReleased { repo, issue_id, removed } => {
                 format!("Released closed {}: removed {}.", issue_ref(repo, issue_id), removed.join(", "))
+            }
+            Self::IssueRelabelled { repo, issue_id, pr_number, cause, transition } => {
+                describe_relabel(&issue_ref(repo, issue_id), *pr_number, *cause, transition)
             }
             Self::IssueWaiting { repo, issue_id, title, reason } => {
                 format!("Waiting: {} \"{title}\": {reason}.", issue_ref(repo, issue_id))
@@ -342,6 +363,7 @@ impl CleanupReason {
         match self {
             Self::PullRequestMerged => "its pull request merged",
             Self::PullRequestClosed => "its pull request was closed",
+            Self::IssueResolved => "its issue was closed as already solved",
         }
     }
 }
@@ -410,10 +432,29 @@ fn describe_skipped_comment(repo: &RepoId, comment: &ForgeComment, reason: SkipR
 fn describe_claim(issue: &str, transition: &IssueTransition) -> String {
     match transition {
         IssueTransition::Labels { removed, added } => {
-            format!("Relabelled {issue}: removed {}, added {}.", removed.join(", "), added.join(", "))
+            format!("Relabelled {issue}: {}.", describe_labels(removed, added))
         }
         IssueTransition::State { to } => format!("Moved {issue} to {to}."),
     }
+}
+
+fn describe_relabel(issue: &str, pr_number: u64, cause: PullRequestEvent, transition: &IssueTransition) -> String {
+    let event = match cause {
+        PullRequestEvent::ClosedUnmerged => "closed without merging",
+        PullRequestEvent::Reopened => "reopened",
+    };
+    let because = format!("because pull request #{pr_number} {event}");
+    match transition {
+        IssueTransition::Labels { removed, added } => {
+            format!("Relabelled {issue} {because}: {}.", describe_labels(removed, added))
+        }
+        IssueTransition::State { to } => format!("Moved {issue} to {to} {because}."),
+    }
+}
+
+fn describe_labels(removed: &[String], added: &[String]) -> String {
+    let removed = format!("removed {}", removed.join(", "));
+    if added.is_empty() { removed } else { format!("{removed}, added {}", added.join(", ")) }
 }
 
 /// Joins a GitHub or GitLab number to its repository as `owner/repo#12`, and a Linear identifier as `owner/repo OPS-7`.
@@ -469,6 +510,7 @@ mod tests {
     use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally};
     use crate::daemon::WaitReason;
     use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
+    use crate::daemon::effect::PullRequestEvent;
     use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
     use crate::error::Error;
     use crate::labels::Priority;
@@ -735,6 +777,17 @@ mod tests {
     }
 
     #[test]
+    fn a_resolution_names_the_issue_its_label_and_its_episode() {
+        let resolved = describe(&DaemonEvent::IssueResolved {
+            repo: &repo("acme/app"),
+            issue_id: &IssueId::GitHub(12),
+            episode: 0,
+        });
+
+        assert_eq!(resolved, "Closed acme/app#12 as already solved (egregore:duplicate) in claim episode 0.");
+    }
+
+    #[test]
     fn a_repair_names_the_pull_request_its_failed_run_and_the_agent_terminal() {
         let (green, agent) = (repo("acme/green"), agent());
 
@@ -944,6 +997,7 @@ mod tests {
             "Removed worktree /wt/issue-1 (branch egregore/issue-1) because its pull request merged."
         );
         assert!(removed(CleanupReason::PullRequestClosed).ends_with("because its pull request was closed."));
+        assert!(removed(CleanupReason::IssueResolved).ends_with("because its issue was closed as already solved."));
     }
 
     #[test]
@@ -960,6 +1014,49 @@ mod tests {
 
         assert_eq!(claimed(&IssueId::GitLab(4), &labels), "Relabelled acme/green#4: removed ready, added busy, mine.");
         assert_eq!(claimed(&IssueId::Linear("OPS-7".to_owned()), &state), "Moved acme/green OPS-7 to In Progress.");
+    }
+
+    #[test]
+    fn a_relabel_names_the_pull_request_event_and_drops_an_empty_added_clause() {
+        let app = repo("acme/app");
+        let returned = IssueTransition::Labels {
+            removed: vec!["egregore:in-progress".to_owned()],
+            added: vec!["egregore:implementation".to_owned()],
+        };
+        let held = IssueTransition::Labels { removed: vec!["egregore:in-progress".to_owned()], added: Vec::new() };
+        let reclaimed = IssueTransition::Labels {
+            removed: vec!["egregore:implementation".to_owned()],
+            added: vec!["egregore:in-progress".to_owned()],
+        };
+        let state = IssueTransition::State { to: "Todo".to_owned() };
+        let relabelled = |cause, transition| {
+            describe(&DaemonEvent::IssueRelabelled {
+                repo: &app,
+                issue_id: &IssueId::GitHub(53),
+                pr_number: 74,
+                cause,
+                transition,
+            })
+        };
+
+        assert_eq!(
+            relabelled(PullRequestEvent::ClosedUnmerged, &returned),
+            "Relabelled acme/app#53 because pull request #74 closed without merging: removed egregore:in-progress, added \
+             egregore:implementation."
+        );
+        assert_eq!(
+            relabelled(PullRequestEvent::ClosedUnmerged, &held),
+            "Relabelled acme/app#53 because pull request #74 closed without merging: removed egregore:in-progress."
+        );
+        assert_eq!(
+            relabelled(PullRequestEvent::Reopened, &reclaimed),
+            "Relabelled acme/app#53 because pull request #74 reopened: removed egregore:implementation, added \
+             egregore:in-progress."
+        );
+        assert_eq!(
+            relabelled(PullRequestEvent::Reopened, &state),
+            "Moved acme/app#53 to Todo because pull request #74 reopened."
+        );
     }
 
     #[test]

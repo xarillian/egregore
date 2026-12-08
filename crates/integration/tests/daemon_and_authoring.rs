@@ -464,9 +464,9 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
                 "labels": { "nodes": [] },
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
-                "team": { "states": { "nodes": [
-                    { "id": "st-agent-queue", "name": "Agent Queue" },
-                    { "id": "st-in-progress", "name": "In Progress" }
+                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                    { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" },
+                    { "id": "st-in-progress", "name": "In Progress", "type": "started" }
                 ] } }
             } })
         };

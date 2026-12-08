@@ -53,12 +53,14 @@ fn linear_issue_graphql(identifier: &str, title: &str, description: &str, state:
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
                 "team": {
+                    "id": "team-ops",
+                    "key": "OPS",
                     "states": {
                         "nodes": [
-                            { "id": "st-todo", "name": "Todo" },
-                            { "id": "st-queued", "name": "Queued" },
-                            { "id": "st-agent-queue", "name": "Agent Queue" },
-                            { "id": "st-in-progress", "name": "In Progress" }
+                            { "id": "st-todo", "name": "Todo", "type": "unstarted" },
+                            { "id": "st-queued", "name": "Queued", "type": "unstarted" },
+                            { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" },
+                            { "id": "st-in-progress", "name": "In Progress", "type": "started" }
                         ]
                     }
                 }

@@ -11,7 +11,7 @@ use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::daemon::world::HARNESS_LABEL;
@@ -19,8 +19,8 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender, HarnessLauncher,
-    IssueId, LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, RunRecord, SleepInhibitor,
-    SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict, TerminalActivity, TerminalInfo,
+    IssueId, LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord,
+    SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict, TerminalActivity, TerminalInfo,
     TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
@@ -267,6 +267,12 @@ impl LedgerStore for FaultyLedger {
     }
     fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
         self.inner.spec_submitted(repo, issue, episode)
+    }
+    fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
+        self.inner.record_resolution(resolution)
+    }
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str, tracker: TrackerKind) -> Result<Option<Resolution>> {
+        self.inner.resolution_on_branch(repo, branch, tracker)
     }
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
         let call = self.cooldown_calls.fetch_add(1, Ordering::Relaxed) + 1;

@@ -412,6 +412,7 @@ mod tests {
             labels: Vec::new(),
             ci: HeadCi::Passed,
             review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Bypassed.".to_owned() }),
+            body: String::new(),
             label_actors: Vec::new(),
         }];
 
