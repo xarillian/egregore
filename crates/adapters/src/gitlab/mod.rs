@@ -12,11 +12,11 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind,
-    CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi,
-    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest,
-    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy,
-    StatusVerdict, TrackerIssue, WatchedTargets,
+    BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest,
+    CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
+    CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState,
+    IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -153,6 +153,13 @@ impl GitLabAdapter {
             .header("PRIVATE-TOKEN", &self.token)
             .header("Accept", "application/json")
             .header("User-Agent", "egregore")
+    }
+
+    /// Lists merge requests whose source is `branch`, newest first.
+    fn merge_requests_for_branch<T: DeserializeOwned>(&self, branch: &str) -> Result<Vec<T>> {
+        let project = self.encoded_project();
+        let enc_branch = crate::encode_path_segment(branch);
+        self.rest_get(&format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20"))
     }
 
     fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -461,10 +468,7 @@ impl CodeForge for GitLabAdapter {
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let project = self.encoded_project();
-        let enc_branch = crate::encode_path_segment(branch);
-        let path = format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20");
-        let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
+        let mrs: Vec<GitLabMrSummary> = self.merge_requests_for_branch(branch)?;
         if mrs.iter().any(|mr| mr.state == "opened") {
             return Ok(PullRequestBranchState::Open);
         }
@@ -475,6 +479,31 @@ impl CodeForge for GitLabAdapter {
             return Ok(PullRequestBranchState::Closed);
         }
         Ok(PullRequestBranchState::None)
+    }
+
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        let mrs: Vec<GitLabBranchMr> = self.merge_requests_for_branch(branch)?;
+        let Some(mr) = crate::open_or_newest(mrs, |mr| mr.state == "opened") else {
+            return Ok(None);
+        };
+        let state = match mr.state.as_str() {
+            // A fast-forward merge makes no merge commit, so the merged head stands in for it.
+            "merged" => match mr.merge_commit_sha.or(mr.squash_commit_sha).or(mr.sha) {
+                Some(merge_commit_sha) => BranchPullRequestState::Merged { merge_commit_sha },
+                None => return Err(Error::Forge(format!("merged merge request !{} has no commit SHA", mr.iid))),
+            },
+            "closed" => BranchPullRequestState::Closed,
+            // `locked` means GitLab is merging it right now, so it has not ended yet.
+            _ => BranchPullRequestState::Open,
+        };
+        Ok(Some(BranchPullRequest { number: mr.iid, base_ref: mr.target_branch, state }))
+    }
+
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}", self.encoded_project());
+        let payload = serde_json::json!({ "target_branch": base });
+        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
+        Ok(())
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
@@ -921,6 +950,16 @@ struct GitLabMergeRequest {
 struct GitLabMrSummary {
     iid: u64,
     state: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabBranchMr {
+    iid: u64,
+    state: String,
+    target_branch: String,
+    merge_commit_sha: Option<String>,
+    squash_commit_sha: Option<String>,
+    sha: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

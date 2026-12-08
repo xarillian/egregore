@@ -27,6 +27,12 @@ pub(crate) struct RecordedRequest {
     pub(crate) body: String,
 }
 
+/// Returns the string at JSON `pointer` in a recorded request's body, such as `/base`.
+pub(crate) fn written_field(req: &RecordedRequest, pointer: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
+    body.pointer(pointer)?.as_str().map(str::to_owned)
+}
+
 pub(crate) struct MockServer {
     pub(crate) base_url: String,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,

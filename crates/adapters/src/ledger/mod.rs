@@ -11,8 +11,8 @@ use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
-    RepoId, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
-    WatchedState,
+    RepoId, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
+    TriageVerdictRecord, WatchedState,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -144,6 +144,14 @@ CREATE TABLE IF NOT EXISTS observed_watch (
     issue_labels TEXT NOT NULL,
     pr_labels TEXT NOT NULL,
     agent_states TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stacked_pull_requests (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    base_ref TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, pr_number, base_ref)
 );
 ";
 
@@ -611,6 +619,34 @@ impl LedgerStore for SqliteLedger {
         save_watched_state(&tx, &repo_key, state.watched.as_ref())?;
         tx.commit().map_err(|err| Error::Database(err.to_string()))
     }
+
+    fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO stacked_pull_requests (repo, pr_number, base_ref, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![repo.to_string(), pr_number_param(pr_number)?, base_ref, epoch_to_sql(recorded_at)?],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT pr_number, base_ref FROM stacked_pull_requests WHERE repo = ?1 ORDER BY pr_number, recorded_at, base_ref")
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![repo.to_string()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|err| Error::Database(err.to_string()))?;
+        rows.map(|row| {
+            let (number, base_ref) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
+            Ok(StackedBase { pr_number, base_ref })
+        })
+        .collect()
+    }
+
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         let row = self
             .conn
@@ -774,7 +810,7 @@ mod tests {
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
         ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-        SpecSubmission, StatusVerdict, TriageVerdictRecord, WatchedState,
+        SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
     };
 
     use super::SqliteLedger;
@@ -821,6 +857,28 @@ mod tests {
             .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
             .expect("rows");
         assert_eq!(commits, ["bbb"]);
+    }
+
+    #[test]
+    fn a_stacked_pull_request_keeps_every_base_it_was_recorded_on_within_its_own_project() {
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let (app, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+
+        ledger.record_stacked_base(&app, 105, "egregore/issue-87", 100).expect("record");
+        ledger.record_stacked_base(&app, 101, "egregore/issue-87", 100).expect("record");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-80", 200).expect("one level down");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-87", 300).expect("again");
+        ledger.record_stacked_base(&other, 7, "feature/base", 100).expect("record");
+
+        assert_eq!(
+            ledger.stacked_bases(&app).expect("bases"),
+            vec![
+                StackedBase { pr_number: 101, base_ref: "egregore/issue-87".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-87".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-80".to_owned() },
+            ]
+        );
+        assert_eq!(ledger.stacked_bases(&other).expect("bases").len(), 1);
     }
 
     #[test]
