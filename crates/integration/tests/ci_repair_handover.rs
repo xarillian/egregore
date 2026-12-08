@@ -160,7 +160,9 @@ fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<Mo
         ("GET", p)
             if p.contains("/pulls?state=closed")
                 || p.contains("/issues?state=closed")
-                || p.contains("/issues/comments") =>
+                || p.contains("/issues/comments")
+                || p.contains("/pulls/comments")
+                || p.contains("/reviews") =>
         {
             (200, "[]".to_owned())
         }
@@ -297,6 +299,7 @@ fn launch_fallback_reuses_existing_worktree_or_main_checkout_instead_of_creating
     let wt_launches = wt_factory.launches()?;
     assert_eq!(wt_launches.len(), 1, "{wt_launches:?}");
     assert!(wt_launches[0].contains(&format!("--cwd {}", wt.display())), "{}", wt_launches[0]);
+    assert!(wt_launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", wt_launches[0]);
     assert!(!wt_factory.main_checkout.join(".agents/worktrees/pr-30").exists());
 
     // Case B: branch checked out in the main checkout with no live agent -> launches in the main checkout.
@@ -311,6 +314,11 @@ fn launch_fallback_reuses_existing_worktree_or_main_checkout_instead_of_creating
     assert!(
         main_launches[0].contains(&format!("--cwd {}", main_factory.main_checkout.display())),
         "{}",
+        main_launches[0]
+    );
+    assert!(
+        main_launches[0].contains("<!-- egregore:agent pr-31 -->"),
+        "a branch naming no issue: {}",
         main_launches[0]
     );
     assert!(!main_factory.main_checkout.join(".agents/worktrees/pr-31").exists());

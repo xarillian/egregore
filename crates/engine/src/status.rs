@@ -216,8 +216,7 @@ fn stalled_issues(
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {
             continue;
         }
-        let default_branch = format!("egregore/{}", issue.issue_id.worktree_slug());
-        let expected_branch = issue.branch_hint.as_deref().unwrap_or(&default_branch);
+        let expected_branch = issue.branch();
         let unpushed = match worktrees.iter().find(|state| state.worktree.branch == expected_branch) {
             Some(state) => {
                 let commits = deps.check(
@@ -421,7 +420,6 @@ mod tests {
             labels: Vec::new(),
             ci: HeadCi::Passed,
             review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Bypassed.".to_owned() }),
-            new_comments: Vec::new(),
             label_actors: Vec::new(),
         }];
 

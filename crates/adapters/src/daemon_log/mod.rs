@@ -177,7 +177,7 @@ mod tests {
         let tally = PassTally { launched: 0, repaired: 0, cleaned: 0, paused: 0, rate_limited: 0, active: 0 };
 
         log.record(&DaemonEvent::PassStarted { projects: std::slice::from_ref(&green) }).expect("start");
-        log.record(&DaemonEvent::CommentPosted { repo: &green, pr_number: 9, author: "maintainer" }).expect("comment");
+        log.record(&DaemonEvent::IssueUnlisted { repo: &green, issue: "#12" }).expect("unlisted");
         log.record(&DaemonEvent::PassFinished { tally, took_secs: 1, next_pass_at: None, outlook: &outlook })
             .expect("end");
 
@@ -187,7 +187,7 @@ mod tests {
             messages,
             [
                 "Pass started, polling acme/green.",
-                "New comment on acme/green pull request #9 by maintainer.",
+                "acme/green#12 is no longer listed among open egregore issues.",
                 "Pass complete in 1s: 0 launched, 0 repaired, 0 cleaned, 0 paused (default branch red), 0 rate-limited, \
                  0 active. Nothing queued or in flight for acme/green. No next pass.",
             ]
@@ -196,7 +196,7 @@ mod tests {
         let console = fs::read_to_string(dir.0.join("console")).expect("console");
         let console: Vec<&str> = console.lines().collect();
         assert!(console[0].ends_with(" Pass started, polling acme/green."), "{console:?}");
-        assert_eq!(console[1], "  New comment on acme/green pull request #9 by maintainer.");
+        assert_eq!(console[1], "  acme/green#12 is no longer listed among open egregore issues.");
         assert_eq!(console.last(), Some(&""));
     }
 }

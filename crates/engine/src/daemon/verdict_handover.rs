@@ -153,7 +153,6 @@ mod tests {
             labels: Vec::new(),
             ci: HeadCi::Passed,
             review_triage: None,
-            new_comments: Vec::new(),
             label_actors: Vec::new(),
         };
 

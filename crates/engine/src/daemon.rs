@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, PassOverlay, ResourceSet, WorldView, is_busy_status};
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
@@ -176,9 +177,7 @@ pub fn run_pass_with(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
-    let terminals: Vec<&TerminalInfo> = view.active_terminals().collect();
-    mirror::commit_mirror_state(deps, &observed.snapshot, &observed.previous, &skipped_repos, &terminals)?;
-
+    mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     for project in &observed.snapshot.projects {
         if let Observed::Fresh(issues) = &project.issues {
             for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
@@ -197,9 +196,7 @@ pub fn run_pass_with(
         .snapshot
         .projects
         .iter()
-        .flat_map(|project| {
-            ProjectOutlook::new(project, terminals.iter().copied(), now_epoch_secs, &forecast).summary()
-        })
+        .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), now_epoch_secs, &forecast).summary())
         .collect();
     summary.waiting = forecast.waiting;
     for WaitingIssue { issue, reason } in &summary.waiting {
@@ -614,6 +611,7 @@ impl IssueKickoff<'_> {
     fn fill(&self, template: &str) -> String {
         let issue_id = self.issue.issue_id.to_string();
         template
+            .replace("{{agent_marker}}", &AgentMarker::for_issue(&self.issue.issue_id).to_string())
             .replace("{{issue_id}}", &issue_id)
             .replace("{{issue_arg}}", issue_id.trim_start_matches('#'))
             .replace("{{repo}}", &self.issue.repo.to_string())
@@ -675,6 +673,10 @@ mod tests {
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
         assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
+        assert!(
+            prompt.contains("End every comment you post on the forge with `<!-- egregore:agent issue-12 -->`."),
+            "{prompt}"
+        );
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 

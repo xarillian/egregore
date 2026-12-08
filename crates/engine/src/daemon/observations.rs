@@ -1,6 +1,6 @@
 //! Lines for what a pass observed change on tracked issues, pull requests, and agents, logged before the pass acts.
 
-use egregore_domain::daemon::world::{PrComments, ProjectDiff, WorldDiff};
+use egregore_domain::daemon::world::{ProjectDiff, WorldDiff};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::Result;
 use egregore_domain::ports::DaemonLog;
@@ -31,11 +31,6 @@ fn log_project(log: &dyn DaemonLog, project: &ProjectDiff) -> Result<()> {
     }
     for (change, verdict) in project.triage_changed.iter().filter_map(|c| c.current.as_ref().map(|v| (c, v))) {
         log.record(&DaemonEvent::TriageChanged { repo, pr_number: change.pr_number, verdict })?;
-    }
-    for PrComments { pr_number, comments, .. } in &project.new_comments {
-        for comment in comments {
-            log.record(&DaemonEvent::CommentPosted { repo, pr_number: *pr_number, author: &comment.author })?;
-        }
     }
     for change in &project.agent_changes {
         log.record(&DaemonEvent::AgentStateChanged { change })?;
