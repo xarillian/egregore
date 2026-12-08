@@ -3,12 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::config::TrackerKind;
+use crate::daemon::comment_handover::comment_key;
+use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, AgentStage, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId,
-    ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
+    AgentLaunchSpec, AgentStage, BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeadCi,
+    IssueId, ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
     TerminalActivity, TerminalInfo,
 };
 
@@ -35,6 +38,7 @@ pub enum Resource {
     Comments,
     ClosedPrs,
     Worktrees,
+    StackedPrs,
 }
 
 impl Resource {
@@ -47,6 +51,7 @@ impl Resource {
             Self::Comments => 1 << 4,
             Self::ClosedPrs => 1 << 5,
             Self::Worktrees => 1 << 6,
+            Self::StackedPrs => 1 << 7,
         }
     }
 }
@@ -64,7 +69,8 @@ impl ResourceSet {
             | Resource::OpenPrs.bit()
             | Resource::Comments.bit()
             | Resource::ClosedPrs.bit()
-            | Resource::Worktrees.bit(),
+            | Resource::Worktrees.bit()
+            | Resource::StackedPrs.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -122,12 +128,23 @@ pub struct WorktreeState {
     pub dirty: bool,
 }
 
+/// Open pull request the ledger recorded as stacked, with the pull request whose head is its recorded base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedPullRequest {
+    pub pr_number: u64,
+    pub recorded_base: String,
+    /// `None` when no pull request has the recorded base as its head.
+    pub underneath: Option<BranchPullRequest>,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    pub default_branch: String,
+    pub tracker: TrackerKind,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
@@ -135,6 +152,21 @@ pub struct ProjectWorld {
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,
     pub worktrees: Observed<Vec<WorktreeState>>,
     pub checkouts: Observed<Vec<Checkout>>,
+    /// New comments on the pull requests and issues an agent's checkout works on, read after the checkouts.
+    pub comments: Observed<Vec<ForgeComment>>,
+    pub stacked_prs: Observed<Vec<StackedPullRequest>>,
+}
+
+impl ProjectWorld {
+    /// Returns the open pull requests whose head branch has a managed worktree.
+    #[must_use]
+    pub fn factory_pull_requests(&self) -> Vec<&OpenPullRequest> {
+        let Some(open_prs) = self.open_prs.as_ref() else {
+            return Vec::new();
+        };
+        let worktrees = self.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
+        open_prs.iter().filter(|pr| worktrees.iter().any(|state| state.worktree.branch == pr.head_ref)).collect()
+    }
 }
 
 /// Immutable point-in-time snapshot across all managed projects and live terminals.
@@ -166,14 +198,6 @@ pub struct PrTriageChange {
     pub current: Option<StatusVerdict>,
 }
 
-/// Conversation comments posted on an open pull request since the previous pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrComments {
-    pub pr_number: u64,
-    pub head_ref: String,
-    pub comments: Vec<IssueComment>,
-}
-
 /// Changes detected for one repository between the previous persisted mirror and the current snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDiff {
@@ -181,7 +205,6 @@ pub struct ProjectDiff {
     pub closed_prs: Vec<ClosedPullRequest>,
     pub ci_changed: Vec<PrCiChange>,
     pub triage_changed: Vec<PrTriageChange>,
-    pub new_comments: Vec<PrComments>,
 }
 
 /// Typed transition set across all repositories computed once per pass.
@@ -210,7 +233,6 @@ fn project_diff(previous: Option<&ProjectMirrorState>, project: &ProjectWorld) -
     let closed_prs = project.closed_prs.as_ref().cloned().unwrap_or_default();
     let mut ci_changed = Vec::new();
     let mut triage_changed = Vec::new();
-    let mut new_comments = Vec::new();
 
     if let Some(open_prs) = project.open_prs.as_ref() {
         for pr in open_prs {
@@ -236,17 +258,10 @@ fn project_diff(previous: Option<&ProjectMirrorState>, project: &ProjectWorld) -
                     current: pr.review_triage.clone(),
                 });
             }
-            if !pr.new_comments.is_empty() {
-                new_comments.push(PrComments {
-                    pr_number: pr.number,
-                    head_ref: pr.head_ref.clone(),
-                    comments: pr.new_comments.clone(),
-                });
-            }
         }
     }
 
-    ProjectDiff { repo: project.repo.clone(), closed_prs, ci_changed, triage_changed, new_comments }
+    ProjectDiff { repo: project.repo.clone(), closed_prs, ci_changed, triage_changed }
 }
 
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
@@ -258,6 +273,8 @@ pub struct LedgerSnapshot {
     /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
     /// agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
+    /// Keys of snapshot comments already handed to an agent or skipped.
+    pub handled_comments: BTreeSet<EffectKey>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -272,6 +289,7 @@ pub struct PassOverlay {
     pub claimed_issues: BTreeSet<(RepoId, IssueId)>,
     pub cooling_harnesses: BTreeSet<String>,
     pub taken_terminal_names: BTreeSet<String>,
+    pub handled_comments: BTreeSet<EffectKey>,
 }
 
 impl PassOverlay {
@@ -326,6 +344,11 @@ impl PassOverlay {
     /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
     pub fn message_terminal(&mut self, address: impl Into<String>) {
         self.messaged_terminals.insert(address.into());
+    }
+
+    /// Records comments handed to an agent or skipped in this pass, by key.
+    pub fn handle_comments(&mut self, keys: impl IntoIterator<Item = EffectKey>) {
+        self.handled_comments.extend(keys);
     }
 }
 
@@ -485,6 +508,25 @@ impl<'a> WorldView<'a> {
         self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
     }
 
+    /// Returns whether the comment under `key` was handed to an agent or skipped, in an earlier pass or this one.
+    #[must_use]
+    pub fn is_comment_handled(&self, key: &EffectKey) -> bool {
+        self.ledger.handled_comments.contains(key) || self.overlay.handled_comments.contains(key)
+    }
+
+    /// Returns when the earliest of `repo`'s snapshot comments that still waits for its agent was created.
+    #[must_use]
+    pub fn pending_comment_floor(&self, repo: &RepoId) -> Option<u64> {
+        let project = self.snapshot.projects.iter().find(|project| &project.repo == repo)?;
+        project
+            .comments
+            .as_ref()?
+            .iter()
+            .filter(|comment| !self.is_comment_handled(&comment_key(repo, comment)))
+            .map(|comment| comment.created_at_epoch_secs)
+            .min()
+    }
+
     /// Returns the dispatch episode count for `(repo, issue_id)`.
     #[must_use]
     pub fn claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> u64 {
@@ -497,12 +539,13 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
+    use crate::config::TrackerKind;
     use crate::daemon::DaemonConfig;
     use crate::daemon::implementing_agent::ImplementingAgent;
     use crate::ports::{
-        AgentLaunchSpec, AgentWork, Checkout, CiFailure, ClosedPullRequest, CommentAuthorKind, HeadCi, IssueComment,
-        IssueId, ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
-        StatusVerdict, TerminalActivity, TerminalInfo,
+        AgentLaunchSpec, AgentWork, Checkout, CiFailure, ClosedPullRequest, HeadCi, IssueId, ManagedWorktree,
+        ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
+        TerminalActivity, TerminalInfo,
     };
 
     use super::{
@@ -515,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn world_diff_detects_ci_triage_comment_and_closed_pr_transitions() {
+    fn world_diff_detects_ci_triage_and_closed_pr_transitions() {
         let green = repo("acme/green");
         let previous = BTreeMap::from([(
             green.clone(),
@@ -537,6 +580,9 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -554,12 +600,6 @@ mod tests {
                         has_newer_run: false,
                     }),
                     review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
-                    new_comments: vec![IssueComment {
-                        author: "maintainer".to_owned(),
-                        body: "Please rebase".to_owned(),
-                        created_at: "2026-12-07T01:00:00Z".to_owned(),
-                        author_kind: CommentAuthorKind::Human,
-                    }],
                 }]),
                 closed_prs: Observed::Fresh(vec![ClosedPullRequest {
                     number: 5,
@@ -570,6 +610,7 @@ mod tests {
                     closed_at_epoch_secs: 180,
                 }]),
                 worktrees: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: Vec::new(),
@@ -585,8 +626,6 @@ mod tests {
         assert_eq!(project.ci_changed[0].previous.as_deref(), Some("passed"));
         assert_eq!(project.triage_changed.len(), 1);
         assert_eq!(project.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
-        assert_eq!(project.new_comments.len(), 1);
-        assert_eq!(project.new_comments[0].comments[0].body, "Please rebase");
     }
 
     #[test]
@@ -597,6 +636,9 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -611,6 +653,7 @@ mod tests {
                     pull_request: PullRequestBranchState::Open,
                     dirty: false,
                 }]),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(vec![Checkout {
                     path: wt_path.clone(),
                     branch: "egregore/1".to_owned(),
@@ -703,12 +746,16 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(vec![
                     Checkout { path: main_path.clone(), branch: "hand-branch".to_owned(), head: "aaa".to_owned() },
                     Checkout { path: wt_path.clone(), branch: "egregore/7".to_owned(), head: "bbb".to_owned() },
@@ -788,12 +835,16 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Skipped,
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Failed(SourceFailure { call: "list checkouts", message: "git failed".to_owned() }),
             }],
             terminals: Vec::new(),

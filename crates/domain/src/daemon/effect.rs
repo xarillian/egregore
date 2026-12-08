@@ -2,15 +2,16 @@
 
 use std::path::PathBuf;
 
+use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
-use crate::ports::{ClosedIssue, IssueId, ManagedWorktree, RepoId};
+use crate::ports::{ClosedIssue, ForgeComment, IssueId, ManagedWorktree, RepoId};
 
 /// Effect kind used to count launch/claim episodes per issue.
 pub const CLAIM: &str = "claim";
 
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectKey {
     pub kind: &'static str,
     pub subject: String,
@@ -34,12 +35,36 @@ pub enum LaunchIntent {
         model: String,
         effort: String,
     },
+    /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
+    Comments { batch: CommentBatch, checkout: PathBuf, harness: String, model: String, effort: String },
 }
 
 /// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
+    Comments(Box<CommentBatch>),
+    StackSettled(Box<StackSettlement>),
+}
+
+/// The pull request under a stacked pull request merged or closed, and the stacked one's agent has yet to hear of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackSettlement {
+    pub repo: RepoId,
+    pub pr_number: u64,
+    pub head_ref: String,
+    pub recorded_base: String,
+    /// Number of the pull request whose head is `recorded_base`.
+    pub underneath: u64,
+    pub outcome: StackOutcome,
+}
+
+/// How the pull request under a stacked pull request ended. A merge names its commit and the base it merged into,
+/// which the stacked pull request moves onto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StackOutcome {
+    Merged { merge_commit_sha: String, new_base: String },
+    Closed,
 }
 
 /// Primitive port mutation executed by the daemon pass executor.
@@ -51,6 +76,10 @@ pub enum Effect {
     ClaimIssue { issue_id: IssueId },
     RemoveIssueLabels { issue_id: IssueId, labels: Vec<String> },
     RecordPause { failed_run_url: String },
+    RecordStackedBase { pr_number: u64, base_ref: String },
+    ChangePullRequestBase { pr_number: u64, underneath: u64, from: String, to: String },
+    ConcludeStackHandover,
+    SkipComment { comment: ForgeComment, reason: SkipReason },
 }
 
 /// Effect targeted at one repository with an optional idempotency key.
@@ -152,6 +181,88 @@ impl Intent {
         Self { repo, key: Some(key), effect: Effect::ClaimIssue { issue_id } }
     }
 
+    /// Constructs an unkeyed intent recording that `pr_number` is stacked on `base_ref`.
+    #[must_use]
+    pub fn record_stacked_base(repo: RepoId, pr_number: u64, base_ref: String) -> Self {
+        Self { repo, key: None, effect: Effect::RecordStackedBase { pr_number, base_ref } }
+    }
+
+    /// Constructs an unkeyed intent moving a stacked pull request from its recorded base onto `new_base`.
+    ///
+    /// The reconciler emits it only while the pull request still targets its recorded base, so observation keeps it
+    /// from running twice.
+    #[must_use]
+    pub fn change_stacked_base(settlement: &StackSettlement, new_base: &str) -> Self {
+        Self {
+            repo: settlement.repo.clone(),
+            key: None,
+            effect: Effect::ChangePullRequestBase {
+                pr_number: settlement.pr_number,
+                underneath: settlement.underneath,
+                from: settlement.recorded_base.clone(),
+                to: new_base.to_owned(),
+            },
+        }
+    }
+
+    /// Constructs the message telling a stacked pull request's agent how the pull request underneath ended, keyed by
+    /// that event.
+    #[must_use]
+    pub fn message_stack_settled(settlement: StackSettlement, terminal: String) -> Self {
+        let key = stack_handover_key(&settlement);
+        let message = format_stack_message(&settlement);
+        Self {
+            repo: settlement.repo.clone(),
+            key: Some(key),
+            effect: Effect::MessageAgent {
+                terminal,
+                message,
+                purpose: MessagePurpose::StackSettled(Box::new(settlement)),
+            },
+        }
+    }
+
+    /// Constructs the intent settling a stacked pull request's hand-over with no agent to tell, keyed as
+    /// [`Intent::message_stack_settled`] is so an agent started later never hears of it.
+    #[must_use]
+    pub fn conclude_stack_handover(settlement: &StackSettlement) -> Self {
+        let key = stack_handover_key(settlement);
+        Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeStackHandover }
+    }
+
+    /// Constructs the intent messaging `batch` to the agent in `terminal`.
+    ///
+    /// It carries no key because the executor records one key per comment.
+    #[must_use]
+    pub fn message_comments(batch: CommentBatch, terminal: String) -> Self {
+        let (repo, message) = (batch.repo.clone(), format_comment_message(&batch));
+        let purpose = MessagePurpose::Comments(Box::new(batch));
+        Self { repo, key: None, effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent launching an agent for `batch` in the existing `checkout` of its branch.
+    ///
+    /// It carries no key because the executor records one key per comment.
+    #[must_use]
+    pub fn launch_for_comments(
+        batch: CommentBatch,
+        checkout: PathBuf,
+        harness: String,
+        model: String,
+        effort: String,
+    ) -> Self {
+        let repo = batch.repo.clone();
+        let launch = LaunchIntent::Comments { batch, checkout, harness, model, effort };
+        Self { repo, key: None, effect: Effect::LaunchAgent(Box::new(launch)) }
+    }
+
+    /// Constructs the intent logging a skipped comment, keyed by the comment so it is logged once.
+    #[must_use]
+    pub fn skip_comment(repo: RepoId, comment: ForgeComment, reason: SkipReason) -> Self {
+        let key = comment_key(&repo, &comment);
+        Self { repo, key: Some(key), effect: Effect::SkipComment { comment, reason } }
+    }
+
     /// Constructs a closed-issue label release intent keyed by issue and close timestamp.
     #[must_use]
     pub fn release_issue(repo: RepoId, issue: ClosedIssue) -> Self {
@@ -187,6 +298,36 @@ pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
     )
 }
 
+/// Formats the single-line message telling a stacked pull request's agent how the pull request underneath ended.
+#[must_use]
+pub fn format_stack_message(settlement: &StackSettlement) -> String {
+    let StackSettlement { repo, pr_number, head_ref, recorded_base, underneath, outcome } = settlement;
+    let lead = format!("{repo} pull request #{underneath}, the base of your pull request #{pr_number},");
+    match outcome {
+        StackOutcome::Merged { merge_commit_sha, new_base } => format!(
+            "{lead} merged as {merge_commit_sha}. Pull request #{pr_number} now targets `{new_base}`. Work you held for \
+             #{underneath} can go on. egregore will bring `{new_base}` into your branch `{head_ref}`, or ask you to \
+             resolve conflicts if it cannot."
+        ),
+        StackOutcome::Closed => {
+            format!("{lead} closed without merging. Pull request #{pr_number} still targets `{recorded_base}`.")
+        }
+    }
+}
+
+/// Names the event, not only the base, so a pull request underneath that closes and later merges hands over twice.
+fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
+    let ended = match settlement.outcome {
+        StackOutcome::Merged { .. } => "merged",
+        StackOutcome::Closed => "closed",
+    };
+    EffectKey {
+        kind: "stack",
+        subject: format!("{} pull request {}", settlement.repo, settlement.pr_number),
+        event: format!("base {}: pull request {} {ended}", settlement.recorded_base, settlement.underneath),
+    }
+}
+
 fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
     EffectKey {
         kind: "repair",
@@ -197,9 +338,45 @@ fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
 
 #[cfg(test)]
 mod tests {
-    use super::{Intent, format_ci_repair_message};
+    use super::{Intent, StackOutcome, StackSettlement, format_ci_repair_message, format_stack_message};
     use crate::daemon::CiRepairCandidate;
     use crate::ports::RepoId;
+
+    fn settlement(outcome: StackOutcome) -> StackSettlement {
+        StackSettlement {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number: 105,
+            head_ref: "egregore/issue-105".to_owned(),
+            recorded_base: "egregore/issue-87".to_owned(),
+            underneath: 87,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn a_merged_base_message_names_both_pull_requests_the_merge_commit_and_the_new_base() {
+        let merged = StackOutcome::Merged { merge_commit_sha: "abc123".to_owned(), new_base: "main".to_owned() };
+
+        let message = format_stack_message(&settlement(merged));
+
+        assert_eq!(
+            message,
+            "acme/app pull request #87, the base of your pull request #105, merged as abc123. Pull request #105 now \
+             targets `main`. Work you held for #87 can go on. egregore will bring `main` into your branch \
+             `egregore/issue-105`, or ask you to resolve conflicts if it cannot."
+        );
+    }
+
+    #[test]
+    fn a_closed_base_message_says_it_closed_unmerged_and_names_the_unchanged_base() {
+        let message = format_stack_message(&settlement(StackOutcome::Closed));
+
+        assert_eq!(
+            message,
+            "acme/app pull request #87, the base of your pull request #105, closed without merging. Pull request #105 \
+             still targets `egregore/issue-87`."
+        );
+    }
 
     fn candidate(run_url: &str) -> CiRepairCandidate {
         CiRepairCandidate {
