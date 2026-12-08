@@ -17,7 +17,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{CodeForge, IssueTracker, LedgerStore, RepoId};
+use egregore_domain::ports::{CodeForge, IssueTracker, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, written_field,
@@ -343,7 +343,8 @@ fn github_merges_nothing_while_a_review_thread_is_unresolved_or_main_is_red() ->
 
     assert_eq!(writes_to(&server, GITHUB_MERGE), Vec::<String>::new(), "red CI on main holds the merge");
     let paused = format!(
-        "Paused merges and branch updates in acme/app because its default branch CI failed in {FAILED_MAIN_RUN}."
+        "Paused dispatch, merges, and branch updates in acme/app because its default branch CI failed in \
+         {FAILED_MAIN_RUN}."
     );
     assert_eq!(count(&factory.log_messages()?, &paused), 1);
     Ok(())
@@ -415,9 +416,7 @@ fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_
     let told = format!("Told terminal t7 that acme/app pull request #7 conflicts with main at {TIP} (attempt 1).");
     assert_eq!(count(&factory.log_messages()?, &told), 1);
 
-    let reopened = factory.ledger()?;
-    assert_eq!(reopened.conflict_repair_attempts(&RepoId::parse("acme/app")?, 7, HEAD)?, 1);
-    factory.pass(&forge, &reopened)?;
+    factory.pass(&forge, &factory.ledger()?)?;
     assert_eq!(factory.sends()?.len(), 1, "max_ci_repair_attempts = 1 stops a second hand-over");
     Ok(())
 }

@@ -5,10 +5,9 @@
 //! Each hand-over counts toward `max_ci_repair_attempts` for the pull request's head, apart from its CI repairs.
 
 use crate::daemon::effect::Intent;
-use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::reconciler::{Reconciler, Slots};
+use crate::daemon::reconciler::{BranchHandover, Reconciler, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::ports::{Mergeability, RepoId};
+use crate::ports::{Mergeability, OpenPullRequest, RepoId};
 
 /// Factory pull request that conflicts with the default branch, with the hand-over attempt this would be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +19,7 @@ pub struct ConflictRepair {
     pub head_ref: String,
     pub default_branch: String,
     pub default_tip: String,
-    pub attempt: u32,
+    pub attempt: u64,
 }
 
 /// Formats the single-line message handing a conflict to the agent on the pull request's branch.
@@ -51,6 +50,12 @@ impl Reconciler for ConflictHandover {
     }
 }
 
+/// Returns whether the forge reports that `pr`, which targets `default_branch`, conflicts with it.
+#[must_use]
+pub fn conflicts_with_default_branch(pr: &OpenPullRequest, default_branch: &str) -> bool {
+    pr.base_ref == default_branch && pr.mergeable == Mergeability::Conflicting
+}
+
 /// Returns the factory pull requests on the default branch that the forge reports conflicting and whose head has
 /// attempts left. External and stacked pull requests never qualify.
 fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepair> {
@@ -60,10 +65,10 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
     project
         .factory_pull_requests()
         .into_iter()
-        .filter(|pr| pr.base_ref == project.default_branch && pr.mergeable == Mergeability::Conflicting)
+        .filter(|pr| conflicts_with_default_branch(pr, &project.default_branch))
         .filter_map(|pr| {
             let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            (attempts < world.config.max_ci_repair_attempts).then(|| ConflictRepair {
+            (attempts < u64::from(world.config.max_ci_repair_attempts)).then(|| ConflictRepair {
                 repo: project.repo.clone(),
                 pr_number: pr.number,
                 title: pr.title.clone(),
@@ -78,18 +83,12 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
 }
 
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair) -> Option<Intent> {
-    match world.implementing_agent(&conflict.repo, &conflict.head_ref)? {
-        ImplementingAgent::Ready(terminal) => {
-            slots.occupy_terminal(terminal);
-            Some(Intent::message_conflict(conflict, terminal.address.clone()))
+    Some(match slots.hand_over_on_branch(world, &conflict.repo, &conflict.head_ref)? {
+        BranchHandover::Message(terminal) => Intent::message_conflict(conflict, terminal),
+        BranchHandover::Launch(checkout, harness, model, effort) => {
+            Intent::repair_conflict(conflict, checkout, harness, model, effort)
         }
-        ImplementingAgent::Absent => {
-            let checkout = world.checkout_for_branch(&conflict.repo, &conflict.head_ref)?.path.clone();
-            let (harness, model, effort) = slots.take_repair_harness(world, &conflict.repo)?;
-            Some(Intent::repair_conflict(conflict, checkout, harness, model, effort))
-        }
-        ImplementingAgent::Busy => None,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -175,7 +174,7 @@ mod tests {
         }
     }
 
-    fn attempts(conflicts: u32, ci_repairs: u32) -> LedgerSnapshot {
+    fn attempts(conflicts: u64, ci_repairs: u32) -> LedgerSnapshot {
         let key = (repo(), 7, "sha-7".to_owned());
         LedgerSnapshot {
             conflict_repair_attempts: BTreeMap::from([(key.clone(), conflicts)]),
@@ -203,7 +202,7 @@ default_effort = \"high\"
         ConflictHandover.reconcile(&view)
     }
 
-    fn repair(attempt: u32) -> ConflictRepair {
+    fn repair(attempt: u64) -> ConflictRepair {
         ConflictRepair {
             repo: repo(),
             pr_number: 7,
@@ -231,7 +230,7 @@ default_effort = \"high\"
         let key = intents[0].key.as_ref().expect("a hand-over is keyed");
         assert_eq!(
             (key.kind, key.subject.as_str(), key.event.as_str()),
-            ("conflict", "acme/app pull request 7", "sha-7 attempt 1")
+            ("conflict", "acme/app pull request 7 at sha-7", "attempt 1")
         );
     }
 

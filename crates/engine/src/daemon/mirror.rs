@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::comment_handover::{comment_key, watched_targets};
-use egregore_domain::daemon::effect::{CLAIM, RETURN, handover_key, issue_subject, pr_subject};
+use egregore_domain::daemon::conflict_handover::conflicts_with_default_branch;
+use egregore_domain::daemon::effect::{
+    CLAIM, CONFLICT, RETURN, conflict_subject, handover_key, issue_subject, pr_subject,
+};
 use egregore_domain::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, MergeState, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest,
@@ -14,8 +17,8 @@ use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    BranchUpdate, Checkout, ClosedPullRequest, CodeForge, ForgeComment, HeadCi, IssueId, Mergeability, ObservedPr,
-    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase, WorktreeManager,
+    BranchUpdate, Checkout, ClosedPullRequest, CodeForge, ForgeComment, HeadCi, IssueId, ObservedPr, OpenPullRequest,
+    ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -314,12 +317,9 @@ fn read_merge_state(
 ) -> Observed<MergeState> {
     let default_branch = &project.config.default_branch;
     let merging = project.config.review.auto_merge.merge_method().is_some();
-    let candidates: Vec<&OpenPullRequest> = open_prs
-        .iter()
-        .filter(|pr| merging && pr.mergeable == Mergeability::Clean && is_merge_candidate(pr, default_branch))
-        .collect();
-    let conflicting =
-        open_prs.iter().any(|pr| pr.mergeable == Mergeability::Conflicting && pr.base_ref == *default_branch);
+    let candidates: Vec<&OpenPullRequest> =
+        open_prs.iter().filter(|pr| merging && is_merge_candidate(pr, default_branch)).collect();
+    let conflicting = open_prs.iter().any(|pr| conflicts_with_default_branch(pr, default_branch));
     if candidates.is_empty() && !conflicting {
         return Observed::Skipped;
     }
@@ -456,11 +456,11 @@ fn load_ledger_snapshot(
                     )?;
                     ci_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
                 }
-                if pr.mergeable == Mergeability::Conflicting {
+                if conflicts_with_default_branch(pr, &project.default_branch) {
                     let attempts = deps.check(
                         Some(&project.repo),
-                        "read conflict repair attempts",
-                        deps.ledger.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha),
+                        "count conflict hand-overs",
+                        deps.ledger.count_effects(CONFLICT, &conflict_subject(&project.repo, pr.number, &pr.head_sha)),
                     )?;
                     conflict_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
                 }

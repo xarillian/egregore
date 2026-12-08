@@ -181,13 +181,8 @@ impl GitLabAdapter {
         read_json_response("POST", path, response)
     }
 
-    /// Sends a JSON `PUT` and hands back the status and body whatever the status, for a caller that reads a refusal.
-    fn put_for_status(&self, path: &str, payload: &serde_json::Value) -> Result<(u16, String)> {
-        let url = format!("{}{path}", self.api_base_url);
-        let mut response =
-            self.apply_headers(self.agent.put(&url)).send_json(payload).map_err(|err| Error::Http(err.to_string()))?;
-        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-        Ok((response.status().as_u16(), body))
+    fn put_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        self.apply_headers(self.agent.put(&format!("{}{path}", self.api_base_url)))
     }
 
     fn rest_put<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: Option<&B>) -> Result<T> {
@@ -556,14 +551,12 @@ impl CodeForge for GitLabAdapter {
     fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
         let path = format!("/projects/{}/merge_requests/{number}/merge", self.encoded_project());
         let payload = serde_json::json!({ "sha": head_sha, "squash": method == MergeMethod::Squash });
-        let (status, body) = self.put_for_status(&path, &payload)?;
-        crate::head_guarded(&format!("PUT {path}"), status, &body, Some(409))
+        crate::put_head_guarded(self.put_request(&path), &path, &payload, Some(409))
     }
 
     fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("/projects/{}/merge_requests/{number}/rebase", self.encoded_project());
-        let (status, body) = self.put_for_status(&path, &serde_json::json!({}))?;
-        crate::head_guarded(&format!("PUT {path}"), status, &body, None)
+        crate::put_head_guarded(self.put_request(&path), &path, &serde_json::json!({}), None)
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
@@ -575,7 +568,7 @@ impl CodeForge for GitLabAdapter {
         let mut out = Vec::with_capacity(open_mrs.len());
         for mr in open_mrs {
             let review_triage = self.review_triage_verdict(&mr.sha)?;
-            let passed = review_triage.as_ref().is_some_and(|verdict| verdict.state == "success");
+            let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
             let mergeable = mr.mergeability();
             out.push(OpenPullRequest {
                 number: mr.iid,

@@ -590,6 +590,12 @@ pub struct StatusVerdict {
 }
 
 impl StatusVerdict {
+    /// Returns whether the verdict lets the pull request merge.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.state == "success"
+    }
+
     /// Returns the state followed by the description, such as `success: Bypassed by the maintainer`.
     #[must_use]
     pub fn describe(&self) -> String {
@@ -658,13 +664,12 @@ pub enum HeadGuarded {
     HeadMoved,
 }
 
-/// Default branch the daemon brought into a pull request's branch, recorded so its agent hears of it once the new
-/// head shows.
+/// Pull request head the daemon asked the forge to bring the default branch into, recorded so its agent hears of the
+/// update once the new head shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchUpdate {
     pub pr_number: u64,
     pub old_head_sha: String,
-    pub default_tip_sha: String,
     pub updated_at: u64,
 }
 
@@ -1615,20 +1620,6 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on write failure.
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()>;
-
-    /// Returns prior conflict hand-overs recorded for `(repo, pr_number, head_sha)`, counted apart from CI repairs.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on query failure.
-    fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32>;
-
-    /// Records a conflict hand-over and returns the updated attempt count for `(repo, pr_number, head_sha)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on write failure.
-    fn record_conflict_repair_attempt(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32>;
 
     /// Records that the daemon asked the forge to bring the default branch into a pull request in `repo`.
     ///

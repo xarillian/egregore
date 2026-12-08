@@ -17,6 +17,9 @@ pub const CLAIM: &str = "claim";
 /// Effect kind used to count the closes of a pull request that returned its issue to implementation.
 pub const RETURN: &str = "return";
 
+/// Effect kind used to count the conflict hand-overs on a pull request's head, apart from its CI repairs.
+pub const CONFLICT: &str = "conflict";
+
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectKey {
@@ -146,9 +149,6 @@ pub enum Effect {
         pr_number: u64,
         head_sha: String,
         default_tip: String,
-    },
-    PauseMerges {
-        failed_run_url: String,
     },
 }
 
@@ -318,14 +318,6 @@ impl Intent {
             event: format!("{head_sha} onto {default_tip}"),
         };
         Self { repo, key: Some(key), effect: Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } }
-    }
-
-    /// Constructs the intent logging that `repo` merges nothing while its default branch CI is red, keyed by the
-    /// failing run so it logs once per failure.
-    #[must_use]
-    pub fn pause_merges(repo: RepoId, failed_run_url: String) -> Self {
-        let key = EffectKey { kind: "merge-pause", subject: repo.to_string(), event: failed_run_url.clone() };
-        Self { repo, key: Some(key), effect: Effect::PauseMerges { failed_run_url } }
     }
 
     /// Constructs the message telling the agent in `terminal` that the default branch came into its branch.
@@ -526,10 +518,17 @@ fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
 
 fn conflict_key(conflict: &ConflictRepair) -> EffectKey {
     EffectKey {
-        kind: "conflict",
-        subject: pr_subject(&conflict.repo, conflict.pr_number),
-        event: format!("{} attempt {}", conflict.head_sha, conflict.attempt),
+        kind: CONFLICT,
+        subject: conflict_subject(&conflict.repo, conflict.pr_number, &conflict.head_sha),
+        event: format!("attempt {}", conflict.attempt),
     }
+}
+
+/// Formats the ledger subject of the conflict hand-overs on pull request `pr_number` at `head_sha`, so counting
+/// effects of kind [`CONFLICT`] under it counts that head's attempts.
+#[must_use]
+pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String {
+    format!("{} at {head_sha}", pr_subject(repo, pr_number))
 }
 
 #[cfg(test)]

@@ -9,18 +9,20 @@ use crate::daemon::effect::{EffectKey, Intent, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
-use crate::ports::{BranchUpdate, Mergeability, OpenPullRequest, RepoId};
+use crate::ports::{BranchUpdate, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
 /// Effect kind recording that an agent heard of, or had no agent to hear of, a branch update.
 pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
 
 /// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
-/// branch, `Review triage` passed on its head, and no review thread waits for an answer.
+/// branch, `Review triage` passed on its head, no review thread waits for an answer, and the forge reports that it
+/// merges cleanly.
 #[must_use]
 pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str) -> bool {
     pr.base_ref == default_branch
-        && pr.review_triage.as_ref().is_some_and(|verdict| verdict.state == "success")
+        && pr.review_triage.as_ref().is_some_and(StatusVerdict::passed)
         && !pr.unresolved_threads
+        && pr.mergeable == Mergeability::Clean
 }
 
 /// Returns the key recording that the agent on pull request `pr_number` heard of the update from `old_head_sha`.
@@ -76,17 +78,16 @@ impl Reconciler for MergeQueue {
 }
 
 /// Merges the oldest pull request the queue can act on when its head is built on the default branch tip, and
-/// otherwise brings the tip into it. A red default branch pauses both.
+/// otherwise brings the tip into it. Neither happens unless default-branch CI reads green: dispatch logs the pause for
+/// a red branch.
 fn next_step(project: &ProjectWorld) -> Option<Intent> {
+    let Observed::Fresh(None) = project.default_branch_failure else {
+        return None;
+    };
     let method = project.auto_merge.merge_method()?;
     let merge_state = project.merge_state.as_ref()?;
     let next = oldest_actionable(project, merge_state)?;
     let repo = project.repo.clone();
-    match &project.default_branch_failure {
-        Observed::Fresh(None) => {}
-        Observed::Fresh(Some(failed_run_url)) => return Some(Intent::pause_merges(repo, failed_run_url.clone())),
-        Observed::Failed(_) | Observed::Skipped => return None,
-    }
     let head_sha = next.head_sha.clone();
     if merge_state.current.contains(&next.number) {
         Some(Intent::merge_pull_request(repo, next.number, head_sha, method))
@@ -108,7 +109,7 @@ fn oldest_actionable<'a>(project: &'a ProjectWorld, merge_state: &MergeState) ->
     let updatable = |pr: &OpenPullRequest| factory.iter().any(|owned| owned.number == pr.number);
     open_prs
         .iter()
-        .filter(|pr| is_merge_candidate(pr, &project.default_branch) && pr.mergeable == Mergeability::Clean)
+        .filter(|pr| is_merge_candidate(pr, &project.default_branch))
         .filter(|pr| merge_state.current.contains(&pr.number) || updatable(pr))
         .min_by_key(|pr| pr.number)
 }
@@ -308,13 +309,13 @@ mod tests {
     }
 
     #[test]
-    fn a_red_default_branch_merges_and_updates_nothing_and_logs_the_pause() {
+    fn a_red_default_branch_merges_and_updates_nothing() {
         let red = ProjectWorld {
             default_branch_failure: Observed::Fresh(Some(RED_RUN.to_owned())),
             ..project(vec![candidate(5), candidate(7)], &[7])
         };
 
-        assert_eq!(step(red), [Intent::pause_merges(repo(), RED_RUN.to_owned())]);
+        assert_eq!(step(red), []);
     }
 
     #[test]
@@ -382,12 +383,7 @@ mod tests {
     }
 
     fn pending(number: u64, old_head_sha: &str) -> LedgerSnapshot {
-        let update = BranchUpdate {
-            pr_number: number,
-            old_head_sha: old_head_sha.to_owned(),
-            default_tip_sha: TIP.to_owned(),
-            updated_at: 900,
-        };
+        let update = BranchUpdate { pr_number: number, old_head_sha: old_head_sha.to_owned(), updated_at: 900 };
         LedgerSnapshot { pending_branch_updates: BTreeMap::from([(repo(), vec![update])]), ..LedgerSnapshot::default() }
     }
 

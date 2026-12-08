@@ -474,7 +474,7 @@ pub struct LedgerSnapshot {
     /// Keys of snapshot comments already handed to an agent or skipped.
     pub handled_comments: BTreeSet<EffectKey>,
     /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
-    pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
+    pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
     /// Latest branch update of each open pull request whose agent has yet to hear of it.
     pub pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     /// Closes of each open pull request that returned its issue to implementation, by repository and number.
@@ -702,7 +702,7 @@ impl<'a> WorldView<'a> {
 
     /// Returns prior conflict hand-overs recorded for `(repo, pr_number, head_sha)`.
     #[must_use]
-    pub fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u32 {
+    pub fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u64 {
         self.ledger.conflict_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 

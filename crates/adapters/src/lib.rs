@@ -73,15 +73,24 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
     encoded
 }
 
-/// Reads the forge's answer to `call`, a write that may name the head SHA it expects. `moved_status` is the status
-/// the forge answers when the branch moved first, or `None` when the write names no head.
-pub(crate) fn head_guarded(call: &str, status: u16, body: &str, moved_status: Option<u16>) -> Result<HeadGuarded> {
+/// Sends `payload` with `request`, a `PUT` to `path` that may name the head SHA it expects, and reads the forge's
+/// answer. `moved_status` is the status the forge answers when the branch moved first, or `None` when the write
+/// names no head.
+pub(crate) fn put_head_guarded(
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    path: &str,
+    payload: &serde_json::Value,
+    moved_status: Option<u16>,
+) -> Result<HeadGuarded> {
+    let mut response = request.send_json(payload).map_err(|err| Error::Http(err.to_string()))?;
+    let status = response.status().as_u16();
     if (200..300).contains(&status) {
         Ok(HeadGuarded::Applied)
     } else if moved_status == Some(status) {
         Ok(HeadGuarded::HeadMoved)
     } else {
-        Err(Error::Forge(format!("{call} failed with HTTP {status}: {body}")))
+        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+        Err(Error::Forge(format!("PUT {path} failed with HTTP {status}: {body}")))
     }
 }
 

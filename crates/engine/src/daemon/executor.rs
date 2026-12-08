@@ -180,10 +180,6 @@ impl Executor<'_> {
             Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } => {
                 self.update_branch(&intent.repo, *pr_number, head_sha, default_tip)?
             }
-            Effect::PauseMerges { failed_run_url } => {
-                self.log(&DaemonEvent::MergesPaused { repo: &intent.repo, failed_run_url })?;
-                Applied::Done
-            }
         };
         if applied == Applied::Done
             && let Some(key) = &intent.key
@@ -232,28 +228,23 @@ impl Executor<'_> {
                 self.issue_agent(plan, AgentStage::Implement, snapshot, overlay)?
             }
             LaunchIntent::CiRepair { candidate, checkout, harness, model, effort } => {
-                let project = self.project(&candidate.repo)?;
                 let worktree = match checkout {
                     Some(existing) => existing.clone(),
-                    None => self.open_worktree(project, &format!("pr-{}", candidate.pr_number), &candidate.head_ref)?,
+                    None => {
+                        let project = self.project(&candidate.repo)?;
+                        self.open_worktree(project, &format!("pr-{}", candidate.pr_number), &candidate.head_ref)?
+                    }
                 };
-                let taken = self.taken_names(snapshot, overlay);
-                let servitor = Servitor::for_pull_request(candidate.pr_number, &candidate.title, &taken);
-                let marker = branch_marker(snapshot, project, &candidate.head_ref, candidate.pr_number);
-                AgentLaunchSpec {
-                    name: servitor.name,
-                    title: servitor.title,
-                    heading: servitor.heading,
-                    repo: candidate.repo.clone(),
-                    harness: harness.clone(),
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    work: AgentWork::Repair { pr_number: candidate.pr_number },
-                    prompt: format_ci_repair_prompt(candidate, &worktree, &marker),
+                let target = RepairTarget {
+                    repo: &candidate.repo,
+                    pr_number: candidate.pr_number,
+                    title: &candidate.title,
+                    head_ref: &candidate.head_ref,
                     worktree,
-                    branch: candidate.head_ref.clone(),
-                    cargo_target_dir: self.cargo_target_dir(project),
-                }
+                };
+                self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
+                    format_ci_repair_prompt(candidate, worktree, marker)
+                })?
             }
             LaunchIntent::Comments { batch, checkout, harness, model, effort } => {
                 let project = self.project(&batch.repo)?;
@@ -283,24 +274,16 @@ impl Executor<'_> {
                 }
             }
             LaunchIntent::ConflictRepair { conflict, checkout, harness, model, effort } => {
-                let project = self.project(&conflict.repo)?;
-                let taken = self.taken_names(snapshot, overlay);
-                let servitor = Servitor::for_pull_request(conflict.pr_number, &conflict.title, &taken);
-                let marker = branch_marker(snapshot, project, &conflict.head_ref, conflict.pr_number);
-                AgentLaunchSpec {
-                    name: servitor.name,
-                    title: servitor.title,
-                    heading: servitor.heading,
-                    repo: conflict.repo.clone(),
-                    harness: harness.clone(),
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    work: AgentWork::Repair { pr_number: conflict.pr_number },
-                    prompt: format_conflict_prompt(conflict, checkout, &marker),
+                let target = RepairTarget {
+                    repo: &conflict.repo,
+                    pr_number: conflict.pr_number,
+                    title: &conflict.title,
+                    head_ref: &conflict.head_ref,
                     worktree: checkout.clone(),
-                    branch: conflict.head_ref.clone(),
-                    cargo_target_dir: self.cargo_target_dir(project),
-                }
+                };
+                self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
+                    format_conflict_prompt(conflict, worktree, marker)
+                })?
             }
         };
 
@@ -350,7 +333,6 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::CommentsLaunched { batch, agent: &agent })?;
             }
             LaunchIntent::ConflictRepair { conflict, .. } => {
-                self.record_conflict_attempt(conflict)?;
                 overlay.add_agent(&spec, terminal_address);
                 self.log(&DaemonEvent::ConflictLaunched { conflict, agent: &agent })?;
             }
@@ -463,7 +445,6 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::BranchUpdateMessaged { notice, terminal })?;
             }
             MessagePurpose::Conflict(conflict) => {
-                self.record_conflict_attempt(conflict)?;
                 self.log(&DaemonEvent::ConflictMessaged { conflict, terminal })?;
             }
         }
@@ -494,12 +475,8 @@ impl Executor<'_> {
         let project = self.project(repo)?;
         match attempt("update pull request branch", project.forge.update_pull_request_branch(pr_number, head_sha))? {
             HeadGuarded::Applied => {
-                let update = BranchUpdate {
-                    pr_number,
-                    old_head_sha: head_sha.to_owned(),
-                    default_tip_sha: default_tip.to_owned(),
-                    updated_at: self.now_epoch_secs,
-                };
+                let update =
+                    BranchUpdate { pr_number, old_head_sha: head_sha.to_owned(), updated_at: self.now_epoch_secs };
                 attempt("record branch update", self.deps.ledger.record_branch_update(repo, &update))?;
                 let default_branch = &project.config.default_branch;
                 self.log(&DaemonEvent::BranchUpdated { repo, pr_number, head_sha, default_branch, default_tip })?;
@@ -512,12 +489,6 @@ impl Executor<'_> {
     fn defer(&self, repo: &RepoId, pr_number: u64, head_sha: &str, step: QueueStep) -> Outcome<Applied> {
         self.log(&DaemonEvent::MergeDeferred { repo, pr_number, head_sha, step })?;
         Ok(Applied::Deferred)
-    }
-
-    fn record_conflict_attempt(&self, conflict: &ConflictRepair) -> Outcome<()> {
-        let recorded =
-            self.deps.ledger.record_conflict_repair_attempt(&conflict.repo, conflict.pr_number, &conflict.head_sha);
-        attempt("record conflict repair attempt", recorded).map(drop)
     }
 
     fn change_base(&self, repo: &RepoId, pr_number: u64, underneath: u64, from: &str, to: &str) -> Outcome<Applied> {
@@ -626,6 +597,35 @@ impl Executor<'_> {
         Ok(Applied::RateLimited)
     }
 
+    /// Builds the launch spec of a repair agent on `target`, writing its prompt with the branch's agent marker.
+    fn repair_spec(
+        &self,
+        target: RepairTarget<'_>,
+        [harness, model, effort]: [&String; 3],
+        snapshot: &WorldSnapshot,
+        overlay: &PassOverlay,
+        prompt: impl FnOnce(&Path, &AgentMarker) -> String,
+    ) -> Outcome<AgentLaunchSpec> {
+        let project = self.project(target.repo)?;
+        let taken = self.taken_names(snapshot, overlay);
+        let servitor = Servitor::for_pull_request(target.pr_number, target.title, &taken);
+        let marker = branch_marker(snapshot, project, target.head_ref, target.pr_number);
+        Ok(AgentLaunchSpec {
+            name: servitor.name,
+            title: servitor.title,
+            heading: servitor.heading,
+            repo: target.repo.clone(),
+            harness: harness.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+            work: AgentWork::Repair { pr_number: target.pr_number },
+            prompt: prompt(&target.worktree, &marker),
+            worktree: target.worktree,
+            branch: target.head_ref.to_owned(),
+            cargo_target_dir: self.cargo_target_dir(project),
+        })
+    }
+
     fn taken_names(&self, snapshot: &WorldSnapshot, overlay: &PassOverlay) -> BTreeSet<String> {
         let mut names = overlay.taken_terminal_names.clone();
         for term in &snapshot.terminals {
@@ -682,6 +682,15 @@ fn run_record(spec: &AgentLaunchSpec, issue_id: &IssueId, started_at: u64) -> Ru
 }
 
 /// Returns the marker of the agent on `branch`, the head of pull request `pr_number` in `project`.
+/// Pull request a repair agent works on, and the checkout it works in.
+struct RepairTarget<'a> {
+    repo: &'a RepoId,
+    pr_number: u64,
+    title: &'a str,
+    head_ref: &'a str,
+    worktree: PathBuf,
+}
+
 fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> AgentMarker {
     let issues = snapshot
         .projects

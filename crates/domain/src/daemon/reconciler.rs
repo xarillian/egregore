@@ -1,6 +1,7 @@
 //! Pure policy reconcilers transforming [`WorldView`] into idempotent [`Intent`] values.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use crate::daemon::comment_handover::CommentHandover;
 use crate::daemon::conflict_handover::ConflictHandover;
@@ -528,6 +529,14 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     DispatchForecast { dispatched, waiting }
 }
 
+/// How work on a branch reaches its implementing agent.
+pub(crate) enum BranchHandover {
+    /// Message the ready agent in this terminal.
+    Message(String),
+    /// Launch an agent in this checkout on this harness, model, and effort.
+    Launch(PathBuf, String, String, String),
+}
+
 /// Busy harness slots and per-project runs, counted from live terminals and updated as a reconciler plans launches.
 pub(crate) struct Slots {
     harnesses: Vec<ActiveHarnessState>,
@@ -564,6 +573,28 @@ impl Slots {
             select_repair_harness(world.config, &self.harnesses, &self.repo_counts, repo, world.snapshot.current_hour)?;
         self.occupy(&picked.0, repo);
         Some(picked)
+    }
+
+    /// Decides how work on `branch` reaches its implementing agent: a message to a ready agent, a launch in the
+    /// branch's checkout on a free repair harness when none is alive, or nothing while the agent is busy.
+    pub(crate) fn hand_over_on_branch(
+        &mut self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+        branch: &str,
+    ) -> Option<BranchHandover> {
+        match world.implementing_agent(repo, branch)? {
+            ImplementingAgent::Ready(terminal) => {
+                self.occupy_terminal(terminal);
+                Some(BranchHandover::Message(terminal.address.clone()))
+            }
+            ImplementingAgent::Absent => {
+                let checkout = world.checkout_for_branch(repo, branch)?.path.clone();
+                let (harness, model, effort) = self.take_repair_harness(world, repo)?;
+                Some(BranchHandover::Launch(checkout, harness, model, effort))
+            }
+            ImplementingAgent::Busy => None,
+        }
     }
 
     fn occupy(&mut self, harness: &str, repo: &RepoId) {

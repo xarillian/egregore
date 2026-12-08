@@ -217,16 +217,8 @@ impl GitHubAdapter {
             .map_err(|err| Error::Forge(format!("{method} {path} returned invalid JSON: {err}")))
     }
 
-    /// Sends a JSON `PUT` and hands back the status and body whatever the status, for a caller that reads a refusal.
-    fn put_for_status(&self, path: &str, payload: &serde_json::Value) -> Result<(u16, String)> {
-        let url = format!("{}{path}", self.rest_base_url);
-        let mut response = self
-            .apply_headers(self.agent.put(&url))
-            .header("Content-Type", "application/json")
-            .send_json(payload)
-            .map_err(|err| Error::Http(err.to_string()))?;
-        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-        Ok((response.status().as_u16(), body))
+    fn rest_put_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        self.apply_headers(self.agent.put(&format!("{}{path}", self.rest_base_url)))
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
@@ -648,15 +640,13 @@ impl CodeForge for GitHubAdapter {
     fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/merge", self.repo_path());
         let payload = serde_json::json!({ "sha": head_sha, "merge_method": rest_merge_method(method) });
-        let (status, body) = self.put_for_status(&path, &payload)?;
-        crate::head_guarded(&format!("PUT {path}"), status, &body, Some(409))
+        crate::put_head_guarded(self.rest_put_request(&path), &path, &payload, Some(409))
     }
 
     fn update_pull_request_branch(&self, number: u64, expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/update-branch", self.repo_path());
         let payload = serde_json::json!({ "expected_head_sha": expected_head_sha });
-        let (status, body) = self.put_for_status(&path, &payload)?;
-        crate::head_guarded(&format!("PUT {path}"), status, &body, Some(422))
+        crate::put_head_guarded(self.rest_put_request(&path), &path, &payload, Some(422))
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {

@@ -10,8 +10,7 @@ use std::fmt;
 use crate::config::TrackerKind;
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{EffectKey, Intent};
-use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::reconciler::{Reconciler, Slots};
+use crate::daemon::reconciler::{BranchHandover, Reconciler, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 
@@ -262,18 +261,12 @@ fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReaso
 }
 
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> Option<Intent> {
-    match world.implementing_agent(&batch.repo, &batch.branch)? {
-        ImplementingAgent::Ready(terminal) => {
-            slots.occupy_terminal(terminal);
-            Some(Intent::message_comments(batch, terminal.address.clone()))
+    Some(match slots.hand_over_on_branch(world, &batch.repo, &batch.branch)? {
+        BranchHandover::Message(terminal) => Intent::message_comments(batch, terminal),
+        BranchHandover::Launch(checkout, harness, model, effort) => {
+            Intent::launch_for_comments(batch, checkout, harness, model, effort)
         }
-        ImplementingAgent::Absent => {
-            let checkout = world.checkout_for_branch(&batch.repo, &batch.branch)?.path.clone();
-            let (harness, model, effort) = slots.take_repair_harness(world, &batch.repo)?;
-            Some(Intent::launch_for_comments(batch, checkout, harness, model, effort))
-        }
-        ImplementingAgent::Busy => None,
-    }
+    })
 }
 
 /// Branch a comment goes to, what the agent there works for, and the title of that work.
@@ -511,8 +504,7 @@ mod tests {
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover
             | Effect::MergePullRequest { .. }
-            | Effect::UpdatePullRequestBranch { .. }
-            | Effect::PauseMerges { .. } => None,
+            | Effect::UpdatePullRequestBranch { .. } => None,
         }
     }
 

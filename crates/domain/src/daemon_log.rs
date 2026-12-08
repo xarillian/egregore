@@ -137,10 +137,6 @@ pub enum DaemonEvent<'a> {
         head_sha: &'a str,
         step: QueueStep,
     },
-    MergesPaused {
-        repo: &'a RepoId,
-        failed_run_url: &'a str,
-    },
     BranchUpdateMessaged {
         notice: &'a BranchUpdateNotice,
         terminal: &'a str,
@@ -376,9 +372,6 @@ impl DaemonEvent<'_> {
                  before the {}.",
                 step.describe()
             ),
-            Self::MergesPaused { repo, failed_run_url } => format!(
-                "Paused merges and branch updates in {repo} because its default branch CI failed in {failed_run_url}."
-            ),
             Self::BranchUpdateMessaged { notice, terminal } => format!(
                 "Told terminal {terminal} that {} came into {} pull request #{}, moving its head from {} to {}.",
                 notice.default_branch, notice.repo, notice.pr_number, notice.old_head_sha, notice.new_head_sha
@@ -403,7 +396,9 @@ impl DaemonEvent<'_> {
                 format!("Waiting: {} \"{title}\": {reason}.", issue_ref(repo, issue_id))
             }
             Self::ProjectPaused { repo, failed_run_url } => {
-                format!("Paused dispatch to {repo} because its default branch CI failed in {failed_run_url}.")
+                format!(
+                    "Paused dispatch, merges, and branch updates in {repo} because its default branch CI failed in {failed_run_url}."
+                )
             }
             Self::IssueSkipped { repo, issue_id, marked_ready_by } => format!(
                 "Skipped {} because {marked_ready_by}, not the maintainer or issue triage, applied egregore:implementation.",
@@ -1199,7 +1194,8 @@ mod tests {
 
         assert_eq!(
             paused,
-            "Paused dispatch to acme/red because its default branch CI failed in https://ci.example/runs/8."
+            "Paused dispatch, merges, and branch updates in acme/red because its default branch CI failed in \
+             https://ci.example/runs/8."
         );
         assert_eq!(limited, "Rate-limited claude until <1800>: 429 Too Many Requests retry later");
     }
@@ -1326,18 +1322,6 @@ mod tests {
             "Left acme/app pull request #7 for the next pass because its branch moved past abc123 before the merge."
         );
         assert!(deferred(QueueStep::BranchUpdate).ends_with("before the branch update."));
-    }
-
-    #[test]
-    fn a_merge_pause_names_the_failed_run() {
-        let app = repo("acme/app");
-
-        let line = describe(&DaemonEvent::MergesPaused { repo: &app, failed_run_url: "https://ci.example/9" });
-
-        assert_eq!(
-            line,
-            "Paused merges and branch updates in acme/app because its default branch CI failed in https://ci.example/9."
-        );
     }
 
     #[test]

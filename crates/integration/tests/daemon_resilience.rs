@@ -346,12 +346,6 @@ impl LedgerStore for FaultyLedger {
     fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
         self.inner.stacked_bases(repo)
     }
-    fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
-        self.inner.conflict_repair_attempts(repo, pr_number, head_sha)
-    }
-    fn record_conflict_repair_attempt(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
-        self.inner.record_conflict_repair_attempt(repo, pr_number, head_sha)
-    }
     fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
         self.inner.record_branch_update(repo, update)
     }

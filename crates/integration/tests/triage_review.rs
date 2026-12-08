@@ -1109,14 +1109,6 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn conflict_repair_attempts(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<u32, Error> {
-        Err(unused_ledger_method())
-    }
-
-    fn record_conflict_repair_attempt(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<u32, Error> {
-        Err(unused_ledger_method())
-    }
-
     fn record_branch_update(&self, _repo: &RepoId, _update: &BranchUpdate) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
