@@ -19,9 +19,9 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot,
-    EmailSender, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord, ProjectMirrorState,
-    RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
-    TabNaming, TerminalActivity, TerminalInfo, TriageVerdictRecord,
+    EmailSender, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord,
+    ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission,
+    StackedBase, StatusVerdict, TabNaming, TerminalActivity, TerminalInfo, TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -354,6 +354,12 @@ impl LedgerStore for FaultyLedger {
     }
     fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
         self.inner.stacked_bases(repo)
+    }
+    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
+        self.inner.replace_held_messages(repo, held, at_epoch_secs)
+    }
+    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>> {
+        self.inner.held_messages(repo)
     }
     fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
         self.inner.record_branch_update(repo, update)

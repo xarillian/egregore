@@ -11,13 +11,16 @@ use std::time::Duration;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
-use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, PassOverlay, ResourceSet, WorldView, is_busy_status};
+use egregore_domain::daemon::slots::Slots;
+use egregore_domain::daemon::world::{
+    HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
+};
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, NamedTab, RepoId, SleepInhibitor,
-    TerminalInfo, WorktreeManager,
+    CodeForge, DaemonLog, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore, NamedTab, RepoId,
+    SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
 use crate::digest::{DigestDelivery, send_due_digest};
@@ -78,6 +81,8 @@ pub struct PassSummary {
     /// Ready issues not dispatched in this pass, paired with why each waits.
     pub waiting: Vec<WaitingIssue>,
     pub repaired_prs: Vec<u64>,
+    /// Messages for idle agents that wait for a slot on their harness.
+    pub held_messages: Vec<(RepoId, HeldMessage)>,
     /// Terminals of stalled agents nudged in this pass.
     pub nudged: Vec<String>,
     /// Terminals of stalled agents stopped in this pass.
@@ -145,20 +150,24 @@ pub fn run_pass_with(
     }
     let mut initial_overlay = PassOverlay::default();
     let mut handover_skipped = BTreeSet::new();
+    let no_overlay = PassOverlay::default();
+    let start_view = WorldView {
+        config,
+        snapshot: &observed.snapshot,
+        diff: &observed.diff,
+        ledger: &observed.ledger,
+        overlay: &no_overlay,
+    };
+    let mut slots = Slots::from_world(&start_view);
     for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
-        if let (Observed::Fresh(open_prs), Observed::Fresh(checkouts)) = (&world.open_prs, &world.checkouts) {
-            match verdict_handover::hand_over_review_verdicts(
-                deps,
-                project,
-                open_prs,
-                checkouts,
-                &observed.snapshot.terminals,
-                policy,
-            )? {
-                verdict_handover::Handover::Done(messaged) => {
+        if let (Observed::Fresh(open_prs), Observed::Fresh(_)) = (&world.open_prs, &world.checkouts) {
+            match verdict_handover::hand_over_review_verdicts(deps, project, open_prs, &start_view, &mut slots, policy)?
+            {
+                verdict_handover::Handover::Done { messaged, held } => {
                     for address in messaged {
                         initial_overlay.message_terminal(address);
                     }
+                    summary.held_messages.extend(held.into_iter().map(|message| (project.repo.clone(), message)));
                 }
                 verdict_handover::Handover::Skipped => {
                     handover_skipped.insert(project.repo.clone());
@@ -176,6 +185,7 @@ pub fn run_pass_with(
         &mut summary,
     )?;
     skipped_repos.extend(handover_skipped);
+    keep_held_messages(deps, &observed.snapshot.projects, &summary.held_messages, now_epoch_secs)?;
     let view = WorldView {
         config,
         snapshot: &observed.snapshot,
@@ -215,9 +225,28 @@ pub fn run_pass_with(
         })?;
     }
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
-    summary.active_runs =
-        view.active_terminals().filter(|t| t.labels.contains_key(HARNESS_LABEL) && view.is_terminal_busy(t)).count();
+    summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     Ok(summary)
+}
+
+/// Replaces each polled project's held messages in the ledger, an empty list included, so `egregore status` stops
+/// showing a message once it goes out.
+fn keep_held_messages(
+    deps: &DaemonDeps<'_>,
+    projects: &[ProjectWorld],
+    held_messages: &[(RepoId, HeldMessage)],
+    now_epoch_secs: u64,
+) -> Result<()> {
+    for project in projects {
+        let held: Vec<HeldMessage> = held_messages
+            .iter()
+            .filter(|(repo, _)| *repo == project.repo)
+            .map(|(_, message)| message.clone())
+            .collect();
+        let replaced = deps.ledger.replace_held_messages(&project.repo.to_string(), &held, now_epoch_secs);
+        deps.check(Some(&project.repo), "record held messages", replaced)?;
+    }
+    Ok(())
 }
 
 /// Names the Herdr tabs that earlier launches left unnamed, logging each tab it names.
@@ -737,6 +766,21 @@ mod tests {
         let prompt_lowercase = prompt.to_lowercase();
         assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
         assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_ends_its_turn_once_its_pull_request_is_open_so_it_gives_up_its_slot() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
+
+        assert!(
+            prompt.contains(
+                "Once the pull request is open, end your turn instead of watching CI or review triage. egregore \
+                 messages you when CI fails, when review triage changes its verdict, and when someone comments."
+            ),
+            "{prompt}"
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::RepoId;
+use egregore_domain::ports::{LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
@@ -69,6 +69,19 @@ impl Factory {
             .map(|state| serde_json::json!({ "address": "t10p", "cwd": self.worktree, "status": state }))
             .into_iter()
             .collect();
+        self.list_terminals(&terminals)
+    }
+
+    /// Puts the daemon's agent for #106 in the worktree, idle, beside another daemon agent on `claude` in `status`.
+    fn set_daemon_agents(&self, other_status: &str) -> TestResult {
+        let labels = |issue: &str| serde_json::json!({ "egregore.harness": "claude", "egregore.repo": "acme/app", "egregore.stage": "implement", "egregore.issue": issue });
+        self.list_terminals(&[
+            serde_json::json!({ "address": "t10p", "cwd": self.worktree, "status": "idle", "labels": labels("#106") }),
+            serde_json::json!({ "address": "t9", "cwd": "/elsewhere", "status": other_status, "labels": labels("#9") }),
+        ])
+    }
+
+    fn list_terminals(&self, terminals: &[serde_json::Value]) -> TestResult {
         let listing = serde_json::json!({ "terminals": terminals }).to_string();
         fs::write(self.repo.path.join("terminals.json"), listing)?;
         Ok(())
@@ -262,6 +275,35 @@ fn a_verdict_waits_for_a_busy_agent_skips_an_errored_one_and_launches_nobody_wit
 
     factory.set_terminal(Some("idle"))?;
     factory.pass(&ledger)?;
+    let sends = factory.sends()?;
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0].starts_with("t10p Review triage on acme/app pull request #106"), "{}", sends[0]);
+    Ok(())
+}
+
+#[test]
+fn a_changed_verdict_waits_while_another_agent_holds_the_only_slot_and_goes_out_once_it_frees() -> TestResult {
+    let factory = Factory::new("verdict-slot")?;
+    let ledger = factory.ledger()?;
+    factory.set_triage("success", "Bypassed by the maintainer");
+
+    factory.set_daemon_agents("working")?;
+    factory.pass(&ledger)?;
+
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    assert_eq!(ledger.handed_over_verdict("acme/app", 106, HEAD_SHA)?, None);
+    let messages = factory.log_messages()?;
+    assert!(
+        messages.iter().any(|m| m
+            == "Held a message for terminal t10p on acme/app: review triage verdict success on pull request #106, \
+                because no free claude slot (1 of 1 held)."),
+        "{messages:?}"
+    );
+
+    factory.set_daemon_agents("done")?;
+    factory.pass(&ledger)?;
+    factory.pass(&ledger)?;
+
     let sends = factory.sends()?;
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert!(sends[0].starts_with("t10p Review triage on acme/app pull request #106"), "{}", sends[0]);

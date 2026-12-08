@@ -18,8 +18,8 @@ use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent, QueueStep};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, IssueId, LaunchOutcome,
-    ManagedWorktree, RepoId, RunRecord, TabNaming,
+    AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId,
+    LaunchOutcome, ManagedWorktree, RepoId, RunRecord, TabNaming,
 };
 use egregore_domain::servitor::Servitor;
 
@@ -176,6 +176,7 @@ impl Executor<'_> {
             }
             Effect::ConcludeHandover => Applied::Done,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
+            Effect::HoldMessage(held) => self.hold_message(&intent.repo, held, summary)?,
             Effect::MergePullRequest { pr_number, head_sha, method } => {
                 self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method)?
             }
@@ -551,6 +552,16 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         self.log(&DaemonEvent::CommentSkipped { repo, comment, reason })?;
         overlay.handle_comments([comment_key(repo, comment)]);
+        Ok(Applied::Done)
+    }
+
+    /// Logs a held message once per pass, since a reconciler run again after a rate limit holds it a second time.
+    fn hold_message(&self, repo: &RepoId, held: &HeldMessage, summary: &mut PassSummary) -> Outcome<Applied> {
+        let entry = (repo.clone(), held.clone());
+        if !summary.held_messages.contains(&entry) {
+            self.log(&DaemonEvent::MessageHeld { repo, held })?;
+            summary.held_messages.push(entry);
+        }
         Ok(Applied::Done)
     }
 

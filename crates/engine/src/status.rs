@@ -1,6 +1,7 @@
 //! Read-only factory status derived from the central resource mirrors without recording a pass.
 
 use egregore_domain::daemon::reconciler::forecast_dispatch;
+use egregore_domain::daemon::slots::{HarnessSlots, WaitingOn, harness_slots, waiting_on};
 use egregore_domain::daemon::stall::{assess, format_duration, pull_request_state};
 use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
@@ -8,7 +9,7 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
 use egregore_domain::error::Result;
-use egregore_domain::ports::{AgentStage, CommitMessage, OpenPullRequest, RepoId, TerminalInfo};
+use egregore_domain::ports::{AgentStage, CommitMessage, HeldMessage, OpenPullRequest, RepoId, TerminalInfo};
 
 /// Order of agents in the pass summary; agents without a stage come after these.
 const STAGE_ORDER: [AgentStage; 3] = [AgentStage::Spec, AgentStage::Implement, AgentStage::Repair];
@@ -18,15 +19,24 @@ use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, observe_world};
 /// Current state across every configured repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoryStatus {
+    pub harness_slots: Vec<HarnessSlots>,
     pub projects: Vec<ProjectStatus>,
 }
 
-/// One repository's default branch state and stalled claims, beside its outlook.
+/// One repository's default branch state, stalled claims, and messages held for a slot, beside its outlook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStatus {
     pub default_branch_green: bool,
     pub stalled: Vec<StalledIssue>,
+    pub held: Vec<WaitingMessage>,
     pub outlook: ProjectOutlook,
+}
+
+/// Message the daemon holds for an idle agent until its harness has a slot, and how long it has waited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingMessage {
+    pub message: HeldMessage,
+    pub held_secs: u64,
 }
 
 /// One repository's running agents, ready queue, and factory pull requests.
@@ -55,6 +65,15 @@ pub struct RunningAgent {
     pub message: Option<String>,
     /// What the stall watch saw of a stalled or nudged agent.
     pub stall: Option<String>,
+    pub slot: AgentSlot,
+}
+
+/// Whether an agent holds a slot on its harness, and what it waits on when it holds none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentSlot {
+    Holds,
+    Waiting(WaitingOn),
+    Free,
 }
 
 /// Claimed issue with no live agent terminal running it.
@@ -101,7 +120,7 @@ pub fn collect_status(
         .iter()
         .map(|project| project_status(project, &view, &forecast, deps))
         .collect::<Result<_>>()?;
-    Ok(FactoryStatus { projects })
+    Ok(FactoryStatus { harness_slots: harness_slots(&view), projects })
 }
 
 fn project_status(
@@ -114,8 +133,18 @@ fn project_status(
     Ok(ProjectStatus {
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
         stalled: stalled_issues(project, &agents, deps)?,
+        held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, forecast),
     })
+}
+
+fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<'_>) -> Result<Vec<WaitingMessage>> {
+    let held =
+        deps.check(Some(&project.repo), "read held messages", deps.ledger.held_messages(&project.repo.to_string()))?;
+    Ok(held
+        .into_iter()
+        .map(|(message, held_at)| WaitingMessage { message, held_secs: now_epoch_secs.saturating_sub(held_at) })
+        .collect())
 }
 
 impl ProjectOutlook {
@@ -188,6 +217,11 @@ fn list_sentence(heading: &str, entries: &[String]) -> Option<String> {
 fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent {
     let label = |key: &str| terminal.labels.get(key).cloned();
     let since = |at: Option<u64>| at.map(|at| view.snapshot.now_epoch_secs.saturating_sub(at));
+    let slot = if view.holds_slot(terminal) {
+        AgentSlot::Holds
+    } else {
+        waiting_on(view, terminal).map_or(AgentSlot::Free, AgentSlot::Waiting)
+    };
     RunningAgent {
         issue: label(ISSUE_LABEL),
         pull_request: label(PULL_REQUEST_LABEL),
@@ -199,6 +233,7 @@ fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent 
         running_secs: since(terminal.activity.started_at_epoch_secs),
         state_secs: since(terminal.activity.status_since_epoch_secs),
         message: terminal.activity.status_message.clone(),
+        slot,
         stall: assess(view, terminal).and_then(|assessment| assessment.stall_note(view)),
     }
 }
@@ -239,8 +274,22 @@ impl FactoryStatus {
     /// Renders all project statuses as indented human-readable lines.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        self.projects.iter().flat_map(ProjectStatus::lines).collect()
+        let slots = self.harness_slots.iter().map(harness_slots_line);
+        let mut lines = if self.harness_slots.is_empty() {
+            vec!["Harness slots: none".to_owned()]
+        } else {
+            std::iter::once("Harness slots".to_owned()).chain(slots.map(|line| format!("  {line}"))).collect()
+        };
+        lines.extend(self.projects.iter().flat_map(ProjectStatus::lines));
+        lines
     }
+}
+
+fn harness_slots_line(slots: &HarnessSlots) -> String {
+    let HarnessSlots { harness, limit, holders, cooling } = slots;
+    let held = if holders.is_empty() { String::new() } else { format!(" ({})", holders.join(", ")) };
+    let cooling = if *cooling { ", cooling down" } else { "" };
+    format!("{harness}: {} of {limit} held{held}{cooling}", holders.len())
 }
 
 impl ProjectStatus {
@@ -249,6 +298,7 @@ impl ProjectStatus {
         let branch = if self.default_branch_green { "green" } else { "red" };
         let mut lines = vec![format!("{repo} (default branch {branch})")];
         section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
+        section(&mut lines, "Held messages", self.held.iter().map(|held| vec![held.line()]));
         section(&mut lines, "Stalled", self.stalled.iter().map(StalledIssue::lines));
         section(&mut lines, "Queue", self.outlook.queue_lines().into_iter().map(|line| vec![line]));
         section(&mut lines, "Pull requests", pull_requests.iter().map(|pr| vec![pull_request_line(pr)]));
@@ -295,8 +345,20 @@ impl RunningAgent {
             None => self.state.clone(),
         };
         let message = self.message.as_deref().map(|msg| format!(": {msg}")).unwrap_or_default();
+        let slot = match self.slot {
+            AgentSlot::Holds => format!("holds a {} slot", self.harness),
+            AgentSlot::Waiting(on) => format!("waiting on {on}, holds no slot"),
+            AgentSlot::Free => "holds no slot".to_owned(),
+        };
         let stall = self.stall.as_deref().map(|note| format!("; {note}")).unwrap_or_default();
-        format!("{work} in {}: {}, {model}{running}, {state}{message}{stall}", self.terminal, self.harness)
+        format!("{work} in {}: {}, {model}{running}, {state}{message}{stall}; {slot}", self.terminal, self.harness)
+    }
+}
+
+impl WaitingMessage {
+    fn line(&self) -> String {
+        let HeldMessage { terminal, about, reason } = &self.message;
+        format!("{terminal}: {about}: {reason}, held for {}", format_duration(self.held_secs))
     }
 }
 
@@ -327,7 +389,7 @@ mod tests {
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
-    use super::{ProjectOutlook, RunningAgent};
+    use super::{AgentSlot, ProjectOutlook, RunningAgent};
 
     fn green() -> RepoId {
         RepoId::parse("acme/green").expect("repo")
@@ -345,6 +407,7 @@ mod tests {
             running_secs: None,
             state_secs: None,
             message: None,
+            slot: AgentSlot::Holds,
             stall: None,
         }
     }

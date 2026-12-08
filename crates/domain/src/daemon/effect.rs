@@ -6,11 +6,12 @@ use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
+use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
 use crate::labels::EgregoreLabel;
-use crate::ports::{ClosedIssue, ClosedPullRequest, ForgeComment, IssueId, ManagedWorktree, RepoId};
+use crate::ports::{ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, RepoId};
 
 /// Effect kind used to count launch/claim episodes per issue.
 pub const CLAIM: &str = "claim";
@@ -69,6 +70,38 @@ pub enum MessagePurpose {
     StackSettled(Box<StackSettlement>),
     BranchUpdated(Box<BranchUpdateNotice>),
     Conflict(Box<ConflictRepair>),
+}
+
+impl MessagePurpose {
+    /// Returns what the message is about, such as `CI repair for pull request #145`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::CiRepair(candidate) => format!("CI repair for pull request #{}", candidate.pr_number),
+            Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
+            Self::Comments(batch) => {
+                let count = batch.comments.len();
+                let noun = if count == 1 { "comment" } else { "comments" };
+                format!("{count} {noun} on {}", batch.work.describe())
+            }
+            Self::StackSettled(settlement) => {
+                let ended = match settlement.outcome {
+                    StackOutcome::Merged { .. } => "merge",
+                    StackOutcome::Closed => "close",
+                };
+                format!(
+                    "the {ended} of pull request #{} under pull request #{}",
+                    settlement.underneath, settlement.pr_number
+                )
+            }
+            Self::BranchUpdated(notice) => {
+                format!("{} brought into pull request #{}", notice.default_branch, notice.pr_number)
+            }
+            Self::Conflict(conflict) => {
+                format!("the conflict of pull request #{} with {}", conflict.pr_number, conflict.default_branch)
+            }
+        }
+    }
 }
 
 /// The pull request under a stacked pull request merged or closed, and the stacked one's agent has yet to hear of it.
@@ -159,6 +192,8 @@ pub enum Effect {
         head_sha: String,
         default_tip: String,
     },
+    /// A message for an idle agent that waits for a slot on its harness.
+    HoldMessage(HeldMessage),
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
 }
@@ -424,6 +459,15 @@ impl Intent {
         Self { repo, key: None, effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
+    /// Constructs the intent logging that the message `purpose` for `terminal` waits for a slot.
+    ///
+    /// It carries no key, so each pass logs the message again until it goes out.
+    #[must_use]
+    pub fn hold_message(repo: RepoId, terminal: &str, purpose: &MessagePurpose, reason: &HoldReason) -> Self {
+        let held = HeldMessage { terminal: terminal.to_owned(), about: purpose.describe(), reason: reason.to_string() };
+        Self { repo, key: None, effect: Effect::HoldMessage(held) }
+    }
+
     /// Constructs the intent logging a skipped comment, keyed by the comment so it is logged once.
     #[must_use]
     pub fn skip_comment(repo: RepoId, comment: ForgeComment, reason: SkipReason) -> Self {
@@ -568,9 +612,15 @@ pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String
 
 #[cfg(test)]
 mod tests {
-    use super::{Intent, StackOutcome, StackSettlement, format_ci_repair_message, format_stack_message};
+    use super::{
+        Intent, MessagePurpose, StackOutcome, StackSettlement, format_ci_repair_message, format_stack_message,
+    };
+    use crate::config::ForgeKind;
     use crate::daemon::CiRepairCandidate;
-    use crate::ports::RepoId;
+    use crate::daemon::comment_handover::{BranchWork, CommentBatch};
+    use crate::daemon::conflict_handover::ConflictRepair;
+    use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     fn settlement(outcome: StackOutcome) -> StackSettlement {
         StackSettlement {
@@ -640,5 +690,66 @@ mod tests {
         let launched = Intent::repair_ci(c.clone(), None, "claude".to_owned(), "sonnet".to_owned(), "high".to_owned());
         let messaged = Intent::message_ci_repair(c, "t1".to_owned());
         assert_eq!(launched.key, messaged.key);
+    }
+
+    fn comments(count: u64) -> MessagePurpose {
+        let comment = |id| ForgeComment {
+            id,
+            kind: CommentKind::Comment,
+            target: CommentTarget::PullRequest(12),
+            author: "xarillian".to_owned(),
+            author_can_write: true,
+            body: String::new(),
+            url: String::new(),
+            created_at_epoch_secs: 0,
+            location: None,
+        };
+        MessagePurpose::Comments(Box::new(CommentBatch {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            branch: "egregore/issue-86".to_owned(),
+            work: BranchWork::Issue { issue: IssueId::GitHub(86), pull_request: Some(12) },
+            title: String::new(),
+            comments: (1..=count).map(comment).collect(),
+        }))
+    }
+
+    #[test]
+    fn a_message_purpose_reads_as_what_a_held_message_is_about() {
+        let merged = StackOutcome::Merged { merge_commit_sha: "abc123".to_owned(), new_base: "main".to_owned() };
+        let about = |purpose: MessagePurpose| purpose.describe();
+
+        assert_eq!(about(MessagePurpose::CiRepair(Box::new(candidate("")))), "CI repair for pull request #47");
+        assert_eq!(about(comments(1)), "1 comment on pull request #12 and issue #86");
+        assert_eq!(about(comments(2)), "2 comments on pull request #12 and issue #86");
+        assert_eq!(
+            about(MessagePurpose::StackSettled(Box::new(settlement(merged)))),
+            "the merge of pull request #87 under pull request #105"
+        );
+        assert_eq!(
+            about(MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed)))),
+            "the close of pull request #87 under pull request #105"
+        );
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let notice = BranchUpdateNotice {
+            repo: repo.clone(),
+            forge: ForgeKind::GitHub,
+            pr_number: 7,
+            head_ref: "egregore/issue-7".to_owned(),
+            default_branch: "main".to_owned(),
+            old_head_sha: "old".to_owned(),
+            new_head_sha: "new".to_owned(),
+        };
+        assert_eq!(about(MessagePurpose::BranchUpdated(Box::new(notice))), "main brought into pull request #7");
+        let conflict = ConflictRepair {
+            repo,
+            pr_number: 7,
+            title: "Fix 7".to_owned(),
+            head_sha: "sha-7".to_owned(),
+            head_ref: "egregore/issue-7".to_owned(),
+            default_branch: "main".to_owned(),
+            default_tip: "tip".to_owned(),
+            attempt: 1,
+        };
+        assert_eq!(about(MessagePurpose::Conflict(Box::new(conflict))), "the conflict of pull request #7 with main");
     }
 }

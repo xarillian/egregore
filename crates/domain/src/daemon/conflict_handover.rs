@@ -4,8 +4,9 @@
 //!
 //! Each hand-over counts toward `max_ci_repair_attempts` for the pull request's head, apart from its CI repairs.
 
-use crate::daemon::effect::Intent;
-use crate::daemon::reconciler::{BranchHandover, Reconciler, Slots};
+use crate::daemon::effect::{Intent, MessagePurpose};
+use crate::daemon::reconciler::Reconciler;
+use crate::daemon::slots::{BranchHandover, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{Mergeability, OpenPullRequest, RepoId};
 
@@ -85,6 +86,10 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair) -> Option<Intent> {
     Some(match slots.hand_over_on_branch(world, &conflict.repo, &conflict.head_ref)? {
         BranchHandover::Message(terminal) => Intent::message_conflict(conflict, terminal),
+        BranchHandover::Hold(terminal, reason) => {
+            let repo = conflict.repo.clone();
+            Intent::hold_message(repo, &terminal, &MessagePurpose::Conflict(Box::new(conflict)), &reason)
+        }
         BranchHandover::Launch(checkout, harness, model, effort) => {
             Intent::repair_conflict(conflict, checkout, harness, model, effort)
         }
@@ -99,8 +104,9 @@ mod tests {
     use super::{ConflictHandover, ConflictRepair, format_conflict_message};
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent};
+    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
+    use crate::daemon::slots::HoldReason;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorktreeState,
         WorldDiff, WorldSnapshot, WorldView,
@@ -244,6 +250,18 @@ default_effort = \"high\"
             (&repair(1), PathBuf::from(WORKTREE).as_path(), "claude")
         );
         assert_eq!(intents[0].key, Intent::message_conflict(repair(1), "t7".to_owned()).key);
+    }
+
+    #[test]
+    fn an_idle_agent_whose_harness_has_no_free_slot_gets_the_conflict_on_a_later_pass() {
+        let elsewhere = TerminalInfo { address: "t9".to_owned(), cwd: PathBuf::from("/elsewhere"), ..agent("working") };
+
+        let intents = hand_over(project(conflicting()), vec![agent("idle"), elsewhere], &LedgerSnapshot::default());
+
+        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+        let purpose = MessagePurpose::Conflict(Box::new(repair(1)));
+        assert_eq!(intents, [Intent::hold_message(repo(), "t7", &purpose, &full)]);
+        assert_eq!(intents[0].key, None, "a held hand-over records nothing, so the next pass tries again");
     }
 
     #[test]

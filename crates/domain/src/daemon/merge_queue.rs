@@ -6,9 +6,10 @@
 //! it pulls before it pushes again.
 
 use crate::config::ForgeKind;
-use crate::daemon::effect::{EffectKey, Intent, pr_subject};
+use crate::daemon::effect::{EffectKey, Intent, MessagePurpose, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
+use crate::daemon::slots::Slots;
 use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
 use crate::ports::{BranchUpdate, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
@@ -81,10 +82,11 @@ impl Reconciler for MergeQueue {
     }
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut slots = Slots::from_world(world);
         let mut intents = Vec::new();
         for project in &world.snapshot.projects {
             intents.extend(next_step(world, project));
-            intents.extend(update_notices(world, project));
+            intents.extend(update_notices(world, &mut slots, project));
         }
         intents
     }
@@ -140,9 +142,10 @@ fn awaits_update(pr: &OpenPullRequest, default_tip: &str, in_flight: &[BranchUpd
     })
 }
 
-/// Tells the agent on each updated branch once the new head shows. A busy agent hears on a later pass. With no live
-/// agent the notice concludes unsent, so an agent started later never hears of an update it already has.
-fn update_notices(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
+/// Tells the agent on each updated branch once the new head shows and the agent has a slot. A busy agent, or one
+/// without a slot, hears on a later pass. With no live agent the notice concludes unsent, so an agent started later
+/// never hears of an update it already has.
+fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWorld) -> Vec<Intent> {
     let Some(open_prs) = project.open_prs.as_ref() else {
         return Vec::new();
     };
@@ -153,9 +156,13 @@ fn update_notices(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> 
             let pr = open_prs.iter().find(|pr| pr.number == update.pr_number && pr.head_sha != update.old_head_sha)?;
             let notice = landed_notice(project, pr, update);
             match world.implementing_agent(&project.repo, &pr.head_ref)? {
-                ImplementingAgent::Ready(terminal) => {
-                    Some(Intent::message_branch_updated(notice, terminal.address.clone()))
-                }
+                ImplementingAgent::Ready(terminal) => Some(match slots.grant(world, terminal) {
+                    Ok(()) => Intent::message_branch_updated(notice, terminal.address.clone()),
+                    Err(reason) => {
+                        let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
+                        Intent::hold_message(project.repo.clone(), &terminal.address, &purpose, &reason)
+                    }
+                }),
                 ImplementingAgent::Absent => Some(Intent::conclude_branch_update(&notice)),
                 ImplementingAgent::Busy => None,
             }
@@ -183,8 +190,9 @@ mod tests {
     use super::{BranchUpdateNotice, MergeQueue, format_branch_update_message, notice_key};
     use crate::config::{AutoMergeMode, ForgeKind, MergeMethod, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent};
+    use crate::daemon::effect::{Effect, Intent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
+    use crate::daemon::slots::HoldReason;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure,
         WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -284,7 +292,16 @@ mod tests {
     }
 
     fn queue(project: ProjectWorld, terminals: Vec<TerminalInfo>, ledger: &LedgerSnapshot) -> Vec<Intent> {
-        let config = DaemonConfig::parse("").expect("config");
+        queue_with("", project, terminals, ledger)
+    }
+
+    fn queue_with(
+        config: &str,
+        project: ProjectWorld,
+        terminals: Vec<TerminalInfo>,
+        ledger: &LedgerSnapshot,
+    ) -> Vec<Intent> {
+        let config = DaemonConfig::parse(config).expect("config");
         let snapshot = WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 };
         let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
         let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger, overlay: &overlay };
@@ -478,6 +495,19 @@ mod tests {
 
         assert_eq!(intents, [Intent::message_branch_updated(notice(), "t7".to_owned())]);
         assert_eq!(intents[0].key, Some(notice_key(&repo(), 7, "sha-old")));
+    }
+
+    #[test]
+    fn an_idle_agent_whose_harness_has_no_free_slot_hears_of_the_update_on_a_later_pass() {
+        let one_slot = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        let terminals = vec![agent(7, "idle"), agent(9, "working")];
+
+        let intents = queue_with(one_slot, awaiting_ci(vec![candidate(7)]), terminals, &pending(7, "sha-old"));
+
+        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+        let purpose = MessagePurpose::BranchUpdated(Box::new(notice()));
+        assert_eq!(intents, [Intent::hold_message(repo(), "t7", &purpose, &full)]);
+        assert_eq!(intents[0].key, None, "a held notice records nothing, so the next pass tries again");
     }
 
     #[test]

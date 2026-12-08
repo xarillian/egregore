@@ -2,9 +2,10 @@
 //! once per stall, and stops it when it is still stalled a stall window after the nudge.
 
 use crate::daemon::IssueStage;
-use crate::daemon::effect::{EffectKey, Intent};
+use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::daemon::reconciler::Reconciler;
+use crate::daemon::slots::Slots;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, REPO_LABEL, STAGE_LABEL, WorldView, is_busy_status,
 };
@@ -121,23 +122,39 @@ impl Reconciler for StallWatch {
     }
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
-        world.active_terminals().filter_map(|terminal| intervene(world, terminal)).collect()
+        let mut slots = Slots::from_world(world);
+        world.active_terminals().filter_map(|terminal| intervene(world, &mut slots, terminal)).collect()
     }
 }
 
-fn intervene(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Intent> {
+fn intervene(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo) -> Option<Intent> {
     let Assessment { observation, verdict: Verdict::Stalled(stall) } = assess(world, terminal)? else {
         return None;
     };
     let window_minutes = world.config.stall_minutes(&observation.agent.harness);
     match nudged_at(world, &observation, &stall) {
-        None => Some(Intent::nudge_agent(StallNotice { observation, stall, window_minutes })),
+        None => Some(nudge(world, slots, terminal, StallNotice { observation, stall, window_minutes })),
         Some(nudged_at)
             if world.snapshot.now_epoch_secs >= nudged_at.saturating_add(window_minutes.saturating_mul(60)) =>
         {
             Some(Intent::stop_agent(StallReport { observation, stall, nudged_at }))
         }
         Some(_) => None,
+    }
+}
+
+/// Nudges a working agent, which already holds its slot, at once. A resting agent wakes only once it gets a slot, and
+/// its nudge is held for a later pass otherwise.
+fn nudge(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo, notice: StallNotice) -> Intent {
+    if world.holds_slot(terminal) {
+        return Intent::nudge_agent(notice);
+    }
+    match slots.grant(world, terminal) {
+        Ok(()) => Intent::nudge_agent(notice),
+        Err(reason) => {
+            let repo = notice.observation.agent.repo.clone();
+            Intent::hold_message(repo, &terminal.address, &MessagePurpose::Nudge(Box::new(notice)), &reason)
+        }
     }
 }
 

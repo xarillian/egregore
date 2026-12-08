@@ -385,14 +385,16 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     assert_eq!(factory.sends().expect("sends").len(), 1);
     assert!(
         stalled_line.ends_with(
-            ": Running tests; stalled: working 31m on the same status \"Running tests\" in cargo test --workspace"
+            ": Running tests; stalled: working 31m on the same status \"Running tests\" in cargo test --workspace; \
+             holds a claude slot"
         ),
         "{stalled_line}"
     );
     let nudged_line = agent_line(&ledger, T0 + 45 * MINUTE);
     assert!(
         nudged_line.ends_with(
-            ": Running tests; nudged 14m ago: working 45m on the same status \"Running tests\" in cargo test --workspace"
+            ": Running tests; nudged 14m ago: working 45m on the same status \"Running tests\" in cargo test \
+             --workspace; holds a claude slot"
         ),
         "{nudged_line}"
     );

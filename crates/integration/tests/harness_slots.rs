@@ -1,0 +1,304 @@
+//! The daemon gives an idle agent a slot on its harness before it messages it, holds the message while the harness is
+//! full, and hands slots to pull request work before spec handovers and the queue.
+
+mod support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
+use egregore_domain::ports::{HeldMessage, IssueId, LedgerStore, RepoId, SpecSubmission};
+use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+
+const NOW: u64 = 1_796_385_600;
+const FAILED_AT: &str = "2026-12-04T11:40:00Z";
+const HEAD_SHA: &str = "sha-red-ci";
+const RUN_URL: &str = "https://github.com/acme/app/actions/runs/47";
+const REPAIR_BRANCH: &str = "egregore/issue-22";
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// acme/app with pull request #22 red past the repair delay, its worktree, a fake forge listing `issues`, and a fake
+/// `hc` whose terminals a test sets.
+struct Factory {
+    repo: TempRepo,
+    main_checkout: PathBuf,
+    github: MockServer,
+}
+
+impl Factory {
+    fn new(prefix: &str, issues: serde_json::Value, manifest: &str) -> TestResult<Self> {
+        let origin = TempRepo::new(&format!("{prefix}-origin"))?;
+        origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
+
+        let repo = TempRepo::new(prefix)?;
+        support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
+        repo.write(".agents/egregore.toml", manifest)?;
+        repo.write("README.md", "ok\n")?;
+        repo.init_git_with_base("main")?;
+        repo.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
+        repo.git(&["push", "--quiet", "-u", "origin", "main"])?;
+        let main_checkout = fs::canonicalize(&repo.path)?;
+        write_fake_hc(&repo.path)?;
+
+        let github = github_with_red_pull_request(issues)?;
+        let factory = Self { repo, main_checkout, github };
+        factory.set_terminals(&[])?;
+        Ok(factory)
+    }
+
+    fn add_worktree(&self, slug: &str, branch: &str) -> TestResult<PathBuf> {
+        let wt = self.main_checkout.join(".agents/worktrees").join(slug);
+        self.repo.git(&["worktree", "add", "--quiet", "-b", branch, &wt.display().to_string()])?;
+        Ok(wt)
+    }
+
+    fn set_terminals(&self, terminals: &[serde_json::Value]) -> TestResult {
+        fs::write(self.repo.path.join("terminals.json"), serde_json::json!({ "terminals": terminals }).to_string())?;
+        Ok(())
+    }
+
+    fn pass(&self, ledger: &SqliteLedger) -> TestResult<PassSummary> {
+        let config = DaemonConfig::parse(&format!(
+            "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n\
+             [[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
+             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
+             default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
+            self.repo.path.display()
+        ))?;
+        let repo_id = RepoId::parse("acme/app")?;
+        let forge = GitHubAdapter::with_urls(
+            repo_id.clone(),
+            &self.github.base_url,
+            format!("{}/graphql", self.github.base_url),
+            "tok",
+        );
+        let projects = [ProjectHandle {
+            repo: repo_id,
+            path: self.repo.path.clone(),
+            config: ProjectConfig::load_from_repo(&self.repo.path)?,
+            tracker: &forge,
+            forge: &forge,
+        }];
+        let launcher = HerdrAdapter::with_bin(
+            self.repo.path.join("fake_hc.sh").display().to_string(),
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+        );
+        let log = daemon_log_in(&self.repo.path)?;
+        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        Ok(run_pass(&config, &projects, &deps, 14, NOW)?)
+    }
+
+    fn sends(&self) -> TestResult<Vec<String>> {
+        read_lines(&self.repo.path.join("sends.log"))
+    }
+
+    fn launches(&self) -> TestResult<Vec<String>> {
+        read_lines(&self.repo.path.join("runs.log"))
+    }
+
+    fn log_messages(&self) -> TestResult<Vec<String>> {
+        Ok(logged_messages(&self.repo.path)?)
+    }
+}
+
+/// An agent terminal the daemon launched on `claude` for acme/app.
+fn agent(address: &str, cwd: &Path, status: &str, stage: &str, issue: &str) -> serde_json::Value {
+    serde_json::json!({
+        "address": address,
+        "cwd": cwd,
+        "status": status,
+        "labels": {
+            "egregore.harness": "claude",
+            "egregore.repo": "acme/app",
+            "egregore.stage": stage,
+            "egregore.issue": issue,
+        }
+    })
+}
+
+fn issue_node(number: u64, title: &str, stage: &str) -> serde_json::Value {
+    serde_json::json!({
+        "number": number,
+        "title": title,
+        "createdAt": "2026-12-01T00:00:00Z",
+        "issueType": null,
+        "labels": { "nodes": [{ "name": stage }] },
+        "blockedBy": { "nodes": [] }
+    })
+}
+
+fn read_lines(path: &Path) -> TestResult<Vec<String>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
+}
+
+fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
+    let dir = dir.display();
+    let script = format!(
+        r#"#!/usr/bin/env sh
+set -eu
+cmd=$1
+shift
+case "$cmd" in
+  ls) cat '{dir}/terminals.json' ;;
+  get) echo '{{"address":"t0","parent":null,"status":null,"labels":{{}}}}' ;;
+  send) printf '%s\n' "$*" >> '{dir}/sends.log' ;;
+  run) printf '%s\n' "$*" >> '{dir}/runs.log' ; exit 1 ;;
+esac
+"#
+    );
+    create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
+}
+
+fn github_with_red_pull_request(issues: serde_json::Value) -> std::io::Result<MockServer> {
+    MockServer::start(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?head=") => {
+            (200, serde_json::json!([{ "state": "open", "merged_at": null }]).to_string())
+        }
+        ("GET", p)
+            if p.contains("/pulls?state=closed")
+                || p.contains("/issues?state=closed")
+                || p.contains("/issues/comments")
+                || p.contains("/pulls/comments")
+                || p.contains("/reviews") =>
+        {
+            (200, "[]".to_owned())
+        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [{
+                                "number": 22,
+                                "title": "Fix #22",
+                                "headRefOid": HEAD_SHA,
+                                "headRefName": REPAIR_BRANCH,
+                                "baseRefName": "main",
+                                "labels": { "nodes": [] },
+                                "commits": {
+                                    "nodes": [{
+                                        "commit": {
+                                            "status": null,
+                                            "checkSuites": {
+                                                "nodes": [{
+                                                    "status": "COMPLETED",
+                                                    "conclusion": "FAILURE",
+                                                    "createdAt": FAILED_AT,
+                                                    "updatedAt": FAILED_AT,
+                                                    "workflowRun": { "url": RUN_URL, "workflow": { "name": "CI" } }
+                                                }]
+                                            }
+                                        }
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        ("POST", "/graphql") => {
+            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": issues } } } }).to_string())
+        }
+        ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        _ => (404, "{}".to_owned()),
+    }
+    })
+}
+
+#[test]
+fn a_ci_repair_for_an_idle_agent_waits_for_a_slot_across_passes_and_costs_no_attempt_while_held() -> TestResult {
+    let factory = Factory::new("slots-held", serde_json::json!([]), "default_branch = \"main\"\n")?;
+    let repairing = factory.add_worktree("issue-22", REPAIR_BRANCH)?;
+    let elsewhere = factory.add_worktree("issue-9", "egregore/issue-9")?;
+    let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
+
+    factory.set_terminals(&[
+        agent("t22", &repairing, "idle", "implement", "#22"),
+        agent("t9", &elsewhere, "working", "implement", "#9"),
+    ])?;
+    let first = factory.pass(&ledger)?;
+
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    let held = HeldMessage {
+        terminal: "t22".to_owned(),
+        about: "CI repair for pull request #22".to_owned(),
+        reason: "no free claude slot (1 of 1 held)".to_owned(),
+    };
+    assert_eq!(first.held_messages, [(RepoId::parse("acme/app")?, held.clone())]);
+    assert!(
+        factory.log_messages()?.iter().any(|m| m
+            == "Held a message for terminal t22 on acme/app: CI repair for pull request #22, because no free claude \
+                slot (1 of 1 held)."),
+        "{:?}",
+        factory.log_messages()?
+    );
+    assert_eq!(ledger.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 0);
+    assert_eq!(ledger.held_messages("acme/app")?, [(held, NOW)]);
+
+    factory.set_terminals(&[
+        agent("t22", &repairing, "idle", "implement", "#22"),
+        agent("t9", &elsewhere, "done", "implement", "#9"),
+    ])?;
+    let second = factory.pass(&ledger)?;
+
+    let sends = factory.sends()?;
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0].starts_with("t22 CI workflow `CI` failed on acme/app pull request #22"), "{}", sends[0]);
+    assert_eq!(second.repaired_prs, [22]);
+    assert_eq!(ledger.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 1);
+    assert_eq!(ledger.held_messages("acme/app")?, []);
+    Ok(())
+}
+
+#[test]
+fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issue_wait() -> TestResult {
+    let issues = serde_json::json!([
+        issue_node(6, "Specced work", "egregore:in-progress"),
+        issue_node(8, "Ready work", "egregore:implementation"),
+    ]);
+    let factory = Factory::new("slots-order", issues, "default_branch = \"main\"\n\n[spec]\nenabled = true\n")?;
+    let repairing = factory.add_worktree("issue-22", REPAIR_BRANCH)?;
+    let specced = factory.add_worktree("issue-6", "egregore/issue-6")?;
+    let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
+    let (repo, issue) = (RepoId::parse("acme/app")?, IssueId::GitHub(6));
+    let claim = EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
+    ledger.record_effect(&claim, NOW - 3_600)?;
+    ledger.record_spec_submission(&SpecSubmission { repo, issue, episode: 0, commit: "abc".to_owned() })?;
+    factory.set_terminals(&[
+        agent("t22", &repairing, "idle", "implement", "#22"),
+        agent("t6", &specced, "done", "spec", "#6"),
+    ])?;
+
+    let summary = factory.pass(&ledger)?;
+
+    let sends = factory.sends()?;
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0].starts_with("t22 "), "{}", sends[0]);
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    assert!(summary.launched.is_empty(), "{:?}", summary.launched);
+    let messages = factory.log_messages()?;
+    assert!(messages.iter().any(|m| m == "Waiting: acme/app#8 \"Ready work\": no free harness slot."), "{messages:?}");
+    Ok(())
+}

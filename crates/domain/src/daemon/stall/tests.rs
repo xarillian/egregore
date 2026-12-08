@@ -32,6 +32,8 @@ fn minutes_ago(minutes: u64) -> u64 {
 struct Scene {
     project: ProjectWorld,
     terminal: TerminalInfo,
+    /// Other live terminals, such as agents holding harness slots elsewhere.
+    others: Vec<TerminalInfo>,
     ledger: LedgerSnapshot,
     overlay: PassOverlay,
 }
@@ -91,7 +93,13 @@ impl Scene {
                 foreground: Some("claude --permission-mode auto".to_owned()),
             },
         };
-        let scene = Self { project, terminal, ledger: LedgerSnapshot::default(), overlay: PassOverlay::default() };
+        let scene = Self {
+            project,
+            terminal,
+            others: Vec::new(),
+            ledger: LedgerSnapshot::default(),
+            overlay: PassOverlay::default(),
+        };
         scene.quiet_for(31)
     }
 
@@ -161,7 +169,7 @@ impl Scene {
         .expect("config");
         let snapshot = WorldSnapshot {
             projects: vec![self.project.clone()],
-            terminals: vec![self.terminal.clone()],
+            terminals: [vec![self.terminal.clone()], self.others.clone()].concat(),
             current_hour: 14,
             now_epoch_secs: NOW,
         };
@@ -349,6 +357,28 @@ fn a_working_agent_whose_status_or_state_moved_within_its_window_is_acting() {
         assert!(scene.intents().is_empty());
         assert_eq!(scene.verdict(), Some(Verdict::Acting));
     }
+}
+
+#[test]
+fn a_resting_agent_whose_harness_has_no_free_slot_gets_its_nudge_on_a_later_pass() {
+    let mut scene = Scene::implementing_agent("idle");
+    let elsewhere = TerminalInfo {
+        address: "t-other".to_owned(),
+        cwd: PathBuf::from("/elsewhere"),
+        status_state: "working".to_owned(),
+        ..scene.terminal.clone()
+    };
+    scene.others.push(elsewhere);
+
+    let intents = scene.intents();
+
+    let [Intent { key: None, effect: Effect::HoldMessage(held), .. }] = intents.as_slice() else {
+        panic!("one held nudge, unkeyed so the next pass tries again: {intents:?}");
+    };
+    assert_eq!(
+        (held.terminal.as_str(), held.about.as_str(), held.reason.as_str()),
+        ("t-agent", "a stall nudge (no pull request)", "no free claude slot (1 of 1 held)")
+    );
 }
 
 #[test]

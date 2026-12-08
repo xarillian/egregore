@@ -232,6 +232,15 @@ pub struct StackedBase {
     pub base_ref: String,
 }
 
+/// Message for an idle agent that waits because its harness has no slot to give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldMessage {
+    pub terminal: String,
+    /// What the message is about, such as `CI repair for pull request #145`.
+    pub about: String,
+    pub reason: String,
+}
+
 /// Pull request metadata retrieved from a [`CodeForge`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequest {
@@ -1699,6 +1708,21 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on query failure.
     fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>>;
+
+    /// Replaces `repo`'s held messages with `held`. A message still held keeps the time it was first held, and a new
+    /// one is held from `at_epoch_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()>;
+
+    /// Returns `repo`'s held messages, each with the time it was first held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>>;
 
     /// Inserts or increments a deduplicated snag by `fingerprint`.
     ///

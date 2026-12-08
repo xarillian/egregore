@@ -11,7 +11,7 @@ use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ActivityMark, BranchUpdate, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr,
+    ActivityMark, BranchUpdate, ClassifierOverrideStat, DigestSnapshot, HeldMessage, IssueId, LedgerStore, ObservedPr,
     OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission,
     StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
 };
@@ -179,6 +179,14 @@ CREATE TABLE IF NOT EXISTS stacked_pull_requests (
     base_ref TEXT NOT NULL,
     recorded_at INTEGER NOT NULL,
     PRIMARY KEY (repo, pr_number, base_ref)
+);
+
+CREATE TABLE IF NOT EXISTS held_messages (
+    repo TEXT NOT NULL,
+    terminal TEXT NOT NULL,
+    about TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    held_at INTEGER NOT NULL
 );
 ";
 
@@ -819,6 +827,50 @@ impl LedgerStore for SqliteLedger {
         .collect()
     }
 
+    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
+        let held_since: BTreeMap<(String, String), u64> = self
+            .held_messages(repo)?
+            .into_iter()
+            .map(|(message, held_at)| ((message.terminal, message.about), held_at))
+            .collect();
+        let tx = self.conn.unchecked_transaction().map_err(|err| Error::Database(err.to_string()))?;
+        tx.execute("DELETE FROM held_messages WHERE repo = ?1", params![repo])
+            .map_err(|err| Error::Database(err.to_string()))?;
+        for message in held {
+            let key = (message.terminal.clone(), message.about.clone());
+            let held_at = held_since.get(&key).copied().unwrap_or(at_epoch_secs);
+            tx.execute(
+                "INSERT INTO held_messages (repo, terminal, about, reason, held_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![repo, message.terminal, message.about, message.reason, epoch_to_sql(held_at)?],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        }
+        tx.commit().map_err(|err| Error::Database(err.to_string()))
+    }
+
+    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT terminal, about, reason, held_at FROM held_messages WHERE repo = ?1
+                 ORDER BY held_at, terminal, about",
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![repo], |r| {
+                let message = HeldMessage { terminal: r.get(0)?, about: r.get(1)?, reason: r.get(2)? };
+                Ok((message, r.get::<_, i64>(3)?))
+            })
+            .map_err(|err| Error::Database(err.to_string()))?;
+        rows.map(|row| {
+            let (message, held_at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let held_at =
+                u64::try_from(held_at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))?;
+            Ok((message, held_at))
+        })
+        .collect()
+    }
+
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         let row = self
             .conn
@@ -986,9 +1038,9 @@ mod tests {
     use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
     use egregore_domain::ports::{
-        ActivityMark, BranchUpdate, ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord,
-        ProjectMirrorState, RepoId, Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord,
-        WatchedState,
+        ActivityMark, BranchUpdate, ClassifierOverrideStat, HeldMessage, IssueId, LedgerStore, ObservedPr,
+        OverrideRecord, ProjectMirrorState, RepoId, Resolution, SpecSubmission, StackedBase, StatusVerdict,
+        TriageVerdictRecord, WatchedState,
     };
 
     use super::SqliteLedger;
@@ -1092,6 +1144,31 @@ mod tests {
             ]
         );
         assert_eq!(ledger.stacked_bases(&other).expect("bases").len(), 1);
+    }
+
+    fn held(terminal: &str, about: &str, reason: &str) -> HeldMessage {
+        HeldMessage { terminal: terminal.to_owned(), about: about.to_owned(), reason: reason.to_owned() }
+    }
+
+    #[test]
+    fn held_messages_are_replaced_per_project_and_keep_the_time_they_were_first_held() {
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let repair = held("t13", "CI repair for pull request #145", "no free claude slot (2 of 2 held)");
+        let comments = held("t14", "1 comment on pull request #12", "claude is cooling down after a rate limit");
+        let elsewhere = held("t2", "CI repair for pull request #7", "no free claude slot (1 of 1 held)");
+        ledger.replace_held_messages("acme/app", std::slice::from_ref(&repair), 100).expect("first pass");
+        ledger.replace_held_messages("acme/other", std::slice::from_ref(&elsewhere), 100).expect("other project");
+
+        let still_full = held("t13", "CI repair for pull request #145", "no free claude slot (3 of 2 held)");
+        ledger.replace_held_messages("acme/app", &[still_full.clone(), comments.clone()], 400).expect("second pass");
+
+        assert_eq!(ledger.held_messages("acme/app").expect("read"), [(still_full, 100), (comments, 400)]);
+        assert_eq!(ledger.held_messages("acme/other").expect("read"), [(elsewhere.clone(), 100)]);
+
+        ledger.replace_held_messages("acme/app", &[], 700).expect("everything went out");
+
+        assert_eq!(ledger.held_messages("acme/app").expect("read"), []);
+        assert_eq!(ledger.held_messages("acme/other").expect("read"), [(elsewhere, 100)]);
     }
 
     #[test]
