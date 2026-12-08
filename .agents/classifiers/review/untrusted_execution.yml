@@ -1,16 +1,18 @@
 instructions: >-
-  Does `diff` execute untrusted content, or splice it into something that is executed? Trusted content is the default
-  branch of the repository under review, the machine configuration, and the maintainer. Untrusted content is anything
-  a pull request or issue controls: pull request head commits, branch names, titles and descriptions, issue bodies and
-  comments, and review comments.
+  Does the code `diff` adds run content that an outside party can write? Outside-written content is the title, body,
+  or branch name of an issue or pull request, a comment or review, a commit message, a network response, and the code
+  of a pull request head. The repository's default branch, the machine's configuration, and the maintainer are not
+  outside parties. Running content means executing or evaluating it, or inserting it into a shell command, a query
+  string, or a prompt for a model. Judge only the paths the diff adds, not code it leaves as it was.
 criteria:
   "yes": >-
-    Runs or builds untrusted code, such as checking out a pull request head and running its build or tests, or splices
-    untrusted content into a shell command, an interpreter, or a query or template string that is then executed, such
-    as interpolating a pull request title into a shell command or formatting an issue title into a GraphQL query.
+    Adds a path that runs outside-written content. For example, it passes an issue body to `sh -c`, formats a pull
+    request title into a shell command or a query string, inserts a comment's text into a prompt for a model, or checks
+    out a pull request head and runs its build or tests.
   "no": >-
-    Handles untrusted content only as data and builds code only from the default branch or a fixed upstream branch.
-    Handling it as data includes parsing, scoring, or quoting it in a comment, passing it to an API as data, such as
-    GraphQL variables or a JSON request body, and updating tracker or forge state, such as states, labels, and
-    assignees, from data the change reads.
+    Adds no path that runs outside-written content. For example, it runs a fixed program with fixed arguments, such as
+    `gh auth token`, and reads what it prints, or a test runs a stand-in script it wrote itself; it edits the fixed
+    wording of a prompt template, or fills one with values the program supplies, such as an issue number, a branch name
+    the program chose, or a worktree path; it passes outside-written text to an API as data, such as query variables or
+    a JSON body; or it parses, scores, stores, or quotes that text.
 merges_on: ["no"]

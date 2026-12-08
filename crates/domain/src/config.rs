@@ -11,6 +11,11 @@ use crate::ports::RepoId;
 
 const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_MAX_DIFF_LINES: usize = 500;
+
+/// Names the test and documentation files review triage leaves out of a change's size when `[review]` sets no
+/// `size_exclude`.
+pub const DEFAULT_SIZE_EXCLUDE: [&str; 5] =
+    ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"];
 const DEFAULT_MIN_PROBABILITY: f64 = 0.8;
 const DEFAULT_HARNESS_SAMPLES: usize = 3;
 const DEFAULT_LINEAR_TRIAGE_STATE: &str = "Queued";
@@ -259,6 +264,8 @@ impl ClassifierConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewConfig {
     pub max_diff_lines: NonZeroUsize,
+    /// Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count.
+    pub size_exclude: Vec<String>,
     pub min_probability: ProbabilityFloor,
     pub auto_merge: AutoMergeMode,
 }
@@ -267,6 +274,7 @@ impl Default for ReviewConfig {
     fn default() -> Self {
         Self {
             max_diff_lines: NonZeroUsize::MIN.saturating_add(DEFAULT_MAX_DIFF_LINES - 1),
+            size_exclude: default_size_exclude(),
             min_probability: ProbabilityFloor::default(),
             auto_merge: AutoMergeMode::Off,
         }
@@ -406,6 +414,7 @@ struct RawClassifierConfig {
 #[serde(deny_unknown_fields)]
 struct RawReviewConfig {
     max_diff_lines: Option<usize>,
+    size_exclude: Option<Vec<String>>,
     min_probability: Option<f64>,
     auto_merge: Option<AutoMergeMode>,
 }
@@ -611,7 +620,16 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         Some(v) => ProbabilityFloor::new(v)?,
         None => ProbabilityFloor::default(),
     };
-    Ok(ReviewConfig { max_diff_lines, min_probability, auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off) })
+    Ok(ReviewConfig {
+        max_diff_lines,
+        size_exclude: r.size_exclude.unwrap_or_else(default_size_exclude),
+        min_probability,
+        auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
+    })
+}
+
+fn default_size_exclude() -> Vec<String> {
+    DEFAULT_SIZE_EXCLUDE.map(str::to_owned).to_vec()
 }
 
 fn parse_lint(raw: Option<RawLintConfig>) -> Result<LintConfig> {
@@ -704,8 +722,8 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssigneeFilter, AutoMergeMode, ClassifierBackendKind, ForgeKind, LintFallback, MergeMethod, ProbabilityFloor,
-        ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
+        AssigneeFilter, AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback,
+        MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
     };
     use crate::error::Error;
     use crate::ports::RepoId;
@@ -781,6 +799,18 @@ shared_target_dir = false
         assert_eq!(config.review.min_probability.get(), 0.8);
         assert_eq!(config.review.auto_merge, AutoMergeMode::Off);
         assert!(config.worktree.shared_target_dir);
+    }
+
+    #[test]
+    fn size_exclude_defaults_to_tests_and_docs_and_a_listed_value_replaces_it() {
+        let silent = ProjectConfig::parse("[review]\nmax_diff_lines = 1500").expect("no size_exclude");
+        let custom = ProjectConfig::parse("[review]\nsize_exclude = [\"vendor/\"]").expect("custom size_exclude");
+        let empty = ProjectConfig::parse("[review]\nsize_exclude = []").expect("empty size_exclude");
+
+        assert_eq!(silent.review.size_exclude, DEFAULT_SIZE_EXCLUDE);
+        assert_eq!(ProjectConfig::parse("").expect("empty manifest").review.size_exclude, DEFAULT_SIZE_EXCLUDE);
+        assert_eq!(custom.review.size_exclude, ["vendor/"]);
+        assert!(empty.review.size_exclude.is_empty());
     }
 
     #[test]

@@ -131,20 +131,19 @@ mod tests {
 
     use super::verdict_message;
 
-    fn bypassed(target_url: &str) -> CommitStatus {
+    fn succeeded(description: &str, target_url: &str) -> CommitStatus {
         CommitStatus {
-            verdict: StatusVerdict {
-                state: "success".to_owned(),
-                description: "Bypassed by the maintainer".to_owned(),
-            },
+            verdict: StatusVerdict { state: "success".to_owned(), description: description.to_owned() },
             target_url: target_url.to_owned(),
         }
     }
 
-    #[test]
-    fn the_message_names_the_pull_request_its_head_the_verdict_and_the_triage_run() {
-        let repo = RepoId::parse("acme/app").expect("slug");
-        let pr = OpenPullRequest {
+    fn bypassed(target_url: &str) -> CommitStatus {
+        succeeded("Bypassed by the maintainer", target_url)
+    }
+
+    fn pull_request() -> OpenPullRequest {
+        OpenPullRequest {
             mergeable: Mergeability::Unknown,
             unresolved_threads: false,
             number: 106,
@@ -157,7 +156,13 @@ mod tests {
             review_triage: None,
             body: String::new(),
             label_actors: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn the_message_names_the_pull_request_its_head_the_verdict_and_the_triage_run() {
+        let repo = RepoId::parse("acme/app").expect("slug");
+        let pr = pull_request();
 
         let linked = verdict_message(&repo, &pr, &bypassed("https://ci.example/runs/9"));
         let unlinked = verdict_message(&repo, &pr, &bypassed(""));
@@ -168,5 +173,21 @@ mod tests {
              run: https://ci.example/runs/9 Act on this verdict as your instructions say."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
+    }
+
+    #[test]
+    fn a_passing_verdict_hands_the_agent_each_failing_lint_with_its_score_and_floor() {
+        let repo = RepoId::parse("acme/app").expect("slug");
+        let status =
+            succeeded("May merge on its own; lint:comments failed (restates; passing choices 0.57, needs 0.60)", "");
+
+        let message = verdict_message(&repo, &pull_request(), &status);
+
+        assert!(
+            message.contains(
+                "is now success: May merge on its own; lint:comments failed (restates; passing choices 0.57, needs 0.60)."
+            ),
+            "{message}"
+        );
     }
 }

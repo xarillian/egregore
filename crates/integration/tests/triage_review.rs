@@ -20,7 +20,8 @@ use egregore_domain::ports::{
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
-    CommitSource, ReviewDeps, ReviewTriageInput, ReviewVerdict, decide_review, run_review_triage,
+    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, decide_review,
+    run_review_triage,
 };
 use support::{
     COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script,
@@ -176,7 +177,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
     )
     .expect("review triage succeeds");
 
-    assert_eq!(conclusion, CheckConclusion::Success);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::Success));
     assert_eq!(jev_server.requests().len(), 1);
     let reqs = github_server.requests();
     assert!(
@@ -315,7 +316,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
     )
     .expect("cross-system review succeeds");
 
-    assert_eq!(conclusion, CheckConclusion::Success);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::Success));
     assert_eq!(linear_server.requests().len(), 1);
     assert!(jev_server.requests()[0].body.contains("ENG-197"));
 }
@@ -402,7 +403,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
     )
     .expect("approval triage");
 
-    assert_eq!(conclusion, CheckConclusion::Success);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::Success));
     assert!(jev_server.requests().is_empty());
 
     let stats = ledger.classifier_override_stats().expect("stats");
@@ -499,7 +500,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
     )
     .expect("fixed hold completes");
 
-    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
     assert!(jev_server.requests().is_empty());
 
     let status = published_check(&github_server).expect("Review triage status published");
@@ -633,7 +634,7 @@ fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
     )
     .expect("jev hold");
 
-    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
     assert_eq!(jev_server.requests().len(), 1);
 
     let status = published_check(&github_server).expect("Review triage status published");
@@ -658,8 +659,12 @@ struct ForgeAnswers {
     deletions: usize,
     /// Lines the pull request adds to a file `.gitattributes` on the base marks generated.
     generated_lines: usize,
+    /// Lines the pull request adds under `tests/`.
+    test_lines: usize,
     /// The pull request description.
     body: &'static str,
+    /// The `.agents/egregore.toml` on the base.
+    manifest: &'static str,
 }
 
 impl ForgeAnswers {
@@ -670,7 +675,9 @@ impl ForgeAnswers {
         disable_auto_merge_status: 200,
         deletions: 1,
         generated_lines: 0,
+        test_lines: 0,
         body: "Closes #12",
+        manifest: "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 1500\n",
     };
     /// Fails CI, so fixed rules hold the pull request, and accepts every write.
     const FAILING_CI: Self = Self { ci_conclusion: "failure", ..Self::PASSING };
@@ -678,10 +685,19 @@ impl ForgeAnswers {
 
 /// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
 fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, String, MockServer)> {
-    let ForgeAnswers { ci_conclusion, commit_status, disable_auto_merge_status, deletions, generated_lines, body } =
-        answers;
+    let ForgeAnswers {
+        ci_conclusion,
+        commit_status,
+        disable_auto_merge_status,
+        deletions,
+        generated_lines,
+        test_lines,
+        body,
+        manifest,
+    } = answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
+    repo.write(".agents/egregore.toml", manifest)?;
     let removed = "// removed\n".repeat(deletions.saturating_sub(1));
     repo.write("src/lib.rs", &format!("pub fn ok() -> u8 {{ 1 }}\n{removed}"))?;
     repo.write(".gitattributes", "*.pb.go linguist-generated\n")?;
@@ -689,6 +705,9 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 2 }\n")?;
     if generated_lines > 0 {
         repo.write("api/service.pb.go", &"// generated\n".repeat(generated_lines))?;
+    }
+    if test_lines > 0 {
+        repo.write("tests/size.rs", &"// test\n".repeat(test_lines))?;
     }
     let head_sha = repo.commit_branch("egregore/12-update-ok", "feat: return 2")?;
     repo.git(&["checkout", "--quiet", "main"])?;
@@ -914,7 +933,7 @@ fn held_pull_request_turns_off_auto_merge_from_an_earlier_push() {
 
     let conclusion = run_review_triage(&deps, &dispatch_input(&repo)).expect("triage holds");
 
-    assert_eq!(conclusion, CheckConclusion::ActionRequired);
+    assert_eq!(conclusion, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
     assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
 }
 
@@ -1176,6 +1195,53 @@ fn hold_still_publishes_the_status_when_auto_merge_cannot_be_turned_off() {
     assert_eq!(check["state"], "failure");
 }
 
+#[test]
+fn workflow_run_for_a_commit_no_open_pull_request_heads_is_stale_and_publishes_nothing() {
+    let (repo, head_sha, _pr_server) = auto_merging_pr("review-stale", ForgeAnswers::PASSING).expect("fixture");
+    let merged = head_sha.clone();
+    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", p) if p.contains("/commits/") && p.ends_with("/pulls") => {
+            (200, serde_json::json!([{ "number": 42, "state": "closed", "head": { "sha": merged } }]).to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/xarillian/egregore/pulls?state=open") => {
+            (200, serde_json::json!([{ "number": 43, "state": "open", "head": { "sha": "0123abc" } }]).to_string())
+        }
+        ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (201, "{}".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "tok",
+    );
+    let model = FixedModel::answering("diff", "same_intent", 0.95, "different");
+    let git = LocalGit::default();
+    let ledger = VerdictLedger::default();
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(&model)),
+        git: &git,
+        rules: &LocalRuleRunner,
+        ledger: Some(&ledger),
+    };
+    let input = ReviewTriageInput {
+        pr_number: None,
+        head_sha: Some(head_sha.clone()),
+        event_name: "workflow_run".to_owned(),
+        ..dispatch_input(&repo)
+    };
+
+    let outcome = run_review_triage(&deps, &input).expect("a stale run is not an error");
+
+    assert_eq!(outcome, ReviewOutcome::Stale { head_sha });
+    assert_eq!(forge_writes(&server), Vec::<String>::new());
+    assert!(ledger.verdicts.borrow().is_empty(), "a stale run records no verdict");
+    assert!(model.requests_seen().is_empty());
+}
+
 /// Decides review triage on pull request 42 the way `triage review --dry-run --pr 42` does, with a ledger that would
 /// show any verdict recorded.
 fn dry_run(
@@ -1201,7 +1267,11 @@ fn dry_run(
         ledger: Some(ledger),
     };
     let config = ProjectConfig::load_from_repo(&repo.path)?;
-    decide_review(&deps, &dispatch_input(repo), &config)?.into_verdict()
+    match decide_review(&deps, &dispatch_input(repo), &config)? {
+        ReviewDecision::Decided { verdict, .. } => Ok(verdict),
+        ReviewDecision::Unclassified { failure, .. } => Err(failure),
+        ReviewDecision::Stale { head_sha } => Err(Error::Validation(format!("{head_sha} is stale"))),
+    }
 }
 
 /// Lists the requests that change something on the forge: anything but a read or a GraphQL query.
@@ -1268,22 +1338,57 @@ fn pull_request_whose_description_carries_model_attribution_is_held_naming_the_l
 }
 
 #[test]
-fn pull_request_over_the_line_limit_is_held_counting_the_lines_its_diff_changes() {
-    let answers = ForgeAnswers { deletions: 500, ..ForgeAnswers::PASSING };
+fn pull_request_whose_code_lines_pass_the_limit_is_held_naming_both_counts() {
+    let answers = ForgeAnswers { deletions: 1500, test_lines: 600, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-over-limit", answers).expect("fixture");
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
 
-    let lines = verdict.lines();
+    assert_eq!(
+        verdict.lines(),
+        [
+            "[FAIL] fixed rules          changes 1501 code lines (2101 in all), over the limit of 1500",
+            "Verdict: Requires maintainer review",
+        ]
+    );
+}
+
+#[test]
+fn pull_request_over_the_limit_only_with_its_tests_passes_the_size_rule() {
+    let answers = ForgeAnswers { deletions: 1000, test_lines: 1000, ..ForgeAnswers::PASSING };
+    let (repo, _head_sha, server) = auto_merging_pr("review-tests-uncounted", answers).expect("fixture");
+
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
+}
+
+#[test]
+fn size_exclude_in_the_manifest_replaces_the_default_exclusions() {
+    let manifest = "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 1500\nsize_exclude = [\"src/\"]\n";
+    let source_left_out = ForgeAnswers { deletions: 1600, manifest, ..ForgeAnswers::PASSING };
+    let tests_counted = ForgeAnswers { test_lines: 1600, manifest, ..ForgeAnswers::PASSING };
+    let (source_repo, _head_sha, source_server) =
+        auto_merging_pr("review-size-exclude-src", source_left_out).expect("fixture");
+    let (tests_repo, _head_sha, tests_server) =
+        auto_merging_pr("review-size-exclude-tests", tests_counted).expect("fixture");
+
+    let source_verdict = dry_run(&source_repo, &source_server, None, &VerdictLedger::default()).expect("dry run");
+    let tests_verdict = dry_run(&tests_repo, &tests_server, None, &VerdictLedger::default()).expect("dry run");
+
+    assert_eq!(source_verdict.conclusion(), CheckConclusion::Success, "{:?}", source_verdict.lines());
     assert!(
-        lines.contains(&"[FAIL] fixed rules          changes 501 lines, over the limit of 500".to_owned()),
-        "{lines:?}"
+        tests_verdict.lines().contains(
+            &"[FAIL] fixed rules          changes 1600 code lines (1602 in all), over the limit of 1500".to_owned()
+        ),
+        "{:?}",
+        tests_verdict.lines()
     );
 }
 
 #[test]
 fn generated_files_in_a_pull_request_do_not_count_toward_the_line_limit() {
-    let answers = ForgeAnswers { deletions: 499, generated_lines: 600, ..ForgeAnswers::PASSING };
+    let answers = ForgeAnswers { deletions: 1499, generated_lines: 1600, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-generated", answers).expect("fixture");
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
@@ -1293,7 +1398,7 @@ fn generated_files_in_a_pull_request_do_not_count_toward_the_line_limit() {
 
 #[test]
 fn pull_request_at_the_line_limit_passes_the_size_rule() {
-    let answers = ForgeAnswers { deletions: 499, ..ForgeAnswers::PASSING };
+    let answers = ForgeAnswers { deletions: 1499, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-at-limit", answers).expect("fixture");
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
@@ -1386,22 +1491,23 @@ struct Published {
 }
 
 #[test]
-fn failing_lint_holds_published_triage_naming_the_lint_on_the_status_and_in_the_ledger() {
+fn failing_lint_passes_published_triage_naming_the_lint_on_the_status_for_the_agent() {
     let model = classifier_passing_and_lint_clean_at(0.3);
 
-    let (published, verdict) = publish_linted("review-lint-hold", &model).expect("triage publishes");
+    let (published, verdict) = publish_linted("review-lint-feedback", &model).expect("triage publishes");
 
-    assert_eq!(published.status["state"], "failure");
+    assert_eq!(published.status["state"], "success");
     assert_eq!(
         published.status["description"],
-        "Requires maintainer review: lint:comments failed (clean; passing choices 0.30, needs 0.80)"
+        "May merge on its own; lint:comments failed (clean; passing choices 0.30, needs 0.80)"
     );
     let summary = &published.summary;
     assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
-    assert!(summary.contains("**1 of 1 lint fell below the 80% merge threshold:**"), "{summary}");
-    assert!(summary.contains("| Hold | `lint:comments` |"), "{summary}");
-    assert_eq!(verdict.reasons_json, r#"["lint:comments failed (clean; passing choices 0.30, needs 0.80)"]"#);
-    assert_eq!(verdict.classifiers_json, r#"["lint:comments"]"#);
+    assert!(summary.contains("**1 of 1 lint fell below the 80% lint floor:**"), "{summary}");
+    assert!(summary.contains("| Fail | `lint:comments` |"), "{summary}");
+    assert!(!summary.contains("egregore:bypass"), "a lint needs no override: {summary}");
+    assert_eq!(verdict.reasons_json, "[]");
+    assert_eq!(verdict.classifiers_json, "[]");
 }
 
 #[test]
@@ -1435,7 +1541,7 @@ fn passing_lint_lets_published_triage_merge() {
 }
 
 #[test]
-fn classifier_and_lint_holding_together_are_each_named() {
+fn classifier_hold_names_a_failing_lint_after_the_hold() {
     let model = FixedModel::answering("diff", "different", 0.9, "same_intent")
         .and_answering("comments", "clean", 0.3, "restates");
 
@@ -1446,7 +1552,7 @@ fn classifier_and_lint_holding_together_are_each_named() {
         "Requires maintainer review: Classifier held diff; lint:comments failed (clean; passing choices 0.30, needs \
          0.80)"
     );
-    assert_eq!(verdict.classifiers_json, r#"["diff","lint:comments"]"#);
+    assert_eq!(verdict.classifiers_json, r#"["diff"]"#);
 }
 
 #[test]
@@ -1469,21 +1575,21 @@ fn linted_pr(name: &str, manifest: &str) -> io::Result<(TempRepo, MockServer)> {
 }
 
 #[test]
-fn dry_run_holds_a_pull_request_whose_lint_fails_without_publishing() {
+fn dry_run_passes_a_pull_request_whose_lint_fails_without_publishing() {
     let (repo, server) = linted_pr("review-dry-run-lint", "default_branch = \"main\"\n").expect("fixture");
     let ledger = VerdictLedger::default();
 
     let verdict =
         dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.3)), &ledger).expect("dry run decides");
 
-    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
     assert_eq!(
         verdict.lines(),
         [
             "[PASS] fixed rules          none hold the change",
             "[PASS] diff                 same_intent; passing choices 0.95",
             "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
-            "Verdict: Requires maintainer review",
+            "Verdict: May merge on its own",
         ]
     );
     assert_eq!(forge_writes(&server), Vec::<String>::new());
@@ -1491,14 +1597,14 @@ fn dry_run_holds_a_pull_request_whose_lint_fails_without_publishing() {
 }
 
 #[test]
-fn lint_between_the_floors_fails_under_a_higher_lint_floor() {
+fn lint_between_the_floors_fails_under_a_higher_lint_floor_without_holding() {
     let manifest = "default_branch = \"main\"\n[review]\nmin_probability = 0.5\n[lint]\nmin_probability = 0.9\n";
     let (repo, server) = linted_pr("review-lint-floor-high", manifest).expect("fixture");
 
     let verdict = dry_run(&repo, &server, Some(&classifier_passing_and_lint_clean_at(0.85)), &VerdictLedger::default())
         .expect("dry run decides");
 
-    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success);
     assert!(
         verdict.lines().contains(&"[FAIL] lint:comments        clean; passing choices 0.85, needs 0.90".to_owned()),
         "{:?}",
@@ -1540,7 +1646,7 @@ fn publish_without_a_model(
     repo: &TempRepo,
     server: &MockServer,
 ) -> egregore_domain::error::Result<(
-    egregore_domain::error::Result<CheckConclusion>,
+    egregore_domain::error::Result<ReviewOutcome>,
     Option<serde_json::Value>,
     VerdictLedger,
 )> {
@@ -1589,7 +1695,7 @@ fn project_without_lints_or_a_model_passes_on_fixed_rules_alone() {
 
     let (outcome, check, _ledger) = publish_without_a_model(&repo, &server).expect("forge adapter");
 
-    assert_eq!(outcome.expect("triage concludes"), CheckConclusion::Success);
+    assert_eq!(outcome.expect("triage concludes"), ReviewOutcome::Concluded(CheckConclusion::Success));
     assert_eq!(check.expect("check")["description"], "May merge on its own (fixed rules only)");
 }
 

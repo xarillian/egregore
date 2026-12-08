@@ -130,13 +130,13 @@ pub(crate) fn lints_need_a_model() -> Error {
 }
 
 /// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing
-/// the pull request because lints are advisory locally and review triage holds a pull request while a lint fails. Lints
-/// that cannot run point to review triage rather than to another local run. Nothing to judge allows without a notice.
+/// the pull request, because no lint holds one: review triage names a failing lint in its verdict for the agent to fix.
+/// Lints that cannot run point to review triage rather than to another local run. Nothing to judge allows without a notice.
 #[must_use]
 pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &Path, base: &str) -> HookVerdict {
     let advisory = format!(
-        "Lints are advisory here and do not block the pull request, but review triage holds the pull request while a \
-         lint fails. `egregore lint --base {base}` judges them again."
+        "Lints are advisory here and do not block the pull request. Review triage names a failing lint in its verdict \
+         for you to fix. `egregore lint --base {base}` judges them again."
     );
     match run_lints(deps, config, repo_path, Some(base)) {
         Ok(LintOutcome::NoLints | LintOutcome::EmptyDiff { .. }) => HookVerdict::Allow,
@@ -636,8 +636,8 @@ mod tests {
         assert_eq!(
             advise(&clean_at(0.9), &repo),
             HookVerdict::AllowWithNotice(
-                "Lints passed. Lints are advisory here and do not block the pull request, but review triage holds the \
-                 pull request while a lint fails. `egregore lint --base origin/main` judges them again.\n\
+                "Lints passed. Lints are advisory here and do not block the pull request. Review triage names a failing \
+                 lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again.\n\
                  [PASS] comments             clean; passing choices 0.90\n\
                  1 of 1 lints pass, judged by fake-model"
                     .to_owned()
@@ -652,8 +652,8 @@ mod tests {
         assert_eq!(
             advise(&clean_at(0.3), &repo),
             HookVerdict::AllowWithNotice(
-                "Lints failed. Lints are advisory here and do not block the pull request, but review triage holds the \
-                 pull request while a lint fails. `egregore lint --base origin/main` judges them again.\n\
+                "Lints failed. Lints are advisory here and do not block the pull request. Review triage names a failing \
+                 lint in its verdict for you to fix. `egregore lint --base origin/main` judges them again.\n\
                  [FAIL] comments             clean; passing choices 0.30, needs 0.80\n\
                  0 of 1 lints pass, judged by fake-model"
                     .to_owned()
