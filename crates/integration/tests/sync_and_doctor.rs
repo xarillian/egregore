@@ -50,7 +50,20 @@ fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
 
     assert_eq!(report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(report.updated_labels, vec!["p0"]);
-    assert_eq!(report.created_labels.len(), 8);
+    assert_eq!(report.created_labels.len(), 9);
+    assert!(report.created_labels.iter().any(|name| name == "egregore:duplicate"), "{:?}", report.created_labels);
+    let created: Vec<serde_json::Value> = server
+        .requests()
+        .into_iter()
+        .filter(|req| req.method == "POST")
+        .filter_map(|req| serde_json::from_str(&req.body).ok())
+        .collect();
+    let duplicate = serde_json::json!({
+        "name": "egregore:duplicate",
+        "color": "cfd3d7",
+        "description": "Issue was already solved on the default branch and closed without new work."
+    });
+    assert!(created.contains(&duplicate), "{created:?}");
 }
 
 #[test]

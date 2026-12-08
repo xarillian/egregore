@@ -273,6 +273,9 @@ pub struct LedgerSnapshot {
     /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
     /// agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
+    /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
+    /// episode, leaving out branches with commits beyond the default branch.
+    pub resolved_branches: BTreeSet<(RepoId, String)>,
     /// Keys of snapshot comments already handed to an agent or skipped.
     pub handled_comments: BTreeSet<EffectKey>,
     /// Closes of each open pull request that returned its issue to implementation, by repository and number.
@@ -515,6 +518,13 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {
         self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
+    }
+
+    /// Returns whether an agent closed the issue on `branch` in `repo` as already solved in its current claim episode
+    /// and the branch holds no commits beyond the default branch.
+    #[must_use]
+    pub fn is_branch_resolved(&self, repo: &RepoId, branch: &str) -> bool {
+        self.ledger.resolved_branches.contains(&(repo.clone(), branch.to_owned()))
     }
 
     /// Returns whether the comment under `key` was handed to an agent or skipped, in an earlier pass or this one.

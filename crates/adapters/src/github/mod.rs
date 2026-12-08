@@ -149,6 +149,15 @@ impl GitHubAdapter {
         Ok(())
     }
 
+    fn issue_path(&self, number: u64) -> String {
+        format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name)
+    }
+
+    fn update_issue(&self, number: u64, payload: &serde_json::Value) -> Result<()> {
+        let _: serde_json::Value = self.rest_json("PATCH", &self.issue_path(number), Some(payload))?;
+        Ok(())
+    }
+
     /// Lists pull requests whose head is `branch` in this repository, newest first.
     fn pulls_for_branch<T: for<'de> Deserialize<'de>>(&self, branch: &str) -> Result<Vec<T>> {
         let head = crate::encode_path_segment(&format!("{}:{branch}", self.repo.owner));
@@ -345,13 +354,18 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &body)
     }
 
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.post_comment(number, comment)?;
+        self.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
+        self.update_issue(number, &serde_json::json!({ "state": "closed", "state_reason": "completed" }))
+    }
+
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
-        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
-        let current: RestIssueBody = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let current: RestIssueBody = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
         let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&serde_json::json!({ "body": body })))?;
-        Ok(())
+        self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
     fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {

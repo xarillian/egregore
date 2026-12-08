@@ -7,14 +7,11 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 
-use egregore_adapters::daemon_log::{self, DaemonLogWriter};
-use egregore_adapters::git::{checkout_root, commit_of, origin_url};
-use egregore_domain::config::ProjectConfig;
+use egregore_adapters::git::commit_of;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::spec::SpecDesk;
 
-use crate::{build_tracker, open_ledger};
+use crate::issue_command::IssueCommand;
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
@@ -49,13 +46,8 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
 
 fn submit(args: SubmitArgs) -> Result<ExitCode> {
     let SubmitArgs { issue, file, blocked, repo_path, ledger } = args;
-    let root = checkout_root(&repo_path)?;
-    let repo = RepoId::from_remote_url(&origin_url(&root)?)?;
-    let config = ProjectConfig::load_from_repo(&root)?;
-    let issue = IssueId::parse_for_tracker(&issue, config.tracker.kind)?;
-    let tracker = build_tracker(&repo, &config)?;
-    let ledger = open_ledger(ledger.as_deref())?;
-    let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
+    let IssueCommand { root, repo, config, issue, tracker, ledger, log } =
+        IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
     let desk = SpecDesk { tracker: tracker.as_ref(), ledger: &ledger, log: &log };
 
     match (file, blocked) {
