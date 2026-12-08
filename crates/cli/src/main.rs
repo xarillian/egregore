@@ -48,6 +48,7 @@ use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
+mod issue_command;
 mod issue_label;
 mod resolve;
 mod review;

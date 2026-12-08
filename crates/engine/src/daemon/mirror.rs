@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState, WorldDiff,
@@ -16,6 +17,7 @@ use egregore_domain::ports::{
 };
 
 use super::{DaemonDeps, ProjectHandle};
+use crate::claim::claim_episode;
 
 /// Controls whether a mirror source error aborts the pass or degrades only the affected project slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,36 +346,45 @@ fn load_ledger_snapshot(
     Ok(LedgerSnapshot { cooling_harnesses, ci_repair_attempts, claim_episodes, awaiting_handover, resolved_branches })
 }
 
-/// Returns the managed worktree branches whose issue an agent closed as already solved and that hold no commits
-/// beyond the default branch.
+/// Returns the branches of clean managed worktrees without a pull request whose issue an agent closed as already
+/// solved and that hold no commits beyond the default branch.
 fn resolved_branches(
     projects: &[ProjectHandle<'_>],
     snapshot: &WorldSnapshot,
     deps: &DaemonDeps<'_>,
 ) -> BTreeSet<(RepoId, String)> {
-    let mut resolved = BTreeSet::new();
+    let mut branches = BTreeSet::new();
     for project in &snapshot.projects {
         let Some(handle) = projects.iter().find(|handle| handle.repo == project.repo) else {
             continue;
         };
         let default_ref = format!("origin/{}", handle.config.default_branch);
-        for state in project.worktrees.as_ref().into_iter().flatten() {
+        let removable = project
+            .worktrees
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .filter(|state| !state.dirty && state.pull_request == PullRequestBranchState::None);
+        for state in removable {
             // Keep the worktree when either read fails: removal force-deletes the branch, and cleanup can wait a pass.
-            if matches!(resolved_without_commits(deps, &project.repo, state, &default_ref), Ok(true)) {
-                resolved.insert((project.repo.clone(), state.worktree.branch.clone()));
+            let resolved =
+                resolved_without_commits(deps, &project.repo, handle.config.tracker.kind, state, &default_ref);
+            if matches!(resolved, Ok(true)) {
+                branches.insert((project.repo.clone(), state.worktree.branch.clone()));
             }
         }
     }
-    resolved
+    branches
 }
 
 fn resolved_without_commits(
     deps: &DaemonDeps<'_>,
     repo: &RepoId,
+    tracker: TrackerKind,
     state: &WorktreeState,
     default_ref: &str,
 ) -> Result<bool> {
-    if !resolved_in_current_episode(deps, repo, &state.worktree.branch)? {
+    if !resolved_in_current_episode(deps, repo, tracker, &state.worktree.branch)? {
         return Ok(false);
     }
     let ahead = deps.worktrees.has_commits_beyond(&state.worktree.path, default_ref);
@@ -384,19 +395,24 @@ fn resolved_without_commits(
 ///
 /// A reopened issue's next claim reuses the branch name, so a resolution from an earlier episode must not mark the
 /// new, still clean worktree for removal.
-fn resolved_in_current_episode(deps: &DaemonDeps<'_>, repo: &RepoId, branch: &str) -> Result<bool> {
-    let resolution = deps.check(Some(repo), "read resolutions", deps.ledger.resolution_on_branch(repo, branch))?;
-    let Some(resolution) = resolution else {
+fn resolved_in_current_episode(
+    deps: &DaemonDeps<'_>,
+    repo: &RepoId,
+    tracker: TrackerKind,
+    branch: &str,
+) -> Result<bool> {
+    let resolution = deps.ledger.resolution_on_branch(repo, branch, tracker);
+    let Some(resolution) = deps.check(Some(repo), "read resolutions", resolution)? else {
         return Ok(false);
     };
-    let claims = deps.ledger.count_effects(CLAIM, &issue_subject(repo, &resolution.issue));
-    Ok(deps.check(Some(repo), "count claim effects", claims)?.checked_sub(1) == Some(resolution.episode))
+    let episode = claim_episode(deps.ledger, repo, &resolution.issue);
+    Ok(deps.check(Some(repo), "count claim effects", episode)? == Some(resolution.episode))
 }
 
 /// Returns the issue's current claim episode when its spec is submitted and no implementing agent has taken it over.
 fn specced_episode(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Result<Option<u64>> {
-    let claims = deps.ledger.count_effects(CLAIM, &issue_subject(repo, issue_id));
-    let Some(episode) = deps.check(Some(repo), "count claim effects", claims)?.checked_sub(1) else {
+    let Some(episode) = deps.check(Some(repo), "count claim effects", claim_episode(deps.ledger, repo, issue_id))?
+    else {
         return Ok(None);
     };
     let submitted = deps.ledger.spec_submitted(repo, issue_id, episode);

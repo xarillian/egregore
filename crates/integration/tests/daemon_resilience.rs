@@ -11,7 +11,7 @@ use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::daemon::world::HARNESS_LABEL;
@@ -271,8 +271,8 @@ impl LedgerStore for FaultyLedger {
     fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
         self.inner.record_resolution(resolution)
     }
-    fn resolution_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<Resolution>> {
-        self.inner.resolution_on_branch(repo, branch)
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str, tracker: TrackerKind) -> Result<Option<Resolution>> {
+        self.inner.resolution_on_branch(repo, branch, tracker)
     }
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
         let call = self.cooldown_calls.fetch_add(1, Ordering::Relaxed) + 1;

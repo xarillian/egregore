@@ -173,7 +173,7 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
         let data = if req.body.contains("commentCreate") {
             serde_json::json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("issueUpdate") {
-            if let Some(written) = written_field(req, "/variables/description") {
+            if let Some(written) = written_field(req, "/variables/input/description") {
                 *served.lock().expect("description") = written;
             }
             serde_json::json!({ "issueUpdate": { "success": true } })

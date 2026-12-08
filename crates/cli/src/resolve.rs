@@ -7,14 +7,11 @@ use std::process::ExitCode;
 
 use clap::Args;
 
-use egregore_adapters::daemon_log::{self, DaemonLogWriter};
-use egregore_adapters::git::{checkout_root, current_branch, origin_url};
-use egregore_domain::config::ProjectConfig;
+use egregore_adapters::git::current_branch;
 use egregore_domain::error::Result;
-use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::resolve::ResolveDesk;
 
-use crate::{build_tracker, open_ledger};
+use crate::issue_command::IssueCommand;
 
 #[derive(Args)]
 pub(crate) struct ResolveArgs {
@@ -34,14 +31,9 @@ pub(crate) struct ResolveArgs {
 pub(crate) fn handle_resolve(args: ResolveArgs) -> Result<ExitCode> {
     let ResolveArgs { issue, file, repo_path, ledger } = args;
     let comment = fs::read_to_string(&file)?;
-    let root = checkout_root(&repo_path)?;
-    let repo = RepoId::from_remote_url(&origin_url(&root)?)?;
-    let config = ProjectConfig::load_from_repo(&root)?;
-    let issue = IssueId::parse_for_tracker(&issue, config.tracker.kind)?;
+    let IssueCommand { root, repo, issue, tracker, ledger, log, .. } =
+        IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
     let branch = current_branch(&root)?;
-    let tracker = build_tracker(&repo, &config)?;
-    let ledger = open_ledger(ledger.as_deref())?;
-    let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let desk = ResolveDesk { tracker: tracker.as_ref(), ledger: &ledger, log: &log };
 
     desk.resolve(&repo, &issue, &branch, &comment)?;

@@ -363,7 +363,7 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 - `harness_state`: active slots, recent rate-limit hits, and cooldown expiration timestamps.
 - `snags`: fingerprinted repair and improvement events and linked issue numbers.
 - `spec_submissions`: specs submitted with `egregore spec submit`, one row per repository, issue, and claim episode, with the default-branch commit the spec was written against.
-- `resolutions`: issues closed with `egregore resolve`, one row per repository, issue, and claim episode, with the issue's tracker and the worktree branch the agent ran on.
+- `resolutions`: issues closed with `egregore resolve`, one row per repository, issue, and claim episode, with the worktree branch the agent ran on. The daemon reads the stored issue with the project's configured tracker.
 - `digests`: timestamp and cursor of sent morning digests.
 
 `egregore tally` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak routing tiers are visible in data.

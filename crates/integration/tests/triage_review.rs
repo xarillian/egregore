@@ -10,7 +10,7 @@ use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
-use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
@@ -1008,7 +1008,12 @@ impl LedgerStore for VerdictLedger {
         Err(unused_ledger_method())
     }
 
-    fn resolution_on_branch(&self, _repo: &RepoId, _branch: &str) -> Result<Option<Resolution>, Error> {
+    fn resolution_on_branch(
+        &self,
+        _repo: &RepoId,
+        _branch: &str,
+        _tracker: TrackerKind,
+    ) -> Result<Option<Resolution>, Error> {
         Err(unused_ledger_method())
     }
 

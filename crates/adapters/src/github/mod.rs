@@ -148,6 +148,15 @@ impl GitHubAdapter {
         Ok(())
     }
 
+    fn issue_path(&self, number: u64) -> String {
+        format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name)
+    }
+
+    fn update_issue(&self, number: u64, payload: &serde_json::Value) -> Result<()> {
+        let _: serde_json::Value = self.rest_json("PATCH", &self.issue_path(number), Some(payload))?;
+        Ok(())
+    }
+
     fn post_comment(&self, number: u64, body: &str) -> Result<()> {
         let path = format!("/repos/{}/{}/issues/{number}/comments", self.repo.owner, self.repo.name);
         let payload = serde_json::json!({ "body": body });
@@ -341,19 +350,14 @@ impl IssueTracker for GitHubAdapter {
         let number = Self::require_github_number(id)?;
         self.post_comment(number, comment)?;
         self.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
-        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
-        let close = serde_json::json!({ "state": "closed", "state_reason": "completed" });
-        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&close))?;
-        Ok(())
+        self.update_issue(number, &serde_json::json!({ "state": "closed", "state_reason": "completed" }))
     }
 
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
-        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
-        let current: RestIssueBody = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let current: RestIssueBody = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
         let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&serde_json::json!({ "body": body })))?;
-        Ok(())
+        self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
     fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {

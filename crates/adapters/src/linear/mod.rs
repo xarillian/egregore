@@ -471,17 +471,9 @@ impl IssueTracker for LinearAdapter {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         let description = with_spec(raw.description.as_deref().unwrap_or_default(), spec, Collapsible::Linear);
-        let mutation = r"
-            mutation($id: String!, $description: String!) {
-              issueUpdate(id: $id, input: {description: $description}) { success }
-            }
-        ";
-        let variables = serde_json::json!({ "id": raw.id, "description": description });
-        let data: IssueUpdateData = self.graphql(mutation, &variables)?;
-        if !data.issue_update.success {
-            return Err(Error::Tracker(format!("Linear refused writing the spec into {}", raw.identifier)));
-        }
-        Ok(())
+        let mut input = serde_json::Map::new();
+        input.insert("description".to_owned(), description.into());
+        self.send_issue_update(&raw, &input, &format!("writing the spec into {}", raw.identifier))
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {

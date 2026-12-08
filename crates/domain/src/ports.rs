@@ -1277,12 +1277,12 @@ pub trait LedgerStore {
     /// Returns [`Error::Database`] on write failure.
     fn record_resolution(&self, resolution: &Resolution) -> Result<()>;
 
-    /// Returns the latest resolution recorded on `branch` in `repo`, if any.
+    /// Returns the latest resolution recorded on `branch` in `repo`, if any, reading its issue as one of `tracker`'s.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Database`] on query failure or a stored issue that no longer parses.
-    fn resolution_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<Resolution>>;
+    /// Returns [`Error::Database`] on query failure, or an error for a stored issue that does not parse for `tracker`.
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str, tracker: TrackerKind) -> Result<Option<Resolution>>;
 
     /// Returns whether the daemon has applied the effect named by `key`.
     ///

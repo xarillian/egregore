@@ -11,7 +11,7 @@ use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId, Resolution, WorktreeManager};
@@ -85,7 +85,7 @@ fn a_github_issue_is_commented_on_labelled_duplicate_and_closed_as_completed_in_
     assert_eq!(json_body(&requests[label])["labels"], serde_json::json!(["egregore:duplicate"]));
     assert_eq!(json_body(&requests[close]), serde_json::json!({ "state": "closed", "state_reason": "completed" }));
     assert_eq!(
-        ledger.resolution_on_branch(&repo, "egregore/issue-21").expect("ledger"),
+        ledger.resolution_on_branch(&repo, "egregore/issue-21", TrackerKind::GitHub).expect("ledger"),
         Some(Resolution { repo, issue: IssueId::GitHub(21), episode: 0, branch: "egregore/issue-21".to_owned() })
     );
     assert_eq!(messages, ["Closed acme/app#21 as already solved (egregore:duplicate) in claim episode 0."]);
@@ -114,7 +114,10 @@ fn a_gitlab_issue_gets_a_note_then_one_update_that_labels_and_closes_it() {
         json_body(&requests[update]),
         serde_json::json!({ "add_labels": "egregore:duplicate", "state_event": "close" })
     );
-    let stored = ledger.resolution_on_branch(&repo, "egregore/issue-21").expect("ledger").expect("resolution");
+    let stored = ledger
+        .resolution_on_branch(&repo, "egregore/issue-21", TrackerKind::GitLab)
+        .expect("ledger")
+        .expect("resolution");
     assert_eq!(stored.issue, IssueId::GitLab(21), "a GitLab issue reads back as GitLab");
 }
 
@@ -200,7 +203,7 @@ fn a_linear_issue_without_the_label_on_its_team_gets_it_created_there_then_moves
     let closed = requests.iter().position(|r| r.body.contains("issueUpdate")).expect("update");
     assert!(comment < closed, "the comment goes before the close: {requests:?}");
     assert_eq!(json_body(&requests[comment])["variables"]["body"], COMMENT);
-    assert!(ledger.resolution_on_branch(&repo, "egregore/issue-21").expect("ledger").is_some());
+    assert!(ledger.resolution_on_branch(&repo, "egregore/issue-21", TrackerKind::Linear).expect("ledger").is_some());
 }
 
 #[test]
@@ -235,7 +238,7 @@ fn a_linear_team_without_a_completed_state_is_refused_before_anything_is_written
     for write in ["commentCreate", "issueLabelCreate", "issueUpdate"] {
         assert!(sent(&requests, write).is_empty(), "{write} sent: {requests:?}");
     }
-    assert_eq!(ledger.resolution_on_branch(&repo, "ops-7").expect("ledger"), None);
+    assert_eq!(ledger.resolution_on_branch(&repo, "ops-7", TrackerKind::Linear).expect("ledger"), None);
 }
 
 #[test]
@@ -276,7 +279,7 @@ fn an_unclaimed_issue_or_an_empty_comment_is_refused_before_the_tracker_is_touch
     assert!(unclaimed.to_string().contains("has no claim in this ledger"), "{unclaimed}");
     assert!(empty.to_string().contains("the comment is empty"), "{empty}");
     assert!(github.requests().is_empty());
-    assert_eq!(ledger.resolution_on_branch(&repo, "egregore/issue-21").expect("ledger"), None);
+    assert_eq!(ledger.resolution_on_branch(&repo, "egregore/issue-21", TrackerKind::GitHub).expect("ledger"), None);
 }
 
 /// A work repository whose `main` is pushed to a bare origin, so worktrees branch from `origin/main`.
