@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::config::TrackerKind;
+use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{EffectKey, Intent};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::{Reconciler, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{QueuedIssue, select_repair_harness};
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 
 /// Effect kind recording a comment handed to its agent or skipped.
@@ -269,15 +269,7 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> O
         }
         ImplementingAgent::Absent => {
             let checkout = world.checkout_for_branch(&batch.repo, &batch.branch)?.path.clone();
-            let picked = select_repair_harness(
-                world.config,
-                &slots.harnesses,
-                &slots.repo_counts,
-                &batch.repo,
-                world.snapshot.current_hour,
-            );
-            let (harness, model, effort) = picked?;
-            slots.occupy(&harness, &batch.repo);
+            let (harness, model, effort) = slots.take_repair_harness(world, &batch.repo)?;
             Some(Intent::launch_for_comments(batch, checkout, harness, model, effort))
         }
         ImplementingAgent::Busy => None,

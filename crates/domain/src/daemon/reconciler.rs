@@ -154,18 +154,10 @@ impl Reconciler for CiRepair {
             if !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone())) {
                 continue;
             }
-            let picked = select_repair_harness(
-                world.config,
-                &slots.harnesses,
-                &slots.repo_counts,
-                &candidate.repo,
-                world.snapshot.current_hour,
-            );
-            let Some((harness, model, effort)) = picked else {
+            let Some((harness, model, effort)) = slots.take_repair_harness(world, &candidate.repo) else {
                 continue;
             };
             let checkout = world.checkout_for_branch(&candidate.repo, &candidate.head_ref).map(|c| c.path.clone());
-            slots.occupy(&harness, &candidate.repo);
             intents.push(Intent::repair_ci(candidate, checkout, harness, model, effort));
         }
         intents
@@ -316,8 +308,8 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
 
 /// Busy harness slots and per-project runs, counted from live terminals and updated as a reconciler plans launches.
 pub(crate) struct Slots {
-    pub(crate) harnesses: Vec<ActiveHarnessState>,
-    pub(crate) repo_counts: BTreeMap<RepoId, usize>,
+    harnesses: Vec<ActiveHarnessState>,
+    repo_counts: BTreeMap<RepoId, usize>,
 }
 
 impl Slots {
@@ -340,7 +332,19 @@ impl Slots {
         Self { harnesses, repo_counts: world.active_runs_by_repo() }
     }
 
-    pub(crate) fn occupy(&mut self, harness: &str, repo: &RepoId) {
+    /// Picks the harness a repair-style launch in `repo` runs on, and holds one of its slots.
+    pub(crate) fn take_repair_harness(
+        &mut self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+    ) -> Option<(String, String, String)> {
+        let picked =
+            select_repair_harness(world.config, &self.harnesses, &self.repo_counts, repo, world.snapshot.current_hour)?;
+        self.occupy(&picked.0, repo);
+        Some(picked)
+    }
+
+    fn occupy(&mut self, harness: &str, repo: &RepoId) {
         if let Some(state) = self.harnesses.iter_mut().find(|state| state.name == harness) {
             state.busy_slots += 1;
         }
