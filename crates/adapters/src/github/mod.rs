@@ -307,11 +307,15 @@ impl IssueTracker for GitHubAdapter {
         })
     }
 
-    fn mark_ready(&self, id: &IssueId) -> Result<()> {
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
         let number = Self::require_github_number(id)?;
         self.remove_label(number, EgregoreLabel::Triage.name())?;
         self.remove_label(number, EgregoreLabel::UnderSpecified.name())?;
-        self.add_labels(number, &[EgregoreLabel::Implementation.name()])
+        self.add_labels(number, &[EgregoreLabel::Implementation.name()])?;
+        match note {
+            Some(note) => self.upsert_feedback_comment(number, &format!("{FEEDBACK_MARKER}\n{note}")),
+            None => Ok(()),
+        }
     }
 
     fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {

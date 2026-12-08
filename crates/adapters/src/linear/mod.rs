@@ -224,6 +224,19 @@ impl LinearAdapter {
         Ok(())
     }
 
+    fn create_comment(&self, raw: &RawLinearIssue, body: &str) -> Result<()> {
+        let mutation = r"
+            mutation($id: String!, $body: String!) {
+              commentCreate(input: {issueId: $id, body: $body}) { success }
+            }
+        ";
+        let data: CommentCreateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "body": body }))?;
+        if !data.comment_create.success {
+            return Err(Error::Tracker(format!("Linear refused creating comment on {}", raw.identifier)));
+        }
+        Ok(())
+    }
+
     /// Returns the viewer that a passing triage assigns, or none when the filter or an existing assignee says to leave it.
     fn assignee_on_ready(&self, raw: &RawLinearIssue) -> Result<Option<String>> {
         match (self.assignee, &raw.assignee) {
@@ -350,11 +363,15 @@ impl IssueTracker for LinearAdapter {
         })
     }
 
-    fn mark_ready(&self, id: &IssueId) -> Result<()> {
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         let assignee = self.assignee_on_ready(&raw)?;
-        self.update_issue(&raw, &self.states.ready, assignee.as_deref())
+        self.update_issue(&raw, &self.states.ready, assignee.as_deref())?;
+        match note {
+            Some(note) => self.create_comment(&raw, note),
+            None => Ok(()),
+        }
     }
 
     fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
@@ -369,17 +386,7 @@ impl IssueTracker for LinearAdapter {
             body.push_str(reason);
         }
         body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
-
-        let mutation = r"
-            mutation($id: String!, $body: String!) {
-              commentCreate(input: {issueId: $id, body: $body}) { success }
-            }
-        ";
-        let data: CommentCreateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "body": body }))?;
-        if !data.comment_create.success {
-            return Err(Error::Tracker(format!("Linear refused creating comment on {}", raw.identifier)));
-        }
-        Ok(())
+        self.create_comment(&raw, &body)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
