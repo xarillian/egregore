@@ -764,6 +764,21 @@ mod tests {
     }
 
     #[test]
+    fn the_implementing_agent_ends_its_turn_once_its_pull_request_is_open_so_it_gives_up_its_slot() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
+
+        assert!(
+            prompt.contains(
+                "Once the pull request is open, end your turn instead of watching CI or review triage. egregore \
+                 messages you when CI fails, when review triage changes its verdict, and when someone comments."
+            ),
+            "{prompt}"
+        );
+    }
+
+    #[test]
     fn the_implementing_agent_reads_the_issue_description_spec_section_included() {
         let issue = issue();
         let description =
