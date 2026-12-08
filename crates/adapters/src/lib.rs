@@ -17,24 +17,31 @@ pub mod linear;
 pub mod sleep;
 pub mod worktree;
 
-/// Parses an RFC 3339 / ISO-8601 UTC date-time prefix (`YYYY-MM-DDTHH:MM:SS...`) into Unix epoch seconds.
-pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
-    let year: i64 = iso.get(0..4)?.parse().ok()?;
-    let month: i64 = iso.get(5..7)?.parse().ok()?;
-    let day: i64 = iso.get(8..10)?.parse().ok()?;
-    let hour: i64 = iso.get(11..13)?.parse().ok()?;
-    let minute: i64 = iso.get(14..16)?.parse().ok()?;
-    let second: i64 = iso.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
+use egregore_domain::error::{Error, Result};
 
-    let adj_year = year - i64::from(month <= 2);
-    let era = adj_year.div_euclid(400);
-    let yoe = adj_year.rem_euclid(400);
-    let adj_month = month + if month > 2 { -3 } else { 9 };
-    let doy = (153 * adj_month + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+/// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds.
+pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
+    let ts: jiff::Timestamp = iso.trim().parse().ok()?;
+    u64::try_from(ts.as_second()).ok()
+}
+
+/// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp string.
+pub(crate) fn format_rfc3339_utc(epoch_secs: u64) -> Result<String> {
+    let secs = i64::try_from(epoch_secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
+    let ts =
+        jiff::Timestamp::from_second(secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
+    Ok(ts.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_rfc3339_utc, parse_rfc3339_epoch_secs};
+
+    #[test]
+    fn parses_and_formats_rfc3339_timestamps() {
+        assert_eq!(parse_rfc3339_epoch_secs("2026-12-07T00:00:00Z"), Some(1_796_601_600));
+        assert_eq!(parse_rfc3339_epoch_secs("2026-12-06T18:00:00-06:00"), Some(1_796_601_600));
+        assert_eq!(parse_rfc3339_epoch_secs("not-a-timestamp"), None);
+        assert_eq!(format_rfc3339_utc(1_796_601_600).expect("format"), "2026-12-07T00:00:00Z");
+    }
 }
