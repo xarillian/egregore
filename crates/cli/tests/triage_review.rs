@@ -1,5 +1,7 @@
 //! Runs `egregore triage review` where no forge answers: dry runs on a working tree, and runs that cannot reach one.
 
+mod support;
+
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -73,11 +75,13 @@ impl Checkout {
 
     /// Runs the dry run with a GitHub token that reaches nothing.
     fn dry_run(&self, extra: &[&str]) -> io::Result<Output> {
-        self.triage_review().arg("--dry-run").args(extra).env("GH_TOKEN", "unused").output()
+        support::run(self.triage_review()?.arg("--dry-run").args(extra).env("GH_TOKEN", "unused"))
     }
 
-    /// Builds `egregore triage review` on the checkout with no forge credentials, no Jev key, and the machine config.
-    fn triage_review(&self) -> Command {
+    /// Builds `egregore triage review` on the checkout with no forge credentials, no `gh` login, no Jev key, and the
+    /// machine config.
+    fn triage_review(&self) -> io::Result<Command> {
+        let path = support::gh_on_path(&self.root.join("fake-bin"), "exit 1")?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
         command
             .args(["triage", "review", "xarillian/demo", "--repo-path"])
@@ -86,6 +90,7 @@ impl Checkout {
             .arg(self.root.join("config.toml"))
             .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("HOME", &self.root)
+            .env("PATH", path)
             .env_remove("XDG_STATE_HOME")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
@@ -93,7 +98,7 @@ impl Checkout {
             .env_remove("LINEAR_CLIENT_ID")
             .env_remove("LINEAR_CLIENT_SECRET")
             .env_remove("TYPESAFE_API_KEY");
-        command
+        Ok(command)
     }
 }
 
@@ -157,11 +162,13 @@ fn change_passing_fixed_rules_exits_zero_when_no_classifier_runs() {
 fn publishing_without_forge_credentials_fails() {
     let checkout = Checkout::new("no-credentials", NO_CLASSIFIER).expect("checkout");
 
-    let output = checkout.triage_review().args(["--pr", "1"]).output().expect("run triage review");
+    let output =
+        support::run(checkout.triage_review().expect("command").args(["--pr", "1"])).expect("run triage review");
 
     assert_eq!(output.status.code(), Some(1), "{}", report(&output));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("GH_TOKEN or GITHUB_TOKEN must be set"),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`"),
         "{}",
         report(&output)
     );
@@ -172,7 +179,7 @@ fn change_naming_no_issue_holds_without_tracker_credentials() {
     let manifest = "default_branch = \"main\"\n[tracker]\nkind = \"linear\"\nteam_key = \"ENG\"\n[classifier]\nbackend = \"local\"\n";
     let checkout = Checkout::new("no-issue-linear", manifest).expect("checkout");
 
-    let output = checkout.triage_review().arg("--dry-run").output().expect("run dry run");
+    let output = support::run(checkout.triage_review().expect("command").arg("--dry-run")).expect("run dry run");
 
     assert_eq!(output.status.code(), Some(1), "{}", report(&output));
     assert!(

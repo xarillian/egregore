@@ -3,6 +3,8 @@
 //! Each run stops before any network call, so the error it stops on shows which classifier was built: Jev needs
 //! `TYPESAFE_API_KEY`, while a local model needs nothing and lets triage go on to ask for a GitHub token.
 
+mod support;
+
 use std::env;
 use std::fs;
 use std::io;
@@ -10,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const NEEDS_JEV_KEY: &str = "TYPESAFE_API_KEY must be set";
-const NEEDS_GITHUB_TOKEN: &str = "GH_TOKEN or GITHUB_TOKEN must be set";
+const NEEDS_GITHUB_TOKEN: &str = "set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`";
 
 /// Holds a project checkout and machine config unique to one test, removed on drop even when the test fails.
 struct ScratchDir {
@@ -33,18 +35,21 @@ impl ScratchDir {
         Ok(Self { path })
     }
 
-    /// Runs `egregore triage issue` against this checkout with no credentials in the environment.
+    /// Runs `egregore triage issue` against this checkout with no credentials in the environment or the `gh` login.
     fn triage_issue(&self, extra: &[&str]) -> io::Result<Output> {
-        Command::new(env!("CARGO_BIN_EXE_egregore"))
+        let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        command
             .args(["triage", "issue", "acme/widgets", "7", "--repo-path"])
             .arg(&self.path)
             .arg("--config")
             .arg(self.path.join("config.toml"))
             .args(extra)
+            .env("PATH", path)
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
-            .env_remove("TYPESAFE_API_KEY")
-            .output()
+            .env_remove("TYPESAFE_API_KEY");
+        support::run(&mut command)
     }
 }
 

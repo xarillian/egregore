@@ -50,6 +50,8 @@ Keeping domain rules inside each repository ensures any contributor can build an
 
 Egregore reads forge and tracker state directly: GitHub or GitLab for code, and GitHub, GitLab, or Linear for issues.
 
+Every command that calls GitHub takes its token from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token --hostname github.com`, and runs `gh` at most once per process. The daemon and the agents it launches find the token the same way, so neither needs a token variable when the machine has a `gh` login.
+
 ### Standardized labels
 
 `egregore sync` creates and reconciles the following labels on every managed repository.
@@ -285,7 +287,7 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
    Judges the working tree's diff against `.agents/lints/*.yml`. See [Decision-model lints](#decision-model-lints).
 
 8. **`egregore sync`, `egregore diagnose`, `egregore brief`, and `egregore tally`**
-   `sync` reconciles labels, the GitHub caller stub, and the [merge rule](#merge-rule). `diagnose` checks the manifest, the guardrails and whether they cover the protected list, classifiers, lints, manifest, and CI entry point, the classifiers and lints themselves, the triage secrets in the repository's triage environment and the merge rule (with `--repo`), and each local decision model's file and command. `brief` builds or sends the morning digest. `tally` prints tuning metrics from the ledger.
+   `sync` reconciles labels, the GitHub caller stub, and the [merge rule](#merge-rule). `diagnose` checks the manifest, the guardrails and whether they cover the protected list, classifiers, lints, manifest, and CI entry point, the classifiers and lints themselves, the triage secrets in the repository's triage environment and the merge rule (with `--repo`), where the GitHub token comes from (never the token itself), and each local decision model's file and command. `brief` builds or sends the morning digest. `tally` prints tuning metrics from the ledger.
 
 9. **`egregore spec submit <issue> (--file <path> | --blocked "<reason>") [--repo-path <path>] [--ledger <path>]`**
    A spec agent runs this in its worktree. See [Spec stage](#spec-stage). `--file` writes the file's Markdown into a collapsed Spec section at the bottom of the issue description. It records the submission in the ledger against the repository, the issue, its current claim episode, and the commit that `origin/<default_branch>` points to in the checkout. `--blocked` writes no spec. It moves the issue to `egregore:under-specified` (Linear's `not_ready_state`) and comments the reason, signed with the agent's marker so comment hand-over skips it. Either way the command writes a line to `daemon.log`. It refuses an issue the daemon never claimed.
