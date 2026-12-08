@@ -3,6 +3,7 @@
 //! Concrete adapters implementing `egregore-domain` ports for GitHub, Linear, Jev, local decision models, CLI
 //! harnesses, git, and SQLite.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -63,6 +64,38 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
         }
     }
     encoded
+}
+
+/// Number of items a forge list asks for per page, the largest GitHub and GitLab both serve.
+pub(crate) const PAGE_SIZE: usize = 100;
+
+/// Reads pages 1, 2, and on from `fetch_page` until one comes back short of [`PAGE_SIZE`].
+pub(crate) fn read_all_pages<T>(mut fetch_page: impl FnMut(u32) -> Result<Vec<T>>) -> Result<Vec<T>> {
+    let mut all = Vec::new();
+    let mut page = 1_u32;
+    loop {
+        let items = fetch_page(page)?;
+        let full = items.len() == PAGE_SIZE;
+        all.extend(items);
+        if !full {
+            return Ok(all);
+        }
+        page = page.saturating_add(1);
+    }
+}
+
+/// Returns the answer `cache` holds for `key`, resolving and keeping it the first time `key` comes up.
+pub(crate) fn cached<K: Ord + Clone, V: Copy>(
+    cache: &mut BTreeMap<K, V>,
+    key: &K,
+    resolve: impl FnOnce(&K) -> Result<V>,
+) -> Result<V> {
+    if let Some(&known) = cache.get(key) {
+        return Ok(known);
+    }
+    let resolved = resolve(key)?;
+    cache.insert(key.clone(), resolved);
+    Ok(resolved)
 }
 
 #[cfg(test)]

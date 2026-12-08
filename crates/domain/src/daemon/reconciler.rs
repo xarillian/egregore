@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::daemon::comment_handover::CommentHandover;
 use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::world::{HARNESS_LABEL, Observed, REPO_LABEL, WorktreeState, WorldView};
@@ -22,9 +23,10 @@ pub trait Reconciler {
 }
 
 /// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch,
-/// and specced issues take free slots before new issues do.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 5] =
-    [&ClaimRelease, &WorktreeCleanup, &CiRepair, &SpecHandover, &Dispatch];
+/// and specced issues take free slots before new issues do. Comment handover follows spec handover, so comments wait
+/// for an implementing agent launched this pass instead of waking its finished spec agent.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 6] =
+    [&ClaimRelease, &WorktreeCleanup, &CiRepair, &SpecHandover, &CommentHandover, &Dispatch];
 
 /// Releases factory stage labels from closed issues.
 #[derive(Debug, Clone, Copy, Default)]
@@ -156,18 +158,10 @@ impl Reconciler for CiRepair {
             if !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone())) {
                 continue;
             }
-            let picked = select_repair_harness(
-                world.config,
-                &slots.harnesses,
-                &slots.repo_counts,
-                &candidate.repo,
-                world.snapshot.current_hour,
-            );
-            let Some((harness, model, effort)) = picked else {
+            let Some((harness, model, effort)) = slots.take_repair_harness(world, &candidate.repo) else {
                 continue;
             };
             let checkout = world.checkout_for_branch(&candidate.repo, &candidate.head_ref).map(|c| c.path.clone());
-            slots.occupy(&harness, &candidate.repo);
             intents.push(Intent::repair_ci(candidate, checkout, harness, model, effort));
         }
         intents
@@ -316,13 +310,14 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     DispatchForecast { dispatched, waiting }
 }
 
-struct Slots {
+/// Busy harness slots and per-project runs, counted from live terminals and updated as a reconciler plans launches.
+pub(crate) struct Slots {
     harnesses: Vec<ActiveHarnessState>,
     repo_counts: BTreeMap<RepoId, usize>,
 }
 
 impl Slots {
-    fn from_world(world: &WorldView<'_>) -> Self {
+    pub(crate) fn from_world(world: &WorldView<'_>) -> Self {
         let harnesses = world
             .config
             .harnesses
@@ -341,6 +336,18 @@ impl Slots {
         Self { harnesses, repo_counts: world.active_runs_by_repo() }
     }
 
+    /// Picks the harness a repair-style launch in `repo` runs on, and holds one of its slots.
+    pub(crate) fn take_repair_harness(
+        &mut self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+    ) -> Option<(String, String, String)> {
+        let picked =
+            select_repair_harness(world.config, &self.harnesses, &self.repo_counts, repo, world.snapshot.current_hour)?;
+        self.occupy(&picked.0, repo);
+        Some(picked)
+    }
+
     fn occupy(&mut self, harness: &str, repo: &RepoId) {
         if let Some(state) = self.harnesses.iter_mut().find(|state| state.name == harness) {
             state.busy_slots += 1;
@@ -348,7 +355,7 @@ impl Slots {
         *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
     }
 
-    fn occupy_terminal(&mut self, terminal: &TerminalInfo) {
+    pub(crate) fn occupy_terminal(&mut self, terminal: &TerminalInfo) {
         if let Some(harness) = terminal.labels.get(HARNESS_LABEL)
             && let Some(state) = self.harnesses.iter_mut().find(|state| &state.name == harness)
         {
@@ -367,6 +374,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
+    use crate::config::TrackerKind;
     use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
@@ -435,6 +443,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -446,6 +455,7 @@ default_effort = "high"
                     worktree_state("open", PullRequestBranchState::Open, TreeState::Clean),
                     worktree_state("human", PullRequestBranchState::Closed, TreeState::Clean),
                 ]),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: vec![
@@ -500,6 +510,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -512,6 +523,7 @@ default_effort = "high"
                     worktree_state("unresolved", PullRequestBranchState::None, TreeState::Clean),
                 ]),
                 checkouts: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
             }],
             terminals: vec![TerminalInfo {
                 address: "t-agent".to_owned(),
@@ -557,6 +569,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -574,10 +587,10 @@ default_effort = "high"
                         has_newer_run: false,
                     }),
                     review_triage: None,
-                    new_comments: Vec::new(),
                 }]),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: Vec::new(),
@@ -614,6 +627,7 @@ default_effort = "high"
                 ProjectWorld {
                     repo: red.clone(),
                     spec_enabled: false,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red.clone(),
@@ -632,11 +646,13 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
                     repo: green.clone(),
                     spec_enabled: false,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -655,6 +671,7 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
             ],
@@ -702,12 +719,14 @@ default_effort = "high"
         ProjectWorld {
             repo: repo.clone(),
             spec_enabled: false,
+            tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(issues),
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(Vec::new()),
             closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(Vec::new()),
         }
     }
@@ -761,7 +780,9 @@ default_effort = "high"
             .map(|launch| match launch {
                 LaunchIntent::Spec(plan) => ("spec", &plan.issue.issue_id),
                 LaunchIntent::Implement(plan) => ("implement", &plan.issue.issue_id),
-                other @ (LaunchIntent::HandOver { .. } | LaunchIntent::CiRepair { .. }) => {
+                other @ (LaunchIntent::HandOver { .. }
+                | LaunchIntent::CiRepair { .. }
+                | LaunchIntent::Comments { .. }) => {
                     panic!("dispatch launched {other:?}")
                 }
             })
@@ -846,6 +867,7 @@ default_effort = "high"
                 ProjectWorld {
                     repo: red.clone(),
                     spec_enabled: false,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red,
@@ -864,11 +886,13 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
                     repo: green.clone(),
                     spec_enabled: false,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -887,6 +911,7 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
             ],
@@ -928,7 +953,6 @@ default_effort = "high"
                 has_newer_run: false,
             }),
             review_triage: None,
-            new_comments: Vec::new(),
         }
     }
 
@@ -954,12 +978,14 @@ default_effort = "high"
         ProjectWorld {
             repo,
             spec_enabled: false,
+            tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(open_prs),
             closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
             checkouts,
         }
     }

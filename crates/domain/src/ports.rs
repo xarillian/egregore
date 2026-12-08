@@ -549,7 +549,6 @@ pub struct OpenPullRequest {
     pub labels: Vec<String>,
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
-    pub new_comments: Vec<IssueComment>,
 }
 
 /// Pull or merge request closed or merged since the previous mirror cursor.
@@ -572,6 +571,97 @@ pub struct ObservedPr {
     pub base_ref: String,
     pub ci_key: String,
     pub review_triage: Option<StatusVerdict>,
+}
+
+/// Kind of forge comment. GitHub numbers each kind in its own ID space, so a comment's kind is part of its identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CommentKind {
+    /// A conversation comment on a pull request or issue, or a single GitLab note.
+    Comment,
+    /// The body of a pull request review.
+    Review,
+    /// An inline review comment or reply on a line of the diff.
+    Inline,
+    /// A threaded GitLab note that sits on no line of the diff.
+    Discussion,
+}
+
+impl CommentKind {
+    /// Returns the name the ledger keys a handed-over comment by.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Review => "review",
+            Self::Inline => "inline",
+            Self::Discussion => "discussion",
+        }
+    }
+
+    /// Returns the words an agent reads for this kind of comment.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Review => "review",
+            Self::Inline => "inline review comment",
+            Self::Discussion => "discussion note",
+        }
+    }
+}
+
+/// Pull request or issue a comment was left on, by number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CommentTarget {
+    PullRequest(u64),
+    Issue(u64),
+}
+
+impl fmt::Display for CommentTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PullRequest(number) => write!(f, "pull request #{number}"),
+            Self::Issue(number) => write!(f, "issue #{number}"),
+        }
+    }
+}
+
+/// File, and line when the forge reports one, that an inline review comment sits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeLocation {
+    pub path: String,
+    pub line: Option<u64>,
+}
+
+/// Comment on a pull request or issue, with its author's write access already resolved by the forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeComment {
+    pub id: u64,
+    pub kind: CommentKind,
+    pub target: CommentTarget,
+    pub author: String,
+    /// Whether the author may write to the repository: a GitHub collaborator with `write` or higher, or a GitLab member
+    /// at Developer or higher.
+    pub author_can_write: bool,
+    pub body: String,
+    pub url: String,
+    pub created_at_epoch_secs: u64,
+    pub location: Option<CodeLocation>,
+}
+
+/// Pull requests and issues whose comments the daemon reads, by number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchedTargets {
+    pub pull_requests: Vec<u64>,
+    pub issues: Vec<u64>,
+}
+
+impl WatchedTargets {
+    /// Returns whether no pull request or issue is watched.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.pull_requests.is_empty() && self.issues.is_empty()
+    }
 }
 
 /// Persisted per-project mirror cursors and last-observed PR states.
@@ -860,13 +950,20 @@ pub trait CodeForge: Sync {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
 
-    /// Lists open pull/merge requests with head CI, `Review triage` verdict, labels, and comments since
-    /// `comments_since` (Unix epoch seconds).
+    /// Lists open pull/merge requests with head CI, `Review triage` verdict, and labels.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn list_open_pull_requests(&self, comments_since: Option<u64>) -> Result<Vec<OpenPullRequest>>;
+    fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>>;
+
+    /// Lists every comment created at or after `since` (Unix epoch seconds) on the `watched` pull requests and issues,
+    /// with each author's write access already resolved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>>;
 
     /// Lists pull/merge requests closed or merged at or after `since` (Unix epoch seconds).
     ///

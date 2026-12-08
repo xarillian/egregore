@@ -175,7 +175,9 @@ fn github_with_pull_request_106(status: TriageStatus) -> std::io::Result<MockSer
         ("GET", p)
             if p.contains("/pulls?state=closed")
                 || p.contains("/issues?state=closed")
-                || p.contains("/issues/comments?since=") =>
+                || p.contains("/issues/comments?since=")
+                || p.contains("/pulls/comments?since=")
+                || p.contains("/reviews?") =>
         {
             (200, "[]".to_owned())
         }

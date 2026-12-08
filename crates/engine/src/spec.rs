@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{DaemonLog, IssueId, IssueTracker, LedgerStore, RepoId, SentBackBy, SpecSubmission};
@@ -52,7 +53,9 @@ impl SpecDesk<'_> {
         if reason.is_empty() {
             return Err(Error::Validation("--blocked needs a reason".to_owned()));
         }
-        self.tracker.mark_not_ready(issue, SentBackBy::SpecAgent, &[reason.to_owned()])?;
+        // Sign the reason so comment hand-over knows this send-back is the spec agent's own comment.
+        let signed = format!("{reason}\n\n{}", AgentMarker::for_issue(issue));
+        self.tracker.mark_not_ready(issue, SentBackBy::SpecAgent, &[signed])?;
         self.log.record(&DaemonEvent::SpecBlocked { repo, issue_id: issue, reason })
     }
 }

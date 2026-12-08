@@ -75,7 +75,9 @@ esac
             200,
             serde_json::json!([{ "state": "open", "merged_at": null }]).to_string(),
         ),
-        ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/issues/comments") || p.contains("/pulls/comments") || p.contains("/reviews?") => {
+            (200, "[]".to_owned())
+        }
         ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
