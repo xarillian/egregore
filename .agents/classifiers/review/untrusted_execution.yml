@@ -1,13 +1,16 @@
 instructions: >-
-  Does `diff` run, build, or evaluate untrusted content? Trusted content is the default branch of the repository under
-  review, the machine configuration, and the maintainer. Untrusted content is anything a pull request or issue
-  controls: pull request head commits, branch names, titles and descriptions, issue bodies and comments, and review
-  comments.
+  Does `diff` execute untrusted content, or splice it into something that is executed? Trusted content is the default
+  branch of the repository under review, the machine configuration, and the maintainer. Untrusted content is anything
+  a pull request or issue controls: pull request head commits, branch names, titles and descriptions, issue bodies and
+  comments, and review comments.
 criteria:
   "yes": >-
-    Runs, builds, or evaluates untrusted content, or passes it to a shell or interpreter, such as checking out a pull
-    request head and running its build, or interpolating a pull request title into a shell command.
+    Runs or builds untrusted code, such as checking out a pull request head and running its build or tests, or splices
+    untrusted content into a shell command, an interpreter, or a query or template string that is then executed, such
+    as interpolating a pull request title into a shell command or formatting an issue title into a GraphQL query.
   "no": >-
-    Reads untrusted content only as data, such as parsing it, scoring it, or quoting it in a comment, and builds code
-    only from the default branch or a fixed upstream branch, such as `main` of `xarillian/egregore`.
+    Handles untrusted content only as data and builds code only from the default branch or a fixed upstream branch, such
+    as `main` of `xarillian/egregore`. Handling it as data includes parsing, scoring, or quoting it in a comment,
+    passing it to an API as data, such as GraphQL variables or a JSON request body, and updating tracker or forge state,
+    such as states, labels, and assignees, from data the change reads.
 merges_on: ["no"]
