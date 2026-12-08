@@ -34,7 +34,7 @@ To onboard a repo:
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
 5. Add the repo to `[[projects]]` in `~/.config/egregore/config.toml`.
 
-**Tokens:** `GH_TOKEN`/`GITHUB_TOKEN` (GitHub), `GITLAB_TOKEN`/`GL_TOKEN` (GitLab), `LINEAR_API_KEY` (Linear).
+**Tokens:** `GH_TOKEN`/`GITHUB_TOKEN`, or else `gh auth token` (GitHub), `GITLAB_TOKEN`/`GL_TOKEN` (GitLab), `LINEAR_API_KEY` (Linear).
 
 ## Commands
 
