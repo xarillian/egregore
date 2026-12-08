@@ -28,7 +28,7 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind,
 };
-use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::{DaemonConfig, ProjectEntry};
 use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
@@ -50,6 +50,7 @@ use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
 mod issue_command;
 mod issue_label;
+mod projects;
 mod resolve;
 mod review;
 mod snag;
@@ -57,6 +58,7 @@ mod spec;
 mod update;
 
 use issue_label::{IssueLabelArgs, handle_issue_label};
+use projects::{ProjectScope, ProjectScopeArgs, chosen_projects};
 use resolve::{ResolveArgs, handle_resolve};
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
@@ -141,11 +143,13 @@ enum Commands {
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
     },
-    /// Run the multi-project dispatch and cleanup daemon.
+    /// Run the dispatch and cleanup daemon on the project checkout it starts in, or on the machine config's projects.
     Run {
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures the daemon's projects and harnesses.
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures harnesses and names the projects polled outside a project checkout or with `--all`.
         #[arg(long)]
         config: Option<PathBuf>,
+        #[command(flatten)]
+        scope: ProjectScopeArgs,
         /// Execute a single scheduling pass and exit.
         #[arg(long)]
         once: bool,
@@ -158,9 +162,11 @@ enum Commands {
     },
     /// Show running agents, stalled claims, ready-queue outlooks, and open factory pull requests.
     Status {
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) naming projects and harnesses.
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures harnesses and names the projects shown outside a project checkout or with `--all`.
         #[arg(long)]
         config: Option<PathBuf>,
+        #[command(flatten)]
+        scope: ProjectScopeArgs,
         /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -351,11 +357,13 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Open { repo, title, body_file, head, base, repo_path } => {
             handle_open(&repo, title, &body_file, head, base, &repo_path)
         }
-        Commands::Run { config, once, interval_secs, ledger } => {
+        Commands::Run { config, scope, once, interval_secs, ledger } => {
             let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
-            handle_run(config.as_deref(), mode, ledger.as_deref())
+            handle_run(config.as_deref(), &scope.scope()?, mode, ledger.as_deref())
         }
-        Commands::Status { config, ledger } => handle_status(config.as_deref(), ledger.as_deref()),
+        Commands::Status { config, scope, ledger } => {
+            handle_status(config.as_deref(), &scope.scope()?, ledger.as_deref())
+        }
         Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
             let scope = match (labels_only, workflows_only) {
                 (true, _) => SyncScope::LabelsOnly,
@@ -878,9 +886,9 @@ fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
     DaemonConfig::load(&cfg_path)
 }
 
-fn open_projects(daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
-    let mut owned = Vec::with_capacity(daemon_cfg.projects.len());
-    for entry in &daemon_cfg.projects {
+fn open_projects(entries: &[ProjectEntry]) -> Result<Vec<OwnedProject>> {
+    let mut owned = Vec::with_capacity(entries.len());
+    for entry in entries {
         let repo = RepoId::parse(&entry.repo)?;
         let proj_cfg = ProjectConfig::load_from_repo(&entry.path)?;
         let forge = build_forge(&repo, &proj_cfg)?;
@@ -890,10 +898,10 @@ fn open_projects(daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
     Ok(owned)
 }
 
-fn handle_status(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
+fn handle_status(config_path: Option<&Path>, scope: &ProjectScope, ledger_path: Option<&Path>) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?)?;
     let ledger = open_ledger(ledger_path)?;
-    let owned = open_projects(&daemon_cfg)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let worktrees = LocalWorktreeManager;
     let launcher = HerdrAdapter::default();
@@ -909,12 +917,17 @@ fn handle_status(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Resu
     Ok(ExitCode::SUCCESS)
 }
 
-fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Path>) -> Result<ExitCode> {
+fn handle_run(
+    config_path: Option<&Path>,
+    scope: &ProjectScope,
+    mode: RunMode,
+    ledger_path: Option<&Path>,
+) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?)?;
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let launcher = HerdrAdapter::default();
-    let owned = open_projects(&daemon_cfg)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
