@@ -647,7 +647,7 @@ impl CodeForge for GitHubAdapter {
 
     fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/merge", self.repo_path());
-        let payload = serde_json::json!({ "sha": head_sha, "merge_method": method.as_str() });
+        let payload = serde_json::json!({ "sha": head_sha, "merge_method": rest_merge_method(method) });
         let (status, body) = self.put_for_status(&path, &payload)?;
         crate::head_guarded(&format!("PUT {path}"), status, &body, Some(409))
     }
@@ -1131,6 +1131,14 @@ fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Result<HeadCi>
             }))
         }
         _ => Ok(HeadCi::Other(conclusion)),
+    }
+}
+
+const fn rest_merge_method(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "merge",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
     }
 }
 

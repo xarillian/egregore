@@ -86,7 +86,7 @@ pub enum MergeMethod {
 }
 
 impl MergeMethod {
-    /// Returns the method's name as the manifest spells it, which is also GitHub's REST `merge_method`.
+    /// Returns the method's name as the manifest spells it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
