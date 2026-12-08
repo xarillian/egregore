@@ -9,22 +9,22 @@ use egregore_domain::ports::{Checkout, CommitStatus, OpenPullRequest, RepoId, Te
 use super::{DaemonDeps, ProjectHandle};
 use crate::merge_rule::REVIEW_TRIAGE;
 
-/// Hands each changed `Review triage` verdict on an open pull request of `project` to its implementing agent.
+/// Hands each changed `Review triage` verdict on an open pull request of `project` to its implementing agent and
+/// returns the terminal addresses that received a message.
 pub(super) fn hand_over_review_verdicts(
     deps: &DaemonDeps<'_>,
     project: &ProjectHandle<'_>,
     open_prs: &[OpenPullRequest],
+    checkouts: &[Checkout],
     terminals: &[TerminalInfo],
-) -> Result<()> {
-    if open_prs.is_empty() {
-        return Ok(());
-    }
-    let repo = Some(&project.repo);
-    let checkouts = deps.check(repo, "list checkouts", deps.worktrees.list_checkouts(&project.path))?;
+) -> Result<Vec<String>> {
+    let mut messaged = Vec::new();
     for pr in open_prs {
-        hand_over_review_verdict(deps, project, pr, &checkouts, terminals)?;
+        if let Some(address) = hand_over_review_verdict(deps, project, pr, checkouts, terminals)? {
+            messaged.push(address);
+        }
     }
-    Ok(())
+    Ok(messaged)
 }
 
 fn hand_over_review_verdict(
@@ -33,9 +33,9 @@ fn hand_over_review_verdict(
     pr: &OpenPullRequest,
     checkouts: &[Checkout],
     terminals: &[TerminalInfo],
-) -> Result<()> {
+) -> Result<Option<String>> {
     let ImplementingAgent::Ready(agent) = find_implementing_agent(&pr.head_ref, checkouts, terminals) else {
-        return Ok(());
+        return Ok(None);
     };
     let (repo, ledger_repo) = (Some(&project.repo), project.repo.to_string());
     let last = deps.check(
@@ -44,14 +44,14 @@ fn hand_over_review_verdict(
         deps.ledger.handed_over_verdict(&ledger_repo, pr.number, &pr.head_sha),
     )?;
     if pr.review_triage.is_some() && last.as_ref() == pr.review_triage.as_ref() {
-        return Ok(());
+        return Ok(None);
     }
     let read = project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE);
     let Some(status) = deps.check(repo, "read review triage status", read)? else {
-        return Ok(());
+        return Ok(None);
     };
     if last.as_ref() == Some(&status.verdict) {
-        return Ok(());
+        return Ok(None);
     }
 
     let message = verdict_message(&project.repo, pr, &status);
@@ -63,7 +63,8 @@ fn hand_over_review_verdict(
         pr_number: pr.number,
         terminal: &agent.address,
         verdict: &status.verdict,
-    })
+    })?;
+    Ok(Some(agent.address.clone()))
 }
 
 fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus) -> String {

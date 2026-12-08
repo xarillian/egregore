@@ -3,10 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub use crate::daemon::implementing_agent::is_busy_status;
+use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId, ManagedWorktree, OpenPullRequest,
-    ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
+    AgentLaunchSpec, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId, ManagedWorktree,
+    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -125,6 +127,7 @@ pub struct ProjectWorld {
     pub open_prs: Observed<Vec<OpenPullRequest>>,
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,
     pub worktrees: Observed<Vec<WorktreeState>>,
+    pub checkouts: Observed<Vec<Checkout>>,
 }
 
 /// Immutable point-in-time snapshot across all managed projects and live terminals.
@@ -255,6 +258,7 @@ pub struct PassOverlay {
     pub killed_terminals: BTreeSet<String>,
     pub launched_agents: Vec<TerminalInfo>,
     pub launched_branches: BTreeSet<(RepoId, String)>,
+    pub messaged_terminals: BTreeSet<String>,
     pub claimed_issues: BTreeSet<(RepoId, IssueId)>,
     pub cooling_harnesses: BTreeSet<String>,
     pub taken_terminal_names: BTreeSet<String>,
@@ -303,6 +307,11 @@ impl PassOverlay {
     pub fn cool_down(&mut self, harness: &str) {
         self.cooling_harnesses.insert(harness.to_owned());
     }
+
+    /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
+    pub fn message_terminal(&mut self, address: impl Into<String>) {
+        self.messaged_terminals.insert(address.into());
+    }
 }
 
 /// Combined read-only view over the pass config, snapshot, diff, ledger snapshot, and in-pass overlay.
@@ -330,12 +339,18 @@ impl<'a> WorldView<'a> {
         self.active_terminals().filter(move |t| t.cwd == root || t.cwd.starts_with(root))
     }
 
+    /// Returns whether `terminal` is actively working or was messaged earlier in this pass.
+    #[must_use]
+    pub fn is_terminal_busy(&self, terminal: &TerminalInfo) -> bool {
+        is_busy_status(&terminal.status_state) || self.overlay.messaged_terminals.contains(&terminal.address)
+    }
+
     /// Counts busy factory terminals per repository.
     #[must_use]
     pub fn active_runs_by_repo(&self) -> BTreeMap<RepoId, usize> {
         let mut counts = BTreeMap::new();
         for term in self.active_terminals() {
-            if is_busy_status(&term.status_state)
+            if self.is_terminal_busy(term)
                 && let Some(repo_str) = term.labels.get(REPO_LABEL)
                 && let Ok(repo) = RepoId::parse(repo_str)
             {
@@ -345,20 +360,46 @@ impl<'a> WorldView<'a> {
         counts
     }
 
+    /// Returns all live branch checkouts in `repo`, excluding worktrees removed earlier in this pass.
+    ///
+    /// Returns `None` when `repo` is unknown or its checkouts were not freshly read.
+    #[must_use]
+    pub fn active_checkouts(&self, repo: &RepoId) -> Option<Vec<&'a Checkout>> {
+        let project = self.snapshot.projects.iter().find(|p| &p.repo == repo)?;
+        let checkouts = project.checkouts.as_ref()?;
+        Some(checkouts.iter().filter(|c| !self.is_worktree_removed(repo, &c.path)).collect())
+    }
+
+    /// Returns the active checkout of `branch` in `repo`, if any.
+    #[must_use]
+    pub fn checkout_for_branch(&self, repo: &RepoId, branch: &str) -> Option<&'a Checkout> {
+        self.active_checkouts(repo)?.into_iter().find(|c| c.branch == branch)
+    }
+
+    /// Resolves the implementing agent for `branch` in `repo`, returning `None` when checkouts were not read.
+    #[must_use]
+    pub fn implementing_agent(&self, repo: &RepoId, branch: &str) -> Option<ImplementingAgent<'a>> {
+        let checkouts = self.active_checkouts(repo)?;
+        if self.overlay.launched_branches.contains(&(repo.clone(), branch.to_owned())) {
+            return Some(ImplementingAgent::Busy);
+        }
+        Some(find_implementing_agent_in(branch, &checkouts, self.active_terminals(), |t| self.is_terminal_busy(t)))
+    }
+
     /// Returns `(repo, branch)` pairs occupied by working agents or launched earlier in this pass.
     #[must_use]
     pub fn busy_branches(&self) -> BTreeSet<(RepoId, String)> {
         let mut busy = self.overlay.launched_branches.clone();
         for project in &self.snapshot.projects {
-            let Some(worktrees) = project.worktrees.as_ref() else {
+            let Some(checkouts) = self.active_checkouts(&project.repo) else {
                 continue;
             };
-            for state in worktrees {
-                if self.overlay.removed_worktrees.contains(&(project.repo.clone(), state.worktree.path.clone())) {
-                    continue;
-                }
-                if self.terminals_in(&state.worktree.path).any(|t| is_busy_status(&t.status_state)) {
-                    busy.insert((project.repo.clone(), state.worktree.branch.clone()));
+            for checkout in &checkouts {
+                let agent = find_implementing_agent_in(&checkout.branch, &checkouts, self.active_terminals(), |t| {
+                    self.is_terminal_busy(t)
+                });
+                if matches!(agent, ImplementingAgent::Busy) {
+                    busy.insert((project.repo.clone(), checkout.branch.clone()));
                 }
             }
         }
@@ -408,27 +449,22 @@ impl<'a> WorldView<'a> {
     }
 }
 
-/// Returns whether a terminal in `status_state` is actively working rather than idle, done, or errored.
-#[must_use]
-pub fn is_busy_status(status_state: &str) -> bool {
-    !matches!(status_state, "idle" | "done" | "error")
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
     use crate::daemon::DaemonConfig;
+    use crate::daemon::implementing_agent::ImplementingAgent;
     use crate::ports::{
-        AgentLaunchSpec, CiFailure, ClosedPullRequest, CommentAuthorKind, HeadCi, IssueComment, IssueId,
+        AgentLaunchSpec, Checkout, CiFailure, ClosedPullRequest, CommentAuthorKind, HeadCi, IssueComment, IssueId,
         ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
         StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     use super::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorktreeState, WorldDiff,
-        WorldSnapshot, WorldView,
+        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure, WorktreeState,
+        WorldDiff, WorldSnapshot, WorldView,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -490,6 +526,7 @@ mod tests {
                     closed_at_epoch_secs: 180,
                 }]),
                 worktrees: Observed::Fresh(Vec::new()),
+                checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: Vec::new(),
             current_hour: 14,
@@ -528,6 +565,11 @@ mod tests {
                     },
                     pull_request: PullRequestBranchState::Open,
                     dirty: false,
+                }]),
+                checkouts: Observed::Fresh(vec![Checkout {
+                    path: wt_path.clone(),
+                    branch: "egregore/1".to_owned(),
+                    head: "abc".to_owned(),
                 }]),
             }],
             terminals: vec![TerminalInfo {
@@ -578,5 +620,121 @@ mod tests {
         assert_eq!(view.busy_branches(), BTreeSet::from([(green, "egregore/9".to_owned())]));
         assert_eq!(view.taken_terminal_names(), BTreeSet::from(["sigil-2".to_owned()]));
         assert_eq!(snapshot.terminals.len(), 1);
+    }
+
+    #[test]
+    fn world_view_resolves_checkouts_implementing_agents_and_messaged_terminals() {
+        let green = repo("acme/green");
+        let main_path = PathBuf::from("/repo");
+        let wt_path = PathBuf::from("/repo/.agents/worktrees/issue-7");
+        let snapshot = WorldSnapshot {
+            projects: vec![ProjectWorld {
+                repo: green.clone(),
+                default_branch_failure: Observed::Fresh(None),
+                issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
+                open_prs: Observed::Fresh(Vec::new()),
+                closed_prs: Observed::Fresh(Vec::new()),
+                worktrees: Observed::Fresh(Vec::new()),
+                checkouts: Observed::Fresh(vec![
+                    Checkout { path: main_path.clone(), branch: "hand-branch".to_owned(), head: "aaa".to_owned() },
+                    Checkout { path: wt_path.clone(), branch: "egregore/7".to_owned(), head: "bbb".to_owned() },
+                ]),
+            }],
+            terminals: vec![
+                TerminalInfo {
+                    address: "t-shell".to_owned(),
+                    name: None,
+                    cwd: main_path.clone(),
+                    status_state: String::new(),
+                    labels: BTreeMap::new(),
+                    activity: TerminalActivity::default(),
+                },
+                TerminalInfo {
+                    address: "t-hand".to_owned(),
+                    name: Some("hand".to_owned()),
+                    cwd: main_path.join("crates"),
+                    status_state: "idle".to_owned(),
+                    labels: BTreeMap::from([
+                        (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                        (REPO_LABEL.to_owned(), green.to_string()),
+                    ]),
+                    activity: TerminalActivity::default(),
+                },
+                TerminalInfo {
+                    address: "t-wt".to_owned(),
+                    name: Some("wt".to_owned()),
+                    cwd: wt_path,
+                    status_state: "working".to_owned(),
+                    labels: BTreeMap::from([
+                        (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                        (REPO_LABEL.to_owned(), green.to_string()),
+                    ]),
+                    activity: TerminalActivity::default(),
+                },
+            ],
+            current_hour: 14,
+            now_epoch_secs: 200,
+        };
+
+        let cfg = DaemonConfig::parse("").expect("default");
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let mut overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        assert_eq!(
+            view.checkout_for_branch(&green, "hand-branch").map(|c| c.path.as_path()),
+            Some(main_path.as_path())
+        );
+        assert_eq!(view.checkout_for_branch(&green, "missing"), None);
+        assert!(
+            matches!(view.implementing_agent(&green, "hand-branch"), Some(ImplementingAgent::Ready(t)) if t.address == "t-hand")
+        );
+        assert_eq!(view.implementing_agent(&green, "egregore/7"), Some(ImplementingAgent::Busy));
+        assert_eq!(view.busy_branches(), BTreeSet::from([(green.clone(), "egregore/7".to_owned())]));
+        assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
+
+        // Messaging t-hand marks it busy in the pass overlay without mutating snapshot.
+        overlay.message_terminal("t-hand");
+        let view_after =
+            WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        assert!(view_after.is_terminal_busy(&snapshot.terminals[1]));
+        assert_eq!(view_after.implementing_agent(&green, "hand-branch"), Some(ImplementingAgent::Busy));
+        assert_eq!(
+            view_after.busy_branches(),
+            BTreeSet::from([(green.clone(), "hand-branch".to_owned()), (green.clone(), "egregore/7".to_owned())])
+        );
+        assert_eq!(view_after.active_runs_by_repo().get(&green).copied(), Some(2));
+    }
+
+    #[test]
+    fn world_view_returns_none_checkouts_when_checkouts_not_fresh() {
+        let green = repo("acme/green");
+        let snapshot = WorldSnapshot {
+            projects: vec![ProjectWorld {
+                repo: green.clone(),
+                default_branch_failure: Observed::Fresh(None),
+                issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
+                open_prs: Observed::Fresh(Vec::new()),
+                closed_prs: Observed::Fresh(Vec::new()),
+                worktrees: Observed::Skipped,
+                checkouts: Observed::Failed(SourceFailure { call: "list checkouts", message: "git failed".to_owned() }),
+            }],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 200,
+        };
+        let cfg = DaemonConfig::parse("").expect("default");
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        assert_eq!(view.active_checkouts(&green), None);
+        assert_eq!(view.checkout_for_branch(&green, "main"), None);
+        assert_eq!(view.implementing_agent(&green, "main"), None);
+        assert!(view.busy_branches().is_empty());
     }
 }
