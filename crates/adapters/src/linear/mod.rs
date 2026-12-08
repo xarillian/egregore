@@ -194,6 +194,19 @@ impl LinearAdapter {
         Ok(())
     }
 
+    fn create_comment(&self, raw: &RawLinearIssue, body: &str) -> Result<()> {
+        let mutation = r"
+            mutation($id: String!, $body: String!) {
+              commentCreate(input: {issueId: $id, body: $body}) { success }
+            }
+        ";
+        let data: CommentCreateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "body": body }))?;
+        if !data.comment_create.success {
+            return Err(Error::Tracker(format!("Linear refused creating comment on {}", raw.identifier)));
+        }
+        Ok(())
+    }
+
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
         let auth_header = self.authorization_header()?;
         let payload = serde_json::json!({ "query": query, "variables": variables });
@@ -284,10 +297,14 @@ impl IssueTracker for LinearAdapter {
         })
     }
 
-    fn mark_ready(&self, id: &IssueId) -> Result<()> {
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        self.move_to_state(&raw, &self.states.ready)
+        self.move_to_state(&raw, &self.states.ready)?;
+        match note {
+            Some(note) => self.create_comment(&raw, note),
+            None => Ok(()),
+        }
     }
 
     fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
@@ -302,17 +319,7 @@ impl IssueTracker for LinearAdapter {
             body.push_str(reason);
         }
         body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
-
-        let mutation = r"
-            mutation($id: String!, $body: String!) {
-              commentCreate(input: {issueId: $id, body: $body}) { success }
-            }
-        ";
-        let data: CommentCreateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "body": body }))?;
-        if !data.comment_create.success {
-            return Err(Error::Tracker(format!("Linear refused creating comment on {}", raw.identifier)));
-        }
-        Ok(())
+        self.create_comment(&raw, &body)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
