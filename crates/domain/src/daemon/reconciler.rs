@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::stall::StallWatch;
 use crate::daemon::world::{HARNESS_LABEL, Observed, REPO_LABEL, WorktreeState, WorldView};
 use crate::daemon::{
     ActiveHarnessState, DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs,
@@ -21,10 +22,10 @@ pub trait Reconciler {
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent>;
 }
 
-/// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch,
-/// and specced issues take free slots before new issues do.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 5] =
-    [&ClaimRelease, &WorktreeCleanup, &CiRepair, &SpecHandover, &Dispatch];
+/// Default daemon reconcilers in execution order: release, cleanup, and stopping stalled agents free labels and slots
+/// before repairs and dispatch, and specced issues take free slots before new issues do.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 6] =
+    [&ClaimRelease, &WorktreeCleanup, &StallWatch, &CiRepair, &SpecHandover, &Dispatch];
 
 /// Releases factory stage labels from closed issues.
 #[derive(Debug, Clone, Copy, Default)]

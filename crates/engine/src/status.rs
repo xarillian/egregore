@@ -1,13 +1,14 @@
 //! Read-only factory status derived from the central resource mirrors without recording a pass.
 
 use egregore_domain::daemon::reconciler::forecast_dispatch;
+use egregore_domain::daemon::stall::{assess, format_duration, pull_request_state};
 use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
-    ResourceSet, STAGE_LABEL, WorldSnapshot, WorldView,
+    ResourceSet, STAGE_LABEL, WorldView,
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
 use egregore_domain::error::Result;
-use egregore_domain::ports::{CommitMessage, HeadCi, OpenPullRequest, RepoId, StatusVerdict, TerminalInfo};
+use egregore_domain::ports::{CommitMessage, OpenPullRequest, RepoId, TerminalInfo};
 
 use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, observe_world};
 
@@ -43,6 +44,8 @@ pub struct RunningAgent {
     pub running_secs: Option<u64>,
     pub state_secs: Option<u64>,
     pub message: Option<String>,
+    /// What the stall watch saw of a stalled or nudged agent.
+    pub stall: Option<String>,
 }
 
 /// Claimed issue with no live agent terminal running it.
@@ -87,23 +90,24 @@ pub fn collect_status(
         .snapshot
         .projects
         .iter()
-        .map(|project| project_status(project, &observed.snapshot, &forecast, deps))
+        .map(|project| project_status(project, &view, &forecast, deps))
         .collect::<Result<_>>()?;
     Ok(FactoryStatus { projects })
 }
 
 fn project_status(
     project: &ProjectWorld,
-    snapshot: &WorldSnapshot,
+    view: &WorldView<'_>,
     forecast: &DispatchForecast,
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
-    let agents: Vec<&TerminalInfo> = snapshot.terminals.iter().filter(|t| is_agent_for(t, &project.repo)).collect();
+    let agents: Vec<&TerminalInfo> =
+        view.snapshot.terminals.iter().filter(|t| is_agent_for(t, &project.repo)).collect();
     let in_repo = |issue: &QueuedIssue| issue.repo == project.repo;
     Ok(ProjectStatus {
         repo: project.repo.clone(),
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
-        agents: agents.iter().map(|t| running_agent(t, snapshot.now_epoch_secs)).collect(),
+        agents: agents.iter().map(|t| running_agent(t, view)).collect(),
         stalled: stalled_issues(project, &agents, deps)?,
         queue: DispatchForecast {
             dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
@@ -118,9 +122,9 @@ fn is_agent_for(terminal: &TerminalInfo, repo: &RepoId) -> bool {
         && terminal.labels.get(REPO_LABEL).is_some_and(|r| *r == repo.to_string())
 }
 
-fn running_agent(terminal: &TerminalInfo, now_epoch_secs: u64) -> RunningAgent {
+fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent {
     let label = |key: &str| terminal.labels.get(key).cloned();
-    let since = |at: Option<u64>| at.map(|at| now_epoch_secs.saturating_sub(at));
+    let since = |at: Option<u64>| at.map(|at| view.snapshot.now_epoch_secs.saturating_sub(at));
     RunningAgent {
         issue: label(ISSUE_LABEL),
         pull_request: label(PULL_REQUEST_LABEL),
@@ -132,6 +136,7 @@ fn running_agent(terminal: &TerminalInfo, now_epoch_secs: u64) -> RunningAgent {
         running_secs: since(terminal.activity.started_at_epoch_secs),
         state_secs: since(terminal.activity.status_since_epoch_secs),
         message: terminal.activity.status_message.clone(),
+        stall: assess(view, terminal).and_then(|assessment| assessment.stall_note(view)),
     }
 }
 
@@ -224,13 +229,14 @@ impl RunningAgent {
             (None, None, _) => "unlabelled issue".to_owned(),
         };
         let model = self.model.as_deref().unwrap_or("default model");
-        let running = self.running_secs.map(|secs| format!(", running {}", duration(secs))).unwrap_or_default();
+        let running = self.running_secs.map(|secs| format!(", running {}", format_duration(secs))).unwrap_or_default();
         let state = match self.state_secs {
-            Some(secs) => format!("{} for {}", self.state, duration(secs)),
+            Some(secs) => format!("{} for {}", self.state, format_duration(secs)),
             None => self.state.clone(),
         };
         let message = self.message.as_deref().map(|msg| format!(": {msg}")).unwrap_or_default();
-        format!("{work} in {}: {}, {model}{running}, {state}{message}", self.terminal, self.harness)
+        let stall = self.stall.as_deref().map(|note| format!("; {note}")).unwrap_or_default();
+        format!("{work} in {}: {}, {model}{running}, {state}{message}{stall}", self.terminal, self.harness)
     }
 }
 
@@ -252,26 +258,5 @@ impl StalledIssue {
 }
 
 fn pull_request_line(pr: &OpenPullRequest) -> String {
-    let ci = match &pr.ci {
-        HeadCi::Unfinished => "CI unfinished".to_owned(),
-        HeadCi::Passed => "CI passed".to_owned(),
-        HeadCi::Failed(failure) => format!("CI failed in {}", failure.run_url),
-        HeadCi::Other(conclusion) => format!("CI {conclusion}"),
-    };
-    let triage = match &pr.review_triage {
-        None => "review triage not posted".to_owned(),
-        Some(StatusVerdict { state, description }) if description.is_empty() => format!("review triage {state}"),
-        Some(StatusVerdict { state, description }) => format!("review triage {state}: {description}"),
-    };
-    format!("#{} ({}): {ci}, {triage}", pr.number, pr.head_ref)
-}
-
-fn duration(secs: u64) -> String {
-    let (days, hours, minutes) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
-    match (days, hours, minutes) {
-        (0, 0, 0) => format!("{secs}s"),
-        (0, 0, m) => format!("{m}m"),
-        (0, h, m) => format!("{h}h{m}m"),
-        (d, h, _) => format!("{d}d{h}h"),
-    }
+    format!("#{} ({}): {}", pr.number, pr.head_ref, pull_request_state(&pr.ci, pr.review_triage.as_ref()))
 }

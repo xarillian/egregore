@@ -421,6 +421,12 @@ impl IssueTracker for GitHubAdapter {
         Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
     }
 
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.remove_label(number, EgregoreLabel::InProgress.name())?;
+        self.post_comment(number, note)
+    }
+
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
         let stage_labels = [EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name()];
         let mut closed: Vec<ClosedIssue> = Vec::new();

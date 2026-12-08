@@ -479,6 +479,13 @@ impl IssueTracker for LinearAdapter {
         Ok(IssueTransition::State { to: self.states.claimed.clone() })
     }
 
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        self.move_to_state(&raw, &self.states.not_ready)?;
+        self.create_comment(&raw, note)
+    }
+
     fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
         Err(Error::Tracker("skipping issue triage is not supported on Linear yet".to_owned()))
     }

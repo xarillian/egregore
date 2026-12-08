@@ -11,10 +11,10 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::{LinearStates, ProjectConfig};
-use egregore_domain::daemon::effect::EffectKey;
+use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
-    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
+    ActivityMark, ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
     ProjectMirrorState, RepoId, RunRecord, SnagInput, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
@@ -1073,6 +1073,18 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn count_effects(&self, _kind: &str, _subject: &str) -> Result<u64, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn applied_effects(&self, _kind: &str, _subject: &str) -> Result<Vec<AppliedEffect>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn load_agent_activity(&self) -> Result<Vec<ActivityMark>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn save_agent_activity(&self, _marks: &[ActivityMark]) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 

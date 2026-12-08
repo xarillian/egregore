@@ -1,0 +1,445 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use super::{Stall, StallNotice, StallReport, StallWatch, Verdict, assess};
+use crate::daemon::effect::{Effect, Intent, MessagePurpose};
+use crate::daemon::reconciler::Reconciler;
+use crate::daemon::world::{
+    HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
+    STAGE_LABEL, SourceFailure, WorldDiff, WorldSnapshot, WorldView,
+};
+use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+use crate::labels::Priority;
+use crate::ports::{
+    ActivityMark, Checkout, CiFailure, HeadCi, IssueId, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity,
+    TerminalInfo,
+};
+
+const NOW: u64 = 1_000_000;
+const WORKTREE: &str = "/repo/.agents/worktrees/issue-21";
+const BRANCH: &str = "egregore/issue-21";
+
+fn repo() -> RepoId {
+    RepoId::parse("acme/app").expect("repo")
+}
+
+fn minutes_ago(minutes: u64) -> u64 {
+    NOW - minutes * 60
+}
+
+/// One agent in one project, seen at `NOW` with a stall window of 30 minutes.
+struct Scene {
+    project: ProjectWorld,
+    terminal: TerminalInfo,
+    ledger: LedgerSnapshot,
+    overlay: PassOverlay,
+}
+
+impl Scene {
+    fn agent(stage: &str, work: (&str, &str), state: &str) -> Self {
+        let issue = QueuedIssue {
+            repo: repo(),
+            issue_id: IssueId::GitHub(21),
+            stage: IssueStage::InProgress,
+            title: "Add a flag".to_owned(),
+            priority: Priority::P1,
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            marked_ready_by: None,
+        };
+        let project = ProjectWorld {
+            repo: repo(),
+            spec_enabled: true,
+            default_branch_failure: Observed::Fresh(None),
+            issues: Observed::Fresh(vec![issue]),
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(Vec::new()),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(Vec::new()),
+            checkouts: Observed::Fresh(vec![
+                Checkout { path: PathBuf::from("/repo"), branch: "main".to_owned(), head: "base000".to_owned() },
+                Checkout { path: PathBuf::from(WORKTREE), branch: BRANCH.to_owned(), head: "abc1234".to_owned() },
+            ]),
+        };
+        let terminal = TerminalInfo {
+            address: "t-agent".to_owned(),
+            name: Some("agent".to_owned()),
+            cwd: PathBuf::from(WORKTREE),
+            status_state: state.to_owned(),
+            labels: BTreeMap::from([
+                (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                (REPO_LABEL.to_owned(), repo().to_string()),
+                (STAGE_LABEL.to_owned(), stage.to_owned()),
+                (work.0.to_owned(), work.1.to_owned()),
+            ]),
+            activity: TerminalActivity {
+                started_at_epoch_secs: Some(minutes_ago(300)),
+                status_since_epoch_secs: Some(minutes_ago(300)),
+                status_message: Some("Running tests".to_owned()),
+                foreground: Some("claude --permission-mode auto".to_owned()),
+            },
+        };
+        let scene = Self { project, terminal, ledger: LedgerSnapshot::default(), overlay: PassOverlay::default() };
+        scene.quiet_for(31)
+    }
+
+    fn spec_agent(state: &str) -> Self {
+        let mut scene = Self::agent("spec", (ISSUE_LABEL, "#21"), state);
+        scene.ledger.unspecced.insert((repo(), IssueId::GitHub(21)), 0);
+        scene
+    }
+
+    fn implementing_agent(state: &str) -> Self {
+        Self::agent("implement", (ISSUE_LABEL, "#21"), state)
+    }
+
+    /// A repair agent on pull request #47, whose CI failed at `sha-47` after the daemon gave that head out once.
+    fn repair_agent(state: &str) -> Self {
+        let mut scene = Self::agent("repair", (PULL_REQUEST_LABEL, "47"), state);
+        scene.project.open_prs = Observed::Fresh(vec![pull_request(failed_ci())]);
+        scene.ledger.ci_repair_attempts.insert((repo(), 47, "sha-47".to_owned()), 1);
+        scene
+    }
+
+    /// Marks the agent as showing what it shows now since `minutes` ago.
+    fn quiet_for(mut self, minutes: u64) -> Self {
+        let TerminalActivity { status_message, foreground, .. } = self.terminal.activity.clone();
+        let mark = ActivityMark {
+            terminal: self.terminal.address.clone(),
+            state: self.terminal.status_state.clone(),
+            status_message,
+            foreground,
+            since: minutes_ago(minutes),
+        };
+        self.ledger.activity.insert(mark.terminal.clone(), mark);
+        self
+    }
+
+    fn nudged(mut self, event: &str, minutes: u64) -> Self {
+        let subject = format!("acme/app {} t-agent", self.subject_work());
+        self.ledger.nudges.insert((subject, event.to_owned()), minutes_ago(minutes));
+        self
+    }
+
+    fn subject_work(&self) -> String {
+        let label = |key: &str| self.terminal.labels.get(key).cloned().unwrap_or_default();
+        match label(STAGE_LABEL).as_str() {
+            "repair" => format!("repair pull request {}", label(PULL_REQUEST_LABEL)),
+            stage => format!("{stage} {}", label(ISSUE_LABEL)),
+        }
+    }
+
+    fn with_open_prs(mut self, prs: Vec<OpenPullRequest>) -> Self {
+        self.project.open_prs = Observed::Fresh(prs);
+        self
+    }
+
+    fn intents(&self) -> Vec<Intent> {
+        self.view_with(|view| StallWatch.reconcile(view))
+    }
+
+    fn verdict(&self) -> Option<Verdict> {
+        self.view_with(|view| assess(view, &self.terminal).map(|assessment| assessment.verdict))
+    }
+
+    fn view_with<T>(&self, look: impl Fn(&WorldView<'_>) -> T) -> T {
+        let config = DaemonConfig::parse(
+            "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\nstall_minutes = 30\n",
+        )
+        .expect("config");
+        let snapshot = WorldSnapshot {
+            projects: vec![self.project.clone()],
+            terminals: vec![self.terminal.clone()],
+            current_hour: 14,
+            now_epoch_secs: NOW,
+        };
+        let diff = WorldDiff::default();
+        look(&WorldView {
+            config: &config,
+            snapshot: &snapshot,
+            diff: &diff,
+            ledger: &self.ledger,
+            overlay: &self.overlay,
+        })
+    }
+}
+
+fn pull_request(ci: HeadCi) -> OpenPullRequest {
+    OpenPullRequest {
+        number: 47,
+        title: "Add a flag".to_owned(),
+        head_sha: "sha-47".to_owned(),
+        head_ref: BRANCH.to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        ci,
+        review_triage: None,
+        new_comments: Vec::new(),
+    }
+}
+
+fn failed_ci() -> HeadCi {
+    HeadCi::Failed(ci_failure())
+}
+
+fn failed_ci_with_a_newer_run() -> HeadCi {
+    HeadCi::Failed(CiFailure { has_newer_run: true, ..ci_failure() })
+}
+
+fn ci_failure() -> CiFailure {
+    CiFailure {
+        workflow_name: "CI".to_owned(),
+        run_url: "https://ci.example/runs/47".to_owned(),
+        failed_at_epoch_secs: minutes_ago(60),
+        has_newer_run: false,
+    }
+}
+
+fn nudge(intents: &[Intent]) -> Option<(&str, &StallNotice)> {
+    match intents {
+        [Intent { effect: Effect::MessageAgent { message, purpose: MessagePurpose::Nudge(notice), .. }, .. }] => {
+            Some((message.as_str(), notice.as_ref()))
+        }
+        _ => None,
+    }
+}
+
+fn stop(intents: &[Intent]) -> Option<&StallReport> {
+    match intents {
+        [Intent { effect: Effect::StopAgent(report), .. }] => Some(report.as_ref()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_spec_agent_idle_past_its_window_with_no_spec_is_nudged_to_submit_one() {
+    let scene = Scene::spec_agent("idle");
+
+    let intents = scene.intents();
+
+    let (message, notice) = nudge(&intents).expect("one nudge");
+    assert_eq!(notice.stall, Stall::NoSpec { episode: 0 });
+    assert!(message.contains("`egregore spec submit 21 --file <path>`"), "{message}");
+    assert!(message.contains("`egregore spec submit 21 --blocked \"<reason>\"`"), "{message}");
+    let key = intents[0].key.as_ref().expect("keyed");
+    assert_eq!(
+        (key.kind, key.subject.as_str(), key.event.as_str()),
+        ("nudge", "acme/app spec #21 t-agent", "no spec in episode 0")
+    );
+}
+
+#[test]
+fn a_spec_agent_a_minute_short_of_its_window_is_left_alone_and_one_at_its_window_is_nudged() {
+    let short = Scene::spec_agent("idle").quiet_for(29);
+    let at_window = Scene::spec_agent("idle").quiet_for(30);
+
+    assert!(short.intents().is_empty());
+    assert_eq!(short.verdict(), Some(Verdict::Waiting));
+    assert!(nudge(&at_window.intents()).is_some());
+}
+
+#[test]
+fn a_spec_agent_whose_issue_went_back_to_the_maintainer_is_waiting() {
+    let mut scene = Scene::spec_agent("done");
+    if let Observed::Fresh(issues) = &mut scene.project.issues {
+        issues[0].stage = IssueStage::UnderSpecified;
+    }
+
+    assert!(scene.intents().is_empty());
+    assert_eq!(scene.verdict(), Some(Verdict::Waiting));
+}
+
+#[test]
+fn an_implementing_agent_idle_past_its_window_without_a_pull_request_is_nudged_to_open_one() {
+    let scene = Scene::implementing_agent("idle");
+
+    let intents = scene.intents();
+
+    let (message, notice) = nudge(&intents).expect("one nudge");
+    assert_eq!(notice.stall, Stall::NoPullRequest);
+    assert!(message.contains("open the pull request"), "{message}");
+    assert_eq!(
+        notice.summary(),
+        "Nudged implementing agent t-agent on acme/app#21: idle 31m with no open pull request."
+    );
+    assert!(Scene::implementing_agent("error").quiet_for(29).intents().is_empty());
+}
+
+#[test]
+fn an_implementing_agent_with_an_open_pull_request_waits_on_ci_review_triage_and_the_maintainer() {
+    let held = StatusVerdict { state: "failure".to_owned(), description: "Held by diff".to_owned() };
+    for ci in [HeadCi::Unfinished, failed_ci(), HeadCi::Passed] {
+        for review_triage in [None, Some(held.clone())] {
+            let pr = OpenPullRequest { review_triage: review_triage.clone(), ..pull_request(ci.clone()) };
+            let scene = Scene::implementing_agent("idle").quiet_for(600).with_open_prs(vec![pr]);
+
+            assert!(scene.intents().is_empty(), "{ci:?} {review_triage:?}");
+            assert_eq!(scene.verdict(), Some(Verdict::Waiting), "{ci:?} {review_triage:?}");
+        }
+    }
+}
+
+#[test]
+fn a_repair_agent_idle_while_the_head_it_was_given_stays_red_is_nudged_to_push_a_fix() {
+    let scene = Scene::repair_agent("done");
+
+    let intents = scene.intents();
+
+    let (message, notice) = nudge(&intents).expect("one nudge");
+    assert_eq!(notice.stall, Stall::RedCi { pr_number: 47, head_sha: "sha-47".to_owned() });
+    assert!(message.contains(&format!("Push a fix to `{BRANCH}` for the CI failure at sha-47.")), "{message}");
+    assert!(Scene::repair_agent("done").quiet_for(29).intents().is_empty());
+}
+
+#[test]
+fn a_repair_agent_waits_on_a_head_it_pushed_itself_or_on_a_newer_run() {
+    let mut pushed = Scene::repair_agent("idle");
+    pushed.ledger.ci_repair_attempts.clear();
+    let rerun = Scene::repair_agent("idle").with_open_prs(vec![pull_request(failed_ci_with_a_newer_run())]);
+    let green = Scene::repair_agent("idle").with_open_prs(vec![pull_request(HeadCi::Passed)]);
+
+    for scene in [pushed, rerun, green] {
+        assert!(scene.intents().is_empty());
+        assert_eq!(scene.verdict(), Some(Verdict::Waiting));
+    }
+}
+
+#[test]
+fn a_working_agent_stuck_on_one_status_and_command_is_nudged_to_change_approach_or_carry_on() {
+    let scene = Scene::implementing_agent("working");
+
+    let intents = scene.intents();
+
+    let (message, notice) = nudge(&intents).expect("one nudge");
+    assert_eq!(notice.stall, Stall::SameStatus);
+    assert!(
+        message.contains("working 31m on the same status \"Running tests\" in claude --permission-mode auto"),
+        "{message}"
+    );
+    assert!(message.contains("If you are stuck, change approach. If this step really runs this long, carry on."));
+    assert_eq!(
+        intents[0].key.as_ref().map(|k| k.event.clone()),
+        Some(format!("same status since {}", minutes_ago(31)))
+    );
+}
+
+#[test]
+fn a_working_agent_whose_status_or_state_moved_within_its_window_is_acting() {
+    let message_moved = Scene::implementing_agent("working").quiet_for(10);
+    let mut state_moved = Scene::implementing_agent("working");
+    state_moved.terminal.activity.status_since_epoch_secs = Some(minutes_ago(10));
+    let short_of_window = Scene::implementing_agent("working").quiet_for(29);
+
+    for scene in [message_moved, state_moved, short_of_window] {
+        assert!(scene.intents().is_empty());
+        assert_eq!(scene.verdict(), Some(Verdict::Acting));
+    }
+}
+
+#[test]
+fn an_agent_still_stalled_a_window_after_its_nudge_is_stopped_with_a_report() {
+    let scene = Scene::implementing_agent("idle").nudged("no pull request", 31);
+
+    let intents = scene.intents();
+
+    let report = stop(&intents).expect("one stop");
+    assert_eq!((report.stall.clone(), report.nudged_at), (Stall::NoPullRequest, minutes_ago(31)));
+    let key = intents[0].key.as_ref().expect("keyed");
+    assert_eq!((key.kind, key.event.as_str()), ("stop", "no pull request"));
+    assert!(stop(&Scene::implementing_agent("idle").nudged("no pull request", 30).intents()).is_some());
+}
+
+#[test]
+fn a_nudge_inside_its_window_is_left_to_work_and_a_new_stall_gets_its_own_nudge() {
+    let waiting = Scene::implementing_agent("idle").nudged("no pull request", 29);
+    let other_stall = Scene::implementing_agent("idle").nudged("same status since 5", 31);
+
+    assert!(waiting.intents().is_empty());
+    let intents = other_stall.intents();
+    let (_, notice) = nudge(&intents).expect("a nudge for the new stall");
+    assert_eq!(notice.stall, Stall::NoPullRequest);
+}
+
+#[test]
+fn an_agent_messaged_this_pass_or_seen_through_a_failed_read_is_not_judged() {
+    let mut messaged = Scene::implementing_agent("idle");
+    messaged.overlay.message_terminal("t-agent");
+    let mut no_checkouts = Scene::implementing_agent("idle");
+    no_checkouts.project.checkouts =
+        Observed::Failed(SourceFailure { call: "list checkouts", message: "git failed".to_owned() });
+    let mut no_issues = Scene::spec_agent("idle");
+    no_issues.project.issues = Observed::Failed(SourceFailure { call: "list open issues", message: "502".to_owned() });
+    let mut no_prs = Scene::repair_agent("idle");
+    no_prs.project.open_prs = Observed::Skipped;
+    let mut no_mark = Scene::implementing_agent("idle");
+    no_mark.ledger.activity.clear();
+
+    for scene in [messaged, no_checkouts, no_issues, no_prs, no_mark] {
+        assert!(scene.intents().is_empty());
+        assert_eq!(scene.verdict(), None);
+    }
+}
+
+#[test]
+fn the_nudge_is_one_line_naming_the_stage_what_the_daemon_saw_and_the_stop() {
+    let mut scene = Scene::spec_agent("idle");
+    scene.terminal.activity.status_message = Some("Wrote the spec\nto /tmp/spec.md".to_owned());
+    scene.terminal.activity.foreground = Some(format!("claude --permission-mode auto {}", "word ".repeat(40)));
+    let scene = scene.quiet_for(31);
+
+    let intents = scene.intents();
+    let (message, _) = nudge(&intents).expect("one nudge");
+
+    assert!(!message.contains('\n'), "{message}");
+    assert!(message.starts_with("Egregore stall watch: you are the spec agent for acme/app#21, and you have been idle 31m with no spec submitted for claim episode 0, last status \"Wrote the spec to /tmp/spec.md\", foreground claude --permission-mode auto word"), "{message}");
+    assert!(message.contains("word…. Submit the spec"), "{message}");
+    assert!(message.ends_with("If you are still stalled in 30 minutes, the daemon stops this session."), "{message}");
+}
+
+#[test]
+fn the_report_names_the_stall_its_session_the_nudge_the_branch_and_the_pull_request() {
+    let scene = Scene::implementing_agent("working").nudged(&format!("same status since {}", minutes_ago(31)), 31);
+    let intents = scene.intents();
+    let report = stop(&intents).expect("one stop");
+
+    let comment = report.issue_comment();
+    let line = report.summary("<nudged>");
+
+    assert!(comment.starts_with("Egregore stopped the implementing agent on this issue"), "{comment}");
+    for part in [
+        "- **Stage:** implement\n",
+        "- **Stall:** working 31m on the same status \"Running tests\" in claude --permission-mode auto\n",
+        "- **Last status message:** \"Running tests\"\n",
+        "- **Foreground command:** `claude --permission-mode auto`\n",
+        "- **Nudge:** sent 31m before the stop\n",
+        "- **Last commit:** abc1234 on egregore/issue-21\n",
+        "- **Pull request:** none\n",
+        "once the maintainer marks it ready again.",
+    ] {
+        assert!(comment.contains(part), "{part} in {comment}");
+    }
+    assert_eq!(
+        line,
+        "Stopped implementing agent t-agent on acme/app#21 and released the issue: working 31m on the same status \
+         \"Running tests\" in claude --permission-mode auto, nudged at <nudged>; last commit abc1234 on \
+         egregore/issue-21; no pull request."
+    );
+}
+
+#[test]
+fn a_stopped_repair_agent_releases_no_issue_and_names_its_pull_request() {
+    let scene = Scene::repair_agent("idle").nudged("red CI at sha-47", 40);
+    let intents = scene.intents();
+    let report = stop(&intents).expect("one stop");
+
+    let line = report.summary("<nudged>");
+
+    assert!(line.starts_with("Stopped CI repair agent t-agent on acme/app pull request #47: idle 31m"), "{line}");
+    assert!(
+        line.ends_with("pull request #47, CI failed in https://ci.example/runs/47, review triage not posted."),
+        "{line}"
+    );
+}

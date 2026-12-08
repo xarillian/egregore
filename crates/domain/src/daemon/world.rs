@@ -7,7 +7,7 @@ pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, AgentStage, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId,
+    ActivityMark, AgentLaunchSpec, AgentStage, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId,
     ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
     TerminalActivity, TerminalInfo,
 };
@@ -258,6 +258,12 @@ pub struct LedgerSnapshot {
     /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
     /// agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
+    /// Claimed issues in spec-enabled projects whose current claim episode has no submitted spec, by that episode.
+    pub unspecced: BTreeMap<(RepoId, IssueId), u64>,
+    /// Activity marks of live agent terminals, advanced to this pass, by terminal address.
+    pub activity: BTreeMap<String, ActivityMark>,
+    /// When the stall watch nudged an agent, by stall subject and event.
+    pub nudges: BTreeMap<(String, String), u64>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_domain::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
 use egregore_domain::daemon::reconciler::Reconciler;
+use egregore_domain::daemon::stall::StallReport;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent};
@@ -150,6 +151,7 @@ impl Executor<'_> {
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
+            Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
         };
         if applied == Applied::Done
             && let Some(key) = &intent.key
@@ -346,7 +348,32 @@ impl Executor<'_> {
                 })?;
                 summary.repaired_prs.push(candidate.pr_number);
             }
+            MessagePurpose::Nudge(notice) => {
+                self.log(&DaemonEvent::AgentNudged { notice })?;
+                summary.nudged.push(terminal.to_owned());
+            }
         }
+        Ok(Applied::Done)
+    }
+
+    /// Stops a stalled agent's terminal, then releases its issue with the report as a comment.
+    fn stop_agent(
+        &self,
+        repo: &RepoId,
+        report: &StallReport,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let terminal = &report.observation.agent.terminal;
+        // Stop the terminal first, so its slot and the sleep block free up even when the tracker refuses the release.
+        attempt("stop stalled agent", self.deps.launcher.kill_and_remove(terminal))?;
+        overlay.close_terminals(std::slice::from_ref(terminal));
+        if let Some(issue) = report.observation.claimed_issue() {
+            attempt("release stalled issue", project.tracker.drop_claim(issue, &report.issue_comment()))?;
+        }
+        self.log(&DaemonEvent::AgentStopped { report })?;
+        summary.stopped.push(terminal.clone());
         Ok(Applied::Done)
     }
 

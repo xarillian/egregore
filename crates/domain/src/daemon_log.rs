@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::daemon::WaitReason;
+use crate::daemon::stall::{StallNotice, StallReport};
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{AgentStage, IssueId, IssueTransition, RepoId, StatusVerdict};
@@ -65,6 +66,12 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         terminal: &'a str,
         verdict: &'a StatusVerdict,
+    },
+    AgentNudged {
+        notice: &'a StallNotice,
+    },
+    AgentStopped {
+        report: &'a StallReport,
     },
     WorktreeRemoved {
         worktree: &'a Path,
@@ -203,6 +210,8 @@ impl DaemonEvent<'_> {
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
                 verdict.state, verdict.description
             ),
+            Self::AgentNudged { notice } => notice.summary(),
+            Self::AgentStopped { report } => report.summary(&local_time(report.nudged_at)),
             Self::WorktreeRemoved { worktree, branch, reason } => {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }

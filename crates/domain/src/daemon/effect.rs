@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
 use crate::ports::{ClosedIssue, IssueId, ManagedWorktree, RepoId};
@@ -15,6 +16,13 @@ pub struct EffectKey {
     pub kind: &'static str,
     pub subject: String,
     pub event: String,
+}
+
+/// Event of an effect the daemon applied, and when (Unix epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedEffect {
+    pub event: String,
+    pub applied_at: u64,
 }
 
 /// Agent launch parameters for an issue's spec or implementation, or for CI repair.
@@ -40,17 +48,35 @@ pub enum LaunchIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
+    Nudge(Box<StallNotice>),
 }
 
 /// Primitive port mutation executed by the daemon pass executor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    RemoveWorktree { worktree: ManagedWorktree, reason: CleanupReason, terminals: Vec<String> },
+    RemoveWorktree {
+        worktree: ManagedWorktree,
+        reason: CleanupReason,
+        terminals: Vec<String>,
+    },
     LaunchAgent(Box<LaunchIntent>),
-    MessageAgent { terminal: String, message: String, purpose: MessagePurpose },
-    ClaimIssue { issue_id: IssueId },
-    RemoveIssueLabels { issue_id: IssueId, labels: Vec<String> },
-    RecordPause { failed_run_url: String },
+    MessageAgent {
+        terminal: String,
+        message: String,
+        purpose: MessagePurpose,
+    },
+    ClaimIssue {
+        issue_id: IssueId,
+    },
+    RemoveIssueLabels {
+        issue_id: IssueId,
+        labels: Vec<String>,
+    },
+    RecordPause {
+        failed_run_url: String,
+    },
+    /// Stops a stalled agent's terminal and releases its issue, if it has one.
+    StopAgent(Box<StallReport>),
 }
 
 /// Effect targeted at one repository with an optional idempotency key.
@@ -119,6 +145,30 @@ impl Intent {
             repo,
             key: Some(key),
             effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(Box::new(candidate)) },
+        }
+    }
+
+    /// Constructs the intent nudging a stalled agent, once per stall.
+    #[must_use]
+    pub fn nudge_agent(notice: StallNotice) -> Self {
+        let key = stall_key(NUDGE, &notice.observation, &notice.stall);
+        let (repo, terminal) = (notice.observation.agent.repo.clone(), notice.observation.agent.terminal.clone());
+        let message = notice.nudge_message();
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::Nudge(Box::new(notice)) },
+        }
+    }
+
+    /// Constructs the intent stopping an agent still stalled after its nudge, once per stall.
+    #[must_use]
+    pub fn stop_agent(report: StallReport) -> Self {
+        let key = stall_key(STOP, &report.observation, &report.stall);
+        Self {
+            repo: report.observation.agent.repo.clone(),
+            key: Some(key),
+            effect: Effect::StopAgent(Box::new(report)),
         }
     }
 

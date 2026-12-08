@@ -108,15 +108,17 @@ impl GitLabAdapter {
         let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
         let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
         let found_id = existing.into_iter().rev().find(|n| n.body.contains(FEEDBACK_MARKER)).map(|n| n.id);
-        let payload = serde_json::json!({ "body": body });
+        let Some(note_id) = found_id else {
+            return self.post_note(iid, body);
+        };
+        let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
+        let _: serde_json::Value = self.rest_put(&patch_path, Some(&serde_json::json!({ "body": body })))?;
+        Ok(())
+    }
 
-        if let Some(note_id) = found_id {
-            let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
-            let _: serde_json::Value = self.rest_put(&patch_path, Some(&payload))?;
-        } else {
-            let post_path = format!("/projects/{project}/issues/{iid}/notes");
-            let _: serde_json::Value = self.rest_post(&post_path, &payload)?;
-        }
+    fn post_note(&self, iid: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}/notes", self.encoded_project());
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
     }
 
@@ -269,6 +271,12 @@ impl IssueTracker for GitLabAdapter {
         let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
         self.update_issue_labels(iid, &[added], &[removed])?;
         Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+    }
+
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(iid, &[], &[EgregoreLabel::InProgress.name()])?;
+        self.post_note(iid, note)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {

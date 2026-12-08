@@ -62,7 +62,7 @@ pub fn is_busy_status(status_state: &str) -> bool {
     !matches!(status_state, "" | "idle" | "done" | "error")
 }
 
-fn innermost_checkout<'a>(cwd: &Path, checkouts: &[&'a Checkout]) -> Option<&'a Checkout> {
+pub(crate) fn innermost_checkout<'a>(cwd: &Path, checkouts: &[&'a Checkout]) -> Option<&'a Checkout> {
     checkouts.iter().copied().filter(|c| cwd.starts_with(&c.path)).max_by_key(|c| c.path.components().count())
 }
 

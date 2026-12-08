@@ -73,6 +73,10 @@ pub struct PassSummary {
     /// Ready issues not dispatched in this pass, paired with why each waits.
     pub waiting: Vec<WaitingIssue>,
     pub repaired_prs: Vec<u64>,
+    /// Terminals of stalled agents nudged in this pass.
+    pub nudged: Vec<String>,
+    /// Terminals of stalled agents stopped in this pass.
+    pub stopped: Vec<String>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
 }
@@ -165,6 +169,7 @@ pub fn run_pass_with(
     )?;
     skipped_repos.extend(handover_skipped);
     mirror::commit_mirror_state(deps, &observed.snapshot, &observed.previous, &skipped_repos)?;
+    mirror::commit_activity(deps, &observed.ledger, &overlay)?;
 
     let view = WorldView {
         config,
