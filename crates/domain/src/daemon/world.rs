@@ -114,26 +114,12 @@ impl<T> Observed<T> {
     }
 }
 
-/// Managed worktree with the pull request state of its branch and the work it holds that the default branch lacks.
+/// Managed worktree with the pull request state of its branch and whether dirty files exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeState {
     pub worktree: ManagedWorktree,
     pub pull_request: PullRequestBranchState,
-    pub local_work: LocalWork,
-}
-
-/// Work a managed worktree holds that the default branch lacks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocalWork {
-    /// Uncommitted changes in the working tree, whatever the branch holds.
-    Uncommitted,
-    /// A clean working tree on a branch with commits the default branch lacks, pushed or not.
-    AheadOfDefault,
-    /// A clean working tree with no commits beyond the default branch.
-    None,
-    /// A clean working tree whose branch has a pull request, so no cleanup depends on comparing it with the default
-    /// branch.
-    NotCompared,
+    pub dirty: bool,
 }
 
 /// Observed state for one managed repository at the start of a pass.
@@ -273,7 +259,7 @@ pub struct LedgerSnapshot {
     /// agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
     /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
-    /// episode.
+    /// episode, leaving out branches with commits beyond the default branch.
     pub resolved_branches: BTreeSet<(RepoId, String)>,
 }
 
@@ -502,7 +488,8 @@ impl<'a> WorldView<'a> {
         self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
     }
 
-    /// Returns whether an agent closed the issue on `branch` in `repo` as already solved in its current claim episode.
+    /// Returns whether an agent closed the issue on `branch` in `repo` as already solved in its current claim episode
+    /// and the branch holds no commits beyond the default branch.
     #[must_use]
     pub fn is_branch_resolved(&self, repo: &RepoId, branch: &str) -> bool {
         self.ledger.resolved_branches.contains(&(repo.clone(), branch.to_owned()))
@@ -529,7 +516,7 @@ mod tests {
     };
 
     use super::{
-        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LocalWork, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld,
+        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld,
         REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
 
@@ -632,7 +619,7 @@ mod tests {
                         head: "abc".to_owned(),
                     },
                     pull_request: PullRequestBranchState::Open,
-                    local_work: LocalWork::None,
+                    dirty: false,
                 }]),
                 checkouts: Observed::Fresh(vec![Checkout {
                     path: wt_path.clone(),

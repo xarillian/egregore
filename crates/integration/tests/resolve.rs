@@ -119,12 +119,16 @@ fn a_gitlab_issue_gets_a_note_then_one_update_that_labels_and_closes_it() {
 }
 
 /// Linear mock serving issue OPS-7 on team `team-ops` with `states`, and `labels` as the label lookup's answer.
-fn linear_mock(states: serde_json::Value, labels: serde_json::Value) -> std::io::Result<MockServer> {
+fn linear_mock(
+    states: serde_json::Value,
+    labels: serde_json::Value,
+    label_create: serde_json::Value,
+) -> std::io::Result<MockServer> {
     MockServer::start(move |req| {
         let data = if req.body.contains("commentCreate") {
             serde_json::json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("issueLabelCreate") {
-            serde_json::json!({ "issueLabelCreate": { "success": true, "issueLabel": { "id": "lbl-new" } } })
+            serde_json::json!({ "issueLabelCreate": label_create })
         } else if req.body.contains("issueLabels(") {
             serde_json::json!({ "issueLabels": { "nodes": labels } })
         } else if req.body.contains("issueUpdate") {
@@ -155,6 +159,10 @@ fn team_states(completed: &[&str]) -> serde_json::Value {
     std::iter::once(started).chain(done).collect()
 }
 
+fn label_created() -> serde_json::Value {
+    serde_json::json!({ "success": true, "issueLabel": { "id": "lbl-new" } })
+}
+
 fn linear_tracker(server: &MockServer) -> LinearAdapter {
     LinearAdapter::with_graphql_url(LinearAuth::ApiKey("lin_key".to_owned()), &server.base_url, LinearStates::default())
 }
@@ -166,7 +174,7 @@ fn sent<'a>(requests: &'a [RecordedRequest], operation: &str) -> Vec<&'a Recorde
 #[test]
 fn a_linear_issue_without_the_label_on_its_team_gets_it_created_there_then_moves_to_the_first_completed_state() {
     let other_team = serde_json::json!([{ "id": "lbl-eng", "team": { "id": "team-eng" } }]);
-    let linear = linear_mock(team_states(&["Done", "Shipped"]), other_team).expect("linear mock");
+    let linear = linear_mock(team_states(&["Done", "Shipped"]), other_team, label_created()).expect("linear mock");
     let repo = RepoId::parse("acme/app").expect("repo");
     let issue = IssueId::Linear("OPS-7".to_owned());
 
@@ -198,7 +206,7 @@ fn a_linear_issue_without_the_label_on_its_team_gets_it_created_there_then_moves
 #[test]
 fn a_linear_workspace_label_is_reused_without_creating_one() {
     let workspace = serde_json::json!([{ "id": "lbl-workspace", "team": null }]);
-    let linear = linear_mock(team_states(&["Done", "Shipped"]), workspace).expect("linear mock");
+    let linear = linear_mock(team_states(&["Done", "Shipped"]), workspace, label_created()).expect("linear mock");
     let repo = RepoId::parse("acme/app").expect("repo");
 
     resolve_claimed(&linear_tracker(&linear), &repo, &IssueId::Linear("OPS-7".to_owned())).expect("resolve");
@@ -211,7 +219,7 @@ fn a_linear_workspace_label_is_reused_without_creating_one() {
 
 #[test]
 fn a_linear_team_without_a_completed_state_is_refused_before_anything_is_written() {
-    let linear = linear_mock(team_states(&[]), serde_json::json!([])).expect("linear mock");
+    let linear = linear_mock(team_states(&[]), serde_json::json!([]), label_created()).expect("linear mock");
     let repo = RepoId::parse("acme/app").expect("repo");
     let issue = IssueId::Linear("OPS-7".to_owned());
     let ledger = ledger_with_claim(&repo, &issue).expect("ledger");
@@ -228,6 +236,26 @@ fn a_linear_team_without_a_completed_state_is_refused_before_anything_is_written
         assert!(sent(&requests, write).is_empty(), "{write} sent: {requests:?}");
     }
     assert_eq!(ledger.resolution_on_branch(&repo, "ops-7").expect("ledger"), None);
+}
+
+#[test]
+fn a_label_linear_refuses_to_create_leaves_no_comment_on_the_issue() {
+    let refused = serde_json::json!({ "success": false, "issueLabel": null });
+    let linear = linear_mock(team_states(&["Done"]), serde_json::json!([]), refused).expect("linear mock");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let issue = IssueId::Linear("OPS-7".to_owned());
+    let ledger = ledger_with_claim(&repo, &issue).expect("ledger");
+    let logs = TempRepo::new("resolve-linear-label-refused").expect("log dir");
+    let log = daemon_log_in(&logs.path).expect("daemon log");
+    let tracker = linear_tracker(&linear);
+    let desk = ResolveDesk { tracker: &tracker, ledger: &ledger, log: &log };
+
+    let error = desk.resolve(&repo, &issue, "ops-7", COMMENT).expect_err("label refused");
+
+    assert!(error.to_string().contains("Linear refused creating label `egregore:duplicate` on team OPS"), "{error}");
+    let requests = linear.requests();
+    assert!(sent(&requests, "commentCreate").is_empty(), "a retry would post the comment again: {requests:?}");
+    assert!(sent(&requests, "issueUpdate").is_empty(), "{requests:?}");
 }
 
 #[test]
@@ -345,6 +373,90 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
     })
 }
 
+/// Daemon config managing `acme/app` in `work` with one Claude harness slot.
+fn daemon_config(work: &TempRepo) -> egregore_domain::error::Result<DaemonConfig> {
+    DaemonConfig::parse(&format!(
+        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
+        work.path.display()
+    ))
+}
+
+/// Herdr adapter driving the fake `hc` installed in `work`.
+fn fake_herdr(work: &TempRepo) -> HerdrAdapter {
+    HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(20),
+    )
+}
+
+/// GitHub mock for `acme/app` with no open issues, where only branch `egregore/issue-32` has a pull request, merged.
+fn github_with_merged_issue_32() -> std::io::Result<MockServer> {
+    MockServer::start(|req| {
+        match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?head=") && p.contains("issue-32") => {
+            (200, serde_json::json!([{ "state": "closed", "merged_at": "2026-12-08T00:00:00Z" }]).to_string())
+        }
+        ("GET", p) if p.contains("/pulls?") || p.contains("/issues/comments?") || p.contains("/issues?state=closed") => {
+            (200, "[]".to_owned())
+        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+        ),
+        ("POST", "/graphql") => {
+            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string())
+        }
+        _ => (404, "{}".to_owned()),
+    }
+    })
+}
+
+#[test]
+fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_still_cleans_the_rest() {
+    let (_origin, work) = pushed_repo("resolve-unknown-base").expect("repo");
+    create_executable_script(&work.path, "fake_hc.sh", FAKE_HC).expect("fake hc");
+    let resolved =
+        LocalWorktreeManager.open_or_reuse(&work.path, "main", "issue-31", "egregore/issue-31").expect("wt 31");
+    let merged =
+        LocalWorktreeManager.open_or_reuse(&work.path, "main", "issue-32", "egregore/issue-32").expect("wt 32");
+    work.git(&["update-ref", "-d", "refs/remotes/origin/main"]).expect("forget origin/main");
+    let github = github_with_merged_issue_32().expect("github mock");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
+    let daemon_cfg = daemon_config(&work).expect("daemon cfg");
+    let projects = [ProjectHandle {
+        repo: repo.clone(),
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("cfg"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let launcher = fake_herdr(&work);
+    let ledger = ledger_with_claim(&repo, &IssueId::GitHub(31)).expect("ledger");
+    let resolution = Resolution {
+        repo: repo.clone(),
+        issue: IssueId::GitHub(31),
+        episode: 0,
+        branch: "egregore/issue-31".to_owned(),
+    };
+    ledger.record_resolution(&resolution).expect("resolution");
+    let log = daemon_log_in(&work.path).expect("daemon log");
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("the pass survives the failure");
+
+    assert_eq!(summary.cleaned_worktrees, std::slice::from_ref(&merged));
+    assert!(resolved.exists(), "an unknown comparison keeps the resolved worktree");
+    let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("daemon stdout");
+    assert!(stdout.contains("compare worktree with the default branch"), "{stdout}");
+}
+
 #[test]
 fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_reopened_claim_keeps_a_worktree() {
     let (_origin, work) = pushed_repo("resolve-flow").expect("repo");
@@ -378,11 +490,7 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
     let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
-    let daemon_cfg = DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
-        work.path.display()
-    ))
-    .expect("daemon cfg");
+    let daemon_cfg = daemon_config(&work).expect("daemon cfg");
     let projects = [ProjectHandle {
         repo: repo.clone(),
         path: work.path.clone(),
@@ -390,11 +498,7 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
         tracker: &adapter,
         forge: &adapter,
     }];
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(2),
-        Duration::from_millis(20),
-    );
+    let launcher = fake_herdr(&work);
     let ledger = SqliteLedger::open(&work.path.join("ledger.db")).expect("ledger");
     record_claim(&ledger, &repo, &IssueId::GitHub(21)).expect("claim 21");
     for number in [22, 23] {

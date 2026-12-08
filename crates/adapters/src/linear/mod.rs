@@ -458,11 +458,11 @@ impl IssueTracker for LinearAdapter {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         let completed = Self::completed_state(&raw)?;
-        self.create_comment(&raw, comment)?;
         let label = self.team_label_id(&raw, EgregoreLabel::Duplicate.spec())?;
+        self.create_comment(&raw, comment)?;
         let mut input = serde_json::Map::new();
         input.insert("stateId".to_owned(), completed.into());
-        // `addedLabelIds` keeps the issue's other labels, where `labelIds` would replace them.
+        // Send `addedLabelIds`, not `labelIds`, which would drop the issue's other labels.
         input.insert("addedLabelIds".to_owned(), serde_json::json!([label]));
         self.send_issue_update(&raw, &input, &format!("closing {} as already solved", raw.identifier))
     }

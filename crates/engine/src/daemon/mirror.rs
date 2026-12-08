@@ -1,19 +1,18 @@
 //! Central typed resource mirrors refreshing project and terminal state concurrently per pass.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
 use egregore_domain::daemon::world::{
-    LedgerSnapshot, LocalWork, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState, WorldDiff,
+    LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState, WorldDiff,
     WorldSnapshot,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClosedPullRequest, HeadCi, IssueId, ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RepoId, WorktreeManager,
+    ClosedPullRequest, HeadCi, IssueId, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
+    RepoId, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -129,7 +128,7 @@ pub fn observe_world(
 
     let snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
     let diff = WorldDiff::compute(&previous, &snapshot);
-    let ledger = load_ledger_snapshot(config, &snapshot, deps, now_epoch_secs)?;
+    let ledger = load_ledger_snapshot(config, projects, &snapshot, deps, now_epoch_secs)?;
     Ok(ObservedPass { snapshot, diff, ledger, previous })
 }
 
@@ -237,53 +236,39 @@ fn read_worktrees(
     closed_prs: Option<&Vec<ClosedPullRequest>>,
     errors: &mut Vec<(&'static str, Error)>,
 ) -> Observed<Vec<WorktreeState>> {
-    let read_all = || -> std::result::Result<Vec<WorktreeState>, (&'static str, Error)> {
-        let managed = worktrees.list_managed(&project.path).map_err(|err| ("list worktrees", err))?;
-        managed.into_iter().map(|worktree| read_worktree(project, worktrees, worktree, open_prs, closed_prs)).collect()
-    };
-    match read_all() {
-        Ok(states) => Observed::Fresh(states),
-        Err((call, err)) => {
+    let managed = match worktrees.list_managed(&project.path) {
+        Ok(list) => list,
+        Err(err) => {
             let message = err.to_string();
-            errors.push((call, err));
-            Observed::Failed(SourceFailure { call, message })
+            errors.push(("list worktrees", err));
+            return Observed::Failed(SourceFailure { call: "list worktrees", message });
         }
-    }
-}
-
-/// Reads one managed worktree's state, naming the call that failed when one does.
-fn read_worktree(
-    project: &ProjectHandle<'_>,
-    worktrees: &dyn WorktreeManager,
-    worktree: ManagedWorktree,
-    open_prs: Option<&Vec<OpenPullRequest>>,
-    closed_prs: Option<&Vec<ClosedPullRequest>>,
-) -> std::result::Result<WorktreeState, (&'static str, Error)> {
-    let pull_request = match resolve_branch_pr_state(&worktree.branch, open_prs, closed_prs) {
-        Some(state) => state,
-        None => project.forge.pr_state_for_branch(&worktree.branch).map_err(|err| ("read pull request state", err))?,
     };
-    let local_work = read_local_work(project, worktrees, &worktree.path, pull_request)?;
-    Ok(WorktreeState { worktree, pull_request, local_work })
-}
 
-fn read_local_work(
-    project: &ProjectHandle<'_>,
-    worktrees: &dyn WorktreeManager,
-    path: &Path,
-    pull_request: PullRequestBranchState,
-) -> std::result::Result<LocalWork, (&'static str, Error)> {
-    if worktrees.is_dirty(path).map_err(|err| ("check worktree for changes", err))? {
-        return Ok(LocalWork::Uncommitted);
+    let mut states = Vec::with_capacity(managed.len());
+    for worktree in managed {
+        let pull_request = match resolve_branch_pr_state(&worktree.branch, open_prs, closed_prs) {
+            Some(state) => state,
+            None => match project.forge.pr_state_for_branch(&worktree.branch) {
+                Ok(state) => state,
+                Err(err) => {
+                    let message = err.to_string();
+                    errors.push(("read pull request state", err));
+                    return Observed::Failed(SourceFailure { call: "read pull request state", message });
+                }
+            },
+        };
+        let dirty = match worktrees.is_dirty(&worktree.path) {
+            Ok(dirty) => dirty,
+            Err(err) => {
+                let message = err.to_string();
+                errors.push(("check worktree for changes", err));
+                return Observed::Failed(SourceFailure { call: "check worktree for changes", message });
+            }
+        };
+        states.push(WorktreeState { worktree, pull_request, dirty });
     }
-    if pull_request != PullRequestBranchState::None {
-        return Ok(LocalWork::NotCompared);
-    }
-    let default_ref = format!("origin/{}", project.config.default_branch);
-    let ahead = worktrees
-        .has_commits_beyond(path, &default_ref)
-        .map_err(|err| ("compare worktree with the default branch", err))?;
-    Ok(if ahead { LocalWork::AheadOfDefault } else { LocalWork::None })
+    Observed::Fresh(states)
 }
 
 fn resolve_branch_pr_state(
@@ -306,6 +291,7 @@ fn resolve_branch_pr_state(
 
 fn load_ledger_snapshot(
     config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
     snapshot: &WorldSnapshot,
     deps: &DaemonDeps<'_>,
     now_epoch_secs: u64,
@@ -321,14 +307,7 @@ fn load_ledger_snapshot(
     let mut ci_repair_attempts = BTreeMap::new();
     let mut claim_episodes = BTreeMap::new();
     let mut awaiting_handover = BTreeMap::new();
-    let mut resolved_branches = BTreeSet::new();
     for project in &snapshot.projects {
-        for state in project.worktrees.as_ref().into_iter().flatten() {
-            let branch = &state.worktree.branch;
-            if resolved_in_current_episode(deps, &project.repo, branch)? {
-                resolved_branches.insert((project.repo.clone(), branch.clone()));
-            }
-        }
         if let Some(open_prs) = project.open_prs.as_ref() {
             let repo_str = project.repo.to_string();
             for pr in open_prs {
@@ -361,7 +340,44 @@ fn load_ledger_snapshot(
         }
     }
 
+    let resolved_branches = resolved_branches(projects, snapshot, deps);
     Ok(LedgerSnapshot { cooling_harnesses, ci_repair_attempts, claim_episodes, awaiting_handover, resolved_branches })
+}
+
+/// Returns the managed worktree branches whose issue an agent closed as already solved and that hold no commits
+/// beyond the default branch.
+fn resolved_branches(
+    projects: &[ProjectHandle<'_>],
+    snapshot: &WorldSnapshot,
+    deps: &DaemonDeps<'_>,
+) -> BTreeSet<(RepoId, String)> {
+    let mut resolved = BTreeSet::new();
+    for project in &snapshot.projects {
+        let Some(handle) = projects.iter().find(|handle| handle.repo == project.repo) else {
+            continue;
+        };
+        let default_ref = format!("origin/{}", handle.config.default_branch);
+        for state in project.worktrees.as_ref().into_iter().flatten() {
+            // Keep the worktree when either read fails: removal force-deletes the branch, and cleanup can wait a pass.
+            if matches!(resolved_without_commits(deps, &project.repo, state, &default_ref), Ok(true)) {
+                resolved.insert((project.repo.clone(), state.worktree.branch.clone()));
+            }
+        }
+    }
+    resolved
+}
+
+fn resolved_without_commits(
+    deps: &DaemonDeps<'_>,
+    repo: &RepoId,
+    state: &WorktreeState,
+    default_ref: &str,
+) -> Result<bool> {
+    if !resolved_in_current_episode(deps, repo, &state.worktree.branch)? {
+        return Ok(false);
+    }
+    let ahead = deps.worktrees.has_commits_beyond(&state.worktree.path, default_ref);
+    Ok(!deps.check(Some(repo), "compare worktree with the default branch", ahead)?)
 }
 
 /// Returns whether an agent closed the issue on `branch` as already solved in the issue's current claim episode.

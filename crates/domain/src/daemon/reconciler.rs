@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::world::{HARNESS_LABEL, LocalWork, Observed, REPO_LABEL, WorktreeState, WorldView};
+use crate::daemon::world::{HARNESS_LABEL, Observed, REPO_LABEL, WorktreeState, WorldView};
 use crate::daemon::{
     ActiveHarnessState, DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs,
     select_issue_harness, select_next_dispatch, select_repair_harness, waiting_issues,
@@ -91,7 +91,7 @@ impl Reconciler for WorktreeCleanup {
 
 fn removal_intent(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -> Option<Intent> {
     let reason = cleanup_reason(world, repo, state)?;
-    if state.local_work == LocalWork::Uncommitted {
+    if state.dirty {
         return None;
     }
     let occupying: Vec<_> = world.terminals_in(&state.worktree.path).collect();
@@ -106,10 +106,7 @@ fn cleanup_reason(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -
     match state.pull_request {
         PullRequestBranchState::Merged => Some(CleanupReason::PullRequestMerged),
         PullRequestBranchState::Closed => Some(CleanupReason::PullRequestClosed),
-        // Removing a worktree force-deletes its branch, so a resolved issue's branch goes only while it holds no work.
-        PullRequestBranchState::None
-            if state.local_work == LocalWork::None && world.is_branch_resolved(repo, &state.worktree.branch) =>
-        {
+        PullRequestBranchState::None if world.is_branch_resolved(repo, &state.worktree.branch) => {
             Some(CleanupReason::IssueResolved)
         }
         PullRequestBranchState::Open | PullRequestBranchState::None => None,
@@ -372,8 +369,8 @@ mod tests {
 
     use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::world::{
-        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, LocalWork, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
-        STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
+        SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
     use crate::daemon_log::CleanupReason;
@@ -413,7 +410,13 @@ default_effort = "high"
         .expect("config")
     }
 
-    fn worktree_state(name: &str, pull_request: PullRequestBranchState, local_work: LocalWork) -> WorktreeState {
+    #[derive(Clone, Copy)]
+    enum TreeState {
+        Clean,
+        Dirty,
+    }
+
+    fn worktree_state(name: &str, pull_request: PullRequestBranchState, tree: TreeState) -> WorktreeState {
         WorktreeState {
             worktree: ManagedWorktree {
                 path: PathBuf::from(format!("/wt/{name}")),
@@ -421,7 +424,7 @@ default_effort = "high"
                 head: format!("head-{name}"),
             },
             pull_request,
-            local_work,
+            dirty: matches!(tree, TreeState::Dirty),
         }
     }
 
@@ -438,10 +441,10 @@ default_effort = "high"
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(vec![
-                    worktree_state("merged", PullRequestBranchState::Merged, LocalWork::None),
-                    worktree_state("dirty", PullRequestBranchState::Closed, LocalWork::Uncommitted),
-                    worktree_state("open", PullRequestBranchState::Open, LocalWork::None),
-                    worktree_state("human", PullRequestBranchState::Closed, LocalWork::None),
+                    worktree_state("merged", PullRequestBranchState::Merged, TreeState::Clean),
+                    worktree_state("dirty", PullRequestBranchState::Closed, TreeState::Dirty),
+                    worktree_state("open", PullRequestBranchState::Open, TreeState::Clean),
+                    worktree_state("human", PullRequestBranchState::Closed, TreeState::Clean),
                 ]),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
@@ -491,7 +494,7 @@ default_effort = "high"
     }
 
     #[test]
-    fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_has_no_work_and_no_pull_request() {
+    fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_and_has_no_pull_request() {
         let green = repo("acme/green");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
@@ -503,11 +506,10 @@ default_effort = "high"
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(vec![
-                    worktree_state("solved", PullRequestBranchState::None, LocalWork::None),
-                    worktree_state("solved-ahead", PullRequestBranchState::None, LocalWork::AheadOfDefault),
-                    worktree_state("solved-dirty", PullRequestBranchState::None, LocalWork::Uncommitted),
-                    worktree_state("solved-open", PullRequestBranchState::Open, LocalWork::None),
-                    worktree_state("unresolved", PullRequestBranchState::None, LocalWork::None),
+                    worktree_state("solved", PullRequestBranchState::None, TreeState::Clean),
+                    worktree_state("solved-dirty", PullRequestBranchState::None, TreeState::Dirty),
+                    worktree_state("solved-open", PullRequestBranchState::Open, TreeState::Clean),
+                    worktree_state("unresolved", PullRequestBranchState::None, TreeState::Clean),
                 ]),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
@@ -525,7 +527,7 @@ default_effort = "high"
         let cfg = base_config();
         let diff = WorldDiff::default();
         let mut ledger = LedgerSnapshot::default();
-        for name in ["solved", "solved-ahead", "solved-dirty", "solved-open"] {
+        for name in ["solved", "solved-dirty", "solved-open"] {
             ledger.resolved_branches.insert((green.clone(), format!("egregore/{name}")));
         }
         let overlay = PassOverlay::default();
