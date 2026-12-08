@@ -111,7 +111,7 @@ pub fn run_pass(
     Ok(summary)
 }
 
-/// Writes the line that closes a pass: what it did, how long it took, and the latest time the next pass starts.
+/// Writes the line that closes a pass, reporting its counts, duration, and the latest time the next pass starts.
 ///
 /// # Errors
 ///
@@ -255,8 +255,12 @@ impl Pass<'_> {
         slots: &mut Slots,
         summary: &mut PassSummary,
     ) -> Result<()> {
+        let failed = self.failed_prs(projects)?;
+        if failed.is_empty() {
+            return Ok(());
+        }
         let repairs = select_ci_repairs(
-            &self.failed_prs(projects)?,
+            &failed,
             &self.busy_branches(projects, terminals)?,
             self.config.ci_repair_delay_minutes,
             self.config.max_ci_repair_attempts,
@@ -440,7 +444,7 @@ impl Pass<'_> {
     }
 
     fn launch(&self, project: &ProjectHandle<'_>, spec: &AgentLaunchSpec, slots: &mut Slots) -> Result<LaunchOutcome> {
-        // Take the name even when the launch comes back rate-limited: the terminal may have started before it hit the limit.
+        // Take the name even when the launch comes back rate-limited because the terminal may have started first.
         slots.names.insert(spec.name.clone());
         self.deps.check(Some(&project.repo), "launch agent", self.deps.launcher.launch(spec))
     }
@@ -657,7 +661,10 @@ mod tests {
 
         let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
 
-        assert!(prompt.contains("once the project's verification passes; the lints do not gate it"), "{prompt}");
+        assert!(
+            prompt.contains("once the project's verification passes. Lints do not block pull request creation."),
+            "{prompt}"
+        );
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
         assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");

@@ -83,7 +83,7 @@ pub fn run_commit_msg(message: &str) -> HookVerdict {
 
 /// Validates a pull request body against `pr-authoring` and mechanical `humanize` rules, then runs the lints against
 /// `origin/<base_branch>` (the manifest's `default_branch` when `None`), the base a pull request's review triage diffs
-/// from. Only the body can refuse; the lints come back as an advisory notice.
+/// from. Only the body can refuse, and the lints come back as an advisory notice.
 ///
 /// # Errors
 ///
@@ -95,9 +95,7 @@ pub fn run_preflight(
     base_branch: Option<&str>,
     lints: &LintDeps<'_>,
 ) -> Result<HookVerdict> {
-    let config_path = repo_path.join(".agents").join("egregore.toml");
-    let config =
-        if config_path.is_file() { ProjectConfig::load_from_repo(repo_path)? } else { ProjectConfig::parse("")? };
+    let config = ProjectConfig::load_or_default(repo_path)?;
     let body_verdict = validate_pr_body(body, head_ref, &config.tracker);
     if body_verdict != HookVerdict::Allow {
         return Ok(body_verdict);

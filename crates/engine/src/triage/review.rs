@@ -14,7 +14,7 @@ use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
     CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
-    IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner, TriageVerdictRecord,
+    IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner,
 };
 use egregore_domain::triage::classifiers::{
     ClassifierScore, ReviewClassifier, choice_questions, load_lints, load_review_classifiers, score_review_answers,
@@ -24,6 +24,8 @@ use egregore_domain::triage::review_rules::{
     model_attribution_hold,
 };
 use egregore_domain::triage::summary::{ReviewClassifierSummary, ReviewJudgement, render_summary};
+
+use super::{VerdictRecord, record_verdict};
 
 use crate::change::{WorkingChange, working_change};
 use crate::lint::{judge_lints, lints_need_a_model};
@@ -112,7 +114,7 @@ pub enum ReviewVerdict {
 }
 
 impl ReviewVerdict {
-    /// Returns the check conclusion: `success` lets the change merge on its own.
+    /// Returns the check conclusion, where `Success` lets the change merge on its own.
     #[must_use]
     pub fn conclusion(&self) -> CheckConclusion {
         match self {
@@ -194,14 +196,13 @@ const FIXED_RULES: &str = "fixed rules";
 /// Prefix that sets a lint apart from a review classifier of the same name wherever review triage reports both.
 const LINT_PREFIX: &str = "lint:";
 
-/// Renders a lint or review classifier's score as a doctor-style line: its top choice, then the probability mass on
-/// its passing (`merges_on`) choices.
+/// Renders a lint or review classifier's score as a doctor-style line showing its top choice and the probability mass
+/// on its passing (`merges_on`) choices.
 pub(crate) fn score_line(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
     let status = if score.allowed { "PASS" } else { "FAIL" };
     format!("[{status}] {:<20} {}", score.name, score_detail(score, floor))
 }
 
-/// Gives a score's top choice and passing probability mass, and the floor it missed when it failed.
 fn score_detail(score: &ClassifierScore, floor: ProbabilityFloor) -> String {
     let verdict = format!("{}; passing choices {:.2}", score.choice, score.merging_probability);
     if score.allowed { verdict } else { format!("{verdict}, needs {:.2}", floor.get()) }
@@ -220,9 +221,9 @@ fn hold_line(reason: &HoldReason) -> String {
 ///
 /// # Errors
 ///
-/// Returns an error if config, classifiers, git commands, or forge/tracker/classifier calls fail. A classifier failure
-/// still returns an error after its status publishes, because the failed job is the only signal that reaches the
-/// maintainer: GitHub sends no notification for the status, and runs in Actions have no ledger.
+/// Returns an error if config, classifiers, git commands, or forge, tracker, or classifier calls fail. A classifier
+/// failure still returns an error after its status publishes, because the failed job is the only signal that reaches the
+/// maintainer when GitHub sends no notification for the status and runs in Actions have no ledger.
 pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Result<CheckConclusion> {
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
     match decide_review(deps, input, &config)? {
@@ -318,9 +319,9 @@ fn decide_pull_request(
 #[derive(Debug)]
 pub struct WorkingTreeReview<'a> {
     pub repo_path: &'a Path,
-    /// Ref the change branches from; the manifest's `default_branch` when absent.
+    /// Ref the change branches from, defaulting to the manifest's `default_branch` when absent.
     pub base: Option<&'a str>,
-    /// Issue the change implements; read from `description` or `head_ref` when absent, as from a pull request.
+    /// Issue the change implements, read from `description` or `head_ref` when absent.
     pub issue: Option<IssueId>,
     pub head_ref: &'a str,
     /// Stands in for the pull request description.
@@ -473,7 +474,7 @@ impl FixedRules {
     }
 }
 
-/// Checks the rules only a pull request can break: an external author's `egregore:review` label and CI.
+/// Checks the rules only a pull request can break, namely an external author's `egregore:review` label and CI.
 fn pull_request_rules(
     maintainer: &str,
     pr: &PullRequest,
@@ -501,7 +502,7 @@ fn pull_request_rules(
     reasons
 }
 
-/// Checks the rules any change can break: its size, guardrail and protected paths, model attribution, and
+/// Checks the rules any change can break, covering its size, guardrail and protected paths, model attribution, and
 /// `review_rules_cmd`.
 fn change_rules(
     config: &ProjectConfig,
@@ -543,7 +544,6 @@ fn change_rules(
     Ok(reasons)
 }
 
-/// Asks the classifier backend about a proposed change and returns the scored summary.
 fn classify_change(
     tracker: &dyn IssueTracker,
     backend: &dyn ClassifierBackend,
@@ -568,7 +568,6 @@ fn classify_change(
     judge(backend, &classifiers, state, floor)
 }
 
-/// Asks `backend` each classifier's question about `state` and scores the answers against `floor`.
 pub(crate) fn judge(
     backend: &dyn ClassifierBackend,
     classifiers: &BTreeMap<String, ReviewClassifier>,
@@ -581,8 +580,6 @@ pub(crate) fn judge(
     Ok(ReviewClassifierSummary { model: response.model, input_tokens: response.usage.input_tokens, floor, answers })
 }
 
-/// Publishes a verdict on the pull request: records a maintainer override, concludes the status, enables auto-merge
-/// or holds the merge, and records the verdict.
 fn publish_verdict(
     deps: &ReviewDeps<'_>,
     input: &ReviewTriageInput,
@@ -607,19 +604,22 @@ fn publish_verdict(
         CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
     }
     let reason_strings: Vec<String> = reasons.iter().map(|r| r.reason.clone()).collect();
+    let held_classifiers = verdict.held_classifiers();
     record_verdict(
         deps.ledger,
-        &repo_label,
-        pr.number,
-        &pr.head_sha,
-        conclusion.as_str(),
-        &reason_strings,
-        &verdict.held_classifiers(),
+        &VerdictRecord {
+            kind: "review",
+            repo: &repo_label,
+            target_number: pr.number,
+            head_sha: Some(&pr.head_sha),
+            verdict: conclusion.as_str(),
+            reasons: &reason_strings,
+            classifiers: &held_classifiers,
+        },
     )?;
     Ok(conclusion)
 }
 
-/// Records that the maintainer signed off on a head commit the classifiers had held.
 fn record_override(
     ledger: Option<&dyn LedgerStore>,
     repo_label: &str,
@@ -662,7 +662,19 @@ fn publish_missing_pull_request(
         None,
     )?;
     let repo_label = deps.forge.repo_id().to_string();
-    record_verdict(deps.ledger, &repo_label, 0, head_sha, "action_required", &[reason.reason], &[])?;
+    let reasons = [reason.reason];
+    record_verdict(
+        deps.ledger,
+        &VerdictRecord {
+            kind: "review",
+            repo: &repo_label,
+            target_number: 0,
+            head_sha: Some(head_sha),
+            verdict: "action_required",
+            reasons: &reasons,
+            classifiers: &[],
+        },
+    )?;
     Ok(CheckConclusion::ActionRequired)
 }
 
@@ -697,7 +709,19 @@ fn publish_classifier_failure(
         return Error::Forge(format!("{failure}; {hold_err}"));
     }
     let repo_label = deps.forge.repo_id().to_string();
-    match record_verdict(deps.ledger, &repo_label, pr.number, &pr.head_sha, "action_required", &[reason.reason], &[]) {
+    let reasons = [reason.reason];
+    match record_verdict(
+        deps.ledger,
+        &VerdictRecord {
+            kind: "review",
+            repo: &repo_label,
+            target_number: pr.number,
+            head_sha: Some(&pr.head_sha),
+            verdict: "action_required",
+            reasons: &reasons,
+            classifiers: &[],
+        },
+    ) {
         Ok(()) => failure,
         Err(ledger_err) => {
             Error::Database(format!("{failure}; recording the hold in the ledger also failed: {ledger_err}"))
@@ -761,7 +785,8 @@ fn hold_pull_request(
     }
 }
 
-/// Turns off auto-merge left on from an earlier passing push, since only `CI` may be a required check.
+/// Turns off auto-merge left enabled from an earlier passing push so a held pull request cannot merge on a repository
+/// without the merge rule.
 fn withhold_auto_merge(forge: &dyn CodeForge, pr: &PullRequest) -> Result<()> {
     if pr.auto_merge_enabled {
         forge.disable_auto_merge(&pr.node_id)?;
@@ -774,33 +799,6 @@ fn maybe_enable_auto_merge(forge: &dyn CodeForge, pr_node_id: &str, mode: AutoMe
         forge.enable_auto_merge(pr_node_id, mode)?;
     }
     Ok(())
-}
-
-fn record_verdict(
-    ledger: Option<&dyn LedgerStore>,
-    repo: &str,
-    target_number: u64,
-    head_sha: &str,
-    verdict: &str,
-    reasons: &[String],
-    classifiers: &[String],
-) -> Result<()> {
-    let Some(ledger) = ledger else {
-        return Ok(());
-    };
-    let reasons_json = serde_json::to_string(reasons).map_err(|err| Error::Database(format!("JSON error: {err}")))?;
-    let classifiers_json =
-        serde_json::to_string(classifiers).map_err(|err| Error::Database(format!("JSON error: {err}")))?;
-
-    ledger.record_triage_verdict(&TriageVerdictRecord {
-        kind: "review".to_owned(),
-        repo: repo.to_owned(),
-        target_number,
-        head_sha: Some(head_sha.to_owned()),
-        verdict: verdict.to_owned(),
-        reasons_json,
-        classifiers_json,
-    })
 }
 
 fn read_optional_file(path: &Path) -> Result<Option<String>> {
