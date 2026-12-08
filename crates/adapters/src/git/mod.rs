@@ -200,6 +200,15 @@ pub fn origin_url(repo_path: &Path) -> Result<String> {
     Ok(run_git(repo_path, &["remote", "get-url", "origin"])?.trim().to_owned())
 }
 
+/// Returns the commit `rev` names in the checkout at `repo_path`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if `rev` names no commit there.
+pub fn commit_of(repo_path: &Path, rev: &str) -> Result<String> {
+    Ok(run_git(repo_path, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])?.trim().to_owned())
+}
+
 fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)

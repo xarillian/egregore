@@ -7,8 +7,9 @@ pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId, ManagedWorktree,
-    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
+    AgentLaunchSpec, AgentStage, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId,
+    ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
+    TerminalActivity, TerminalInfo,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -17,6 +18,10 @@ pub const HARNESS_LABEL: &str = "egregore.harness";
 pub const REPO_LABEL: &str = "egregore.repo";
 /// Terminal label naming the issue an agent works on.
 pub const ISSUE_LABEL: &str = "egregore.issue";
+/// Terminal label naming the pull request a CI repair agent works on, by number.
+pub const PULL_REQUEST_LABEL: &str = "egregore.pull_request";
+/// Terminal label naming an agent's stage: `spec`, `implement`, or `repair`.
+pub const STAGE_LABEL: &str = "egregore.stage";
 /// Terminal label naming the model of an agent launched by the daemon.
 pub const MODEL_LABEL: &str = "egregore.model";
 
@@ -121,6 +126,8 @@ pub struct WorktreeState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
     pub repo: RepoId,
+    /// Whether the project's manifest enables the `[spec]` stage.
+    pub spec_enabled: bool,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
@@ -248,6 +255,9 @@ pub struct LedgerSnapshot {
     pub cooling_harnesses: BTreeSet<String>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
+    /// agent takes over.
+    pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -273,6 +283,11 @@ impl PassOverlay {
         }
     }
 
+    /// Marks terminals closed in this pass so later reconcilers no longer see them.
+    pub fn close_terminals(&mut self, addresses: &[String]) {
+        self.killed_terminals.extend(addresses.iter().cloned());
+    }
+
     /// Reserves a terminal display name before launching so failover retries never collide on a failed handle.
     pub fn reserve_terminal_name(&mut self, name: String) {
         self.taken_terminal_names.insert(name);
@@ -280,12 +295,12 @@ impl PassOverlay {
 
     /// Records an agent launched in this pass so later reconcilers count its slot and occupied branch.
     pub fn add_agent(&mut self, spec: &AgentLaunchSpec, address: String) {
-        let labels = BTreeMap::from([
+        let mut labels = BTreeMap::from([
             (HARNESS_LABEL.to_owned(), spec.harness.clone()),
             (REPO_LABEL.to_owned(), spec.repo.to_string()),
-            (ISSUE_LABEL.to_owned(), spec.issue_id.to_string()),
             (MODEL_LABEL.to_owned(), spec.model.clone()),
         ]);
+        labels.extend(spec.work.labels().map(|(key, value)| (key.to_owned(), value)));
         self.taken_terminal_names.insert(spec.name.clone());
         self.launched_agents.push(TerminalInfo {
             address,
@@ -337,6 +352,22 @@ impl<'a> WorldView<'a> {
     /// Returns active terminals whose working directory equals or lies inside `root`.
     pub fn terminals_in(&self, root: &'a Path) -> impl Iterator<Item = &'a TerminalInfo> {
         self.active_terminals().filter(move |t| t.cwd == root || t.cwd.starts_with(root))
+    }
+
+    /// Returns the live agents at `stage` labelled with `issue_id` in `repo`.
+    pub fn agents_on(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        stage: AgentStage,
+    ) -> impl Iterator<Item = &'a TerminalInfo> {
+        let (repo, issue, stage) = (repo.to_string(), issue_id.to_string(), stage.as_str());
+        self.active_terminals().filter(move |t| {
+            let label = |key: &str| t.labels.get(key).map(String::as_str);
+            label(REPO_LABEL) == Some(repo.as_str())
+                && label(ISSUE_LABEL) == Some(issue.as_str())
+                && label(STAGE_LABEL) == Some(stage)
+        })
     }
 
     /// Returns whether `terminal` is actively working or was messaged earlier in this pass.
@@ -442,6 +473,18 @@ impl<'a> WorldView<'a> {
         self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
+    /// Returns whether `repo`'s manifest enables the `[spec]` stage.
+    #[must_use]
+    pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
+        self.snapshot.projects.iter().any(|project| &project.repo == repo && project.spec_enabled)
+    }
+
+    /// Returns the claim episode whose submitted spec still waits for an implementing agent on `(repo, issue_id)`.
+    #[must_use]
+    pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {
+        self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
+    }
+
     /// Returns the dispatch episode count for `(repo, issue_id)`.
     #[must_use]
     pub fn claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> u64 {
@@ -457,14 +500,14 @@ mod tests {
     use crate::daemon::DaemonConfig;
     use crate::daemon::implementing_agent::ImplementingAgent;
     use crate::ports::{
-        AgentLaunchSpec, Checkout, CiFailure, ClosedPullRequest, CommentAuthorKind, HeadCi, IssueComment, IssueId,
-        ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
+        AgentLaunchSpec, AgentWork, Checkout, CiFailure, ClosedPullRequest, CommentAuthorKind, HeadCi, IssueComment,
+        IssueId, ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
         StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     use super::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure, WorktreeState,
-        WorldDiff, WorldSnapshot, WorldView,
+        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld,
+        REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -493,6 +536,7 @@ mod tests {
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
+                spec_enabled: false,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -552,6 +596,7 @@ mod tests {
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
+                spec_enabled: false,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -599,7 +644,7 @@ mod tests {
                 harness: "antigravity".to_owned(),
                 model: "gemini".to_owned(),
                 effort: "high".to_owned(),
-                issue_id: IssueId::GitHub(9),
+                work: AgentWork::Implement(IssueId::GitHub(9)),
                 prompt: "go".to_owned(),
                 worktree: PathBuf::from("/work/wt-9"),
                 branch: "egregore/9".to_owned(),
@@ -623,6 +668,33 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_agent_launched_this_pass_names_its_pull_request_and_no_issue() {
+        let mut overlay = PassOverlay::default();
+        overlay.add_agent(
+            &AgentLaunchSpec {
+                name: "fxc".to_owned(),
+                title: "PR #47: Fix CI".to_owned(),
+                repo: repo("acme/green"),
+                harness: "claude".to_owned(),
+                model: "opus".to_owned(),
+                effort: "high".to_owned(),
+                work: AgentWork::Repair { pr_number: 47 },
+                prompt: "repair".to_owned(),
+                worktree: PathBuf::from("/work/pr-47"),
+                branch: "fix/ci".to_owned(),
+                cargo_target_dir: None,
+            },
+            "t3".to_owned(),
+        );
+
+        let labels = &overlay.launched_agents[0].labels;
+
+        assert_eq!(labels.get(STAGE_LABEL).map(String::as_str), Some("repair"));
+        assert_eq!(labels.get(PULL_REQUEST_LABEL).map(String::as_str), Some("47"));
+        assert_eq!(labels.get(ISSUE_LABEL), None);
+    }
+
+    #[test]
     fn world_view_resolves_checkouts_implementing_agents_and_messaged_terminals() {
         let green = repo("acme/green");
         let main_path = PathBuf::from("/repo");
@@ -630,6 +702,7 @@ mod tests {
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
+                spec_enabled: false,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -714,6 +787,7 @@ mod tests {
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
+                spec_enabled: false,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),

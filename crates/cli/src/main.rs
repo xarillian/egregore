@@ -51,11 +51,13 @@ use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 mod issue_label;
 mod review;
 mod snag;
+mod spec;
 mod update;
 
 use issue_label::{IssueLabelArgs, handle_issue_label};
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
+use spec::{SpecAction, handle_spec};
 use update::handle_update;
 
 /// Package version and commit SHA embedded at build time.
@@ -218,6 +220,11 @@ enum Commands {
     },
     /// Record an agent friction snag in SQLite and file an issue where the project's `[snags]` table sends it.
     Report(ReportArgs),
+    /// Hand a spec agent's spec back to the factory.
+    Spec {
+        #[command(subcommand)]
+        action: SpecAction,
+    },
     /// Build the head of `main` from xarillian/egregore and install it over this binary.
     Update,
     /// Build or send the morning digest email.
@@ -360,6 +367,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         Commands::Tally { ledger } => handle_tally(ledger.as_deref()),
         Commands::Report(args) => handle_report(args),
+        Commands::Spec { action } => handle_spec(action),
         Commands::Brief { send, to, from, config, ledger } => {
             let mode = if send { BriefMode::Send } else { BriefMode::Print };
             handle_brief(mode, to, from, config.as_deref(), ledger.as_deref())

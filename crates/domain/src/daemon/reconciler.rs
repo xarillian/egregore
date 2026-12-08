@@ -2,15 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::daemon::effect::Intent;
+use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::world::{HARNESS_LABEL, Observed, REPO_LABEL, WorktreeState, WorldView};
 use crate::daemon::{
-    ActiveHarnessState, DispatchForecast, IssueStage, QueuedIssue, select_ci_repairs, select_next_dispatch,
-    select_repair_harness, waiting_issues,
+    ActiveHarnessState, DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs,
+    select_issue_harness, select_next_dispatch, select_repair_harness, waiting_issues,
 };
 use crate::daemon_log::CleanupReason;
-use crate::ports::{HeadCi, OpenPrCiStatus, PullRequestBranchState, RepoId, TerminalInfo};
+use crate::ports::{AgentStage, HeadCi, OpenPrCiStatus, PullRequestBranchState, RepoId, TerminalInfo};
 
 /// Pure policy component deciding which effects a pass should apply given the current [`WorldView`].
 pub trait Reconciler {
@@ -21,8 +21,10 @@ pub trait Reconciler {
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent>;
 }
 
-/// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 4] = [&ClaimRelease, &WorktreeCleanup, &CiRepair, &Dispatch];
+/// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch,
+/// and specced issues take free slots before new issues do.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 5] =
+    [&ClaimRelease, &WorktreeCleanup, &CiRepair, &SpecHandover, &Dispatch];
 
 /// Releases factory stage labels from closed issues.
 #[derive(Debug, Clone, Copy, Default)]
@@ -35,6 +37,10 @@ pub struct WorktreeCleanup;
 /// Reconciles open pull requests whose head CI failure has outlived the grace period.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CiRepair;
+
+/// Hands each specced issue to a fresh implementing agent once its spec agent has stopped working.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SpecHandover;
 
 /// Reconciles red default branches and ready queued issues into agent launches and claims.
 #[derive(Debug, Clone, Copy, Default)]
@@ -191,6 +197,43 @@ fn failed_prs(world: &WorldView<'_>) -> Vec<(RepoId, OpenPrCiStatus, u32)> {
     failed
 }
 
+impl Reconciler for SpecHandover {
+    fn name(&self) -> &'static str {
+        "spec handover"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut slots = Slots::from_world(world);
+        let mut intents = Vec::new();
+        let claimed = world.snapshot.projects.iter().filter_map(|project| project.issues.as_ref()).flatten();
+        for issue in claimed.filter(|issue| issue.stage == IssueStage::InProgress) {
+            let Some(episode) = world.awaiting_handover(&issue.repo, &issue.issue_id) else {
+                continue;
+            };
+            let spec_agents: Vec<&TerminalInfo> =
+                world.agents_on(&issue.repo, &issue.issue_id, AgentStage::Spec).collect();
+            if spec_agents.iter().any(|t| world.is_terminal_busy(t)) {
+                continue;
+            }
+            let picked = select_issue_harness(
+                world.config,
+                &slots.harnesses,
+                &slots.repo_counts,
+                issue,
+                world.snapshot.current_hour,
+            );
+            let Some((harness, model, effort)) = picked else {
+                continue;
+            };
+            slots.occupy(&harness, &issue.repo);
+            let plan = DispatchPlan { issue: issue.clone(), harness, model, effort };
+            let addresses = spec_agents.iter().map(|t| t.address.clone()).collect();
+            intents.push(Intent::hand_over_spec(plan, addresses, episode));
+        }
+        intents
+    }
+}
+
 impl Reconciler for Dispatch {
     fn name(&self) -> &'static str {
         "dispatch"
@@ -211,7 +254,9 @@ impl Reconciler for Dispatch {
             let repo = plan.issue.repo.clone();
             let issue_id = plan.issue.issue_id.clone();
             let episode = world.claim_episode(&repo, &issue_id);
-            intents.push(Intent::launch_issue(plan, episode));
+            let launch =
+                if world.is_spec_enabled(&repo) { LaunchIntent::Spec(plan) } else { LaunchIntent::Implement(plan) };
+            intents.push(Intent::launch_issue(repo.clone(), &issue_id, launch, episode));
             intents.push(Intent::claim_issue(repo, issue_id, episode));
         }
         intents
@@ -320,8 +365,8 @@ mod tests {
 
     use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure, WorktreeState,
-        WorldDiff, WorldSnapshot, WorldView,
+        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
+        SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
     use crate::daemon_log::CleanupReason;
@@ -331,7 +376,7 @@ mod tests {
         RepoId, TerminalActivity, TerminalInfo,
     };
 
-    use super::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup, forecast_dispatch};
+    use super::{CiRepair, ClaimRelease, Dispatch, Reconciler, SpecHandover, WorktreeCleanup, forecast_dispatch};
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
@@ -385,6 +430,7 @@ default_effort = "high"
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
+                spec_enabled: false,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -449,6 +495,7 @@ default_effort = "high"
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
+                spec_enabled: false,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -505,6 +552,7 @@ default_effort = "high"
             projects: vec![
                 ProjectWorld {
                     repo: red.clone(),
+                    spec_enabled: false,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red.clone(),
@@ -527,6 +575,7 @@ default_effort = "high"
                 },
                 ProjectWorld {
                     repo: green.clone(),
+                    spec_enabled: false,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -568,6 +617,160 @@ default_effort = "high"
         assert_eq!(intents[2], Intent::claim_issue(green, IssueId::GitHub(8), 2));
     }
 
+    fn issue_at(repo: &RepoId, number: u64, stage: IssueStage) -> QueuedIssue {
+        QueuedIssue {
+            repo: repo.clone(),
+            issue_id: IssueId::GitHub(number),
+            stage,
+            title: format!("Issue {number}"),
+            priority: Priority::P2,
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            marked_ready_by: None,
+        }
+    }
+
+    fn specced_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
+        ProjectWorld { spec_enabled: true, ..plain_project(repo, issues) }
+    }
+
+    fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
+        ProjectWorld {
+            repo: repo.clone(),
+            spec_enabled: false,
+            default_branch_failure: Observed::Fresh(None),
+            issues: Observed::Fresh(issues),
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(Vec::new()),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(Vec::new()),
+            checkouts: Observed::Fresh(Vec::new()),
+        }
+    }
+
+    fn agent_on(address: &str, repo: &RepoId, issue: &str, stage: &str, status: &str) -> TerminalInfo {
+        TerminalInfo {
+            address: address.to_owned(),
+            name: None,
+            cwd: PathBuf::from("/repo/.agents/worktrees/issue-5"),
+            status_state: status.to_owned(),
+            labels: BTreeMap::from([
+                (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                (REPO_LABEL.to_owned(), repo.to_string()),
+                (ISSUE_LABEL.to_owned(), issue.to_owned()),
+                (STAGE_LABEL.to_owned(), stage.to_owned()),
+            ]),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    fn launches(intents: &[Intent]) -> Vec<&LaunchIntent> {
+        intents
+            .iter()
+            .filter_map(
+                |intent| if let Effect::LaunchAgent(launch) = &intent.effect { Some(launch.as_ref()) } else { None },
+            )
+            .collect()
+    }
+
+    #[test]
+    fn dispatch_sends_a_ready_issue_to_a_spec_agent_only_where_the_project_enables_the_spec_stage() {
+        let specced = repo("acme/specced");
+        let plain = repo("acme/plain");
+        let snapshot = WorldSnapshot {
+            projects: vec![
+                specced_project(&specced, vec![issue_at(&specced, 1, IssueStage::Ready)]),
+                plain_project(&plain, vec![issue_at(&plain, 2, IssueStage::Ready)]),
+            ],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let cfg = base_config();
+        let (diff, ledger, overlay) = (WorldDiff::default(), LedgerSnapshot::default(), PassOverlay::default());
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = Dispatch.reconcile(&view);
+
+        let launched: Vec<(&str, &IssueId)> = launches(&intents)
+            .into_iter()
+            .map(|launch| match launch {
+                LaunchIntent::Spec(plan) => ("spec", &plan.issue.issue_id),
+                LaunchIntent::Implement(plan) => ("implement", &plan.issue.issue_id),
+                other @ (LaunchIntent::HandOver { .. } | LaunchIntent::CiRepair { .. }) => {
+                    panic!("dispatch launched {other:?}")
+                }
+            })
+            .collect();
+        assert_eq!(launched, [("spec", &IssueId::GitHub(1)), ("implement", &IssueId::GitHub(2))]);
+        assert!(intents.contains(&Intent::claim_issue(specced, IssueId::GitHub(1), 0)), "the spec agent claims it");
+    }
+
+    #[test]
+    fn a_submitted_spec_goes_to_an_implementing_agent_once_its_spec_agent_stops_working() {
+        let green = repo("acme/green");
+        let world = |status: &str| WorldSnapshot {
+            projects: vec![specced_project(&green, vec![issue_at(&green, 5, IssueStage::InProgress)])],
+            terminals: vec![agent_on("t-spec", &green, "#5", "spec", status)],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let cfg = base_config();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let mut ledger = LedgerSnapshot::default();
+        ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 3);
+
+        let working = world("working");
+        let view = WorldView { config: &cfg, snapshot: &working, diff: &diff, ledger: &ledger, overlay: &overlay };
+        assert!(SpecHandover.reconcile(&view).is_empty(), "a working spec agent keeps the issue");
+
+        let done = world("done");
+        let view = WorldView { config: &cfg, snapshot: &done, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents = SpecHandover.reconcile(&view);
+
+        assert_eq!(intents.len(), 1);
+        let key = intents[0].key.as_ref().expect("keyed");
+        assert_eq!((key.kind, key.event.as_str()), ("handover", "episode 3"));
+        let [LaunchIntent::HandOver { plan, spec_agents }] = launches(&intents)[..] else {
+            panic!("expected a handover, got {intents:?}");
+        };
+        assert_eq!(spec_agents, &["t-spec".to_owned()]);
+        assert_eq!((plan.issue.issue_id.clone(), plan.harness.as_str()), (IssueId::GitHub(5), "claude"));
+    }
+
+    #[test]
+    fn a_handover_closes_only_its_own_issues_spec_agent_and_skips_issues_without_a_submitted_spec() {
+        let green = repo("acme/green");
+        let snapshot = WorldSnapshot {
+            projects: vec![specced_project(
+                &green,
+                vec![issue_at(&green, 5, IssueStage::InProgress), issue_at(&green, 6, IssueStage::InProgress)],
+            )],
+            terminals: vec![
+                agent_on("t-5", &green, "#5", "spec", "idle"),
+                agent_on("t-6", &green, "#6", "spec", "done"),
+            ],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let cfg = base_config();
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let mut ledger = LedgerSnapshot::default();
+        ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 0);
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = SpecHandover.reconcile(&view);
+
+        let [LaunchIntent::HandOver { plan, spec_agents }] = launches(&intents)[..] else {
+            panic!("expected one handover, got {intents:?}");
+        };
+        assert_eq!(plan.issue.issue_id, IssueId::GitHub(5), "#6 has no submitted spec");
+        assert_eq!(spec_agents, &["t-5".to_owned()], "#6's spec agent stays");
+    }
+
     #[test]
     fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
         let green = repo("acme/green");
@@ -581,6 +784,7 @@ default_effort = "high"
             projects: vec![
                 ProjectWorld {
                     repo: red.clone(),
+                    spec_enabled: false,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red,
@@ -603,6 +807,7 @@ default_effort = "high"
                 },
                 ProjectWorld {
                     repo: green.clone(),
+                    spec_enabled: false,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -687,6 +892,7 @@ default_effort = "high"
     fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
         ProjectWorld {
             repo,
+            spec_enabled: false,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),

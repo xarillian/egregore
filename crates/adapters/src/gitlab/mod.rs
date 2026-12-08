@@ -15,8 +15,9 @@ use egregore_domain::ports::{
     BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatus,
     CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
     IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
+    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue,
 };
+use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 
@@ -302,17 +303,33 @@ impl IssueTracker for GitLabAdapter {
         )
     }
 
-    fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()> {
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
         let iid = Self::require_gitlab_iid(id)?;
-        self.update_issue_labels(iid, &[EgregoreLabel::UnderSpecified.name()], &[EgregoreLabel::Triage.name()])?;
+        self.update_issue_labels(
+            iid,
+            &[EgregoreLabel::UnderSpecified.name()],
+            &[EgregoreLabel::Triage.name(), EgregoreLabel::InProgress.name()],
+        )?;
 
         let mut body = String::from(FEEDBACK_MARKER);
-        body.push_str("\nIssue triage moved this issue to `egregore:under-specified`. Fix these checks and re-apply `egregore:triage`:\n");
+        body.push_str(&format!(
+            "\n{} moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`:\n",
+            by.name()
+        ));
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
         self.upsert_feedback_note(iid, &body)
+    }
+
+    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let current: GitLabIssue = self.rest_get(&path)?;
+        let description = with_spec(current.description.as_deref().unwrap_or_default(), spec, Collapsible::Details);
+        let _: serde_json::Value = self.rest_put(&path, Some(&serde_json::json!({ "description": description })))?;
+        Ok(())
     }
 
     fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {

@@ -17,10 +17,15 @@ pub struct EffectKey {
     pub event: String,
 }
 
-/// Agent launch parameters for either queued issue implementation or CI repair.
+/// Agent launch parameters for an issue's spec or implementation, or for CI repair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchIntent {
-    Issue(DispatchPlan),
+    /// Spec agent for a newly claimed issue.
+    Spec(DispatchPlan),
+    /// Implementing agent for a newly claimed issue.
+    Implement(DispatchPlan),
+    /// Implementing agent for a specced issue, started after closing its finished spec agents' terminals.
+    HandOver { plan: DispatchPlan, spec_agents: Vec<String> },
     CiRepair {
         candidate: CiRepairCandidate,
         /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
@@ -117,16 +122,26 @@ impl Intent {
         }
     }
 
-    /// Constructs an issue-implementation launch intent keyed by issue and dispatch episode.
+    /// Constructs a launch intent for the first agent of a claim episode, keyed by issue and episode.
+    ///
+    /// `launch` is a [`LaunchIntent::Spec`] or [`LaunchIntent::Implement`] for `issue_id`.
     #[must_use]
-    pub fn launch_issue(plan: DispatchPlan, episode: u64) -> Self {
+    pub fn launch_issue(repo: RepoId, issue_id: &IssueId, launch: LaunchIntent, episode: u64) -> Self {
+        let key =
+            EffectKey { kind: "launch", subject: issue_subject(&repo, issue_id), event: format!("episode {episode}") };
+        Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
+    }
+
+    /// Constructs the intent handing a specced issue to an implementing agent, once per claim episode.
+    #[must_use]
+    pub fn hand_over_spec(plan: DispatchPlan, spec_agents: Vec<String>, episode: u64) -> Self {
         let repo = plan.issue.repo.clone();
-        let key = EffectKey {
-            kind: "launch",
-            subject: issue_subject(&repo, &plan.issue.issue_id),
-            event: format!("episode {episode}"),
-        };
-        Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(LaunchIntent::Issue(plan))) }
+        let key = handover_key(&repo, &plan.issue.issue_id, episode);
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::HandOver { plan, spec_agents })),
+        }
     }
 
     /// Constructs an issue-claim intent keyed by issue and dispatch episode.
@@ -147,6 +162,12 @@ impl Intent {
         };
         Self { repo, key: Some(key), effect: Effect::RemoveIssueLabels { issue_id: issue.id, labels: issue.labels } }
     }
+}
+
+/// Returns the key recording that `issue_id`'s spec from claim `episode` reached an implementing agent.
+#[must_use]
+pub fn handover_key(repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKey {
+    EffectKey { kind: "handover", subject: issue_subject(repo, issue_id), event: format!("episode {episode}") }
 }
 
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.

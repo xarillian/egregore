@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::EffectKey;
+use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
@@ -401,6 +402,59 @@ pub struct ClosedIssue {
     pub labels: Vec<String>,
 }
 
+/// Stage of the work an agent does, written to its terminal's `egregore.stage` label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentStage {
+    Spec,
+    Implement,
+    Repair,
+}
+
+impl AgentStage {
+    /// Returns the `egregore.stage` label value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spec => "spec",
+            Self::Implement => "implement",
+            Self::Repair => "repair",
+        }
+    }
+}
+
+/// The issue or pull request a launched agent works on, and at which stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentWork {
+    /// Writes the spec for an issue.
+    Spec(IssueId),
+    /// Implements an issue.
+    Implement(IssueId),
+    /// Repairs failed CI on a pull request.
+    Repair { pr_number: u64 },
+}
+
+impl AgentWork {
+    /// Returns the stage of this work.
+    #[must_use]
+    pub const fn stage(&self) -> AgentStage {
+        match self {
+            Self::Spec(_) => AgentStage::Spec,
+            Self::Implement(_) => AgentStage::Implement,
+            Self::Repair { .. } => AgentStage::Repair,
+        }
+    }
+
+    /// Returns the terminal labels naming the stage and the issue or pull request.
+    #[must_use]
+    pub fn labels(&self) -> [(&'static str, String); 2] {
+        let subject = match self {
+            Self::Spec(issue) | Self::Implement(issue) => (ISSUE_LABEL, issue.to_string()),
+            Self::Repair { pr_number } => (PULL_REQUEST_LABEL, pr_number.to_string()),
+        };
+        [(STAGE_LABEL, self.stage().as_str().to_owned()), subject]
+    }
+}
+
 /// Parameters required to spawn an agent in a worktree.
 #[derive(Debug, Clone)]
 pub struct AgentLaunchSpec {
@@ -410,7 +464,7 @@ pub struct AgentLaunchSpec {
     pub harness: String,
     pub model: String,
     pub effort: String,
-    pub issue_id: IssueId,
+    pub work: AgentWork,
     pub worktree: PathBuf,
     pub branch: String,
     pub prompt: String,
@@ -615,6 +669,34 @@ pub struct RunRecord {
     pub started_at: String,
 }
 
+/// Spec submitted by a spec agent, recorded against the claim episode it was written in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecSubmission {
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub episode: u64,
+    /// Default-branch commit the spec was written against.
+    pub commit: String,
+}
+
+/// Factory step that sends an issue back to under-specified, named in the comment the tracker leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentBackBy {
+    IssueTriage,
+    SpecAgent,
+}
+
+impl SentBackBy {
+    /// Returns the step's name as the subject of a sentence.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::IssueTriage => "Issue triage",
+            Self::SpecAgent => "The spec agent",
+        }
+    }
+}
+
 /// Change an [`IssueTracker`] made to an issue's labels or workflow state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueTransition {
@@ -666,12 +748,20 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
     fn mark_ready(&self, id: &IssueId) -> Result<()>;
 
-    /// Moves `id` back to human refinement and posts or updates `reasons`.
+    /// Moves `id` back to human refinement, dropping any claim, and posts or updates `reasons` in `by`'s name.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] if state update or commenting fails.
-    fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()>;
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()>;
+
+    /// Writes `spec` into the collapsed spec section at the bottom of `id`'s description, replacing the section when
+    /// one exists. Reads the description just before writing it back, so an edit made meanwhile survives.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] if the description cannot be read or written.
+    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()>;
 
     /// Moves `id` to the ready-for-implementation state without triage and posts `note` as the record.
     ///
@@ -1139,6 +1229,20 @@ pub trait LedgerStore {
         head_sha: &str,
         verdict: &StatusVerdict,
     ) -> Result<()>;
+
+    /// Records `submission`, replacing an earlier submission for the same issue and claim episode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_spec_submission(&self, submission: &SpecSubmission) -> Result<()>;
+
+    /// Returns whether a spec was submitted for `issue` in `repo` during claim `episode`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
 
     /// Returns whether the daemon has applied the effect named by `key`.
     ///
