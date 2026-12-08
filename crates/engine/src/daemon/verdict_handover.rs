@@ -3,11 +3,28 @@
 
 use egregore_domain::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent};
 use egregore_domain::daemon_log::DaemonEvent;
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{Checkout, CommitStatus, OpenPullRequest, RepoId, TerminalInfo};
 
-use super::{DaemonDeps, ProjectHandle};
+use super::{DaemonDeps, ProjectHandle, ReadPolicy};
 use crate::merge_rule::REVIEW_TRIAGE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HandoverStatus {
+    Done,
+    Skipped,
+}
+
+struct Failure {
+    call: &'static str,
+    error: Error,
+}
+
+type Outcome<T> = std::result::Result<T, Failure>;
+
+fn attempt<T>(call: &'static str, result: Result<T>) -> Outcome<T> {
+    result.map_err(|error| Failure { call, error })
+}
 
 /// Hands each changed `Review triage` verdict on an open pull request of `project` to its implementing agent.
 pub(super) fn hand_over_review_verdicts(
@@ -15,12 +32,35 @@ pub(super) fn hand_over_review_verdicts(
     project: &ProjectHandle<'_>,
     open_prs: &[OpenPullRequest],
     terminals: &[TerminalInfo],
-) -> Result<()> {
+    policy: ReadPolicy,
+) -> Result<HandoverStatus> {
     if open_prs.is_empty() {
-        return Ok(());
+        return Ok(HandoverStatus::Done);
     }
-    let repo = Some(&project.repo);
-    let checkouts = deps.check(repo, "list checkouts", deps.worktrees.list_checkouts(&project.path))?;
+    match hand_over_project_verdicts(deps, project, open_prs, terminals) {
+        Ok(()) => Ok(HandoverStatus::Done),
+        Err(Failure { call, error }) => match policy {
+            ReadPolicy::Strict => deps.check(Some(&project.repo), call, Err(error)),
+            ReadPolicy::BestEffort => {
+                deps.log.record(&DaemonEvent::ReconcilerSkipped {
+                    reconciler: "verdict handover",
+                    repo: Some(&project.repo),
+                    call,
+                    error: &error,
+                })?;
+                Ok(HandoverStatus::Skipped)
+            }
+        },
+    }
+}
+
+fn hand_over_project_verdicts(
+    deps: &DaemonDeps<'_>,
+    project: &ProjectHandle<'_>,
+    open_prs: &[OpenPullRequest],
+    terminals: &[TerminalInfo],
+) -> Outcome<()> {
+    let checkouts = attempt("list checkouts", deps.worktrees.list_checkouts(&project.path))?;
     for pr in open_prs {
         hand_over_review_verdict(deps, project, pr, &checkouts, terminals)?;
     }
@@ -33,21 +73,18 @@ fn hand_over_review_verdict(
     pr: &OpenPullRequest,
     checkouts: &[Checkout],
     terminals: &[TerminalInfo],
-) -> Result<()> {
+) -> Outcome<()> {
     let ImplementingAgent::Ready(agent) = find_implementing_agent(&pr.head_ref, checkouts, terminals) else {
         return Ok(());
     };
-    let (repo, ledger_repo) = (Some(&project.repo), project.repo.to_string());
-    let last = deps.check(
-        repo,
-        "read handed-over verdict",
-        deps.ledger.handed_over_verdict(&ledger_repo, pr.number, &pr.head_sha),
-    )?;
+    let ledger_repo = project.repo.to_string();
+    let last =
+        attempt("read handed-over verdict", deps.ledger.handed_over_verdict(&ledger_repo, pr.number, &pr.head_sha))?;
     if pr.review_triage.is_some() && last.as_ref() == pr.review_triage.as_ref() {
         return Ok(());
     }
-    let read = project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE);
-    let Some(status) = deps.check(repo, "read review triage status", read)? else {
+    let Some(status) = attempt("read review triage status", project.forge.commit_status(&pr.head_sha, REVIEW_TRIAGE))?
+    else {
         return Ok(());
     };
     if last.as_ref() == Some(&status.verdict) {
@@ -55,15 +92,20 @@ fn hand_over_review_verdict(
     }
 
     let message = verdict_message(&project.repo, pr, &status);
-    deps.check(repo, "send verdict to agent", deps.launcher.send(&agent.address, &message))?;
-    let recorded = deps.ledger.record_handed_over_verdict(&ledger_repo, pr.number, &pr.head_sha, &status.verdict);
-    deps.check(repo, "record handed-over verdict", recorded)?;
-    deps.log.record(&DaemonEvent::VerdictHandedOver {
-        repo: &project.repo,
-        pr_number: pr.number,
-        terminal: &agent.address,
-        verdict: &status.verdict,
-    })
+    attempt("send verdict to agent", deps.launcher.send(&agent.address, &message))?;
+    attempt(
+        "record handed-over verdict",
+        deps.ledger.record_handed_over_verdict(&ledger_repo, pr.number, &pr.head_sha, &status.verdict),
+    )?;
+    attempt(
+        "write daemon log",
+        deps.log.record(&DaemonEvent::VerdictHandedOver {
+            repo: &project.repo,
+            pr_number: pr.number,
+            terminal: &agent.address,
+            verdict: &status.verdict,
+        }),
+    )
 }
 
 fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus) -> String {

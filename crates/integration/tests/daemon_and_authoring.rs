@@ -21,7 +21,7 @@ use egregore_domain::ports::{
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
-    DaemonDeps, ProjectHandle, WaitOptions, WakeReason, record_pass_end, run_pass, sync_sleep_inhibition,
+    DaemonDeps, ProjectHandle, WaitOptions, WakeReason, record_pass_end, run_pass, update_sleep_inhibitor,
     wait_for_next_pass,
 };
 use egregore_engine::lint::LintDeps;
@@ -541,7 +541,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
     let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
     assert_eq!(
         messages.last().map(String::as_str),
-        Some(format!("Stopping: read default branch CI failed for xarillian/green: {error}").as_str()),
+        Some(format!("read default branch CI failed for xarillian/green: {error}").as_str()),
         "{stdout}"
     );
 }
@@ -552,21 +552,21 @@ fn sleep_inhibitor_tracks_active_runs_and_releases_child_process() {
     assert!(!inhibitor.is_active());
 
     // Zero active runs leaves sleep uninhibited.
-    sync_sleep_inhibition(&mut inhibitor, 0).expect("release when idle");
+    update_sleep_inhibitor(&mut inhibitor, 0).expect("release when idle");
     assert!(!inhibitor.is_active());
 
     // Active run spawns inhibitor process and holds it across subsequent ticks.
-    sync_sleep_inhibition(&mut inhibitor, 2).expect("acquire on active runs");
+    update_sleep_inhibitor(&mut inhibitor, 2).expect("acquire on active runs");
     assert!(inhibitor.is_active());
-    sync_sleep_inhibition(&mut inhibitor, 1).expect("keep holding while still busy");
+    update_sleep_inhibitor(&mut inhibitor, 1).expect("keep holding while still busy");
     assert!(inhibitor.is_active());
 
     // Zero active runs terminates and reaps the inhibitor subprocess.
-    sync_sleep_inhibition(&mut inhibitor, 0).expect("release once finished");
+    update_sleep_inhibitor(&mut inhibitor, 0).expect("release once finished");
     assert!(!inhibitor.is_active());
 
     // Drop also releases an active inhibitor without panicking.
-    sync_sleep_inhibition(&mut inhibitor, 1).expect("re-acquire");
+    update_sleep_inhibitor(&mut inhibitor, 1).expect("re-acquire");
     assert!(inhibitor.is_active());
     drop(inhibitor);
 }

@@ -115,9 +115,9 @@ impl Executor<'_> {
         Ok(Round::Settled)
     }
 
-    fn skip(&self, watcher: &str, repo: &RepoId, failure: &Failure) -> Result<()> {
+    fn skip(&self, reconciler: &str, repo: &RepoId, failure: &Failure) -> Result<()> {
         let Failure { call, error } = failure;
-        self.deps.log.record(&DaemonEvent::WatcherSkipped { watcher, repo: Some(repo), call, error })
+        self.deps.log.record(&DaemonEvent::ReconcilerSkipped { reconciler, repo: Some(repo), call, error })
     }
 
     fn apply_intent(

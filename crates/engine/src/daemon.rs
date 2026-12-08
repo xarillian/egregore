@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
@@ -11,11 +13,13 @@ use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forec
 use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, ResourceSet, WorldView, is_busy_status};
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
     WorktreeManager,
 };
+
+use crate::digest::{DigestDelivery, send_due_digest};
 
 mod executor;
 pub mod mirror;
@@ -127,19 +131,29 @@ pub fn run_pass_with(
             summary.paused_repos.push(project.repo.clone());
         }
     }
+    let mut handover_skipped = BTreeSet::new();
     for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
-        if let Observed::Fresh(open_prs) = &world.open_prs {
-            verdict_handover::hand_over_review_verdicts(deps, project, open_prs, &observed.snapshot.terminals)?;
+        if let Observed::Fresh(open_prs) = &world.open_prs
+            && verdict_handover::hand_over_review_verdicts(
+                deps,
+                project,
+                open_prs,
+                &observed.snapshot.terminals,
+                policy,
+            )? == verdict_handover::HandoverStatus::Skipped
+        {
+            handover_skipped.insert(project.repo.clone());
         }
     }
 
-    let (overlay, skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
+    let (overlay, mut skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
         reconcilers,
         &observed.snapshot,
         &observed.diff,
         &observed.ledger,
         &mut summary,
     )?;
+    skipped_repos.extend(handover_skipped);
     mirror::commit_mirror_state(deps, &observed.snapshot, &observed.previous, &skipped_repos)?;
 
     let view = WorldView {
@@ -192,7 +206,16 @@ pub fn record_pass_end(
     log.record(&DaemonEvent::PassFinished { tally: summary.tally(), took_secs, next_pass_at })
 }
 
-/// Hands back `result`, first logging a failure of `call` for `repo`, so the log names what stopped the daemon.
+/// Writes the line that closes a failed pass, naming the next pass time in loop mode or `Stopping.` in `--once`.
+///
+/// # Errors
+///
+/// Returns an error if the log cannot be written.
+pub fn record_pass_failure(log: &dyn DaemonLog, took_secs: u64, next_pass_at: Option<u64>) -> Result<()> {
+    log.record(&DaemonEvent::PassFailed { took_secs, next_pass_at })
+}
+
+/// Hands back `result`, first logging a failure of `call` for `repo`.
 ///
 /// # Errors
 ///
@@ -202,6 +225,240 @@ pub fn log_failure<T>(log: &dyn DaemonLog, repo: Option<&RepoId>, call: &str, re
         log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
         Err(error)
     })
+}
+
+/// Returns the local hour (`0..24`) in `America/Regina` (UTC-6) for `epoch_secs`.
+#[must_use]
+pub fn regina_hour(epoch_secs: u64) -> u8 {
+    u8::try_from((epoch_secs.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0)
+}
+
+/// Clock, sleep, digest, stop-condition, and stderr hooks for [`run_loop`].
+pub struct LoopOptions<N, S, D, C, W> {
+    pub interval: Duration,
+    pub poll_step: Duration,
+    pub now_epoch_secs: N,
+    pub sleep_fn: S,
+    pub connect_digest: D,
+    pub keep_running: C,
+    pub stderr: W,
+}
+
+impl<N, S, D, C, W> fmt::Debug for LoopOptions<N, S, D, C, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoopOptions")
+            .field("interval", &self.interval)
+            .field("poll_step", &self.poll_step)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Executes a single strict daemon pass, updates the sleep inhibitor, and sends a due digest.
+///
+/// # Errors
+///
+/// Returns an error on any pass, sleep inhibitor, digest, or daemon log failure after logging `PassFailed`.
+pub fn run_once<N, D>(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    inhibitor: &mut dyn SleepInhibitor,
+    mut now_epoch_secs: N,
+    connect_digest: D,
+) -> Result<PassSummary>
+where
+    N: FnMut() -> u64,
+    D: FnOnce() -> Option<DigestDelivery>,
+{
+    let started_at = now_epoch_secs();
+    let hour = regina_hour(started_at);
+    let outcome = (|| -> Result<PassSummary> {
+        let summary = run_pass(config, projects, deps, hour, started_at)?;
+        log_failure(deps.log, None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
+        let digest = send_due_digest(config, deps.ledger, hour, started_at, connect_digest);
+        log_failure(deps.log, None, "send digest", digest)?;
+        Ok(summary)
+    })();
+    let finished_at = now_epoch_secs();
+    let took_secs = finished_at.saturating_sub(started_at);
+    match outcome {
+        Ok(summary) => {
+            record_pass_end(deps.log, &summary, took_secs, None)?;
+            Ok(summary)
+        }
+        Err(err) => {
+            // Preserve the primary failure if writing the closing PassFailed line also fails.
+            drop(record_pass_failure(deps.log, took_secs, None));
+            Err(err)
+        }
+    }
+}
+
+/// Runs continuous best-effort daemon passes until `options.keep_running` returns `false`.
+///
+/// Survives pass, sleep inhibitor, digest, daemon log, and inter-pass wait errors by logging each failure (falling back
+/// to `options.stderr` when the log fails) and sleeping until the next interval.
+pub fn run_loop<N, S, D, C, W>(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    inhibitor: &mut dyn SleepInhibitor,
+    mut options: LoopOptions<N, S, D, C, W>,
+) where
+    N: FnMut() -> u64,
+    S: FnMut(Duration),
+    D: FnMut() -> Option<DigestDelivery>,
+    C: FnMut() -> bool,
+    W: Write,
+{
+    loop {
+        let started_at = (options.now_epoch_secs)();
+        let hour = regina_hour(started_at);
+        let pass_log = PassLog::new(deps.log);
+        let pass_deps =
+            DaemonDeps { worktrees: deps.worktrees, launcher: deps.launcher, ledger: deps.ledger, log: &pass_log };
+        let pass_result =
+            run_pass_with(config, projects, &pass_deps, &DEFAULT_RECONCILERS, ReadPolicy::BestEffort, hour, started_at);
+        let initial_active_runs = match pass_result {
+            Ok(summary) => {
+                if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
+                    log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
+                }
+                if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
+                    log_loop_failure(deps.log, &mut options.stderr, "send digest", &err);
+                }
+                let finished_at = (options.now_epoch_secs)();
+                let next_pass_at = finished_at.saturating_add(options.interval.as_secs());
+                record_or_stderr(
+                    deps.log,
+                    &mut options.stderr,
+                    &DaemonEvent::PassFinished {
+                        tally: summary.tally(),
+                        took_secs: finished_at.saturating_sub(started_at),
+                        next_pass_at: Some(next_pass_at),
+                    },
+                );
+                summary.active_runs
+            }
+            Err(pass_err) => {
+                if pass_log.write_failed.load(Ordering::Relaxed) {
+                    // The daemon log itself failed, so stderr is the only remaining channel.
+                    drop(writeln!(options.stderr, "Daemon log write failed: {pass_err}"));
+                } else if !pass_log.call_failed_logged.load(Ordering::Relaxed) {
+                    log_loop_failure(deps.log, &mut options.stderr, "run pass", &pass_err);
+                }
+                let active_runs = if pass_log.list_terminals_failed.load(Ordering::Relaxed) {
+                    0
+                } else {
+                    reconcile_inhibitor_after_failure(deps, inhibitor, &mut options.stderr)
+                };
+                let finished_at = (options.now_epoch_secs)();
+                let next_pass_at = finished_at.saturating_add(options.interval.as_secs());
+                record_or_stderr(
+                    deps.log,
+                    &mut options.stderr,
+                    &DaemonEvent::PassFailed {
+                        took_secs: finished_at.saturating_sub(started_at),
+                        next_pass_at: Some(next_pass_at),
+                    },
+                );
+                active_runs
+            }
+        };
+
+        if !(options.keep_running)() {
+            break;
+        }
+
+        let mut slept = Duration::ZERO;
+        let wait = wait_for_next_pass(
+            config,
+            deps.launcher,
+            deps.ledger,
+            inhibitor,
+            WaitOptions {
+                initial_active_runs,
+                interval: options.interval,
+                poll_step: options.poll_step,
+                now_epoch_secs: &mut options.now_epoch_secs,
+                sleep_fn: |duration| {
+                    slept = slept.saturating_add(duration);
+                    (options.sleep_fn)(duration);
+                },
+            },
+        );
+        if let Err(err) = wait {
+            log_loop_failure(deps.log, &mut options.stderr, "wait for next pass", &err);
+            let remaining = options.interval.saturating_sub(slept);
+            if !remaining.is_zero() {
+                (options.sleep_fn)(remaining);
+            }
+        }
+    }
+}
+
+struct PassLog<'a> {
+    inner: &'a dyn DaemonLog,
+    call_failed_logged: AtomicBool,
+    list_terminals_failed: AtomicBool,
+    write_failed: AtomicBool,
+}
+
+impl<'a> PassLog<'a> {
+    fn new(inner: &'a dyn DaemonLog) -> Self {
+        Self {
+            inner,
+            call_failed_logged: AtomicBool::new(false),
+            list_terminals_failed: AtomicBool::new(false),
+            write_failed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl DaemonLog for PassLog<'_> {
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+        if let DaemonEvent::CallFailed { repo: None, call: "list terminals", .. } = event {
+            self.list_terminals_failed.store(true, Ordering::Relaxed);
+        }
+        if matches!(event, DaemonEvent::CallFailed { .. }) {
+            self.call_failed_logged.store(true, Ordering::Relaxed);
+        }
+        let result = self.inner.record(event);
+        if result.is_err() {
+            self.write_failed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+}
+
+fn reconcile_inhibitor_after_failure(
+    deps: &DaemonDeps<'_>,
+    inhibitor: &mut dyn SleepInhibitor,
+    stderr: &mut dyn Write,
+) -> usize {
+    match deps.launcher.list_terminals() {
+        Ok(terminals) => {
+            let active = count_active_runs(&terminals);
+            if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
+                log_loop_failure(deps.log, stderr, "hold sleep inhibitor", &err);
+            }
+            active
+        }
+        Err(err) => {
+            log_loop_failure(deps.log, stderr, "list terminals", &err);
+            0
+        }
+    }
+}
+
+fn log_loop_failure(log: &dyn DaemonLog, stderr: &mut dyn Write, call: &str, error: &Error) {
+    record_or_stderr(log, stderr, &DaemonEvent::CallFailed { repo: None, call, error });
+}
+
+fn record_or_stderr(log: &dyn DaemonLog, stderr: &mut dyn Write, event: &DaemonEvent<'_>) {
+    if let Err(err) = log.record(event) {
+        drop(writeln!(stderr, "Daemon log write failed: {err}"));
+    }
 }
 
 /// Counts live factory terminals currently executing an agent task.
@@ -275,7 +532,7 @@ where
 
         let terminals = launcher.list_terminals()?;
         let current_active = count_active_runs(&terminals);
-        sync_sleep_inhibition(inhibitor, current_active)?;
+        update_sleep_inhibitor(inhibitor, current_active)?;
         if current_active < tracked_active {
             return Ok(WakeReason::SlotFreed);
         }
@@ -299,7 +556,7 @@ where
 /// # Errors
 ///
 /// Returns an error if acquiring or releasing the OS sleep inhibitor fails.
-pub fn sync_sleep_inhibition(inhibitor: &mut dyn SleepInhibitor, active_runs: usize) -> Result<()> {
+pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: usize) -> Result<()> {
     if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
 }
 
