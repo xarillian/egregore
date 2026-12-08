@@ -1,6 +1,8 @@
 //! A change's diff, with the files `.gitattributes` marks generated set aside from the lines it authors.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::guardrails::covers;
 
 /// Maximum generated files [`ChangeDiff::for_model`] names before counting the rest.
 const NAMED_GENERATED_FILES: usize = 20;
@@ -19,6 +21,19 @@ impl ChangeDiff {
     #[must_use]
     pub fn changed_lines(&self) -> usize {
         changed_lines(&self.authored)
+    }
+
+    /// Counts the authored lines in all, and again leaving out files `exclude` covers.
+    ///
+    /// A file whose path cannot be read counts as code, so a misread errs toward holding the change.
+    #[must_use]
+    pub fn size(&self, exclude: &[String]) -> ChangeSize {
+        let excluded = |path: &str| exclude.iter().any(|pattern| covers(pattern, Path::new(path)));
+        file_sections(&self.authored).fold(ChangeSize { code: 0, all: 0 }, |size, section| {
+            let lines = changed_lines(section);
+            let code = if section_path(section).is_some_and(excluded) { 0 } else { lines };
+            ChangeSize { code: size.code + code, all: size.all + lines }
+        })
     }
 
     /// Names how many generated files the change touches, such as `3 generated files`, or `None` when it touches none.
@@ -45,6 +60,36 @@ impl ChangeDiff {
     }
 }
 
+/// Lines a change adds or removes, counted outside the files its size leaves out and in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeSize {
+    pub code: usize,
+    pub all: usize,
+}
+
+/// Splits a unified diff into one section per file. A hunk line starts with a space, `+`, `-`, or `\`, so a line
+/// starting `diff --git ` always opens the next file.
+fn file_sections(diff: &str) -> impl Iterator<Item = &str> {
+    diff.split("\ndiff --git ")
+}
+
+/// Reads a file section's path from its `+++ b/` header, or its `--- a/` header when the change deletes the file.
+fn section_path(section: &str) -> Option<&str> {
+    let header = section.lines().take_while(|line| !line.starts_with("@@"));
+    let (mut old, mut new) = (None, None);
+    for line in header {
+        if let Some(path) = line.strip_prefix("--- ") {
+            old = Some(path);
+        } else if let Some(path) = line.strip_prefix("+++ ") {
+            new = Some(path);
+        }
+    }
+    match new? {
+        "/dev/null" => old?.strip_prefix("a/"),
+        path => path.strip_prefix("b/"),
+    }
+}
+
 /// Counts the lines a unified diff adds or removes, as a forge counts a pull request's additions and deletions.
 ///
 /// Only lines inside hunks count, so a file header never does, even when a removed line itself starts with `--`.
@@ -66,9 +111,11 @@ pub fn changed_lines(diff: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
     use std::path::PathBuf;
 
-    use super::{ChangeDiff, changed_lines};
+    use super::{ChangeDiff, ChangeSize, changed_lines};
+    use crate::config::DEFAULT_SIZE_EXCLUDE;
 
     const AUTHORED: &str = "diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b\n";
 
@@ -92,6 +139,49 @@ mod tests {
     #[test]
     fn generated_files_never_count_as_changed_lines() {
         assert_eq!(with_generated(3).changed_lines(), 2);
+    }
+
+    fn file_diff(path: &str, lines: usize) -> String {
+        let added: String = (0..lines).map(|i| format!("+line {i}\n")).collect();
+        format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n{added}")
+    }
+
+    fn default_exclude() -> Vec<String> {
+        DEFAULT_SIZE_EXCLUDE.map(str::to_owned).to_vec()
+    }
+
+    #[test]
+    fn size_leaves_test_and_documentation_files_out_of_the_code_count() {
+        let deleted = "diff --git a/old/tests/gone.rs b/old/tests/gone.rs\ndeleted file mode 100644\n--- a/old/tests/gone.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n";
+        let excluded =
+            ["crates/x/tests/t.rs", "crates/integration/src/lib.rs", "src/a/tests.rs", "src/b_test.rs", "docs/SPEC.md"];
+        let authored: String = iter::once(file_diff("src/lib.rs", 3))
+            .chain(excluded.iter().map(|path| file_diff(path, 5)))
+            .chain(iter::once(deleted.to_owned()))
+            .collect();
+        let diff = ChangeDiff { authored, generated: Vec::new() };
+
+        let size = diff.size(&default_exclude());
+
+        assert_eq!(size, ChangeSize { code: 3, all: 30 });
+        assert_eq!(size.all, diff.changed_lines());
+    }
+
+    #[test]
+    fn size_counts_a_file_whose_path_cannot_be_read_as_code() {
+        let quoted = "diff --git \"a/docs/caf\\303\\251.md\" \"b/docs/caf\\303\\251.md\"\n--- \"a/docs/caf\\303\\251.md\"\n+++ \"b/docs/caf\\303\\251.md\"\n@@ -0,0 +1 @@\n+x\n";
+        let unprefixed =
+            "diff --git docs/SPEC.md docs/SPEC.md\n--- docs/SPEC.md\n+++ docs/SPEC.md\n@@ -0,0 +1 @@\n+x\n";
+        let diff = ChangeDiff { authored: format!("{quoted}{unprefixed}"), generated: Vec::new() };
+
+        assert_eq!(diff.size(&default_exclude()), ChangeSize { code: 2, all: 2 });
+    }
+
+    #[test]
+    fn size_with_no_exclusions_counts_every_file_as_code() {
+        let diff = ChangeDiff { authored: file_diff("docs/SPEC.md", 4), generated: Vec::new() };
+
+        assert_eq!(diff.size(&[]), ChangeSize { code: 4, all: 4 });
     }
 
     #[test]

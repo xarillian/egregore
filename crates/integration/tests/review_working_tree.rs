@@ -174,7 +174,10 @@ fn uncommitted_lines_count_toward_the_size_limit() {
 
     assert_eq!(
         lines(&verdict),
-        ["[FAIL] fixed rules          changes 501 lines, over the limit of 500", "Verdict: Requires maintainer review"]
+        [
+            "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500",
+            "Verdict: Requires maintainer review"
+        ]
     );
 }
 
@@ -204,7 +207,10 @@ fn a_change_cannot_mark_its_own_files_generated() {
 
     let verdict = review(&repo, &passing_model(), BRANCH, "").expect("review");
 
-    assert_eq!(lines(&verdict)[0], "[FAIL] fixed rules          changes 502 lines, over the limit of 500");
+    assert_eq!(
+        lines(&verdict)[0],
+        "[FAIL] fixed rules          changes 502 code lines (502 in all), over the limit of 500"
+    );
 }
 
 #[test]
@@ -219,7 +225,7 @@ fn the_size_hold_says_how_many_generated_files_it_left_uncounted() {
 
     assert_eq!(
         lines(&verdict)[0],
-        "[FAIL] fixed rules          changes 501 lines, over the limit of 500 (1 generated file not counted)"
+        "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500 (1 generated file not counted)"
     );
 }
 

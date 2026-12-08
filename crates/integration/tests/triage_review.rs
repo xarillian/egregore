@@ -655,8 +655,12 @@ struct ForgeAnswers {
     deletions: usize,
     /// Lines the pull request adds to a file `.gitattributes` on the base marks generated.
     generated_lines: usize,
+    /// Lines the pull request adds under `tests/`.
+    test_lines: usize,
     /// The pull request description.
     body: &'static str,
+    /// The `.agents/egregore.toml` on the base.
+    manifest: &'static str,
 }
 
 impl ForgeAnswers {
@@ -667,7 +671,9 @@ impl ForgeAnswers {
         disable_auto_merge_status: 200,
         deletions: 1,
         generated_lines: 0,
+        test_lines: 0,
         body: "Closes #12",
+        manifest: "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 1500\n",
     };
     /// Fails CI, so fixed rules hold the pull request, and accepts every write.
     const FAILING_CI: Self = Self { ci_conclusion: "failure", ..Self::PASSING };
@@ -675,10 +681,19 @@ impl ForgeAnswers {
 
 /// Starts a repository and GitHub mock whose pull request has auto-merge on from an earlier push.
 fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, String, MockServer)> {
-    let ForgeAnswers { ci_conclusion, commit_status, disable_auto_merge_status, deletions, generated_lines, body } =
-        answers;
+    let ForgeAnswers {
+        ci_conclusion,
+        commit_status,
+        disable_auto_merge_status,
+        deletions,
+        generated_lines,
+        test_lines,
+        body,
+        manifest,
+    } = answers;
     let repo = TempRepo::new(name)?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
+    repo.write(".agents/egregore.toml", manifest)?;
     let removed = "// removed\n".repeat(deletions.saturating_sub(1));
     repo.write("src/lib.rs", &format!("pub fn ok() -> u8 {{ 1 }}\n{removed}"))?;
     repo.write(".gitattributes", "*.pb.go linguist-generated\n")?;
@@ -686,6 +701,9 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 2 }\n")?;
     if generated_lines > 0 {
         repo.write("api/service.pb.go", &"// generated\n".repeat(generated_lines))?;
+    }
+    if test_lines > 0 {
+        repo.write("tests/size.rs", &"// test\n".repeat(test_lines))?;
     }
     let head_sha = repo.commit_branch("egregore/12-update-ok", "feat: return 2")?;
     repo.git(&["checkout", "--quiet", "main"])?;
@@ -1245,22 +1263,57 @@ fn pull_request_whose_description_carries_model_attribution_is_held_naming_the_l
 }
 
 #[test]
-fn pull_request_over_the_line_limit_is_held_counting_the_lines_its_diff_changes() {
-    let answers = ForgeAnswers { deletions: 500, ..ForgeAnswers::PASSING };
+fn pull_request_whose_code_lines_pass_the_limit_is_held_naming_both_counts() {
+    let answers = ForgeAnswers { deletions: 1500, test_lines: 600, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-over-limit", answers).expect("fixture");
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
 
-    let lines = verdict.lines();
+    assert_eq!(
+        verdict.lines(),
+        [
+            "[FAIL] fixed rules          changes 1501 code lines (2101 in all), over the limit of 1500",
+            "Verdict: Requires maintainer review",
+        ]
+    );
+}
+
+#[test]
+fn pull_request_over_the_limit_only_with_its_tests_passes_the_size_rule() {
+    let answers = ForgeAnswers { deletions: 1000, test_lines: 1000, ..ForgeAnswers::PASSING };
+    let (repo, _head_sha, server) = auto_merging_pr("review-tests-uncounted", answers).expect("fixture");
+
+    let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", verdict.lines());
+}
+
+#[test]
+fn size_exclude_in_the_manifest_replaces_the_default_exclusions() {
+    let manifest = "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 1500\nsize_exclude = [\"src/\"]\n";
+    let source_left_out = ForgeAnswers { deletions: 1600, manifest, ..ForgeAnswers::PASSING };
+    let tests_counted = ForgeAnswers { test_lines: 1600, manifest, ..ForgeAnswers::PASSING };
+    let (source_repo, _head_sha, source_server) =
+        auto_merging_pr("review-size-exclude-src", source_left_out).expect("fixture");
+    let (tests_repo, _head_sha, tests_server) =
+        auto_merging_pr("review-size-exclude-tests", tests_counted).expect("fixture");
+
+    let source_verdict = dry_run(&source_repo, &source_server, None, &VerdictLedger::default()).expect("dry run");
+    let tests_verdict = dry_run(&tests_repo, &tests_server, None, &VerdictLedger::default()).expect("dry run");
+
+    assert_eq!(source_verdict.conclusion(), CheckConclusion::Success, "{:?}", source_verdict.lines());
     assert!(
-        lines.contains(&"[FAIL] fixed rules          changes 501 lines, over the limit of 500".to_owned()),
-        "{lines:?}"
+        tests_verdict.lines().contains(
+            &"[FAIL] fixed rules          changes 1600 code lines (1602 in all), over the limit of 1500".to_owned()
+        ),
+        "{:?}",
+        tests_verdict.lines()
     );
 }
 
 #[test]
 fn generated_files_in_a_pull_request_do_not_count_toward_the_line_limit() {
-    let answers = ForgeAnswers { deletions: 499, generated_lines: 600, ..ForgeAnswers::PASSING };
+    let answers = ForgeAnswers { deletions: 1499, generated_lines: 1600, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-generated", answers).expect("fixture");
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");
@@ -1270,7 +1323,7 @@ fn generated_files_in_a_pull_request_do_not_count_toward_the_line_limit() {
 
 #[test]
 fn pull_request_at_the_line_limit_passes_the_size_rule() {
-    let answers = ForgeAnswers { deletions: 499, ..ForgeAnswers::PASSING };
+    let answers = ForgeAnswers { deletions: 1499, ..ForgeAnswers::PASSING };
     let (repo, _head_sha, server) = auto_merging_pr("review-at-limit", answers).expect("fixture");
 
     let verdict = dry_run(&repo, &server, None, &VerdictLedger::default()).expect("dry run decides");

@@ -512,12 +512,15 @@ fn change_rules(
 ) -> Result<Vec<HoldReason>> {
     let mut reasons = Vec::new();
     let max_lines = config.review.max_diff_lines.get();
-    let changed_lines = change.diff.changed_lines();
-    if changed_lines > max_lines {
+    let size = change.diff.size(&config.review.size_exclude);
+    if size.code > max_lines {
         let uncounted =
             change.diff.generated_files().map_or_else(String::new, |files| format!(" ({files} not counted)"));
         reasons.push(HoldReason {
-            reason: format!("changes {changed_lines} lines, over the limit of {max_lines}{uncounted}"),
+            reason: format!(
+                "changes {} code lines ({} in all), over the limit of {max_lines}{uncounted}",
+                size.code, size.all
+            ),
             findings: Vec::new(),
         });
     }
