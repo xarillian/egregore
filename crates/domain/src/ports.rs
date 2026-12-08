@@ -501,6 +501,27 @@ pub enum HeadCi {
 }
 
 impl HeadCi {
+    /// Returns the state in words: `unfinished`, `passed`, `failed in <run url>`, or the run's own conclusion.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Unfinished => "unfinished".to_owned(),
+            Self::Passed => "passed".to_owned(),
+            Self::Failed(failure) => format!("failed in {}", failure.run_url),
+            Self::Other(conclusion) => conclusion.clone(),
+        }
+    }
+
+    /// Returns the state a [`Self::summary_key`] names, leaving out a failed run's URL.
+    #[must_use]
+    pub fn describe_key(key: &str) -> &str {
+        match key.split_once(':') {
+            Some(("other", conclusion)) => conclusion,
+            Some((kind, _)) => kind,
+            None => key,
+        }
+    }
+
     /// Returns a stable string key identifying the CI state across passes.
     #[must_use]
     pub fn summary_key(&self) -> String {
@@ -530,6 +551,14 @@ pub struct StatusVerdict {
     pub description: String,
 }
 
+impl StatusVerdict {
+    /// Returns the state followed by the description, such as `success: Bypassed by the maintainer`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        if self.description.is_empty() { self.state.clone() } else { format!("{}: {}", self.state, self.description) }
+    }
+}
+
 /// Commit status read back from the forge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitStatus {
@@ -550,6 +579,23 @@ pub struct OpenPullRequest {
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
     pub new_comments: Vec<IssueComment>,
+    pub label_actors: Vec<LabelActor>,
+}
+
+/// Whether a label was applied to or taken off an issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelChangeKind {
+    Added,
+    Removed,
+}
+
+/// Who last applied, or last removed, one label, as the forge reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelActor {
+    pub label: String,
+    pub change: LabelChangeKind,
+    /// Login as GitHub's REST API writes it (`github-actions[bot]` for a bot).
+    pub actor: String,
 }
 
 /// Pull or merge request closed or merged since the previous mirror cursor.
@@ -580,6 +626,19 @@ pub struct ProjectMirrorState {
     pub comments_cursor: Option<u64>,
     pub closed_prs_cursor: Option<u64>,
     pub observed_prs: Vec<ObservedPr>,
+    /// `None` until a pass saves a baseline to compare the next pass against.
+    pub watched: Option<WatchedState>,
+}
+
+/// Labels and agent states one pass saw, kept so the next pass can report what changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchedState {
+    /// Labels of each listed issue, keyed by the issue's display form (`#12`, `OPS-7`), which the ledger can store
+    /// without knowing the tracker.
+    pub issue_labels: BTreeMap<String, Vec<String>>,
+    pub pr_labels: BTreeMap<u64, Vec<String>>,
+    /// Status state of each of the project's agent terminals, keyed by terminal address.
+    pub agent_states: BTreeMap<String, String>,
 }
 
 /// Classification of an agent-reported friction event for self-repair vs self-improvement.
@@ -1119,9 +1178,9 @@ pub trait SleepInhibitor {
     fn is_active(&self) -> bool;
 }
 
-/// Log the daemon writes as it acts, one timestamped line per event.
+/// Log the daemon writes as it acts and observes: one timestamped line per event in `daemon.log`.
 pub trait DaemonLog {
-    /// Writes `event` as one line that starts with the current local time.
+    /// Writes `event` to `daemon.log` as one line that starts with the current local time.
     ///
     /// # Errors
     ///
@@ -1325,8 +1384,34 @@ pub trait LedgerStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{IssueId, RepoId};
+    use super::{CiFailure, HeadCi, IssueId, RepoId, StatusVerdict};
     use crate::config::TrackerKind;
+
+    #[test]
+    fn a_ci_state_reads_as_words_and_its_summary_key_drops_a_failed_runs_url() {
+        let failed = HeadCi::Failed(CiFailure {
+            workflow_name: "CI".to_owned(),
+            run_url: "https://ci.example/runs/2".to_owned(),
+            failed_at_epoch_secs: 0,
+            has_newer_run: false,
+        });
+        let states = [HeadCi::Unfinished, HeadCi::Passed, failed, HeadCi::Other("cancelled".to_owned())];
+
+        let described: Vec<String> = states.iter().map(HeadCi::describe).collect();
+        let keyed: Vec<String> = states.iter().map(|ci| HeadCi::describe_key(&ci.summary_key()).to_owned()).collect();
+
+        assert_eq!(described, ["unfinished", "passed", "failed in https://ci.example/runs/2", "cancelled"]);
+        assert_eq!(keyed, ["unfinished", "passed", "failed", "cancelled"]);
+    }
+
+    #[test]
+    fn a_verdict_reads_as_its_state_and_its_description_when_it_has_one() {
+        let verdict =
+            |description: &str| StatusVerdict { state: "success".to_owned(), description: description.to_owned() };
+
+        assert_eq!(verdict("Bypassed").describe(), "success: Bypassed");
+        assert_eq!(verdict("").describe(), "success");
+    }
 
     #[test]
     fn repo_id_parses_valid_slug_and_rejects_malformed_ones() {

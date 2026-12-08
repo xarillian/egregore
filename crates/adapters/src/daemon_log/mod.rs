@@ -1,4 +1,5 @@
-//! Daemon log adapter implementing [`DaemonLog`], writing each line to the console and appending it to a log file.
+//! Daemon log adapter implementing [`DaemonLog`]: one stamped line per event appended to `daemon.log`, and the same
+//! events laid out by pass on the console.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -12,13 +13,17 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::DaemonLog;
 
+use self::console::ConsoleLayout;
+
+mod console;
+
 /// RFC 3339 with the UTC offset, such as `2026-12-07T15:45:46-06:00`.
 const LOCAL_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
 
 /// Writes each daemon event, stamped with the local time, to a console stream and to an append-only log file.
 #[derive(Debug)]
 pub struct DaemonLogWriter<W> {
-    console: Mutex<W>,
+    console: Mutex<Console<W>>,
     /// `None` when a command reads the factory without acting on it, leaving lines out of `daemon.log`.
     path: Option<PathBuf>,
     zone: TimeZone,
@@ -45,12 +50,12 @@ impl<W: Write> DaemonLogWriter<W> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        Ok(Self { console: Mutex::new(console), path: Some(path), zone: TimeZone::system() })
+        Ok(Self { console: Console::locked(console), path: Some(path), zone: TimeZone::system() })
     }
 
-    /// Writes each line to `console` alone without touching `daemon.log`.
+    /// Writes each event to `console` alone without touching `daemon.log`.
     pub fn console_only(console: W) -> Self {
-        Self { console: Mutex::new(console), path: None, zone: TimeZone::system() }
+        Self { console: Console::locked(console), path: None, zone: TimeZone::system() }
     }
 
     fn local_time(&self, epoch_secs: u64) -> String {
@@ -73,20 +78,35 @@ impl<W: Write> DaemonLogWriter<W> {
         Ok(())
     }
 
-    fn write_to_console(&self, line: &str) -> Result<()> {
+    fn write_to_console(&self, stamp: &str, event: &DaemonEvent<'_>, sentences: &[String]) -> Result<()> {
         let mut console =
             self.console.lock().map_err(|err| Error::Io(io::Error::other(format!("daemon log console: {err}"))))?;
-        console.write_all(line.as_bytes())?;
-        console.flush()?;
+        let Console { out, layout } = &mut *console;
+        out.write_all(layout.render(stamp, event, sentences).as_bytes())?;
+        out.flush()?;
         Ok(())
     }
 }
 
 impl<W: Write> DaemonLog for DaemonLogWriter<W> {
     fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
-        let line = format!("{} {}\n", self.stamp(Timestamp::now()), event.describe(&|secs| self.local_time(secs)));
-        self.write_to_console(&line)?;
-        self.append_to_file(&line)
+        let stamp = self.stamp(Timestamp::now());
+        let sentences = event.sentences(&|secs| self.local_time(secs));
+        self.write_to_console(&stamp, event, &sentences)?;
+        self.append_to_file(&format!("{stamp} {}\n", sentences.join(" ")))
+    }
+}
+
+/// Console stream with the layout state of the pass block it is writing.
+#[derive(Debug)]
+struct Console<W> {
+    out: W,
+    layout: ConsoleLayout,
+}
+
+impl<W> Console<W> {
+    fn locked(out: W) -> Mutex<Self> {
+        Mutex::new(Self { out, layout: ConsoleLayout::default() })
     }
 }
 
@@ -103,15 +123,14 @@ pub fn default_path() -> Result<PathBuf> {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use jiff::tz::{self, TimeZone};
 
-    use egregore_domain::daemon_log::DaemonEvent;
+    use egregore_domain::daemon_log::{DaemonEvent, PassTally};
     use egregore_domain::ports::{DaemonLog, RepoId};
 
-    use super::DaemonLogWriter;
+    use super::{Console, DaemonLogWriter};
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -138,7 +157,7 @@ mod tests {
     #[test]
     fn times_are_local_rfc_3339_with_the_utc_offset() {
         let log = DaemonLogWriter {
-            console: Mutex::new(Vec::new()),
+            console: Console::locked(Vec::new()),
             path: Some(std::env::temp_dir().join("unused-daemon.log")),
             zone: TimeZone::fixed(tz::offset(-6)),
         };
@@ -147,21 +166,37 @@ mod tests {
     }
 
     #[test]
-    fn each_event_goes_to_the_console_and_is_appended_to_the_log_file() {
+    fn the_log_file_gets_one_stamped_line_per_event_while_the_console_gets_a_block() {
         let dir = ScratchDir::new();
         let path = dir.0.join("state/daemon.log");
         fs::write(dir.0.join("console"), "").expect("console");
         let console = fs::OpenOptions::new().append(true).open(dir.0.join("console")).expect("console");
         let log = DaemonLogWriter::new(console, path.clone()).expect("log");
-        let projects = [RepoId::parse("acme/green").expect("slug")];
+        let green = RepoId::parse("acme/green").expect("slug");
+        let outlook = ["Nothing queued or in flight for acme/green.".to_owned()];
+        let tally = PassTally { launched: 0, repaired: 0, cleaned: 0, paused: 0, rate_limited: 0, active: 0 };
 
-        log.record(&DaemonEvent::PassStarted { projects: &projects }).expect("first");
-        log.record(&DaemonEvent::PassStarted { projects: &[] }).expect("second");
+        log.record(&DaemonEvent::PassStarted { projects: std::slice::from_ref(&green) }).expect("start");
+        log.record(&DaemonEvent::CommentPosted { repo: &green, pr_number: 9, author: "maintainer" }).expect("comment");
+        log.record(&DaemonEvent::PassFinished { tally, took_secs: 1, next_pass_at: None, outlook: &outlook })
+            .expect("end");
 
         let written = fs::read_to_string(&path).expect("log file");
-        let console = fs::read_to_string(dir.0.join("console")).expect("console");
-        assert_eq!(written, console);
         let messages: Vec<&str> = written.lines().filter_map(|line| line.split_once(' ').map(|(_, m)| m)).collect();
-        assert_eq!(messages, ["Pass started, polling acme/green.", "Pass started with no projects to poll."]);
+        assert_eq!(
+            messages,
+            [
+                "Pass started, polling acme/green.",
+                "New comment on acme/green pull request #9 by maintainer.",
+                "Pass complete in 1s: 0 launched, 0 repaired, 0 cleaned, 0 paused (default branch red), 0 rate-limited, \
+                 0 active. Nothing queued or in flight for acme/green. No next pass.",
+            ]
+        );
+        assert!(written.lines().all(|line| line.starts_with("20")), "{written}");
+        let console = fs::read_to_string(dir.0.join("console")).expect("console");
+        let console: Vec<&str> = console.lines().collect();
+        assert!(console[0].ends_with(" Pass started, polling acme/green."), "{console:?}");
+        assert_eq!(console[1], "  New comment on acme/green pull request #9 by maintainer.");
+        assert_eq!(console.last(), Some(&""));
     }
 }

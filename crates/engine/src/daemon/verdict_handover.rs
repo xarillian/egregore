@@ -154,6 +154,7 @@ mod tests {
             ci: HeadCi::Passed,
             review_triage: None,
             new_comments: Vec::new(),
+            label_actors: Vec::new(),
         };
 
         let linked = verdict_message(&repo, &pr, &bypassed("https://ci.example/runs/9"));

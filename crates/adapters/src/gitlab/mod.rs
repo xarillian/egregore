@@ -258,6 +258,7 @@ impl IssueTracker for GitLabAdapter {
                     branch_hint: None,
                     open_blockers,
                     marked_ready_by: None,
+                    label_actors: Vec::new(),
                 });
             }
         }
@@ -493,6 +494,7 @@ impl CodeForge for GitLabAdapter {
                 ci: self.head_ci(&mr.sha)?,
                 review_triage: self.review_triage_verdict(&mr.sha)?,
                 new_comments,
+                label_actors: Vec::new(),
             });
         }
         Ok(out)

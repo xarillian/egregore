@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::decision::DecisionConfig;
 use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, Priority};
-use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
+use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
 
@@ -248,6 +248,7 @@ pub struct QueuedIssue {
     /// Login of whoever last marked the issue ready, as GitHub's REST API writes it (`github-actions[bot]` for a bot).
     /// `None` when the tracker does not report it.
     pub marked_ready_by: Option<String>,
+    pub label_actors: Vec<LabelActor>,
 }
 
 impl QueuedIssue {
@@ -580,6 +581,7 @@ mod tests {
             branch_hint: None,
             open_blockers: vec![],
             marked_ready_by: applier.map(str::to_owned),
+            label_actors: Vec::new(),
         }
     }
 
@@ -642,6 +644,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec![],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -655,6 +658,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec!["#99".into()],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -668,6 +672,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec![],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -681,6 +686,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec![],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
         ];
 

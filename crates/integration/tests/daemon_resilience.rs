@@ -25,7 +25,7 @@ use egregore_domain::ports::{
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
 
@@ -492,27 +492,26 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     let stderr = run_passes(&cfg, &projects, &deps, &mut inhibitor, 1, |_| {}, || None);
 
     assert!(stderr.is_empty());
-    let stdout = std::fs::read_to_string(work_good.path.join("stdout")).expect("stdout");
-    let sends = std::fs::read_to_string(work_good.path.join("sends.log")).expect(&stdout);
+    let messages = logged_messages(&work_good.path).expect("daemon log");
+    let sends = std::fs::read_to_string(work_good.path.join("sends.log")).expect("sends log");
     assert!(sends.contains("t-good Review triage on acme/good pull request #200"), "{sends}");
-    let runs = std::fs::read_to_string(work_good.path.join("runs.log")).expect(&stdout);
+    let runs = std::fs::read_to_string(work_good.path.join("runs.log")).expect("runs log");
     assert!(runs.contains("egregore.issue=#5"), "{runs}");
     assert_eq!(ledger.load_project_mirror(&bad_repo).expect("bad mirror").comments_cursor, None);
     assert!(ledger.load_project_mirror(&good_repo).expect("good mirror").comments_cursor.is_some());
 
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, m)| m).collect();
     assert!(
         messages.iter().any(|m| m.starts_with("Skipping acme/bad (read default branch CI) this pass:")),
-        "{stdout}"
+        "{messages:?}"
     );
     assert!(
         messages
             .iter()
             .any(|m| m
                 .starts_with("Skipping verdict handover for acme/bad this pass: read review triage status failed:")),
-        "{stdout}"
+        "{messages:?}"
     );
-    assert!(messages.iter().any(|m| m.starts_with("Pass complete in ")), "{stdout}");
+    assert!(messages.iter().any(|m| m.starts_with("Pass complete in ")), "{messages:?}");
 }
 
 #[test]

@@ -304,6 +304,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             ci: egregore_domain::ports::HeadCi::Unfinished,
             review_triage: Some(expected.clone()),
             new_comments: Vec::new(),
+            label_actors: Vec::new(),
         }]
     );
     assert_eq!(latest, Some(CommitStatus { verdict: expected, target_url: String::new() }));

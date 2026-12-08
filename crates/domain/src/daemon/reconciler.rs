@@ -514,6 +514,7 @@ default_effort = "high"
                     }),
                     review_triage: None,
                     new_comments: Vec::new(),
+                    label_actors: Vec::new(),
                 }]),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(Vec::new()),
@@ -566,6 +567,7 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
@@ -589,6 +591,7 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
@@ -630,6 +633,7 @@ default_effort = "high"
             branch_hint: None,
             open_blockers: Vec::new(),
             marked_ready_by: None,
+            label_actors: Vec::new(),
         }
     }
 
@@ -798,6 +802,7 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(vec![closed.clone()]),
                     open_prs: Observed::Fresh(Vec::new()),
@@ -821,6 +826,7 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: vec!["#2".to_owned()],
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
@@ -868,6 +874,7 @@ default_effort = "high"
             }),
             review_triage: None,
             new_comments: Vec::new(),
+            label_actors: Vec::new(),
         }
     }
 

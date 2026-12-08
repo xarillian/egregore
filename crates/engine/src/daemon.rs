@@ -20,9 +20,11 @@ use egregore_domain::ports::{
 };
 
 use crate::digest::{DigestDelivery, send_due_digest};
+use crate::status::ProjectOutlook;
 
 mod executor;
 pub mod mirror;
+mod observations;
 mod verdict_handover;
 
 pub use mirror::{ReadPolicy, observe_world};
@@ -75,6 +77,8 @@ pub struct PassSummary {
     pub repaired_prs: Vec<u64>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
+    /// Sentences naming each project's queue, agents, and factory pull requests once the pass ends.
+    pub outlook: Vec<String>,
 }
 
 impl PassSummary {
@@ -125,6 +129,7 @@ pub fn run_pass_with(
 
     let observed =
         mirror::observe_world(config, projects, deps, ResourceSet::DAEMON_PASS, policy, current_hour, now_epoch_secs)?;
+    observations::log_observations(deps.log, &observed.diff)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
         if matches!(project.default_branch_failure, Observed::Fresh(Some(_))) {
@@ -164,8 +169,6 @@ pub fn run_pass_with(
         &mut summary,
     )?;
     skipped_repos.extend(handover_skipped);
-    mirror::commit_mirror_state(deps, &observed.snapshot, &observed.previous, &skipped_repos)?;
-
     let view = WorldView {
         config,
         snapshot: &observed.snapshot,
@@ -173,6 +176,9 @@ pub fn run_pass_with(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
+    let terminals: Vec<&TerminalInfo> = view.active_terminals().collect();
+    mirror::commit_mirror_state(deps, &observed.snapshot, &observed.previous, &skipped_repos, &terminals)?;
+
     for project in &observed.snapshot.projects {
         if let Observed::Fresh(issues) = &project.issues {
             for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
@@ -186,7 +192,16 @@ pub fn run_pass_with(
             }
         }
     }
-    summary.waiting = forecast_dispatch(&view).waiting;
+    let forecast = forecast_dispatch(&view);
+    summary.outlook = observed
+        .snapshot
+        .projects
+        .iter()
+        .flat_map(|project| {
+            ProjectOutlook::new(project, terminals.iter().copied(), now_epoch_secs, &forecast).summary()
+        })
+        .collect();
+    summary.waiting = forecast.waiting;
     for WaitingIssue { issue, reason } in &summary.waiting {
         deps.log.record(&DaemonEvent::IssueWaiting {
             repo: &issue.repo,
@@ -211,7 +226,12 @@ pub fn record_pass_end(
     took_secs: u64,
     next_pass_at: Option<u64>,
 ) -> Result<()> {
-    log.record(&DaemonEvent::PassFinished { tally: summary.tally(), took_secs, next_pass_at })
+    log.record(&DaemonEvent::PassFinished {
+        tally: summary.tally(),
+        took_secs,
+        next_pass_at,
+        outlook: &summary.outlook,
+    })
 }
 
 /// Writes the line that closes a failed pass, naming the next pass time in loop mode or `Stopping.` in `--once`.
@@ -344,6 +364,7 @@ pub fn run_loop<N, S, D, C, W>(
                         tally: summary.tally(),
                         took_secs: finished_at.saturating_sub(started_at),
                         next_pass_at: Some(next_pass_at),
+                        outlook: &summary.outlook,
                     },
                 );
                 summary.active_runs
@@ -627,6 +648,7 @@ mod tests {
             branch_hint: None,
             open_blockers: Vec::new(),
             marked_ready_by: None,
+            label_actors: Vec::new(),
         }
     }
 

@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState, WorldDiff,
-    WorldSnapshot,
+    WorldSnapshot, watched_state,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClosedPullRequest, HeadCi, IssueId, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
-    RepoId, WorktreeManager,
+    RepoId, TerminalInfo, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -356,15 +356,18 @@ fn specced_episode(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> 
     Ok((!deps.check(Some(repo), "read applied effects", handed_over)?).then_some(episode))
 }
 
-/// Persists updated per-project mirror cursors and observed PR states once a pass finishes cleanly for each repo.
+/// Persists updated per-project mirror cursors, observed PR states, and watched labels and agent states once a pass
+/// finishes cleanly for each repo.
 ///
 /// Projects whose reconcilers failed in this pass or whose PR slices were not freshly read retain their previous
-/// cursors so no comment or close event is skipped.
+/// cursors so no comment or close event is skipped. `terminals` are the live terminals once the pass ends, so an agent
+/// launched in it is saved as working and its later change is reported.
 pub(super) fn commit_mirror_state(
     deps: &DaemonDeps<'_>,
     snapshot: &WorldSnapshot,
     previous: &BTreeMap<RepoId, ProjectMirrorState>,
     skipped_repos: &BTreeSet<RepoId>,
+    terminals: &[&TerminalInfo],
 ) -> Result<()> {
     for project in &snapshot.projects {
         if skipped_repos.contains(&project.repo) {
@@ -396,7 +399,8 @@ pub(super) fn commit_mirror_state(
                 review_triage: pr.review_triage.clone(),
             })
             .collect();
-        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs };
+        let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project, terminals.iter().copied());
+        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched: Some(watched) };
         deps.check(Some(&project.repo), "save mirror state", deps.ledger.save_project_mirror(&project.repo, &state))?;
     }
     Ok(())

@@ -15,7 +15,7 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::RepoId;
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const HEAD_SHA: &str = "sha-106";
 const HEAD_BRANCH: &str = "egregore/issue-106";
@@ -119,8 +119,7 @@ impl Factory {
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let stdout = fs::read_to_string(self.repo.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        Ok(logged_messages(&self.repo.path)?)
     }
 }
 

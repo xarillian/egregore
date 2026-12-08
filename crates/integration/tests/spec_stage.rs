@@ -16,7 +16,7 @@ use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_engine::spec::SpecDesk;
 use support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
 
@@ -62,10 +62,9 @@ fn submit_twice_then_block(
     assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222")?, 0);
     desk.block(repo, issue, "The flag's default contradicts the config schema.")?;
 
-    let stdout = std::fs::read_to_string(logs.path.join("stdout"))?;
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
-    assert!(messages.iter().any(|m| m.ends_with("in claim episode 0, written against bbb222.")), "{stdout}");
-    assert!(messages.iter().any(|m| m.contains("back to under-specified: The flag's default")), "{stdout}");
+    let messages = logged_messages(&logs.path)?;
+    assert!(messages.iter().any(|m| m.ends_with("in claim episode 0, written against bbb222.")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("back to under-specified: The flag's default")), "{messages:?}");
     Ok(ledger)
 }
 
@@ -261,8 +260,7 @@ fn hc_runs(work: &TempRepo) -> std::io::Result<Vec<String>> {
 }
 
 fn daemon_messages(work: &TempRepo) -> std::io::Result<Vec<String>> {
-    let stdout = std::fs::read_to_string(work.path.join("stdout"))?;
-    Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+    logged_messages(&work.path)
 }
 
 #[test]

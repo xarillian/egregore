@@ -12,6 +12,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
     RepoId, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
+    WatchedState,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -137,6 +138,13 @@ CREATE TABLE IF NOT EXISTS observed_prs (
     review_triage_description TEXT,
     PRIMARY KEY (repo, pr_number)
 );
+
+CREATE TABLE IF NOT EXISTS observed_watch (
+    repo TEXT PRIMARY KEY,
+    issue_labels TEXT NOT NULL,
+    pr_labels TEXT NOT NULL,
+    agent_states TEXT NOT NULL
+);
 ";
 
 /// Persistent SQLite ledger backing Egregore telemetry and factory tuning.
@@ -186,6 +194,58 @@ impl SqliteLedger {
     pub fn default_path() -> Result<PathBuf> {
         crate::xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "ledger path")
     }
+
+    fn load_watched_state(&self, repo_key: &str) -> Result<Option<WatchedState>> {
+        let row: Option<(String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT issue_labels, pr_labels, agent_states FROM observed_watch WHERE repo = ?1",
+                params![repo_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        row.map(|(issue_labels, pr_labels, agent_states)| {
+            Ok(WatchedState {
+                issue_labels: from_json(&issue_labels)?,
+                pr_labels: from_json(&pr_labels)?,
+                agent_states: from_json(&agent_states)?,
+            })
+        })
+        .transpose()
+    }
+}
+
+/// Saves `watched` for `repo_key`, or deletes the row when there is no baseline.
+fn save_watched_state(conn: &Connection, repo_key: &str, watched: Option<&WatchedState>) -> Result<()> {
+    let Some(watched) = watched else {
+        conn.execute("DELETE FROM observed_watch WHERE repo = ?1", params![repo_key])
+            .map_err(|err| Error::Database(err.to_string()))?;
+        return Ok(());
+    };
+    conn.execute(
+        "INSERT INTO observed_watch (repo, issue_labels, pr_labels, agent_states) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(repo) DO UPDATE SET
+             issue_labels = excluded.issue_labels,
+             pr_labels = excluded.pr_labels,
+             agent_states = excluded.agent_states",
+        params![
+            repo_key,
+            to_json(&watched.issue_labels)?,
+            to_json(&watched.pr_labels)?,
+            to_json(&watched.agent_states)?
+        ],
+    )
+    .map_err(|err| Error::Database(err.to_string()))?;
+    Ok(())
+}
+
+fn to_json(value: &impl serde::Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|err| Error::Database(format!("encode watched state: {err}")))
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T> {
+    serde_json::from_str(raw).map_err(|err| Error::Database(format!("decode watched state: {err}")))
 }
 
 impl LedgerStore for SqliteLedger {
@@ -516,7 +576,8 @@ impl LedgerStore for SqliteLedger {
             });
         }
 
-        Ok(ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs })
+        let watched = self.load_watched_state(&repo_key)?;
+        Ok(ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched })
     }
 
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()> {
@@ -547,6 +608,7 @@ impl LedgerStore for SqliteLedger {
             )
             .map_err(|err| Error::Database(err.to_string()))?;
         }
+        save_watched_state(&tx, &repo_key, state.watched.as_ref())?;
         tx.commit().map_err(|err| Error::Database(err.to_string()))
     }
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
@@ -707,10 +769,12 @@ fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
         ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-        SpecSubmission, StatusVerdict, TriageVerdictRecord,
+        SpecSubmission, StatusVerdict, TriageVerdictRecord, WatchedState,
     };
 
     use super::SqliteLedger;
@@ -786,14 +850,41 @@ mod tests {
                 ci_key: "passed".to_owned(),
                 review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
             }],
+            watched: None,
         };
         ledger.save_project_mirror(&repo, &state).expect("save mirror");
         assert_eq!(ledger.load_project_mirror(&repo).expect("load mirror"), state);
 
-        let replaced =
-            ProjectMirrorState { comments_cursor: Some(600), closed_prs_cursor: Some(600), observed_prs: Vec::new() };
+        let replaced = ProjectMirrorState {
+            comments_cursor: Some(600),
+            closed_prs_cursor: Some(600),
+            observed_prs: Vec::new(),
+            watched: None,
+        };
         ledger.save_project_mirror(&repo, &replaced).expect("replace mirror");
         assert_eq!(ledger.load_project_mirror(&repo).expect("reload"), replaced);
+    }
+
+    #[test]
+    fn a_watched_baseline_round_trips_and_no_baseline_stays_none() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let watched = WatchedState {
+            issue_labels: BTreeMap::from([
+                ("#12".to_owned(), vec!["egregore:triage".to_owned(), "p2".to_owned()]),
+                ("OPS-7".to_owned(), Vec::new()),
+            ]),
+            pr_labels: BTreeMap::from([(9, vec!["egregore:bypass".to_owned()])]),
+            agent_states: BTreeMap::from([("t7".to_owned(), "working".to_owned())]),
+        };
+        let with_baseline = ProjectMirrorState { watched: Some(watched), ..ProjectMirrorState::default() };
+
+        ledger.save_project_mirror(&repo, &ProjectMirrorState::default()).expect("save without baseline");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("load").watched, None);
+        ledger.save_project_mirror(&repo, &with_baseline).expect("save baseline");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("load"), with_baseline);
+        ledger.save_project_mirror(&repo, &ProjectMirrorState::default()).expect("drop baseline");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("load").watched, None);
     }
 
     #[test]
