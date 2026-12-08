@@ -9,8 +9,8 @@ criteria:
     untrusted content into a shell command, an interpreter, or a query or template string that is then executed, such
     as interpolating a pull request title into a shell command or formatting an issue title into a GraphQL query.
   "no": >-
-    Handles untrusted content only as data and builds code only from the default branch or a fixed upstream branch, such
-    as `main` of `xarillian/egregore`. Handling it as data includes parsing, scoring, or quoting it in a comment,
-    passing it to an API as data, such as GraphQL variables or a JSON request body, and updating tracker or forge state,
-    such as states, labels, and assignees, from data the change reads.
+    Handles untrusted content only as data and builds code only from the default branch or a fixed upstream branch.
+    Handling it as data includes parsing, scoring, or quoting it in a comment, passing it to an API as data, such as
+    GraphQL variables or a JSON request body, and updating tracker or forge state, such as states, labels, and
+    assignees, from data the change reads.
 merges_on: ["no"]
