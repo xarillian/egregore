@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use egregore_domain::config::{AssigneeFilter, LinearStates, TrackerConfig};
+use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, Priority};
@@ -390,6 +391,9 @@ impl IssueTracker for LinearAdapter {
             body.push_str(reason);
         }
         body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
+        if by == SentBackBy::SpecAgent {
+            body.push_str(&format!("\n\n{}", AgentMarker::for_issue(id)));
+        }
         self.create_comment(&raw, &body)
     }
 

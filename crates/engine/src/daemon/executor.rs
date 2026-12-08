@@ -3,6 +3,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use egregore_domain::daemon::comment_handover::{
+    AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
+};
 use egregore_domain::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
@@ -10,13 +13,14 @@ use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, AgentStage, AgentWork, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord,
+    AgentLaunchSpec, AgentStage, AgentWork, ForgeComment, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord,
 };
 use egregore_domain::servitor::Servitor;
 
 use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
+const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("../comment_handover_prompt.md");
 
 /// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
 pub(super) struct Executor<'p> {
@@ -150,6 +154,7 @@ impl Executor<'_> {
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
+            Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
         };
         if applied == Applied::Done
             && let Some(key) = &intent.key
@@ -205,6 +210,7 @@ impl Executor<'_> {
                 };
                 let taken = self.taken_names(snapshot, overlay);
                 let servitor = Servitor::for_pull_request(candidate.pr_number, &candidate.title, &taken);
+                let marker = branch_marker(snapshot, project, &candidate.head_ref, candidate.pr_number);
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
@@ -213,9 +219,35 @@ impl Executor<'_> {
                     model: model.clone(),
                     effort: effort.clone(),
                     work: AgentWork::Repair { pr_number: candidate.pr_number },
-                    prompt: format_ci_repair_prompt(candidate, &worktree),
+                    prompt: format_ci_repair_prompt(candidate, &worktree, &marker),
                     worktree,
                     branch: candidate.head_ref.clone(),
+                    cargo_target_dir: self.cargo_target_dir(project),
+                }
+            }
+            LaunchIntent::Comments { batch, checkout, harness, model, effort } => {
+                let project = self.project(&batch.repo)?;
+                let taken = self.taken_names(snapshot, overlay);
+                let (work, servitor) = match &batch.work {
+                    BranchWork::Issue { issue, .. } => {
+                        (AgentWork::Implement(issue.clone()), Servitor::for_issue(issue, &batch.title, &taken))
+                    }
+                    BranchWork::PullRequest(number) => (
+                        AgentWork::Repair { pr_number: *number },
+                        Servitor::for_pull_request(*number, &batch.title, &taken),
+                    ),
+                };
+                AgentLaunchSpec {
+                    name: servitor.name,
+                    title: servitor.title,
+                    repo: batch.repo.clone(),
+                    harness: harness.clone(),
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    work,
+                    prompt: format_comment_prompt(batch, checkout),
+                    worktree: checkout.clone(),
+                    branch: batch.branch.clone(),
                     cargo_target_dir: self.cargo_target_dir(project),
                 }
             }
@@ -261,6 +293,11 @@ impl Executor<'_> {
                 overlay.add_agent(&spec, terminal_address);
                 summary.repaired_prs.push(candidate.pr_number);
             }
+            LaunchIntent::Comments { batch, .. } => {
+                self.record_comments(batch, overlay)?;
+                overlay.add_agent(&spec, terminal_address);
+                self.log(&DaemonEvent::CommentsLaunched { batch, agent: &agent })?;
+            }
         }
         Ok(Applied::Done)
     }
@@ -276,9 +313,8 @@ impl Executor<'_> {
     ) -> Outcome<AgentLaunchSpec> {
         let issue = &plan.issue;
         let project = self.project(&issue.repo)?;
-        let slug = issue.issue_id.worktree_slug();
-        let branch = issue.branch_hint.clone().unwrap_or_else(|| format!("egregore/{slug}"));
-        let worktree = self.open_worktree(project, &slug, &branch)?;
+        let branch = issue.branch();
+        let worktree = self.open_worktree(project, &issue.issue_id.worktree_slug(), &branch)?;
         let description = attempt("read issue", project.tracker.get_issue(&issue.issue_id))?.body.unwrap_or_default();
         let kickoff = IssueKickoff {
             issue,
@@ -346,7 +382,33 @@ impl Executor<'_> {
                 })?;
                 summary.repaired_prs.push(candidate.pr_number);
             }
+            MessagePurpose::Comments(batch) => {
+                self.record_comments(batch, overlay)?;
+                self.log(&DaemonEvent::CommentsMessaged { batch, terminal })?;
+            }
         }
+        Ok(Applied::Done)
+    }
+
+    /// Records each comment of `batch` as handed over, so neither a later reconciler nor a restarted daemon hands it
+    /// over again.
+    fn record_comments(&self, batch: &CommentBatch, overlay: &mut PassOverlay) -> Outcome<()> {
+        for key in batch.keys() {
+            attempt("record effect", self.deps.ledger.record_effect(&key, self.now_epoch_secs))?;
+        }
+        overlay.handle_comments(batch.keys());
+        Ok(())
+    }
+
+    fn skip_comment(
+        &self,
+        repo: &RepoId,
+        comment: &ForgeComment,
+        reason: SkipReason,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        self.log(&DaemonEvent::CommentSkipped { repo, comment, reason })?;
+        overlay.handle_comments([comment_key(repo, comment)]);
         Ok(Applied::Done)
     }
 
@@ -455,8 +517,20 @@ fn run_record(spec: &AgentLaunchSpec, issue_id: &IssueId, started_at: u64) -> Ru
     }
 }
 
-fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> String {
+/// Returns the marker of the agent on `branch`, the head of pull request `pr_number` in `project`.
+fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> AgentMarker {
+    let issues = snapshot
+        .projects
+        .iter()
+        .find(|world| world.repo == project.repo)
+        .and_then(|world| world.issues.as_ref())
+        .map_or(&[][..], Vec::as_slice);
+    BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
+}
+
+fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path, marker: &AgentMarker) -> String {
     CI_REPAIR_PROMPT_TEMPLATE
+        .replace("{{agent_marker}}", &marker.to_string())
         .replace("{{pr_number}}", &candidate.pr_number.to_string())
         .replace("{{repo}}", &candidate.repo.to_string())
         .replace("{{worktree}}", &worktree.display().to_string())
@@ -464,4 +538,15 @@ fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> St
         .replace("{{head_sha}}", &candidate.head_sha)
         .replace("{{workflow_name}}", &candidate.workflow_name)
         .replace("{{run_url}}", &candidate.run_url)
+}
+
+/// Fills the comments in last, so placeholder-like text a commenter wrote stays as written.
+fn format_comment_prompt(batch: &CommentBatch, worktree: &Path) -> String {
+    COMMENT_HANDOVER_PROMPT_TEMPLATE
+        .replace("{{target}}", &batch.work.describe())
+        .replace("{{repo}}", &batch.repo.to_string())
+        .replace("{{worktree}}", &worktree.display().to_string())
+        .replace("{{branch}}", &batch.branch)
+        .replace("{{agent_marker}}", &batch.work.marker().to_string())
+        .replace("{{comments}}", &format_comment_entries(&batch.comments))
 }
