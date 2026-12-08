@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::daemon::slots::HoldReason;
 use crate::decision::DecisionConfig;
 use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, Priority};
@@ -18,6 +19,7 @@ use crate::triage::label_gate::may_mark_ready;
 pub mod comment_handover;
 pub mod effect;
 pub mod reconciler;
+pub mod slots;
 pub mod world;
 
 pub mod implementing_agent;
@@ -475,9 +477,17 @@ fn project_full(
     active_repo_counts: &BTreeMap<RepoId, usize>,
     repo: &RepoId,
 ) -> Option<WaitReason> {
+    full_project_limit(config, active_repo_counts, repo).map(|limit| WaitReason::ProjectFull { limit })
+}
+
+/// Returns `repo`'s `max_concurrent` when its runs in `active_repo_counts` have reached it.
+pub(crate) fn full_project_limit(
+    config: &DaemonConfig,
+    active_repo_counts: &BTreeMap<RepoId, usize>,
+    repo: &RepoId,
+) -> Option<usize> {
     let limit = config.projects.iter().find(|p| p.repo == repo.to_string()).and_then(|p| p.max_concurrent)?;
-    (active_repo_counts.get(repo).copied().unwrap_or(0) >= limit.get())
-        .then_some(WaitReason::ProjectFull { limit: limit.get() })
+    (active_repo_counts.get(repo).copied().unwrap_or(0) >= limit.get()).then_some(limit.get())
 }
 
 fn pick_harness_for_issue(
@@ -527,14 +537,29 @@ fn harness_has_capacity(
     name: &str,
     current_hour: u8,
 ) -> bool {
-    let Some(pool) = config.harnesses.iter().find(|h| h.name == name) else {
-        return false;
-    };
+    config
+        .harnesses
+        .iter()
+        .find(|h| h.name == name)
+        .is_some_and(|pool| harness_hold(config, active_harnesses, pool, current_hour).is_none())
+}
+
+/// Returns why `pool` has no slot to give at `current_hour`, or `None` when it has one.
+pub(crate) fn harness_hold(
+    config: &DaemonConfig,
+    active_harnesses: &[ActiveHarnessState],
+    pool: &HarnessPoolEntry,
+    current_hour: u8,
+) -> Option<HoldReason> {
     let limit = pool.slot_limit(config.schedule, current_hour);
-    let state = active_harnesses.iter().find(|s| s.name == name);
-    match state {
-        Some(s) => !s.cooldown_active && s.busy_slots < limit,
-        None => limit > 0,
+    let state = active_harnesses.iter().find(|s| s.name == pool.name);
+    let (held, cooling) = state.map_or((0, false), |s| (s.busy_slots, s.cooldown_active));
+    if cooling {
+        Some(HoldReason::HarnessCooling { harness: pool.name.clone() })
+    } else if held >= limit {
+        Some(HoldReason::HarnessFull { harness: pool.name.clone(), held, limit })
+    } else {
+        None
     }
 }
 

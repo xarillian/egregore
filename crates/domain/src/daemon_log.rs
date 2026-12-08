@@ -9,7 +9,7 @@ use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiCha
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentStage, ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, RepoId, StatusVerdict,
+    AgentStage, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind, RepoId, StatusVerdict,
 };
 
 /// One action, outcome, or observed change of a daemon pass, written as one line of `daemon.log`.
@@ -77,6 +77,10 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         terminal: &'a str,
         verdict: &'a StatusVerdict,
+    },
+    MessageHeld {
+        repo: &'a RepoId,
+        held: &'a HeldMessage,
     },
     TabNotNamed {
         agent: &'a AgentTerminal,
@@ -290,6 +294,10 @@ impl DaemonEvent<'_> {
             Self::VerdictHandedOver { repo, pr_number, terminal, verdict } => format!(
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}",
                 verdict.describe()
+            ),
+            Self::MessageHeld { repo, held } => format!(
+                "Held a message for terminal {} on {repo}: {}, because {}.",
+                held.terminal, held.about, held.reason
             ),
             Self::TabNotNamed { agent, reason } => {
                 format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
@@ -527,7 +535,7 @@ mod tests {
     use crate::error::Error;
     use crate::labels::Priority;
     use crate::ports::{
-        AgentStage, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi, IssueId, IssueTransition,
+        AgentStage, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition,
         LabelChangeKind, RepoId, StatusVerdict,
     };
 
@@ -1172,5 +1180,20 @@ mod tests {
 
         assert_eq!(released, "Released closed acme/green#5: removed egregore:in-progress.");
         assert_eq!(waiting, "Waiting: acme/green#6 \"Add a flag\": blocked by #3, acme/other#4.");
+    }
+
+    #[test]
+    fn a_held_message_names_its_terminal_what_it_is_about_and_why_it_waits() {
+        let held = HeldMessage {
+            terminal: "t13".to_owned(),
+            about: "CI repair for pull request #145".to_owned(),
+            reason: "no free claude slot (2 of 2 held)".to_owned(),
+        };
+
+        assert_eq!(
+            describe(&DaemonEvent::MessageHeld { repo: &repo("acme/app"), held: &held }),
+            "Held a message for terminal t13 on acme/app: CI repair for pull request #145, because no free claude slot \
+             (2 of 2 held)."
+        );
     }
 }

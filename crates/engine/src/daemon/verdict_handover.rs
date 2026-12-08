@@ -1,19 +1,30 @@
 //! Tells the implementing agent when review triage changes its verdict on the agent's pull request, so an agent
 //! waiting on a hold learns of a bypass without the maintainer relaying it.
 
-use egregore_domain::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent};
+use egregore_domain::daemon::implementing_agent::ImplementingAgent;
+use egregore_domain::daemon::slots::Slots;
+use egregore_domain::daemon::world::WorldView;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{Checkout, CommitStatus, OpenPullRequest, RepoId, TerminalInfo};
+use egregore_domain::ports::{CommitStatus, HeldMessage, OpenPullRequest, RepoId};
 
 use super::{DaemonDeps, ProjectHandle, ReadPolicy};
 use crate::merge_rule::REVIEW_TRIAGE;
 
 /// Whether a project's verdict handover ran or was skipped after a best-effort read failure.
 pub(super) enum Handover {
-    /// Carries the terminal addresses that received a message.
-    Done(Vec<String>),
+    /// Carries the terminal addresses that received a message and the messages held for want of a slot.
+    Done {
+        messaged: Vec<String>,
+        held: Vec<HeldMessage>,
+    },
     Skipped,
+}
+
+/// What became of one verdict message.
+enum Delivery {
+    Sent(String),
+    Held(HeldMessage),
 }
 
 struct Failure {
@@ -27,21 +38,27 @@ fn attempt<T>(call: &'static str, result: Result<T>) -> Outcome<T> {
     result.map_err(|error| Failure { call, error })
 }
 
-/// Hands each changed `Review triage` verdict on an open pull request of `project` to its implementing agent and
-/// returns the terminal addresses that received a message.
+/// Hands each changed `Review triage` verdict on an open pull request of `project` to its implementing agent once
+/// the agent has a slot in `slots`, and returns the terminal addresses that received a message and the messages held.
 pub(super) fn hand_over_review_verdicts(
     deps: &DaemonDeps<'_>,
     project: &ProjectHandle<'_>,
     open_prs: &[OpenPullRequest],
-    checkouts: &[Checkout],
-    terminals: &[TerminalInfo],
+    view: &WorldView<'_>,
+    slots: &mut Slots,
     policy: ReadPolicy,
 ) -> Result<Handover> {
-    if open_prs.is_empty() {
-        return Ok(Handover::Done(Vec::new()));
-    }
-    match hand_over_project_verdicts(deps, project, open_prs, checkouts, terminals) {
-        Ok(messaged) => Ok(Handover::Done(messaged)),
+    match hand_over_project_verdicts(deps, project, open_prs, view, slots) {
+        Ok(deliveries) => {
+            let (mut messaged, mut held) = (Vec::new(), Vec::new());
+            for delivery in deliveries {
+                match delivery {
+                    Delivery::Sent(address) => messaged.push(address),
+                    Delivery::Held(message) => held.push(message),
+                }
+            }
+            Ok(Handover::Done { messaged, held })
+        }
         Err(Failure { call, error }) => match policy {
             ReadPolicy::Strict => deps.check(Some(&project.repo), call, Err(error)),
             ReadPolicy::BestEffort => {
@@ -61,26 +78,26 @@ fn hand_over_project_verdicts(
     deps: &DaemonDeps<'_>,
     project: &ProjectHandle<'_>,
     open_prs: &[OpenPullRequest],
-    checkouts: &[Checkout],
-    terminals: &[TerminalInfo],
-) -> Outcome<Vec<String>> {
-    let mut messaged = Vec::new();
+    view: &WorldView<'_>,
+    slots: &mut Slots,
+) -> Outcome<Vec<Delivery>> {
+    let mut deliveries = Vec::new();
     for pr in open_prs {
-        if let Some(address) = hand_over_review_verdict(deps, project, pr, checkouts, terminals)? {
-            messaged.push(address);
+        if let Some(delivery) = hand_over_review_verdict(deps, project, pr, view, slots)? {
+            deliveries.push(delivery);
         }
     }
-    Ok(messaged)
+    Ok(deliveries)
 }
 
 fn hand_over_review_verdict(
     deps: &DaemonDeps<'_>,
     project: &ProjectHandle<'_>,
     pr: &OpenPullRequest,
-    checkouts: &[Checkout],
-    terminals: &[TerminalInfo],
-) -> Outcome<Option<String>> {
-    let ImplementingAgent::Ready(agent) = find_implementing_agent(&pr.head_ref, checkouts, terminals) else {
+    view: &WorldView<'_>,
+    slots: &mut Slots,
+) -> Outcome<Option<Delivery>> {
+    let Some(ImplementingAgent::Ready(agent)) = view.implementing_agent(&project.repo, &pr.head_ref) else {
         return Ok(None);
     };
     let ledger_repo = project.repo.to_string();
@@ -97,6 +114,15 @@ fn hand_over_review_verdict(
         return Ok(None);
     }
 
+    if let Err(reason) = slots.grant(view, agent) {
+        let held = HeldMessage {
+            terminal: agent.address.clone(),
+            about: format!("review triage verdict {} on pull request #{}", status.verdict.state, pr.number),
+            reason: reason.to_string(),
+        };
+        attempt("write daemon log", deps.log.record(&DaemonEvent::MessageHeld { repo: &project.repo, held: &held }))?;
+        return Ok(Some(Delivery::Held(held)));
+    }
     let message = verdict_message(&project.repo, pr, &status);
     attempt("send verdict to agent", deps.launcher.send(&agent.address, &message))?;
     attempt(
@@ -112,7 +138,7 @@ fn hand_over_review_verdict(
             verdict: &status.verdict,
         }),
     )?;
-    Ok(Some(agent.address.clone()))
+    Ok(Some(Delivery::Sent(agent.address.clone())))
 }
 
 fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus) -> String {

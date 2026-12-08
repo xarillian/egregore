@@ -9,9 +9,10 @@ use std::fmt;
 
 use crate::config::TrackerKind;
 use crate::daemon::QueuedIssue;
-use crate::daemon::effect::{EffectKey, Intent};
+use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::reconciler::{Reconciler, Slots};
+use crate::daemon::reconciler::Reconciler;
+use crate::daemon::slots::Slots;
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 
@@ -193,8 +194,8 @@ fn format_comment_entry(number: u32, comment: &ForgeComment) -> String {
     )
 }
 
-/// Hands each project's new comments to the agent of their branch: messages an idle or done agent, waits while the
-/// agent works, and launches one in the existing checkout when none is alive.
+/// Hands each project's new comments to the agent of their branch: messages an idle or done agent once it has a slot,
+/// waits while the agent works, and launches one in the existing checkout when none is alive.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CommentHandover;
 
@@ -261,12 +262,23 @@ fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReaso
     }
 }
 
+/// Holds back comments on an issue whose spec awaits handover: the spec handover starts the implementing agent, and
+/// the comments reach it on a later pass instead of waking the finished spec agent.
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> Option<Intent> {
+    if let BranchWork::Issue { issue, .. } = &batch.work
+        && world.awaiting_handover(&batch.repo, issue).is_some()
+    {
+        return None;
+    }
     match world.implementing_agent(&batch.repo, &batch.branch)? {
-        ImplementingAgent::Ready(terminal) => {
-            slots.occupy_terminal(terminal);
-            Some(Intent::message_comments(batch, terminal.address.clone()))
-        }
+        ImplementingAgent::Ready(terminal) => Some(match slots.grant(world, terminal) {
+            Ok(()) => Intent::message_comments(batch, terminal.address.clone()),
+            Err(reason) => {
+                let repo = batch.repo.clone();
+                let purpose = MessagePurpose::Comments(Box::new(batch));
+                Intent::hold_message(repo, &terminal.address, &purpose, &reason)
+            }
+        }),
         ImplementingAgent::Absent => {
             let checkout = world.checkout_for_branch(&batch.repo, &batch.branch)?.path.clone();
             let (harness, model, effort) = slots.take_repair_harness(world, &batch.repo)?;
@@ -353,8 +365,8 @@ mod tests {
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
     use crate::labels::Priority;
     use crate::ports::{
-        Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, IssueId, OpenPullRequest, RepoId,
-        StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
+        Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, HeldMessage, IssueId,
+        OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
     };
 
     const ISSUE_86: &str = "egregore/issue-86";
@@ -504,7 +516,8 @@ mod tests {
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
-            | Effect::ConcludeStackHandover => None,
+            | Effect::ConcludeStackHandover
+            | Effect::HoldMessage(_) => None,
         }
     }
 
@@ -779,5 +792,45 @@ mod tests {
         let key = comment_key(&repo(), &review);
 
         assert_eq!((key.kind, key.subject.as_str(), key.event.as_str()), ("comment", "acme/app review", "77"));
+    }
+
+    #[test]
+    fn a_comment_for_an_idle_agent_on_a_full_harness_is_held_and_stays_unhandled() {
+        let world = World::new(
+            project(
+                vec![passing_pr(12, ISSUE_86)],
+                vec![checkout(ISSUE_86, ISSUE_86_PATH)],
+                vec![comment(7, CommentTarget::PullRequest(12), 500)],
+            ),
+            vec![agent("t86", ISSUE_86_PATH, "idle"), agent("t9", "/repo/.agents/worktrees/issue-9", "working")],
+        );
+
+        let intents = world.hand_over();
+
+        let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
+        let held = Effect::HoldMessage(HeldMessage {
+            terminal: "t86".to_owned(),
+            about: "1 comment on pull request #12 and issue #86".to_owned(),
+            reason: "no free claude slot (1 of 1 held)".to_owned(),
+        });
+        assert_eq!(effects, [&held]);
+        assert_eq!(world.view().pending_comment_floor(&repo()), Some(500));
+    }
+
+    #[test]
+    fn comments_on_an_issue_awaiting_its_implementing_agent_wait_even_beside_its_done_spec_agent() {
+        let mut world = World::new(
+            project(
+                Vec::new(),
+                vec![checkout(ISSUE_86, ISSUE_86_PATH)],
+                vec![comment(3, CommentTarget::Issue(86), 500)],
+            ),
+            vec![agent("t86", ISSUE_86_PATH, "done")],
+        );
+        world.ledger.awaiting_handover.insert((repo(), IssueId::GitHub(86)), 1);
+
+        let intents = world.hand_over();
+
+        assert!(intents.is_empty(), "{intents:?}");
     }
 }

@@ -10,7 +10,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{LedgerStore, ProjectMirrorState, RepoId, WorktreeManager};
+use egregore_domain::ports::{HeldMessage, LedgerStore, ProjectMirrorState, RepoId, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle};
 use egregore_engine::status::collect_status;
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
@@ -205,9 +205,13 @@ esac
     assert_eq!(
         status.lines(),
         vec![
+            "Harness slots".to_owned(),
+            "  claude: 1 of 1 held (t1)".to_owned(),
             "xarillian/app (default branch green)".to_owned(),
             "  Agents".to_owned(),
-            "    #5 in t1: claude, claude-opus, running 1h2m, working for 5m: Running tests".to_owned(),
+            "    #5 in t1: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
+                .to_owned(),
+            "  Held messages: none".to_owned(),
             "  Stalled".to_owned(),
             "    #7 Half done: claimed, but no agent runs it, 2 unpushed on egregore/issue-7:".to_owned(),
             format!("      {} feat: second half", shas[0]),
@@ -306,14 +310,173 @@ esac
     assert_eq!(
         status.lines(),
         vec![
+            "Harness slots".to_owned(),
+            "  claude: 2 of 2 held (t-fix, t-spec)".to_owned(),
             "acme/app (default branch green)".to_owned(),
             "  Agents".to_owned(),
-            "    pull request #47 in t-fix: claude, default model, working".to_owned(),
-            "    #48 being specced in t-spec: claude, default model, working".to_owned(),
+            "    pull request #47 in t-fix: claude, default model, working; holds a claude slot".to_owned(),
+            "    #48 being specced in t-spec: claude, default model, working; holds a claude slot".to_owned(),
+            "  Held messages: none".to_owned(),
             "  Stalled".to_owned(),
             "    #47 Fix the parser: claimed, but no agent runs it, no worktree".to_owned(),
             "  Queue: none".to_owned(),
             "  Pull requests: none".to_owned(),
+        ]
+    );
+}
+
+/// Open pull request whose CI passed and on which review triage has posted nothing yet.
+fn untriaged_pull_request_node(number: u64, head_ref: &str) -> serde_json::Value {
+    serde_json::json!({
+        "number": number,
+        "title": format!("Fix {number}"),
+        "headRefOid": format!("sha-{number}"),
+        "headRefName": head_ref,
+        "baseRefName": "main",
+        "labels": { "nodes": [] },
+        "commits": {
+            "nodes": [{
+                "commit": {
+                    "status": null,
+                    "checkSuites": {
+                        "nodes": [{
+                            "status": "COMPLETED",
+                            "conclusion": "SUCCESS",
+                            "createdAt": "2026-12-04T00:00:00Z",
+                            "updatedAt": "2026-12-04T00:01:00Z",
+                            "workflowRun": { "url": "https://ci.example/1", "workflow": { "name": "CI" } }
+                        }]
+                    }
+                }
+            }]
+        }
+    })
+}
+
+#[test]
+fn status_shows_who_holds_each_slot_what_an_idle_agent_waits_on_and_the_messages_held_for_a_slot() {
+    let bare = TempRepo::new("status-slots-bare").expect("bare");
+    bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
+    let work = TempRepo::new("status-slots").expect("work");
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
+    work.write("README.md", "ok\n").expect("readme");
+    work.init_git_with_base("main").expect("init base");
+    work.git(&["remote", "add", "origin", &bare.path.display().to_string()]).expect("remote");
+    work.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
+    let worktrees = LocalWorktreeManager;
+    let working = worktrees.open_or_reuse(&work.path, "main", "issue-5", "egregore/issue-5").expect("wt 5");
+    let waiting = worktrees.open_or_reuse(&work.path, "main", "issue-6", "egregore/issue-6").expect("wt 6");
+    let labels = |issue: &str| {
+        format!(
+            r#"{{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"implement","egregore.issue":"{issue}"}}"#
+        )
+    };
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        &format!(
+            r#"#!/usr/bin/env sh
+set -eu
+case "$1" in
+  ls) echo '{{"terminals":[{{"address":"t1","cwd":"{}","status":"working","labels":{}}},{{"address":"t6","cwd":"{}","status":"idle","labels":{}}}]}}' ;;
+  get) echo '{{"address":"t-x","parent":null,"status":null,"labels":{{}}}}' ;;
+esac
+"#,
+            working.display(),
+            labels("#5"),
+            waiting.display(),
+            labels("#6"),
+        ),
+    )
+    .expect("fake hc");
+    let github = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/0", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] })
+                .to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [untriaged_pull_request_node(30, "egregore/issue-6")]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        ("POST", "/graphql") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "nodes": [
+                                issue_node(5, "Add five", "egregore:in-progress", &[]),
+                                issue_node(6, "Add six", "egregore:in-progress", &[]),
+                            ]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+
+    let config = DaemonConfig::parse(&format!(
+        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+        work.path.display()
+    ))
+    .expect("daemon cfg");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo,
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let launcher = HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(20),
+    );
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let held = HeldMessage {
+        terminal: "t6".to_owned(),
+        about: "1 comment on pull request #30 and issue #6".to_owned(),
+        reason: "no free claude slot (1 of 1 held)".to_owned(),
+    };
+    ledger.replace_held_messages("acme/app", &[held], NOW - 120).expect("seed held message");
+    let log = DaemonLogWriter::console_only(Vec::new());
+    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
+
+    assert_eq!(
+        status.lines(),
+        vec![
+            "Harness slots".to_owned(),
+            "  claude: 1 of 1 held (t1)".to_owned(),
+            "acme/app (default branch green)".to_owned(),
+            "  Agents".to_owned(),
+            "    #5 in t1: claude, default model, working; holds a claude slot".to_owned(),
+            "    #6 in t6: claude, default model, idle; waiting on review triage, holds no slot".to_owned(),
+            "  Held messages".to_owned(),
+            "    t6: 1 comment on pull request #30 and issue #6: no free claude slot (1 of 1 held), held for 2m"
+                .to_owned(),
+            "  Stalled: none".to_owned(),
+            "  Queue: none".to_owned(),
+            "  Pull requests".to_owned(),
+            "    #30 (egregore/issue-6): CI passed, review triage not posted".to_owned(),
         ]
     );
 }

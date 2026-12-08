@@ -1,16 +1,15 @@
 //! Pure policy reconcilers transforming [`WorldView`] into idempotent [`Intent`] values.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::daemon::comment_handover::CommentHandover;
-use crate::daemon::effect::{Intent, LaunchIntent, StackOutcome, StackSettlement};
+use crate::daemon::effect::{Intent, LaunchIntent, MessagePurpose, StackOutcome, StackSettlement};
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::world::{
-    HARNESS_LABEL, Observed, ProjectWorld, REPO_LABEL, StackedPullRequest, WorktreeState, WorldView,
-};
+use crate::daemon::slots::Slots;
+use crate::daemon::world::{HARNESS_LABEL, Observed, ProjectWorld, StackedPullRequest, WorktreeState, WorldView};
 use crate::daemon::{
-    ActiveHarnessState, DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs,
-    select_issue_harness, select_next_dispatch, select_repair_harness, waiting_issues,
+    DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs, select_issue_harness,
+    select_next_dispatch, waiting_issues,
 };
 use crate::daemon_log::CleanupReason;
 use crate::labels::EgregoreLabel;
@@ -29,9 +28,11 @@ pub trait Reconciler {
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent>;
 }
 
-/// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch,
-/// and specced issues take free slots before new issues do. Comment handover follows spec handover, so comments wait
-/// for an implementing agent launched this pass instead of waking its finished spec agent. Issue return precedes
+/// Default daemon reconcilers in execution order, which is also the order free harness slots go in: after verdict
+/// handover (run before any reconciler), agents with work on an open pull request take slots first (stacked pull
+/// request messages, CI repair, comment handover), then spec handovers, then new issues in queue order. Release and
+/// cleanup run first to free labels and slots. Comment handover holds back comments on an issue whose spec awaits
+/// handover, so they reach the implementing agent instead of waking the finished spec agent. Issue return precedes
 /// dispatch, so an issue it reclaims for a reopened pull request gets no new agent in the same pass.
 pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 8] = [
     &ClaimRelease,
@@ -39,8 +40,8 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 8] = [
     &StackedPullRequests,
     &IssueReturn,
     &CiRepair,
-    &SpecHandover,
     &CommentHandover,
+    &SpecHandover,
     &Dispatch,
 ];
 
@@ -146,10 +147,11 @@ impl Reconciler for StackedPullRequests {
     }
 
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut slots = Slots::from_world(world);
         let mut intents = Vec::new();
         for project in &world.snapshot.projects {
             intents.extend(record_intents(project));
-            intents.extend(settle_intents(world, project));
+            intents.extend(settle_intents(world, &mut slots, project));
         }
         intents
     }
@@ -168,7 +170,7 @@ fn record_intents(project: &ProjectWorld) -> Vec<Intent> {
         .collect()
 }
 
-fn settle_intents(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
+fn settle_intents(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWorld) -> Vec<Intent> {
     let (Some(stacked), Some(open_prs)) = (project.stacked_prs.as_ref(), project.open_prs.as_ref()) else {
         return Vec::new();
     };
@@ -184,7 +186,7 @@ fn settle_intents(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> 
             // The pull request moved on, by hand or one level down a stack, and a later row tracks its new base.
             StackOutcome::Merged { .. } | StackOutcome::Closed => continue,
         }
-        intents.extend(hand_over(world, settlement));
+        intents.extend(hand_over(world, slots, settlement));
     }
     intents
 }
@@ -216,11 +218,18 @@ fn settlement<'a>(
     Some((pr, settlement))
 }
 
-/// Tells a ready agent, or settles the hand-over silently when no agent works on the branch. A busy agent hears of
-/// it on a later pass.
-fn hand_over(world: &WorldView<'_>, settlement: StackSettlement) -> Option<Intent> {
+/// Tells a ready agent once it has a slot, or settles the hand-over silently when no agent works on the branch. A busy
+/// agent, or one whose harness has no slot to give, hears of it on a later pass.
+fn hand_over(world: &WorldView<'_>, slots: &mut Slots, settlement: StackSettlement) -> Option<Intent> {
     match world.implementing_agent(&settlement.repo, &settlement.head_ref)? {
-        ImplementingAgent::Ready(terminal) => Some(Intent::message_stack_settled(settlement, terminal.address.clone())),
+        ImplementingAgent::Ready(terminal) => Some(match slots.grant(world, terminal) {
+            Ok(()) => Intent::message_stack_settled(settlement, terminal.address.clone()),
+            Err(reason) => {
+                let repo = settlement.repo.clone();
+                let purpose = MessagePurpose::StackSettled(Box::new(settlement));
+                Intent::hold_message(repo, &terminal.address, &purpose, &reason)
+            }
+        }),
         ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
         ImplementingAgent::Busy => None,
     }
@@ -362,8 +371,14 @@ impl Reconciler for CiRepair {
             {
                 continue;
             }
-            slots.occupy_terminal(terminal);
-            intents.push(Intent::message_ci_repair(candidate, terminal.address.clone()));
+            intents.push(match slots.grant(world, terminal) {
+                Ok(()) => Intent::message_ci_repair(candidate, terminal.address.clone()),
+                Err(reason) => {
+                    let repo = candidate.repo.clone();
+                    let purpose = MessagePurpose::CiRepair(Box::new(candidate));
+                    Intent::hold_message(repo, &terminal.address, &purpose, &reason)
+                }
+            });
         }
 
         for candidate in cold_launches {
@@ -522,65 +537,6 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     DispatchForecast { dispatched, waiting }
 }
 
-/// Busy harness slots and per-project runs, counted from live terminals and updated as a reconciler plans launches.
-pub(crate) struct Slots {
-    harnesses: Vec<ActiveHarnessState>,
-    repo_counts: BTreeMap<RepoId, usize>,
-}
-
-impl Slots {
-    pub(crate) fn from_world(world: &WorldView<'_>) -> Self {
-        let harnesses = world
-            .config
-            .harnesses
-            .iter()
-            .map(|pool| ActiveHarnessState {
-                name: pool.name.clone(),
-                busy_slots: world
-                    .active_terminals()
-                    .filter(|t| {
-                        t.labels.get(HARNESS_LABEL).is_some_and(|h| h == &pool.name) && world.is_terminal_busy(t)
-                    })
-                    .count(),
-                cooldown_active: world.is_harness_cooling(&pool.name),
-            })
-            .collect();
-        Self { harnesses, repo_counts: world.active_runs_by_repo() }
-    }
-
-    /// Picks the harness a repair-style launch in `repo` runs on, and holds one of its slots.
-    pub(crate) fn take_repair_harness(
-        &mut self,
-        world: &WorldView<'_>,
-        repo: &RepoId,
-    ) -> Option<(String, String, String)> {
-        let picked =
-            select_repair_harness(world.config, &self.harnesses, &self.repo_counts, repo, world.snapshot.current_hour)?;
-        self.occupy(&picked.0, repo);
-        Some(picked)
-    }
-
-    fn occupy(&mut self, harness: &str, repo: &RepoId) {
-        if let Some(state) = self.harnesses.iter_mut().find(|state| state.name == harness) {
-            state.busy_slots += 1;
-        }
-        *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
-    }
-
-    pub(crate) fn occupy_terminal(&mut self, terminal: &TerminalInfo) {
-        if let Some(harness) = terminal.labels.get(HARNESS_LABEL)
-            && let Some(state) = self.harnesses.iter_mut().find(|state| &state.name == harness)
-        {
-            state.busy_slots += 1;
-        }
-        if let Some(repo_str) = terminal.labels.get(REPO_LABEL)
-            && let Ok(repo) = RepoId::parse(repo_str)
-        {
-            *self.repo_counts.entry(repo).or_insert(0) += 1;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -597,13 +553,15 @@ mod tests {
     use crate::labels::{EgregoreLabel, Priority};
     use crate::ports::{
         BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
-        IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
+        HeldMessage, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity,
+        TerminalInfo,
     };
 
     use super::{
-        CiRepair, ClaimRelease, Dispatch, IssueReturn, Reconciler, SpecHandover, StackedPullRequests, WorktreeCleanup,
-        forecast_dispatch,
+        CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover,
+        StackedPullRequests, WorktreeCleanup, forecast_dispatch,
     };
+    use crate::daemon::slots::{WaitingOn, waiting_on};
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
@@ -1473,7 +1431,7 @@ default_effort = "high"
     }
 
     #[test]
-    fn ci_repair_messages_idle_or_done_implementing_agent_even_with_zero_slots() {
+    fn with_zero_slots_a_daemon_agents_ci_repair_is_held_while_an_agent_outside_the_daemon_still_hears_of_it() {
         let green = repo("acme/green");
         let cfg = DaemonConfig::parse(
             "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 0\nnighttime_slots = 0\n",
@@ -1507,14 +1465,14 @@ default_effort = "high"
         let intents = CiRepair.reconcile(&view);
 
         assert_eq!(intents.len(), 2);
-        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(c) } = &intents[0].effect
-        else {
-            panic!("expected message intent, got {:?}", intents[0].effect);
-        };
-        assert_eq!(terminal, "t-wt");
-        assert_eq!(c.pr_number, 12);
-        assert!(message.contains("https://ci.example/12"), "{message}");
-
+        assert_eq!(
+            intents[0].effect,
+            Effect::HoldMessage(HeldMessage {
+                terminal: "t-wt".to_owned(),
+                about: "CI repair for pull request #12".to_owned(),
+                reason: "no free claude slot (0 of 0 held)".to_owned(),
+            })
+        );
         let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(c) } = &intents[1].effect
         else {
             panic!("expected message intent, got {:?}", intents[1].effect);
@@ -1915,5 +1873,214 @@ default_effort = "high"
         }
 
         assert_eq!(reconcile_stacks(&world), Vec::new());
+    }
+
+    const WAITING_BRANCH: &str = "egregore/issue-5";
+    const WAITING_PATH: &str = "/repo/.agents/worktrees/issue-5";
+
+    fn claude_slots(slots: usize) -> DaemonConfig {
+        DaemonConfig::parse(&format!(
+            "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\n\
+             daytime_slots = {slots}\nnighttime_slots = {slots}\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n"
+        ))
+        .expect("config")
+    }
+
+    fn daemon_agent(address: &str, cwd: &str, issue: &str, stage: &str, status: &str) -> TerminalInfo {
+        TerminalInfo { cwd: PathBuf::from(cwd), ..agent_on(address, &repo("acme/green"), issue, stage, status) }
+    }
+
+    fn failed_ci() -> HeadCi {
+        failed_pr(50, WAITING_BRANCH).ci
+    }
+
+    /// acme/green holding `issues` and issue #5's open pull request #50, whose head CI is `ci`, checked out in its
+    /// worktree.
+    fn slot_project(ci: HeadCi, issues: Vec<QueuedIssue>) -> ProjectWorld {
+        ProjectWorld {
+            open_prs: Observed::Fresh(vec![OpenPullRequest { ci, ..failed_pr(50, WAITING_BRANCH) }]),
+            checkouts: Observed::Fresh(vec![Checkout {
+                path: PathBuf::from(WAITING_PATH),
+                branch: WAITING_BRANCH.to_owned(),
+                head: "h".to_owned(),
+            }]),
+            ..plain_project(&repo("acme/green"), issues)
+        }
+    }
+
+    /// A pass's view of one project, with an overlay that collects what earlier reconcilers did.
+    struct SlotWorld {
+        config: DaemonConfig,
+        snapshot: WorldSnapshot,
+        diff: WorldDiff,
+        ledger: LedgerSnapshot,
+        overlay: PassOverlay,
+    }
+
+    impl SlotWorld {
+        fn new(config: DaemonConfig, project: ProjectWorld, terminals: Vec<TerminalInfo>) -> Self {
+            Self {
+                config,
+                snapshot: WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 },
+                diff: WorldDiff::default(),
+                ledger: LedgerSnapshot::default(),
+                overlay: PassOverlay::default(),
+            }
+        }
+
+        fn view(&self) -> WorldView<'_> {
+            WorldView {
+                config: &self.config,
+                snapshot: &self.snapshot,
+                diff: &self.diff,
+                ledger: &self.ledger,
+                overlay: &self.overlay,
+            }
+        }
+
+        fn run(&self, reconciler: &dyn Reconciler) -> Vec<Intent> {
+            reconciler.reconcile(&self.view())
+        }
+
+        /// Runs `DEFAULT_RECONCILERS` in order, folding each one's messages, launches and claims into the overlay as
+        /// the executor would, and names each message and launch.
+        fn pass(&mut self) -> Vec<String> {
+            let mut acted = Vec::new();
+            for reconciler in DEFAULT_RECONCILERS {
+                for intent in self.run(reconciler) {
+                    acted.extend(self.fold(&intent));
+                }
+            }
+            acted
+        }
+
+        fn fold(&mut self, intent: &Intent) -> Option<String> {
+            if let Effect::ClaimIssue { issue_id } = &intent.effect {
+                self.overlay.claim_issue(&intent.repo, issue_id);
+            }
+            if let Effect::MessageAgent { terminal, .. } = &intent.effect {
+                self.overlay.message_terminal(terminal.clone());
+                return Some(format!("message {terminal}"));
+            }
+            let Effect::LaunchAgent(launch) = &intent.effect else {
+                return None;
+            };
+            let (LaunchIntent::HandOver { plan, .. } | LaunchIntent::Spec(plan) | LaunchIntent::Implement(plan)) =
+                launch.as_ref()
+            else {
+                panic!("unexpected launch {launch:?}");
+            };
+            let act = if matches!(launch.as_ref(), LaunchIntent::HandOver { .. }) { "hand over" } else { "launch" };
+            let address = format!("new-{}", self.overlay.launched_agents.len());
+            let agent = term(&address, "/new", "working", Some(&plan.harness), Some(&intent.repo));
+            self.overlay.launched_agents.push(agent);
+            Some(format!("{act} {}", plan.issue.issue_id))
+        }
+    }
+
+    #[test]
+    fn a_waiting_agent_holds_no_slot_so_a_ready_issue_takes_it() {
+        let green = repo("acme/green");
+        let world = SlotWorld::new(
+            claude_slots(1),
+            slot_project(HeadCi::Unfinished, vec![issue_at(&green, 8, IssueStage::Ready)]),
+            vec![daemon_agent("t5", WAITING_PATH, "#5", "implement", "idle")],
+        );
+
+        let intents = world.run(&Dispatch);
+
+        assert_eq!(intents.len(), 2, "{intents:?}");
+        let [LaunchIntent::Implement(plan)] = launches(&intents)[..] else {
+            panic!("expected one implementing agent, got {intents:?}");
+        };
+        assert_eq!((&plan.issue.issue_id, plan.harness.as_str()), (&IssueId::GitHub(8), "claude"));
+        assert_eq!(intents[1], Intent::claim_issue(green, IssueId::GitHub(8), 0));
+        assert_eq!(waiting_on(&world.view(), &world.snapshot.terminals[0]), Some(WaitingOn::Ci));
+    }
+
+    #[test]
+    fn a_due_ci_repair_takes_the_slot_back_and_the_ready_issue_waits_for_one() {
+        let green = repo("acme/green");
+        let mut world = SlotWorld::new(
+            claude_slots(1),
+            slot_project(failed_ci(), vec![issue_at(&green, 8, IssueStage::Ready)]),
+            vec![daemon_agent("t5", WAITING_PATH, "#5", "implement", "idle")],
+        );
+
+        let intents = world.run(&CiRepair);
+        world.overlay.message_terminal("t5");
+        let forecast = forecast_dispatch(&world.view());
+
+        assert!(
+            matches!(&intents[..], [Intent { effect: Effect::MessageAgent { terminal, .. }, .. }] if terminal == "t5"),
+            "{intents:?}"
+        );
+        assert!(forecast.dispatched.is_empty(), "{forecast:?}");
+        let waiting: Vec<(IssueId, WaitReason)> =
+            forecast.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.reason)).collect();
+        assert_eq!(waiting, [(IssueId::GitHub(8), WaitReason::NoFreeHarness)]);
+    }
+
+    #[test]
+    fn a_ci_repair_for_an_agent_on_a_full_harness_is_held_and_never_launched_beside_it() {
+        let world = SlotWorld::new(
+            claude_slots(1),
+            slot_project(failed_ci(), Vec::new()),
+            vec![
+                daemon_agent("t5", WAITING_PATH, "#5", "implement", "idle"),
+                daemon_agent("t9", "/repo/.agents/worktrees/issue-9", "#9", "implement", "working"),
+            ],
+        );
+
+        let intents = world.run(&CiRepair);
+
+        let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
+        assert_eq!(
+            effects,
+            [&Effect::HoldMessage(HeldMessage {
+                terminal: "t5".to_owned(),
+                about: "CI repair for pull request #50".to_owned(),
+                reason: "no free claude slot (1 of 1 held)".to_owned(),
+            })]
+        );
+    }
+
+    #[test]
+    fn a_stack_message_for_an_agent_on_a_full_harness_is_held_while_the_base_still_moves() {
+        let mut snapshot = stacked_world(RECORDED_BASE, merged_into_main(), Some("idle"));
+        snapshot.terminals.push(term("t9", "/elsewhere", "working", Some("claude"), Some(&repo("acme/green"))));
+
+        let intents = settle_stacks(&snapshot);
+
+        let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
+        let held = Effect::HoldMessage(HeldMessage {
+            terminal: "t7".to_owned(),
+            about: "the merge of pull request #87 under pull request #105".to_owned(),
+            reason: "no free claude slot (1 of 1 held)".to_owned(),
+        });
+        assert_eq!(effects, [&move_onto_main(), &held]);
+        assert!(intents.iter().all(|intent| intent.key.is_none()), "a held hand-over records nothing: {intents:?}");
+    }
+
+    #[test]
+    fn free_slots_go_to_pull_request_work_then_spec_handovers_then_the_queue() {
+        let green = repo("acme/green");
+        let pass = |slots| {
+            let issues = vec![issue_at(&green, 6, IssueStage::InProgress), issue_at(&green, 8, IssueStage::Ready)];
+            let mut world = SlotWorld::new(
+                claude_slots(slots),
+                ProjectWorld { spec_enabled: true, ..slot_project(failed_ci(), issues) },
+                vec![
+                    daemon_agent("t5", WAITING_PATH, "#5", "implement", "idle"),
+                    daemon_agent("t6", "/repo/.agents/worktrees/issue-6", "#6", "spec", "done"),
+                ],
+            );
+            world.ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(6)), 1);
+            world.pass()
+        };
+
+        assert_eq!(pass(1), ["message t5"]);
+        assert_eq!(pass(2), ["message t5", "hand over #6"]);
+        assert_eq!(pass(3), ["message t5", "hand over #6", "launch #8"]);
     }
 }

@@ -14,7 +14,7 @@ use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
-    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
+    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, HeldMessage, IssueId, LedgerStore, OverrideRecord,
     ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecSubmission, StackedBase,
     StatusVerdict, TriageVerdictRecord,
 };
@@ -1103,6 +1103,14 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn stacked_bases(&self, _repo: &RepoId) -> Result<Vec<StackedBase>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn replace_held_messages(&self, _repo: &str, _held: &[HeldMessage], _at_epoch_secs: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn held_messages(&self, _repo: &str) -> Result<Vec<(HeldMessage, u64)>, Error> {
         Err(unused_ledger_method())
     }
 }

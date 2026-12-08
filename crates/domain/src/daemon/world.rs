@@ -578,12 +578,20 @@ impl<'a> WorldView<'a> {
         is_busy_status(&terminal.status_state) || self.overlay.messaged_terminals.contains(&terminal.address)
     }
 
-    /// Counts busy factory terminals per repository.
+    /// Returns whether `terminal` holds a slot on its harness: a daemon agent holds one while it works or once the
+    /// daemon messaged it this pass, and gives it up when it goes idle, done, or into error, though its terminal and
+    /// claim stay.
+    #[must_use]
+    pub fn holds_slot(&self, terminal: &TerminalInfo) -> bool {
+        terminal.labels.contains_key(HARNESS_LABEL) && self.is_terminal_busy(terminal)
+    }
+
+    /// Counts the agents holding a slot per repository.
     #[must_use]
     pub fn active_runs_by_repo(&self) -> BTreeMap<RepoId, usize> {
         let mut counts = BTreeMap::new();
         for term in self.active_terminals() {
-            if self.is_terminal_busy(term)
+            if self.holds_slot(term)
                 && let Some(repo_str) = term.labels.get(REPO_LABEL)
                 && let Ok(repo) = RepoId::parse(repo_str)
             {
