@@ -19,8 +19,9 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender, HarnessLauncher,
-    IssueId, LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, RunRecord, SleepInhibitor,
-    SnagInput, SnagRecord, SpecSubmission, StatusVerdict, TerminalActivity, TerminalInfo, TriageVerdictRecord,
+    IssueId, LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord,
+    SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StatusVerdict, TerminalActivity, TerminalInfo,
+    TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -266,6 +267,12 @@ impl LedgerStore for FaultyLedger {
     }
     fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
         self.inner.spec_submitted(repo, issue, episode)
+    }
+    fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
+        self.inner.record_resolution(resolution)
+    }
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<Resolution>> {
+        self.inner.resolution_on_branch(repo, branch)
     }
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
         let call = self.cooldown_calls.fetch_add(1, Ordering::Relaxed) + 1;

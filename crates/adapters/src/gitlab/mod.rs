@@ -84,8 +84,6 @@ impl GitLabAdapter {
         if add.is_empty() && remove.is_empty() {
             return Ok(());
         }
-        let project = self.encoded_project();
-        let path = format!("/projects/{project}/issues/{iid}");
         let mut payload = serde_json::Map::new();
         if !add.is_empty() {
             payload.insert("add_labels".to_owned(), serde_json::Value::String(add.join(",")));
@@ -93,8 +91,12 @@ impl GitLabAdapter {
         if !remove.is_empty() {
             payload.insert("remove_labels".to_owned(), serde_json::Value::String(remove.join(",")));
         }
-        let body = serde_json::Value::Object(payload);
-        let _: serde_json::Value = self.rest_put(&path, Some(&body))?;
+        self.update_issue(iid, &serde_json::Value::Object(payload))
+    }
+
+    fn update_issue(&self, iid: u64, payload: &serde_json::Value) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let _: serde_json::Value = self.rest_put(&path, Some(payload))?;
         Ok(())
     }
 
@@ -108,15 +110,18 @@ impl GitLabAdapter {
         let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
         let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
         let found_id = existing.into_iter().rev().find(|n| n.body.contains(FEEDBACK_MARKER)).map(|n| n.id);
-        let payload = serde_json::json!({ "body": body });
 
-        if let Some(note_id) = found_id {
-            let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
-            let _: serde_json::Value = self.rest_put(&patch_path, Some(&payload))?;
-        } else {
-            let post_path = format!("/projects/{project}/issues/{iid}/notes");
-            let _: serde_json::Value = self.rest_post(&post_path, &payload)?;
-        }
+        let Some(note_id) = found_id else {
+            return self.post_note(iid, body);
+        };
+        let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
+        let _: serde_json::Value = self.rest_put(&patch_path, Some(&serde_json::json!({ "body": body })))?;
+        Ok(())
+    }
+
+    fn post_note(&self, iid: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}/notes", self.encoded_project());
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
     }
 
@@ -325,6 +330,13 @@ impl IssueTracker for GitLabAdapter {
             body.push_str(reason);
         }
         self.upsert_feedback_note(iid, &body)
+    }
+
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.post_note(iid, comment)?;
+        let close = serde_json::json!({ "add_labels": EgregoreLabel::Duplicate.name(), "state_event": "close" });
+        self.update_issue(iid, &close)
     }
 
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {

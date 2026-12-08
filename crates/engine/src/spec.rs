@@ -2,10 +2,11 @@
 
 use std::fmt;
 
-use egregore_domain::daemon::effect::{CLAIM, issue_subject};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{DaemonLog, IssueId, IssueTracker, LedgerStore, RepoId, SentBackBy, SpecSubmission};
+
+use crate::claim::current_episode;
 
 /// Ports a spec submission writes through.
 pub struct SpecDesk<'a> {
@@ -32,7 +33,7 @@ impl SpecDesk<'_> {
         if spec.trim().is_empty() {
             return Err(Error::Validation("the spec is empty".to_owned()));
         }
-        let episode = self.current_episode(repo, issue)?;
+        let episode = current_episode(self.ledger, repo, issue)?;
         self.tracker.write_spec(issue, spec)?;
         let submission =
             SpecSubmission { repo: repo.clone(), issue: issue.clone(), episode, commit: commit.to_owned() };
@@ -53,14 +54,5 @@ impl SpecDesk<'_> {
         }
         self.tracker.mark_not_ready(issue, SentBackBy::SpecAgent, &[reason.to_owned()])?;
         self.log.record(&DaemonEvent::SpecBlocked { repo, issue_id: issue, reason })
-    }
-
-    fn current_episode(&self, repo: &RepoId, issue: &IssueId) -> Result<u64> {
-        let claims = self.ledger.count_effects(CLAIM, &issue_subject(repo, issue))?;
-        claims.checked_sub(1).ok_or_else(|| {
-            Error::Validation(format!(
-                "{repo} {issue} has no claim in this ledger; only a daemon-claimed issue takes a spec"
-            ))
-        })
     }
 }

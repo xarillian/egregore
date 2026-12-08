@@ -337,6 +337,16 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &body)
     }
 
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.post_comment(number, comment)?;
+        self.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
+        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
+        let close = serde_json::json!({ "state": "closed", "state_reason": "completed" });
+        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&close))?;
+        Ok(())
+    }
+
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
         let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);

@@ -91,7 +91,7 @@ auto_merge = "squash"
                         "labels": { "nodes": [{ "name": "Enhancement" }] },
                         "comments": { "nodes": [] },
                         "inverseRelations": { "nodes": [] },
-                        "team": { "states": { "nodes": [] } }
+                        "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [] } }
                     }
                 }
             })

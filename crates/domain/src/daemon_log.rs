@@ -47,6 +47,11 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         reason: &'a str,
     },
+    IssueResolved {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        episode: u64,
+    },
     RepairLaunched {
         repo: &'a RepoId,
         pr_number: u64,
@@ -146,6 +151,7 @@ pub struct AgentTerminal {
 pub enum CleanupReason {
     PullRequestMerged,
     PullRequestClosed,
+    IssueResolved,
 }
 
 impl DaemonEvent<'_> {
@@ -185,6 +191,10 @@ impl DaemonEvent<'_> {
             Self::SpecBlocked { repo, issue_id, reason } => {
                 format!("Spec agent sent {} back to under-specified: {reason}", issue_ref(repo, issue_id))
             }
+            Self::IssueResolved { repo, issue_id, episode } => format!(
+                "Closed {} as already solved (egregore:duplicate) in claim episode {episode}.",
+                issue_ref(repo, issue_id)
+            ),
             Self::RepairLaunched { repo, pr_number, failed_run_url, agent } => format!(
                 "Repairing {repo} pull request #{pr_number}, whose CI failed in {failed_run_url}, {}.",
                 describe_agent(agent)
@@ -244,6 +254,7 @@ impl CleanupReason {
         match self {
             Self::PullRequestMerged => "its pull request merged",
             Self::PullRequestClosed => "its pull request was closed",
+            Self::IssueResolved => "its issue was closed as already solved",
         }
     }
 }
@@ -450,6 +461,17 @@ mod tests {
     }
 
     #[test]
+    fn a_resolution_names_the_issue_its_label_and_its_episode() {
+        let resolved = describe(&DaemonEvent::IssueResolved {
+            repo: &repo("acme/app"),
+            issue_id: &IssueId::GitHub(12),
+            episode: 0,
+        });
+
+        assert_eq!(resolved, "Closed acme/app#12 as already solved (egregore:duplicate) in claim episode 0.");
+    }
+
+    #[test]
     fn a_repair_names_the_pull_request_its_failed_run_and_the_agent_terminal() {
         let (green, agent) = (repo("acme/green"), agent());
 
@@ -529,6 +551,7 @@ mod tests {
             "Removed worktree /wt/issue-1 (branch egregore/issue-1) because its pull request merged."
         );
         assert!(removed(CleanupReason::PullRequestClosed).ends_with("because its pull request was closed."));
+        assert!(removed(CleanupReason::IssueResolved).ends_with("because its issue was closed as already solved."));
     }
 
     #[test]

@@ -15,7 +15,8 @@ use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
     ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    ProjectMirrorState, RepoId, RunRecord, SnagInput, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
+    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecSubmission, StatusVerdict,
+    TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
@@ -245,7 +246,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
                         "labels": { "nodes": [] },
                         "comments": { "nodes": [] },
                         "inverseRelations": { "nodes": [] },
-                        "team": { "states": { "nodes": [] } }
+                        "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [] } }
                     }
                 }
             })
@@ -1000,6 +1001,14 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn spec_submitted(&self, _repo: &RepoId, _issue: &IssueId, _episode: u64) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_resolution(&self, _resolution: &Resolution) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn resolution_on_branch(&self, _repo: &RepoId, _branch: &str) -> Result<Option<Resolution>, Error> {
         Err(unused_ledger_method())
     }
 

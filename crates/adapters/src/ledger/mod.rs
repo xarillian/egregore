@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
-    RepoId, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
+    RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -117,6 +118,16 @@ CREATE TABLE IF NOT EXISTS spec_submissions (
     episode INTEGER NOT NULL,
     commit_sha TEXT NOT NULL,
     submitted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, issue, episode)
+);
+
+CREATE TABLE IF NOT EXISTS resolutions (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    tracker TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (repo, issue, episode)
 );
 
@@ -441,6 +452,47 @@ impl LedgerStore for SqliteLedger {
             .map_err(|err| Error::Database(err.to_string()))
     }
 
+    fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
+        let Resolution { repo, issue, episode, branch } = resolution;
+        let episode =
+            i64::try_from(*episode).map_err(|err| Error::Database(format!("claim episode overflow: {err}")))?;
+        self.conn
+            .execute(
+                "INSERT INTO resolutions (repo, issue, tracker, episode, branch) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(repo, issue, episode) DO UPDATE SET
+                     tracker = excluded.tracker,
+                     branch = excluded.branch,
+                     resolved_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+                params![repo.to_string(), issue.to_string(), tracker_name(issue), episode, branch],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<Resolution>> {
+        let row: Option<(String, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT issue, tracker, episode FROM resolutions WHERE repo = ?1 AND branch = ?2
+                 ORDER BY resolved_at DESC, episode DESC LIMIT 1",
+                params![repo.to_string(), branch],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let Some((issue, tracker, episode)) = row else {
+            return Ok(None);
+        };
+        let episode =
+            u64::try_from(episode).map_err(|err| Error::Database(format!("negative claim episode: {err}")))?;
+        Ok(Some(Resolution {
+            repo: repo.clone(),
+            issue: parse_stored_issue(&issue, &tracker)?,
+            episode,
+            branch: branch.to_owned(),
+        }))
+    }
+
     fn is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
         self.conn
             .query_row(
@@ -705,12 +757,31 @@ fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
     raw.map(|at| u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))).transpose()
 }
 
+/// Names the tracker an issue ID belongs to, since GitHub and GitLab issues both display as `#12`.
+const fn tracker_name(issue: &IssueId) -> &'static str {
+    match issue {
+        IssueId::GitHub(_) => "github",
+        IssueId::GitLab(_) => "gitlab",
+        IssueId::Linear(_) => "linear",
+    }
+}
+
+fn parse_stored_issue(issue: &str, tracker: &str) -> Result<IssueId> {
+    let kind = match tracker {
+        "github" => TrackerKind::GitHub,
+        "gitlab" => TrackerKind::GitLab,
+        "linear" => TrackerKind::Linear,
+        other => return Err(Error::Database(format!("unknown tracker `{other}` stored for issue {issue}"))),
+    };
+    IssueId::parse_for_tracker(issue, kind)
+}
+
 #[cfg(test)]
 mod tests {
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
         ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-        SpecSubmission, StatusVerdict, TriageVerdictRecord,
+        Resolution, SpecSubmission, StatusVerdict, TriageVerdictRecord,
     };
 
     use super::SqliteLedger;
@@ -757,6 +828,32 @@ mod tests {
             .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
             .expect("rows");
         assert_eq!(commits, ["bbb"]);
+    }
+
+    #[test]
+    fn a_branch_reports_its_latest_resolution_and_no_other_branch_or_repo_sees_it() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let resolution = |issue: IssueId, episode: u64, branch: &str| Resolution {
+            repo: repo.clone(),
+            issue,
+            episode,
+            branch: branch.to_owned(),
+        };
+        let reopened = resolution(IssueId::GitLab(7), 1, "egregore/issue-7");
+
+        ledger.record_resolution(&resolution(IssueId::GitLab(7), 0, "egregore/issue-7")).expect("first close");
+        ledger.record_resolution(&reopened).expect("close after a reopen");
+        ledger.record_resolution(&resolution(IssueId::Linear("OPS-3".to_owned()), 0, "ops-3")).expect("linear");
+
+        assert_eq!(ledger.resolution_on_branch(&repo, "egregore/issue-7").expect("query"), Some(reopened));
+        assert_eq!(
+            ledger.resolution_on_branch(&repo, "ops-3").expect("query").map(|r| r.issue),
+            Some(IssueId::Linear("OPS-3".to_owned()))
+        );
+        assert_eq!(ledger.resolution_on_branch(&repo, "egregore/issue-8").expect("other branch"), None);
+        let other_repo = RepoId::parse("acme/other").expect("repo");
+        assert_eq!(ledger.resolution_on_branch(&other_repo, "egregore/issue-7").expect("other repo"), None);
     }
 
     #[test]

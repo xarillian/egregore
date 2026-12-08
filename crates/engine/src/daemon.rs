@@ -657,6 +657,26 @@ mod tests {
     }
 
     #[test]
+    fn the_implementing_agent_checks_the_default_branch_first_and_resolves_an_already_solved_issue() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        let check = prompt.find("## Before you change anything").expect("check section");
+        let implement = prompt.find("Follow `implementation-flow`").expect("implementation steps");
+        assert!(check < implement, "the check comes before implementing: {prompt}");
+        assert!(prompt.contains("Run `git fetch origin trunk` and read `origin/trunk`."), "{prompt}");
+        assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
+        assert!(
+            prompt
+                .contains("lists each acceptance criterion with the commit, pull request, file, or test that meets it"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("`egregore resolve 12 --file <path>`"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
     fn the_implementing_agent_reads_the_issue_description_spec_section_included() {
         let issue = issue();
         let description =

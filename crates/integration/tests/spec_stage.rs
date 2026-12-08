@@ -187,9 +187,9 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
                 "labels": { "nodes": [] },
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
-                "team": { "states": { "nodes": [
-                    { "id": "st-in-progress", "name": "In Progress" },
-                    { "id": "st-not-ready", "name": not_ready }
+                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                    { "id": "st-in-progress", "name": "In Progress", "type": "started" },
+                    { "id": "st-not-ready", "name": not_ready, "type": "unstarted" }
                 ] } }
             } })
         };
