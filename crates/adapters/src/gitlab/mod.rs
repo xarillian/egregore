@@ -7,16 +7,17 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::{AutoMergeMode, ForgeConfig};
+use egregore_domain::config::{ForgeConfig, MergeMethod};
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest,
     CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
-    CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
-    RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent, IssueId,
+    IssueReadinessState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest, PrReview, PullRequest,
+    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict,
+    TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -178,6 +179,10 @@ impl GitLabAdapter {
         let response =
             self.apply_headers(self.agent.post(&url)).send_json(body).map_err(|err| Error::Http(err.to_string()))?;
         read_json_response("POST", path, response)
+    }
+
+    fn put_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        self.apply_headers(self.agent.put(&format!("{}{path}", self.api_base_url)))
     }
 
     fn rest_put<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: Option<&B>) -> Result<T> {
@@ -527,12 +532,44 @@ impl CodeForge for GitLabAdapter {
         Ok(())
     }
 
+    fn branch_head_sha(&self, branch: &str) -> Result<String> {
+        let path =
+            format!("/projects/{}/repository/branches/{}", self.encoded_project(), crate::encode_path_segment(branch));
+        let branch: GitLabBranch = self.rest_get(&path)?;
+        Ok(branch.commit.id)
+    }
+
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/repository/merge_base?refs%5B%5D={descendant}&refs%5B%5D={ancestor}");
+        let merge_base: GitLabCommitId = self.rest_get(&path)?;
+        Ok(merge_base.id == ancestor)
+    }
+
+    /// Leaves `Merge` and `Rebase` to the project's own merge method, since GitLab's merge call chooses only whether
+    /// to squash.
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
+        let path = format!("/projects/{}/merge_requests/{number}/merge", self.encoded_project());
+        let payload = serde_json::json!({ "sha": head_sha, "squash": method == MergeMethod::Squash });
+        crate::put_head_guarded(self.put_request(&path), &path, &payload, Some(409))
+    }
+
+    fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("/projects/{}/merge_requests/{number}/rebase", self.encoded_project());
+        crate::put_head_guarded(self.put_request(&path), &path, &serde_json::json!({}), None)
+    }
+
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let project = self.encoded_project();
-        let path = format!("/projects/{project}/merge_requests?state=opened&per_page=50");
+        // Without the recheck, GitLab may leave `merge_status` unchecked until someone opens the merge request.
+        let path =
+            format!("/projects/{project}/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true");
         let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
         let mut out = Vec::with_capacity(open_mrs.len());
         for mr in open_mrs {
+            let review_triage = self.review_triage_verdict(&mr.sha)?;
+            let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
+            let mergeable = mr.mergeability();
             out.push(OpenPullRequest {
                 number: mr.iid,
                 title: mr.title,
@@ -541,9 +578,11 @@ impl CodeForge for GitLabAdapter {
                 base_ref: mr.target_branch,
                 labels: mr.labels,
                 ci: self.head_ci(&mr.sha)?,
-                review_triage: self.review_triage_verdict(&mr.sha)?,
+                review_triage,
                 body: mr.description.unwrap_or_default(),
                 label_actors: Vec::new(),
+                mergeable,
+                unresolved_threads: passed && self.has_unresolved_threads(mr.iid)?,
             });
         }
         Ok(out)
@@ -649,20 +688,6 @@ impl CodeForge for GitLabAdapter {
         Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
     }
 
-    fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {
-        if mode == AutoMergeMode::Off {
-            return Ok(());
-        }
-        let project = self.encoded_project();
-        let path = format!("/projects/{project}/merge_requests/{pr_node_id}/merge");
-        let payload = serde_json::json!({
-            "merge_when_pipeline_succeeds": true,
-            "squash": mode == AutoMergeMode::Squash,
-        });
-        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
-        Ok(())
-    }
-
     fn environment_secret_names(&self, _environment: &str) -> Result<Option<Vec<String>>> {
         Err(Error::Forge("listing GitLab environment variables is not supported".to_owned()))
     }
@@ -750,6 +775,13 @@ impl GitLabAdapter {
             .into_iter()
             .max_by_key(|status| status.id)
             .map(|status| StatusVerdict { state: status.status, description: status.description.unwrap_or_default() }))
+    }
+
+    /// Returns whether a resolvable thread on merge request `iid` is unresolved.
+    fn has_unresolved_threads(&self, iid: u64) -> Result<bool> {
+        let path = format!("/projects/{}/merge_requests/{iid}/discussions", self.encoded_project());
+        let threads: Vec<GitLabThread> = self.rest_pages(&path)?;
+        Ok(threads.iter().flat_map(|thread| &thread.notes).any(|note| note.resolvable && note.resolved != Some(true)))
     }
 
     /// Lists the notes created at or after `since` on `noteable`, each paired with its author's user ID. System notes,
@@ -996,6 +1028,66 @@ struct GitLabOpenMr {
     #[serde(default)]
     labels: Vec<String>,
     description: Option<String>,
+    #[serde(default)]
+    has_conflicts: bool,
+    #[serde(default)]
+    merge_status: Option<String>,
+    #[serde(default)]
+    detailed_merge_status: Option<String>,
+}
+
+impl GitLabOpenMr {
+    fn mergeability(&self) -> Mergeability {
+        match self.merge_status.as_deref() {
+            None | Some("unchecked" | "checking" | "cannot_be_merged_recheck") => Mergeability::Unknown,
+            Some(_) if self.has_conflicts => Mergeability::Conflicting,
+            Some(_) if self.refused_for_the_maintainer() => Mergeability::Blocked,
+            Some(_) => Mergeability::Clean,
+        }
+    }
+
+    /// Returns whether GitLab would refuse the merge for a reason the daemon does not settle itself. A branch behind
+    /// its target, CI, and unresolved threads are left out, since the daemon handles each of them on its own.
+    fn refused_for_the_maintainer(&self) -> bool {
+        self.detailed_merge_status.as_deref().is_some_and(|status| {
+            !matches!(
+                status,
+                "mergeable"
+                    | "need_rebase"
+                    | "ci_must_pass"
+                    | "ci_still_running"
+                    | "discussions_not_resolved"
+                    | "conflict"
+                    | "unchecked"
+                    | "checking"
+                    | "preparing"
+                    | "approvals_syncing"
+            )
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabThread {
+    notes: Vec<GitLabThreadNote>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabThreadNote {
+    #[serde(default)]
+    resolvable: bool,
+    /// GitLab sends this only on a resolvable note.
+    resolved: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabBranch {
+    commit: GitLabCommitId,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabCommitId {
+    id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1065,4 +1157,38 @@ struct GitLabLabel {
     name: String,
     color: String,
     description: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::ports::Mergeability;
+
+    use super::GitLabOpenMr;
+
+    fn mergeability(merge_status: &str, detailed_merge_status: &str) -> Mergeability {
+        let mr: GitLabOpenMr = serde_json::from_value(serde_json::json!({
+            "iid": 7,
+            "title": "Seven",
+            "sha": "sha-7",
+            "source_branch": "egregore/issue-7",
+            "merge_status": merge_status,
+            "detailed_merge_status": detailed_merge_status,
+        }))
+        .expect("merge request");
+        mr.mergeability()
+    }
+
+    #[test]
+    fn a_merge_request_waiting_on_the_maintainer_reads_as_blocked() {
+        for status in ["not_approved", "draft_status", "blocked_status", "requested_changes"] {
+            assert_eq!(mergeability("can_be_merged", status), Mergeability::Blocked, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_merge_request_the_daemon_can_bring_up_to_date_reads_as_clean() {
+        for status in ["mergeable", "need_rebase", "ci_must_pass", "discussions_not_resolved"] {
+            assert_eq!(mergeability("can_be_merged", status), Mergeability::Clean, "{status}");
+        }
+    }
 }

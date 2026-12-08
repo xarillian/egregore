@@ -18,10 +18,10 @@ use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender, HarnessLauncher,
-    IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord,
-    SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity,
-    TerminalInfo, TriageVerdictRecord,
+    AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender,
+    HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord, ProjectMirrorState, RepoId,
+    Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
+    TabNaming, TerminalActivity, TerminalInfo, TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -345,6 +345,12 @@ impl LedgerStore for FaultyLedger {
     }
     fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
         self.inner.stacked_bases(repo)
+    }
+    fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
+        self.inner.record_branch_update(repo, update)
+    }
+    fn latest_branch_updates(&self, repo: &RepoId) -> Result<Vec<BranchUpdate>> {
+        self.inner.latest_branch_updates(repo)
     }
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         self.inner.upsert_snag(fingerprint, input)

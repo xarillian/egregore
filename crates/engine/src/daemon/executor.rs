@@ -3,20 +3,22 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use egregore_domain::config::MergeMethod;
 use egregore_domain::daemon::comment_handover::{
     AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
 };
+use egregore_domain::daemon::conflict_handover::ConflictRepair;
 use egregore_domain::daemon::effect::{
     Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent, StackOutcome,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
-use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent};
+use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent, QueueStep};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, AgentStage, AgentWork, ForgeComment, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord,
-    TabNaming,
+    AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, IssueId, LaunchOutcome,
+    ManagedWorktree, RepoId, RunRecord, TabNaming,
 };
 use egregore_domain::servitor::Servitor;
 
@@ -24,6 +26,7 @@ use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("../comment_handover_prompt.md");
+const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../conflict_repair_prompt.md");
 
 /// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
 pub(super) struct Executor<'p> {
@@ -44,6 +47,8 @@ enum Applied {
     Done,
     Duplicate,
     RateLimited,
+    /// The forge refused a write because the branch moved, so the effect's key stays unrecorded for a later pass.
+    Deferred,
 }
 
 struct Failure {
@@ -114,7 +119,7 @@ impl Executor<'_> {
             }
             match self.apply_intent(intent, snapshot, overlay, summary) {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
-                Ok(Applied::Done | Applied::Duplicate) => {}
+                Ok(Applied::Done | Applied::Duplicate | Applied::Deferred) => {}
                 Err(failure) => {
                     self.skip(reconciler, &scope.1, &failure)?;
                     skipped_scopes.insert(scope);
@@ -167,8 +172,14 @@ impl Executor<'_> {
             Effect::ChangePullRequestBase { pr_number, underneath, from, to } => {
                 self.change_base(&intent.repo, *pr_number, *underneath, from, to)?
             }
-            Effect::ConcludeStackHandover => Applied::Done,
+            Effect::ConcludeHandover => Applied::Done,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
+            Effect::MergePullRequest { pr_number, head_sha, method } => {
+                self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method)?
+            }
+            Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } => {
+                self.update_branch(&intent.repo, *pr_number, head_sha, default_tip)?
+            }
         };
         if applied == Applied::Done
             && let Some(key) = &intent.key
@@ -217,28 +228,23 @@ impl Executor<'_> {
                 self.issue_agent(plan, AgentStage::Implement, snapshot, overlay)?
             }
             LaunchIntent::CiRepair { candidate, checkout, harness, model, effort } => {
-                let project = self.project(&candidate.repo)?;
                 let worktree = match checkout {
                     Some(existing) => existing.clone(),
-                    None => self.open_worktree(project, &format!("pr-{}", candidate.pr_number), &candidate.head_ref)?,
+                    None => {
+                        let project = self.project(&candidate.repo)?;
+                        self.open_worktree(project, &format!("pr-{}", candidate.pr_number), &candidate.head_ref)?
+                    }
                 };
-                let taken = self.taken_names(snapshot, overlay);
-                let servitor = Servitor::for_pull_request(candidate.pr_number, &candidate.title, &taken);
-                let marker = branch_marker(snapshot, project, &candidate.head_ref, candidate.pr_number);
-                AgentLaunchSpec {
-                    name: servitor.name,
-                    title: servitor.title,
-                    heading: servitor.heading,
-                    repo: candidate.repo.clone(),
-                    harness: harness.clone(),
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    work: AgentWork::Repair { pr_number: candidate.pr_number },
-                    prompt: format_ci_repair_prompt(candidate, &worktree, &marker),
+                let target = RepairTarget {
+                    repo: &candidate.repo,
+                    pr_number: candidate.pr_number,
+                    title: &candidate.title,
+                    head_ref: &candidate.head_ref,
                     worktree,
-                    branch: candidate.head_ref.clone(),
-                    cargo_target_dir: self.cargo_target_dir(project),
-                }
+                };
+                self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
+                    format_ci_repair_prompt(candidate, worktree, marker)
+                })?
             }
             LaunchIntent::Comments { batch, checkout, harness, model, effort } => {
                 let project = self.project(&batch.repo)?;
@@ -266,6 +272,18 @@ impl Executor<'_> {
                     branch: batch.branch.clone(),
                     cargo_target_dir: self.cargo_target_dir(project),
                 }
+            }
+            LaunchIntent::ConflictRepair { conflict, checkout, harness, model, effort } => {
+                let target = RepairTarget {
+                    repo: &conflict.repo,
+                    pr_number: conflict.pr_number,
+                    title: &conflict.title,
+                    head_ref: &conflict.head_ref,
+                    worktree: checkout.clone(),
+                };
+                self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
+                    format_conflict_prompt(conflict, worktree, marker)
+                })?
             }
         };
 
@@ -313,6 +331,10 @@ impl Executor<'_> {
                 self.record_comments(batch, overlay)?;
                 overlay.add_agent(&spec, terminal_address);
                 self.log(&DaemonEvent::CommentsLaunched { batch, agent: &agent })?;
+            }
+            LaunchIntent::ConflictRepair { conflict, .. } => {
+                overlay.add_agent(&spec, terminal_address);
+                self.log(&DaemonEvent::ConflictLaunched { conflict, agent: &agent })?;
             }
         }
         if let TabNaming::Pending { reason } = &tab {
@@ -419,8 +441,58 @@ impl Executor<'_> {
                 self.record_comments(batch, overlay)?;
                 self.log(&DaemonEvent::CommentsMessaged { batch, terminal })?;
             }
+            MessagePurpose::BranchUpdated(notice) => {
+                self.log(&DaemonEvent::BranchUpdateMessaged { notice, terminal })?;
+            }
+            MessagePurpose::Conflict(conflict) => {
+                self.log(&DaemonEvent::ConflictMessaged { conflict, terminal })?;
+            }
         }
         Ok(Applied::Done)
+    }
+
+    fn merge_pull_request(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        head_sha: &str,
+        method: MergeMethod,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        match attempt("merge pull request", project.forge.merge_pull_request(pr_number, head_sha, method))? {
+            HeadGuarded::Applied => {
+                let default_branch = &project.config.default_branch;
+                self.log(&DaemonEvent::PullRequestMerged { repo, pr_number, head_sha, method, default_branch })?;
+                Ok(Applied::Done)
+            }
+            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::Merge),
+        }
+    }
+
+    /// Records the update before the forge's asynchronous merge lands, so a later pass can tell the agent once the new
+    /// head shows.
+    fn update_branch(&self, repo: &RepoId, pr_number: u64, head_sha: &str, default_tip: &str) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        match attempt("update pull request branch", project.forge.update_pull_request_branch(pr_number, head_sha))? {
+            HeadGuarded::Applied => {
+                let update = BranchUpdate {
+                    pr_number,
+                    old_head_sha: head_sha.to_owned(),
+                    default_tip_sha: default_tip.to_owned(),
+                    updated_at: self.now_epoch_secs,
+                };
+                attempt("record branch update", self.deps.ledger.record_branch_update(repo, &update))?;
+                let default_branch = &project.config.default_branch;
+                self.log(&DaemonEvent::BranchUpdated { repo, pr_number, head_sha, default_branch, default_tip })?;
+                Ok(Applied::Done)
+            }
+            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::BranchUpdate),
+        }
+    }
+
+    fn defer(&self, repo: &RepoId, pr_number: u64, head_sha: &str, step: QueueStep) -> Outcome<Applied> {
+        self.log(&DaemonEvent::MergeDeferred { repo, pr_number, head_sha, step })?;
+        Ok(Applied::Deferred)
     }
 
     fn change_base(&self, repo: &RepoId, pr_number: u64, underneath: u64, from: &str, to: &str) -> Outcome<Applied> {
@@ -529,6 +601,35 @@ impl Executor<'_> {
         Ok(Applied::RateLimited)
     }
 
+    /// Builds the launch spec of a repair agent on `target`, writing its prompt with the branch's agent marker.
+    fn repair_spec(
+        &self,
+        target: RepairTarget<'_>,
+        [harness, model, effort]: [&String; 3],
+        snapshot: &WorldSnapshot,
+        overlay: &PassOverlay,
+        prompt: impl FnOnce(&Path, &AgentMarker) -> String,
+    ) -> Outcome<AgentLaunchSpec> {
+        let project = self.project(target.repo)?;
+        let taken = self.taken_names(snapshot, overlay);
+        let servitor = Servitor::for_pull_request(target.pr_number, target.title, &taken);
+        let marker = branch_marker(snapshot, project, target.head_ref, target.pr_number);
+        Ok(AgentLaunchSpec {
+            name: servitor.name,
+            title: servitor.title,
+            heading: servitor.heading,
+            repo: target.repo.clone(),
+            harness: harness.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+            work: AgentWork::Repair { pr_number: target.pr_number },
+            prompt: prompt(&target.worktree, &marker),
+            worktree: target.worktree,
+            branch: target.head_ref.to_owned(),
+            cargo_target_dir: self.cargo_target_dir(project),
+        })
+    }
+
     fn taken_names(&self, snapshot: &WorldSnapshot, overlay: &PassOverlay) -> BTreeSet<String> {
         let mut names = overlay.taken_terminal_names.clone();
         for term in &snapshot.terminals {
@@ -584,6 +685,15 @@ fn run_record(spec: &AgentLaunchSpec, issue_id: &IssueId, started_at: u64) -> Ru
     }
 }
 
+/// Pull request a repair agent works on, and the checkout it works in.
+struct RepairTarget<'a> {
+    repo: &'a RepoId,
+    pr_number: u64,
+    title: &'a str,
+    head_ref: &'a str,
+    worktree: PathBuf,
+}
+
 /// Returns the marker of the agent on `branch`, the head of pull request `pr_number` in `project`.
 fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> AgentMarker {
     let issues = snapshot
@@ -605,6 +715,18 @@ fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path, marke
         .replace("{{head_sha}}", &candidate.head_sha)
         .replace("{{workflow_name}}", &candidate.workflow_name)
         .replace("{{run_url}}", &candidate.run_url)
+}
+
+fn format_conflict_prompt(conflict: &ConflictRepair, worktree: &Path, marker: &AgentMarker) -> String {
+    CONFLICT_REPAIR_PROMPT_TEMPLATE
+        .replace("{{agent_marker}}", &marker.to_string())
+        .replace("{{pr_number}}", &conflict.pr_number.to_string())
+        .replace("{{repo}}", &conflict.repo.to_string())
+        .replace("{{worktree}}", &worktree.display().to_string())
+        .replace("{{branch}}", &conflict.head_ref)
+        .replace("{{head_sha}}", &conflict.head_sha)
+        .replace("{{default_branch}}", &conflict.default_branch)
+        .replace("{{default_tip}}", &conflict.default_tip)
 }
 
 /// Fills the comments in last, so placeholder-like text a commenter wrote stays as written.

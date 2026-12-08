@@ -57,7 +57,8 @@ impl Default for ProbabilityFloor {
     }
 }
 
-/// Strategy used when enabling GitHub auto-merge on a passing pull request.
+/// `[review].auto_merge`: how the daemon merges a project's passing pull requests, or `Off` to leave merging to the
+/// maintainer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AutoMergeMode {
@@ -69,14 +70,34 @@ pub enum AutoMergeMode {
 }
 
 impl AutoMergeMode {
-    /// Returns the GitHub GraphQL `PullRequestMergeMethod` enum value, or `None` when disabled.
+    /// Returns the method the daemon merges with, or `None` when the daemon does not merge this project.
     #[must_use]
-    pub const fn graphql_method(self) -> Option<&'static str> {
+    pub const fn merge_method(self) -> Option<MergeMethod> {
         match self {
             Self::Off => None,
-            Self::Merge => Some("MERGE"),
-            Self::Squash => Some("SQUASH"),
-            Self::Rebase => Some("REBASE"),
+            Self::Merge => Some(MergeMethod::Merge),
+            Self::Squash => Some(MergeMethod::Squash),
+            Self::Rebase => Some(MergeMethod::Rebase),
+        }
+    }
+}
+
+/// How the daemon merges a pull request into the default branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl MergeMethod {
+    /// Returns the method's name as the manifest spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Squash => "squash",
+            Self::Rebase => "rebase",
         }
     }
 }
@@ -702,7 +723,7 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 mod tests {
     use super::{
         AssigneeFilter, AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback,
-        ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
+        MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
     };
     use crate::error::Error;
     use crate::ports::RepoId;
@@ -790,6 +811,14 @@ shared_target_dir = false
         assert_eq!(ProjectConfig::parse("").expect("empty manifest").review.size_exclude, DEFAULT_SIZE_EXCLUDE);
         assert_eq!(custom.review.size_exclude, ["vendor/"]);
         assert!(empty.review.size_exclude.is_empty());
+    }
+
+    #[test]
+    fn auto_merge_off_merges_nothing_and_each_other_mode_merges_by_its_own_method() {
+        let methods = [AutoMergeMode::Off, AutoMergeMode::Merge, AutoMergeMode::Squash, AutoMergeMode::Rebase]
+            .map(|mode| mode.merge_method().map(MergeMethod::as_str));
+
+        assert_eq!(methods, [None, Some("merge"), Some("squash"), Some("rebase")]);
     }
 
     #[test]

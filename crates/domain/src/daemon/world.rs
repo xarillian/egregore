@@ -3,16 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::TrackerKind;
+use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, AgentStage, BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeadCi,
-    IssueId, LabelActor, LabelChangeKind, ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
-    RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
+    AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue, ClosedPullRequest,
+    ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind, ManagedWorktree, OpenPullRequest, ProjectMirrorState,
+    PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -39,10 +39,11 @@ pub enum Resource {
     ClosedPrs,
     Worktrees,
     StackedPrs,
+    MergeState,
 }
 
 impl Resource {
-    const fn bit(self) -> u8 {
+    const fn bit(self) -> u16 {
         match self {
             Self::BranchCi => 1 << 0,
             Self::OpenIssues => 1 << 1,
@@ -52,13 +53,14 @@ impl Resource {
             Self::ClosedPrs => 1 << 5,
             Self::Worktrees => 1 << 6,
             Self::StackedPrs => 1 << 7,
+            Self::MergeState => 1 << 8,
         }
     }
 }
 
 /// Resource slices requested when refreshing the central mirrors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResourceSet(u8);
+pub struct ResourceSet(u16);
 
 impl ResourceSet {
     /// Full resource set refreshed by every daemon pass.
@@ -70,7 +72,8 @@ impl ResourceSet {
             | Resource::Comments.bit()
             | Resource::ClosedPrs.bit()
             | Resource::Worktrees.bit()
-            | Resource::StackedPrs.bit(),
+            | Resource::StackedPrs.bit()
+            | Resource::MergeState.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -137,13 +140,24 @@ pub struct StackedPullRequest {
     pub underneath: Option<BranchPullRequest>,
 }
 
+/// Default branch tip and the merge candidates whose head already contains it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeState {
+    pub default_tip: String,
+    /// Numbers of the merge candidates built on `default_tip`.
+    pub current: BTreeSet<u64>,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
+    pub auto_merge: AutoMergeMode,
     pub default_branch: String,
+    pub forge: ForgeKind,
     pub tracker: TrackerKind,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
@@ -155,9 +169,17 @@ pub struct ProjectWorld {
     /// New comments on the pull requests and issues an agent's checkout works on, read after the checkouts.
     pub comments: Observed<Vec<ForgeComment>>,
     pub stacked_prs: Observed<Vec<StackedPullRequest>>,
+    /// Read only when a clean merge candidate or a conflicting pull request needs it, and `Skipped` otherwise.
+    pub merge_state: Observed<MergeState>,
 }
 
 impl ProjectWorld {
+    /// Returns whether the default branch's CI was read and passed.
+    #[must_use]
+    pub const fn is_default_branch_green(&self) -> bool {
+        matches!(self.default_branch_failure, Observed::Fresh(None))
+    }
+
     /// Returns the open pull requests whose head branch has a managed worktree.
     #[must_use]
     pub fn factory_pull_requests(&self) -> Vec<&OpenPullRequest> {
@@ -452,6 +474,10 @@ pub struct LedgerSnapshot {
     pub resolved_branches: BTreeSet<(RepoId, String)>,
     /// Keys of snapshot comments already handed to an agent or skipped.
     pub handled_comments: BTreeSet<EffectKey>,
+    /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
+    pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
+    /// Latest branch update of each open pull request whose agent has yet to hear of it.
+    pub pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     /// Closes of each open pull request that returned its issue to implementation, by repository and number.
     pub returns: BTreeMap<(RepoId, u64), u64>,
 }
@@ -675,6 +701,18 @@ impl<'a> WorldView<'a> {
         self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
+    /// Returns prior conflict hand-overs recorded for `(repo, pr_number, head_sha)`.
+    #[must_use]
+    pub fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u64 {
+        self.ledger.conflict_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
+    }
+
+    /// Returns the branch updates in `repo` whose agent has yet to hear of them.
+    #[must_use]
+    pub fn pending_branch_updates(&self, repo: &RepoId) -> &'a [BranchUpdate] {
+        self.ledger.pending_branch_updates.get(repo).map_or(&[], Vec::as_slice)
+    }
+
     /// Counts the closes of pull request `pr_number` in `repo` that returned its issue, or 0 for a pull request the
     /// mirror did not list as open.
     #[must_use]
@@ -732,10 +770,11 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
-    use crate::config::TrackerKind;
+    use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::implementing_agent::ImplementingAgent;
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
     use crate::labels::Priority;
+    use crate::ports::Mergeability;
     use crate::ports::{
         AgentLaunchSpec, AgentWork, Checkout, CiFailure, ClosedPullRequest, HeadCi, IssueId, LabelActor,
         LabelChangeKind, ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
@@ -785,6 +824,8 @@ mod tests {
             review_triage: None,
             body: String::new(),
             label_actors: Vec::new(),
+            mergeable: Mergeability::Unknown,
+            unresolved_threads: false,
         }
     }
 
@@ -793,6 +834,7 @@ mod tests {
             repo: repo("acme/green"),
             spec_enabled: false,
             default_branch: "main".to_owned(),
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues,
@@ -803,6 +845,8 @@ mod tests {
             checkouts: Observed::Fresh(Vec::new()),
             comments: Observed::Fresh(Vec::new()),
             stacked_prs: Observed::Skipped,
+            auto_merge: AutoMergeMode::Off,
+            merge_state: Observed::Skipped,
         }
     }
 
@@ -1000,15 +1044,20 @@ mod tests {
 
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 repo: green.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(vec![OpenPullRequest {
+                    mergeable: Mergeability::Unknown,
+                    unresolved_threads: false,
                     number: 7,
                     title: "Add feature".to_owned(),
                     head_sha: "sha-1".to_owned(),
@@ -1059,10 +1108,13 @@ mod tests {
         let wt_path = PathBuf::from("/work/wt-1");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 repo: green.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -1171,10 +1223,13 @@ mod tests {
         let wt_path = PathBuf::from("/repo/.agents/worktrees/issue-7");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 repo: green.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -1260,10 +1315,13 @@ mod tests {
         let green = repo("acme/green");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 repo: green.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),

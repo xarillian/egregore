@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::HeadGuarded;
 
 pub mod chorus;
 pub mod daemon_log;
@@ -70,6 +71,27 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
         }
     }
     encoded
+}
+
+/// Sends `payload` with `request`, a `PUT` to `path` that may name the head SHA it expects, and reads the forge's
+/// answer. `moved_status` is the status the forge answers when the branch moved first, or `None` when the write
+/// names no head.
+pub(crate) fn put_head_guarded(
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    path: &str,
+    payload: &serde_json::Value,
+    moved_status: Option<u16>,
+) -> Result<HeadGuarded> {
+    let mut response = request.send_json(payload).map_err(|err| Error::Http(err.to_string()))?;
+    let status = response.status().as_u16();
+    if (200..300).contains(&status) {
+        Ok(HeadGuarded::Applied)
+    } else if moved_status == Some(status) {
+        Ok(HeadGuarded::HeadMoved)
+    } else {
+        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+        Err(Error::Forge(format!("PUT {path} failed with HTTP {status}: {body}")))
+    }
 }
 
 /// Number of items a forge list asks for per page, the largest GitHub and GitLab both serve.

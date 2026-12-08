@@ -7,7 +7,7 @@ use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::ForgeKind;
 use egregore_domain::config::LinearStates;
 use egregore_domain::ports::{
-    CodeForge, CommitStatus, IssueId, OpenPullRequest, PullRequestDraft, RepoId, StatusVerdict,
+    CodeForge, CommitStatus, IssueId, Mergeability, OpenPullRequest, PullRequestDraft, RepoId, StatusVerdict,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::authoring::create_pr;
@@ -17,7 +17,7 @@ use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewOutcome, R
 use support::{ClassifierSet, MockServer, TempRepo, lint_deps_without_model, write_standard_classifiers};
 
 #[test]
-fn gitlab_mr_review_triage_supports_nested_groups_linear_issues_and_auto_merge() {
+fn gitlab_mr_review_triage_supports_nested_groups_and_linear_issues_without_merging() {
     let repo = TempRepo::new("gl-review").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write(
@@ -155,10 +155,10 @@ auto_merge = "squash"
     assert_eq!(status_json["state"], "success");
     assert_eq!(status_json["name"], "Review triage");
 
-    let merge_req = reqs.iter().find(|r| r.method == "PUT" && r.path.ends_with("/merge")).expect("merge request");
-    let merge_json: serde_json::Value = serde_json::from_str(&merge_req.body).expect("merge json");
-    assert_eq!(merge_json["merge_when_pipeline_succeeds"], true);
-    assert_eq!(merge_json["squash"], true);
+    assert!(
+        !reqs.iter().any(|r| r.method == "PUT" && r.path.ends_with("/merge")),
+        "review triage must leave merging to the daemon"
+    );
 }
 
 #[test]
@@ -264,7 +264,7 @@ backend = "none"
 #[test]
 fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_head() {
     let gl_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => (
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
             200,
             serde_json::json!([{
                 "iid": 7,
@@ -272,8 +272,19 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
                 "sha": "sha-7",
                 "source_branch": "egregore/issue-7",
                 "target_branch": "main",
-                "labels": []
+                "labels": [],
+                "has_conflicts": false,
+                "merge_status": "can_be_merged"
             }])
+            .to_string(),
+        ),
+        ("GET", "/projects/acme%2Fapp/merge_requests/7/discussions?per_page=100&page=1") => (
+            200,
+            serde_json::json!([
+                { "notes": [{ "resolvable": false }] },
+                { "notes": [{ "resolvable": true, "resolved": true }] },
+                { "notes": [{ "resolvable": true, "resolved": false }, { "resolvable": true, "resolved": false }] }
+            ])
             .to_string(),
         ),
         ("GET", "/projects/acme%2Fapp/pipelines?sha=sha-7&per_page=20") => (200, "[]".to_owned()),
@@ -310,6 +321,8 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             review_triage: Some(expected.clone()),
             body: String::new(),
             label_actors: Vec::new(),
+            mergeable: Mergeability::Clean,
+            unresolved_threads: true,
         }]
     );
     assert_eq!(latest, Some(CommitStatus { verdict: expected, target_url: String::new() }));
