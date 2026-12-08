@@ -3,6 +3,7 @@
 //! Concrete adapters implementing `egregore-domain` ports for GitHub, Linear, Jev, local decision models, CLI
 //! harnesses, git, and SQLite.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -52,6 +53,12 @@ pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, 
     Ok(path.join("egregore").join(leaf))
 }
 
+/// Returns the first open pull request in `newest_first`, or else the newest one.
+pub(crate) fn open_or_newest<T>(newest_first: Vec<T>, is_open: impl Fn(&T) -> bool) -> Option<T> {
+    let index = newest_first.iter().position(is_open).unwrap_or(0);
+    newest_first.into_iter().nth(index)
+}
+
 /// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
 pub(crate) fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
@@ -65,9 +72,50 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
     encoded
 }
 
+/// Number of items a forge list asks for per page, the largest GitHub and GitLab both serve.
+pub(crate) const PAGE_SIZE: usize = 100;
+
+/// Reads pages 1, 2, and on from `fetch_page` until one comes back short of [`PAGE_SIZE`].
+pub(crate) fn read_all_pages<T>(mut fetch_page: impl FnMut(u32) -> Result<Vec<T>>) -> Result<Vec<T>> {
+    let mut all = Vec::new();
+    let mut page = 1_u32;
+    loop {
+        let items = fetch_page(page)?;
+        let full = items.len() == PAGE_SIZE;
+        all.extend(items);
+        if !full {
+            return Ok(all);
+        }
+        page = page.saturating_add(1);
+    }
+}
+
+/// Returns the answer `cache` holds for `key`, resolving and keeping it the first time `key` comes up.
+pub(crate) fn cached<K: Ord + Clone, V: Copy>(
+    cache: &mut BTreeMap<K, V>,
+    key: &K,
+    resolve: impl FnOnce(&K) -> Result<V>,
+) -> Result<V> {
+    if let Some(&known) = cache.get(key) {
+        return Ok(known);
+    }
+    let resolved = resolve(key)?;
+    cache.insert(key.clone(), resolved);
+    Ok(resolved)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{encode_path_segment, format_rfc3339_utc, parse_rfc3339_epoch_secs};
+    use super::{encode_path_segment, format_rfc3339_utc, open_or_newest, parse_rfc3339_epoch_secs};
+
+    #[test]
+    fn an_open_pull_request_wins_over_newer_closed_ones_and_the_newest_wins_otherwise() {
+        let is_open = |state: &&str| *state == "open";
+
+        assert_eq!(open_or_newest(vec!["closed", "open", "merged"], is_open), Some("open"));
+        assert_eq!(open_or_newest(vec!["merged", "closed"], is_open), Some("merged"));
+        assert_eq!(open_or_newest(Vec::<&str>::new(), is_open), None);
+    }
 
     #[test]
     fn parses_and_formats_rfc3339_timestamps() {

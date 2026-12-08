@@ -2,15 +2,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::daemon::effect::{Intent, LaunchIntent};
+use crate::daemon::comment_handover::CommentHandover;
+use crate::daemon::effect::{Intent, LaunchIntent, StackOutcome, StackSettlement};
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::world::{HARNESS_LABEL, Observed, REPO_LABEL, WorktreeState, WorldView};
+use crate::daemon::world::{
+    HARNESS_LABEL, Observed, ProjectWorld, REPO_LABEL, StackedPullRequest, WorktreeState, WorldView,
+};
 use crate::daemon::{
     ActiveHarnessState, DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs,
     select_issue_harness, select_next_dispatch, select_repair_harness, waiting_issues,
 };
 use crate::daemon_log::CleanupReason;
-use crate::ports::{AgentStage, HeadCi, OpenPrCiStatus, PullRequestBranchState, RepoId, TerminalInfo};
+use crate::labels::EgregoreLabel;
+use crate::ports::{
+    AgentStage, BranchPullRequestState, ClosedPullRequest, HeadCi, IssueId, OpenPrCiStatus, OpenPullRequest,
+    PullRequestBranchState, RepoId, TerminalInfo,
+};
+use crate::triage::review_rules::linked_issue_number;
 
 /// Pure policy component deciding which effects a pass should apply given the current [`WorldView`].
 pub trait Reconciler {
@@ -22,17 +30,37 @@ pub trait Reconciler {
 }
 
 /// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch,
-/// and specced issues take free slots before new issues do.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 5] =
-    [&ClaimRelease, &WorktreeCleanup, &CiRepair, &SpecHandover, &Dispatch];
+/// and specced issues take free slots before new issues do. Comment handover follows spec handover, so comments wait
+/// for an implementing agent launched this pass instead of waking its finished spec agent. Issue return precedes
+/// dispatch, so an issue it reclaims for a reopened pull request gets no new agent in the same pass.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 8] = [
+    &ClaimRelease,
+    &WorktreeCleanup,
+    &StackedPullRequests,
+    &IssueReturn,
+    &CiRepair,
+    &SpecHandover,
+    &CommentHandover,
+    &Dispatch,
+];
 
 /// Releases factory stage labels from closed issues.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClaimRelease;
 
-/// Reconciles finished managed worktrees whose pull requests merged or closed.
+/// Reconciles finished managed worktrees whose pull requests merged or closed, or whose issue an agent closed as
+/// already solved.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorktreeCleanup;
+
+/// Records factory pull requests stacked on another pull request's branch, and settles them once that pull request
+/// merges or closes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StackedPullRequests;
+
+/// Returns an issue to implementation when the pull request closing it closes unmerged, and reclaims it on reopen.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IssueReturn;
 
 /// Reconciles open pull requests whose head CI failure has outlived the grace period.
 #[derive(Debug, Clone, Copy, Default)]
@@ -89,7 +117,7 @@ impl Reconciler for WorktreeCleanup {
 }
 
 fn removal_intent(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -> Option<Intent> {
-    let reason = cleanup_reason(state.pull_request)?;
+    let reason = cleanup_reason(world, repo, state)?;
     if state.dirty {
         return None;
     }
@@ -101,12 +129,202 @@ fn removal_intent(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -
     Some(Intent::remove_worktree(repo.clone(), state.worktree.clone(), reason, terminals))
 }
 
-const fn cleanup_reason(state: PullRequestBranchState) -> Option<CleanupReason> {
-    match state {
+fn cleanup_reason(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -> Option<CleanupReason> {
+    match state.pull_request {
         PullRequestBranchState::Merged => Some(CleanupReason::PullRequestMerged),
         PullRequestBranchState::Closed => Some(CleanupReason::PullRequestClosed),
+        PullRequestBranchState::None if world.is_branch_resolved(repo, &state.worktree.branch) => {
+            Some(CleanupReason::IssueResolved)
+        }
         PullRequestBranchState::Open | PullRequestBranchState::None => None,
     }
+}
+
+impl Reconciler for StackedPullRequests {
+    fn name(&self) -> &'static str {
+        "stacked pull requests"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut intents = Vec::new();
+        for project in &world.snapshot.projects {
+            intents.extend(record_intents(project));
+            intents.extend(settle_intents(world, project));
+        }
+        intents
+    }
+}
+
+/// Records each factory pull request whose base is the head branch of another open factory pull request, once per
+/// base it sits on.
+fn record_intents(project: &ProjectWorld) -> Vec<Intent> {
+    let factory = project.factory_pull_requests();
+    let recorded = project.stacked_prs.as_ref().map_or(&[][..], Vec::as_slice);
+    factory
+        .iter()
+        .filter(|pr| factory.iter().any(|underneath| underneath.head_ref == pr.base_ref))
+        .filter(|pr| !recorded.iter().any(|entry| entry.pr_number == pr.number && entry.recorded_base == pr.base_ref))
+        .map(|pr| Intent::record_stacked_base(project.repo.clone(), pr.number, pr.base_ref.clone()))
+        .collect()
+}
+
+fn settle_intents(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
+    let (Some(stacked), Some(open_prs)) = (project.stacked_prs.as_ref(), project.open_prs.as_ref()) else {
+        return Vec::new();
+    };
+    let mut intents = Vec::new();
+    for (pr, settlement) in stacked.iter().filter_map(|entry| settlement(&project.repo, open_prs, entry)) {
+        let on_recorded_base = pr.base_ref == settlement.recorded_base;
+        match &settlement.outcome {
+            StackOutcome::Merged { new_base, .. } if on_recorded_base => {
+                intents.push(Intent::change_stacked_base(&settlement, new_base));
+            }
+            StackOutcome::Merged { new_base, .. } if pr.base_ref == *new_base => {}
+            StackOutcome::Closed if on_recorded_base => {}
+            // The pull request moved on, by hand or one level down a stack, and a later row tracks its new base.
+            StackOutcome::Merged { .. } | StackOutcome::Closed => continue,
+        }
+        intents.extend(hand_over(world, settlement));
+    }
+    intents
+}
+
+/// Returns the open stacked pull request and how the pull request underneath it ended, or `None` while that one is
+/// open or the stacked one has closed.
+fn settlement<'a>(
+    repo: &RepoId,
+    open_prs: &'a [OpenPullRequest],
+    entry: &StackedPullRequest,
+) -> Option<(&'a OpenPullRequest, StackSettlement)> {
+    let pr = open_prs.iter().find(|pr| pr.number == entry.pr_number)?;
+    let underneath = entry.underneath.as_ref()?;
+    let outcome = match &underneath.state {
+        BranchPullRequestState::Open => return None,
+        BranchPullRequestState::Merged { merge_commit_sha } => {
+            StackOutcome::Merged { merge_commit_sha: merge_commit_sha.clone(), new_base: underneath.base_ref.clone() }
+        }
+        BranchPullRequestState::Closed => StackOutcome::Closed,
+    };
+    let settlement = StackSettlement {
+        repo: repo.clone(),
+        pr_number: pr.number,
+        head_ref: pr.head_ref.clone(),
+        recorded_base: entry.recorded_base.clone(),
+        underneath: underneath.number,
+        outcome,
+    };
+    Some((pr, settlement))
+}
+
+/// Tells a ready agent, or settles the hand-over silently when no agent works on the branch. A busy agent hears of
+/// it on a later pass.
+fn hand_over(world: &WorldView<'_>, settlement: StackSettlement) -> Option<Intent> {
+    match world.implementing_agent(&settlement.repo, &settlement.head_ref)? {
+        ImplementingAgent::Ready(terminal) => Some(Intent::message_stack_settled(settlement, terminal.address.clone())),
+        ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
+        ImplementingAgent::Busy => None,
+    }
+}
+
+impl Reconciler for IssueReturn {
+    fn name(&self) -> &'static str {
+        "issue return"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut intents = Vec::new();
+        for project in &world.snapshot.projects {
+            let Observed::Fresh(issues) = &project.issues else {
+                continue;
+            };
+            let mut moved = BTreeSet::new();
+            if let Observed::Fresh(closed_prs) = &project.closed_prs {
+                intents.extend(return_intents(&project.repo, issues, closed_prs, &mut moved));
+            }
+            if let Observed::Fresh(open_prs) = &project.open_prs {
+                intents.extend(reclaim_intents(world, &project.repo, issues, open_prs, &mut moved));
+            }
+        }
+        intents
+    }
+}
+
+/// Returns the issues of pull requests closed unmerged, skipping an issue that a merged pull request in the same batch
+/// closes, because claim release takes care of it once it closes.
+fn return_intents(
+    repo: &RepoId,
+    issues: &[QueuedIssue],
+    closed_prs: &[ClosedPullRequest],
+    moved: &mut BTreeSet<IssueId>,
+) -> Vec<Intent> {
+    let merging: BTreeSet<&IssueId> = closed_prs
+        .iter()
+        .filter(|pr| pr.merged)
+        .filter_map(|pr| linked_issue(issues, &pr.body, &pr.head_ref))
+        .map(|issue| &issue.issue_id)
+        .collect();
+    let mut intents = Vec::new();
+    for pr in closed_prs.iter().filter(|pr| !pr.merged) {
+        let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
+            continue;
+        };
+        if merging.contains(&issue.issue_id)
+            || !carries(issue, EgregoreLabel::InProgress)
+            || !moved.insert(issue.issue_id.clone())
+        {
+            continue;
+        }
+        let held_by_human = carries(issue, EgregoreLabel::Triage) || carries(issue, EgregoreLabel::UnderSpecified);
+        let added = if held_by_human { Vec::new() } else { vec![EgregoreLabel::Implementation] };
+        intents.push(Intent::return_issue(
+            repo.clone(),
+            issue.issue_id.clone(),
+            pr,
+            vec![EgregoreLabel::InProgress],
+            added,
+        ));
+    }
+    intents
+}
+
+/// Reclaims the ready issues of reopened pull requests whose earlier close returned the issue.
+fn reclaim_intents(
+    world: &WorldView<'_>,
+    repo: &RepoId,
+    issues: &[QueuedIssue],
+    open_prs: &[OpenPullRequest],
+    moved: &mut BTreeSet<IssueId>,
+) -> Vec<Intent> {
+    let mut intents = Vec::new();
+    for pr in open_prs {
+        let returns = world.returns_of(repo, pr.number);
+        if returns == 0 {
+            continue;
+        }
+        let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
+            continue;
+        };
+        if issue.stage != IssueStage::Ready
+            || world.is_issue_claimed(repo, &issue.issue_id)
+            || !moved.insert(issue.issue_id.clone())
+        {
+            continue;
+        }
+        intents.push(Intent::reclaim_issue(repo.clone(), issue.issue_id.clone(), pr.number, returns));
+    }
+    intents
+}
+
+/// Finds the open issue a pull request closes. Linear issues never match, because Linear's own workflow states already
+/// move them when a pull request closes.
+fn linked_issue<'i>(issues: &'i [QueuedIssue], body: &str, head_ref: &str) -> Option<&'i QueuedIssue> {
+    let number = linked_issue_number(body, head_ref)?;
+    issues.iter().find(|issue| matches!(issue.issue_id, IssueId::GitHub(n) | IssueId::GitLab(n) if n == number))
+}
+
+/// Checks the labels themselves rather than the stage, which names only the latest of several stage labels.
+fn carries(issue: &QueuedIssue, label: EgregoreLabel) -> bool {
+    issue.labels.iter().any(|name| name == label.name())
 }
 
 impl Reconciler for CiRepair {
@@ -152,18 +370,10 @@ impl Reconciler for CiRepair {
             if !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone())) {
                 continue;
             }
-            let picked = select_repair_harness(
-                world.config,
-                &slots.harnesses,
-                &slots.repo_counts,
-                &candidate.repo,
-                world.snapshot.current_hour,
-            );
-            let Some((harness, model, effort)) = picked else {
+            let Some((harness, model, effort)) = slots.take_repair_harness(world, &candidate.repo) else {
                 continue;
             };
             let checkout = world.checkout_for_branch(&candidate.repo, &candidate.head_ref).map(|c| c.path.clone());
-            slots.occupy(&harness, &candidate.repo);
             intents.push(Intent::repair_ci(candidate, checkout, harness, model, effort));
         }
         intents
@@ -312,13 +522,14 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
     DispatchForecast { dispatched, waiting }
 }
 
-struct Slots {
+/// Busy harness slots and per-project runs, counted from live terminals and updated as a reconciler plans launches.
+pub(crate) struct Slots {
     harnesses: Vec<ActiveHarnessState>,
     repo_counts: BTreeMap<RepoId, usize>,
 }
 
 impl Slots {
-    fn from_world(world: &WorldView<'_>) -> Self {
+    pub(crate) fn from_world(world: &WorldView<'_>) -> Self {
         let harnesses = world
             .config
             .harnesses
@@ -337,6 +548,18 @@ impl Slots {
         Self { harnesses, repo_counts: world.active_runs_by_repo() }
     }
 
+    /// Picks the harness a repair-style launch in `repo` runs on, and holds one of its slots.
+    pub(crate) fn take_repair_harness(
+        &mut self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+    ) -> Option<(String, String, String)> {
+        let picked =
+            select_repair_harness(world.config, &self.harnesses, &self.repo_counts, repo, world.snapshot.current_hour)?;
+        self.occupy(&picked.0, repo);
+        Some(picked)
+    }
+
     fn occupy(&mut self, harness: &str, repo: &RepoId) {
         if let Some(state) = self.harnesses.iter_mut().find(|state| state.name == harness) {
             state.busy_slots += 1;
@@ -344,7 +567,7 @@ impl Slots {
         *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
     }
 
-    fn occupy_terminal(&mut self, terminal: &TerminalInfo) {
+    pub(crate) fn occupy_terminal(&mut self, terminal: &TerminalInfo) {
         if let Some(harness) = terminal.labels.get(HARNESS_LABEL)
             && let Some(state) = self.harnesses.iter_mut().find(|state| &state.name == harness)
         {
@@ -363,20 +586,24 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+    use crate::config::TrackerKind;
+    use crate::daemon::effect::{Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent};
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
-        SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+        SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
     use crate::daemon_log::CleanupReason;
-    use crate::labels::Priority;
+    use crate::labels::{EgregoreLabel, Priority};
     use crate::ports::{
-        Checkout, CiFailure, ClosedIssue, HeadCi, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState,
-        RepoId, TerminalActivity, TerminalInfo,
+        BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
+        IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
     };
 
-    use super::{CiRepair, ClaimRelease, Dispatch, Reconciler, SpecHandover, WorktreeCleanup, forecast_dispatch};
+    use super::{
+        CiRepair, ClaimRelease, Dispatch, IssueReturn, Reconciler, SpecHandover, StackedPullRequests, WorktreeCleanup,
+        forecast_dispatch,
+    };
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
@@ -431,6 +658,9 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -442,6 +672,7 @@ default_effort = "high"
                     worktree_state("open", PullRequestBranchState::Open, TreeState::Clean),
                     worktree_state("human", PullRequestBranchState::Closed, TreeState::Clean),
                 ]),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: vec![
@@ -489,6 +720,307 @@ default_effort = "high"
         );
     }
 
+    fn labelled_issue(issue_id: IssueId, labels: &[EgregoreLabel]) -> QueuedIssue {
+        let labels: Vec<String> = labels.iter().map(|label| label.name().to_owned()).collect();
+        QueuedIssue {
+            repo: repo("acme/app"),
+            issue_id,
+            stage: IssueStage::from_labels(labels.iter().map(String::as_str)).expect("stage label"),
+            title: "Returned work".to_owned(),
+            priority: Priority::P1,
+            issue_type: None,
+            labels,
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            marked_ready_by: None,
+            label_actors: Vec::new(),
+        }
+    }
+
+    fn unmerged_close(number: u64, body: &str, head_ref: &str) -> ClosedPullRequest {
+        ClosedPullRequest {
+            number,
+            head_ref: head_ref.to_owned(),
+            base_ref: "main".to_owned(),
+            labels: Vec::new(),
+            merged: false,
+            closed_at_epoch_secs: 900,
+            body: body.to_owned(),
+        }
+    }
+
+    fn reopened(number: u64, body: &str) -> OpenPullRequest {
+        OpenPullRequest { ci: HeadCi::Passed, body: body.to_owned(), ..failed_pr(number, "feature") }
+    }
+
+    struct ReturnWorld {
+        snapshot: WorldSnapshot,
+        ledger: LedgerSnapshot,
+        overlay: PassOverlay,
+    }
+
+    impl ReturnWorld {
+        fn new(issues: Vec<QueuedIssue>, closed_prs: Vec<ClosedPullRequest>, open_prs: Vec<OpenPullRequest>) -> Self {
+            let mut project = project_with(repo("acme/app"), open_prs, Observed::Fresh(Vec::new()));
+            project.issues = Observed::Fresh(issues);
+            project.closed_prs = Observed::Fresh(closed_prs);
+            let snapshot = WorldSnapshot {
+                projects: vec![project],
+                terminals: Vec::new(),
+                current_hour: 14,
+                now_epoch_secs: 1_000,
+            };
+            Self { snapshot, ledger: LedgerSnapshot::default(), overlay: PassOverlay::default() }
+        }
+
+        fn returned_before(mut self, pr_number: u64, returns: u64) -> Self {
+            self.ledger.returns.insert((repo("acme/app"), pr_number), returns);
+            self
+        }
+
+        fn reconcile(&self) -> Vec<Intent> {
+            let (cfg, diff) = (base_config(), WorldDiff::default());
+            let view = WorldView {
+                config: &cfg,
+                snapshot: &self.snapshot,
+                diff: &diff,
+                ledger: &self.ledger,
+                overlay: &self.overlay,
+            };
+            IssueReturn.reconcile(&view)
+        }
+    }
+
+    fn label_moves(intents: &[Intent]) -> Vec<&LabelMove> {
+        intents
+            .iter()
+            .map(|intent| {
+                let Effect::MoveIssueLabels(labels) = &intent.effect else {
+                    panic!("expected a label move, got {:?}", intent.effect);
+                };
+                labels
+            })
+            .collect()
+    }
+
+    #[test]
+    fn issue_return_moves_an_in_progress_issue_back_to_implementation_when_its_pull_request_closes_unmerged() {
+        let world = ReturnWorld::new(
+            vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])],
+            vec![unmerged_close(74, "Closes #53", "feature")],
+            Vec::new(),
+        );
+
+        let intents = world.reconcile();
+
+        assert_eq!(intents.len(), 1);
+        let key = intents[0].key.as_ref().expect("key");
+        assert_eq!(
+            (key.kind, key.subject.as_str(), key.event.as_str()),
+            ("return", "acme/app pull request 74", "closed at 900")
+        );
+        assert_eq!(
+            intents[0].effect,
+            Effect::MoveIssueLabels(LabelMove {
+                issue_id: IssueId::GitHub(53),
+                pr_number: 74,
+                cause: PullRequestEvent::ClosedUnmerged,
+                removed: vec![EgregoreLabel::InProgress],
+                added: vec![EgregoreLabel::Implementation],
+            })
+        );
+    }
+
+    #[test]
+    fn issue_return_only_removes_in_progress_when_a_human_stage_label_holds_the_issue() {
+        for held in [EgregoreLabel::Triage, EgregoreLabel::UnderSpecified] {
+            let world = ReturnWorld::new(
+                vec![labelled_issue(IssueId::GitHub(53), &[held, EgregoreLabel::InProgress])],
+                vec![unmerged_close(74, "Closes #53", "feature")],
+                Vec::new(),
+            );
+
+            let intents = world.reconcile();
+
+            let moves = label_moves(&intents);
+            assert_eq!(moves.len(), 1, "{held:?}");
+            assert_eq!(moves[0].removed, vec![EgregoreLabel::InProgress], "{held:?}");
+            assert!(moves[0].added.is_empty(), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn issue_return_links_a_closed_pull_request_through_its_branch_name() {
+        let world = ReturnWorld::new(
+            vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
+            vec![unmerged_close(74, "", "egregore/issue-53")],
+            Vec::new(),
+        );
+
+        let intents = world.reconcile();
+
+        let moves = label_moves(&intents);
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].issue_id, IssueId::GitLab(53));
+    }
+
+    #[test]
+    fn issue_return_leaves_merged_unclaimed_and_linear_issues_alone() {
+        let merged = ReturnWorld::new(
+            vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])],
+            vec![ClosedPullRequest { merged: true, ..unmerged_close(74, "Closes #53", "feature") }],
+            Vec::new(),
+        );
+        let unclaimed = ReturnWorld::new(
+            vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Implementation])],
+            vec![unmerged_close(74, "Closes #53", "feature")],
+            Vec::new(),
+        );
+        let linear = ReturnWorld::new(
+            vec![labelled_issue(IssueId::Linear("OPS-53".to_owned()), &[EgregoreLabel::InProgress])],
+            vec![unmerged_close(74, "Closes #53", "egregore/issue-53")],
+            Vec::new(),
+        );
+
+        assert_eq!(merged.reconcile(), Vec::new());
+        assert_eq!(unclaimed.reconcile(), Vec::new());
+        assert_eq!(linear.reconcile(), Vec::new());
+    }
+
+    #[test]
+    fn issue_return_moves_an_issue_once_and_not_at_all_when_another_pull_request_merges_it() {
+        let issue = labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress]);
+        let twice_closed = ReturnWorld::new(
+            vec![issue.clone()],
+            vec![unmerged_close(74, "Closes #53", "feature"), unmerged_close(75, "Fixes #53", "feature-2")],
+            Vec::new(),
+        );
+        let also_merged = ReturnWorld::new(
+            vec![issue],
+            vec![
+                unmerged_close(74, "Closes #53", "feature"),
+                ClosedPullRequest { merged: true, ..unmerged_close(75, "Fixes #53", "feature-2") },
+            ],
+            Vec::new(),
+        );
+
+        let moves = twice_closed.reconcile();
+
+        assert_eq!(label_moves(&moves).iter().map(|m| m.pr_number).collect::<Vec<_>>(), vec![74]);
+        assert_eq!(also_merged.reconcile(), Vec::new());
+    }
+
+    #[test]
+    fn issue_return_reclaims_a_ready_issue_when_its_returned_pull_request_reopens() {
+        let world = ReturnWorld::new(
+            vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Implementation])],
+            Vec::new(),
+            vec![reopened(74, "Closes #53")],
+        )
+        .returned_before(74, 1);
+
+        let intents = world.reconcile();
+
+        assert_eq!(intents.len(), 1);
+        let key = intents[0].key.as_ref().expect("key");
+        assert_eq!(
+            (key.kind, key.subject.as_str(), key.event.as_str()),
+            ("reopen", "acme/app pull request 74", "after return 1")
+        );
+        assert_eq!(
+            intents[0].effect,
+            Effect::MoveIssueLabels(LabelMove {
+                issue_id: IssueId::GitHub(53),
+                pr_number: 74,
+                cause: PullRequestEvent::Reopened,
+                removed: vec![EgregoreLabel::Implementation],
+                added: vec![EgregoreLabel::InProgress],
+            })
+        );
+    }
+
+    #[test]
+    fn issue_return_reclaims_nothing_without_an_earlier_return_or_a_ready_unclaimed_issue() {
+        let pr = || vec![reopened(74, "Closes #53")];
+        let ready = || vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Implementation])];
+        let never_returned = ReturnWorld::new(ready(), Vec::new(), pr());
+        let triaged =
+            ReturnWorld::new(vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::Triage])], Vec::new(), pr())
+                .returned_before(74, 1);
+        let in_progress =
+            ReturnWorld::new(vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])], Vec::new(), pr())
+                .returned_before(74, 1);
+        let mut claimed = ReturnWorld::new(ready(), Vec::new(), pr()).returned_before(74, 1);
+        claimed.overlay.claim_issue(&repo("acme/app"), &IssueId::GitHub(53));
+
+        assert_eq!(never_returned.reconcile(), Vec::new());
+        assert_eq!(triaged.reconcile(), Vec::new());
+        assert_eq!(in_progress.reconcile(), Vec::new());
+        assert_eq!(claimed.reconcile(), Vec::new());
+    }
+
+    #[test]
+    fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_and_has_no_pull_request() {
+        let green = repo("acme/green");
+        let snapshot = WorldSnapshot {
+            projects: vec![ProjectWorld {
+                repo: green.clone(),
+                spec_enabled: false,
+                default_branch: "main".to_owned(),
+                tracker: TrackerKind::GitHub,
+                default_branch_failure: Observed::Fresh(None),
+                issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
+                open_prs: Observed::Fresh(Vec::new()),
+                closed_prs: Observed::Fresh(Vec::new()),
+                worktrees: Observed::Fresh(vec![
+                    worktree_state("solved", PullRequestBranchState::None, TreeState::Clean),
+                    worktree_state("solved-dirty", PullRequestBranchState::None, TreeState::Dirty),
+                    worktree_state("solved-open", PullRequestBranchState::Open, TreeState::Clean),
+                    worktree_state("unresolved", PullRequestBranchState::None, TreeState::Clean),
+                ]),
+                checkouts: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
+                stacked_prs: Observed::Skipped,
+            }],
+            terminals: vec![TerminalInfo {
+                address: "t-agent".to_owned(),
+                name: Some("agent".to_owned()),
+                cwd: PathBuf::from("/wt/solved"),
+                status_state: "idle".to_owned(),
+                labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+                activity: TerminalActivity::default(),
+            }],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let cfg = base_config();
+        let diff = WorldDiff::default();
+        let mut ledger = LedgerSnapshot::default();
+        for name in ["solved", "solved-dirty", "solved-open"] {
+            ledger.resolved_branches.insert((green.clone(), format!("egregore/{name}")));
+        }
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = WorktreeCleanup.reconcile(&view);
+
+        let removed: Vec<_> = intents.iter().map(|intent| &intent.effect).collect();
+        assert_eq!(
+            removed,
+            [&Effect::RemoveWorktree {
+                worktree: ManagedWorktree {
+                    path: PathBuf::from("/wt/solved"),
+                    branch: "egregore/solved".to_owned(),
+                    head: "head-solved".to_owned(),
+                },
+                reason: CleanupReason::IssueResolved,
+                terminals: vec!["t-agent".to_owned()],
+            }]
+        );
+    }
+
     #[test]
     fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
         let green = repo("acme/green");
@@ -496,6 +1028,9 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -513,10 +1048,12 @@ default_effort = "high"
                         has_newer_run: false,
                     }),
                     review_triage: None,
-                    new_comments: Vec::new(),
+                    body: String::new(),
+                    label_actors: Vec::new(),
                 }]),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: Vec::new(),
@@ -553,6 +1090,9 @@ default_effort = "high"
                 ProjectWorld {
                     repo: red.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red.clone(),
@@ -566,16 +1106,21 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
                     repo: green.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -589,11 +1134,13 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
             ],
@@ -630,6 +1177,7 @@ default_effort = "high"
             branch_hint: None,
             open_blockers: Vec::new(),
             marked_ready_by: None,
+            label_actors: Vec::new(),
         }
     }
 
@@ -641,12 +1189,16 @@ default_effort = "high"
         ProjectWorld {
             repo: repo.clone(),
             spec_enabled: false,
+            default_branch: "main".to_owned(),
+            stacked_prs: Observed::Skipped,
+            tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(issues),
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(Vec::new()),
             closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(Vec::new()),
         }
     }
@@ -700,7 +1252,9 @@ default_effort = "high"
             .map(|launch| match launch {
                 LaunchIntent::Spec(plan) => ("spec", &plan.issue.issue_id),
                 LaunchIntent::Implement(plan) => ("implement", &plan.issue.issue_id),
-                other @ (LaunchIntent::HandOver { .. } | LaunchIntent::CiRepair { .. }) => {
+                other @ (LaunchIntent::HandOver { .. }
+                | LaunchIntent::CiRepair { .. }
+                | LaunchIntent::Comments { .. }) => {
                     panic!("dispatch launched {other:?}")
                 }
             })
@@ -785,6 +1339,9 @@ default_effort = "high"
                 ProjectWorld {
                     repo: red.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red,
@@ -798,16 +1355,21 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: Vec::new(),
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(vec![closed.clone()]),
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
                     repo: green.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
+                    tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -821,11 +1383,13 @@ default_effort = "high"
                         branch_hint: None,
                         open_blockers: vec!["#2".to_owned()],
                         marked_ready_by: None,
+                        label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    comments: Observed::Fresh(Vec::new()),
                     checkouts: Observed::Fresh(Vec::new()),
                 },
             ],
@@ -867,7 +1431,8 @@ default_effort = "high"
                 has_newer_run: false,
             }),
             review_triage: None,
-            new_comments: Vec::new(),
+            body: String::new(),
+            label_actors: Vec::new(),
         }
     }
 
@@ -893,12 +1458,16 @@ default_effort = "high"
         ProjectWorld {
             repo,
             spec_enabled: false,
+            default_branch: "main".to_owned(),
+            stacked_prs: Observed::Skipped,
+            tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),
             open_prs: Observed::Fresh(open_prs),
             closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
             checkouts,
         }
     }
@@ -1070,5 +1639,281 @@ default_effort = "high"
             Effect::LaunchAgent(launch)
                 if matches!(launch.as_ref(), LaunchIntent::CiRepair { candidate, checkout: None, .. } if candidate.pr_number == 20)
         ));
+    }
+
+    const STACKED_BRANCH: &str = "egregore/issue-105";
+    const STACKED_WORKTREE: &str = "/repo/.agents/worktrees/issue-105";
+    const RECORDED_BASE: &str = "egregore/issue-87";
+
+    fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
+        OpenPullRequest {
+            number,
+            title: format!("PR {number}"),
+            head_sha: format!("sha-{number}"),
+            head_ref: head_ref.to_owned(),
+            base_ref: base_ref.to_owned(),
+            labels: Vec::new(),
+            ci: HeadCi::Passed,
+            review_triage: None,
+            body: String::new(),
+            label_actors: Vec::new(),
+        }
+    }
+
+    fn managed(path: &str, branch: &str) -> WorktreeState {
+        WorktreeState {
+            worktree: ManagedWorktree { path: PathBuf::from(path), branch: branch.to_owned(), head: "h".to_owned() },
+            pull_request: PullRequestBranchState::Open,
+            dirty: false,
+        }
+    }
+
+    fn merged_into_main() -> Option<BranchPullRequest> {
+        let state = BranchPullRequestState::Merged { merge_commit_sha: "abc123".to_owned() };
+        Some(BranchPullRequest { number: 87, base_ref: "main".to_owned(), state })
+    }
+
+    fn closed_unmerged() -> Option<BranchPullRequest> {
+        Some(BranchPullRequest { number: 87, base_ref: "main".to_owned(), state: BranchPullRequestState::Closed })
+    }
+
+    /// Pull request #105 on `egregore/issue-105`, recorded as stacked on `egregore/issue-87`, now targeting
+    /// `current_base`, with its agent in `agent_status` or no agent at all.
+    fn stacked_world(current_base: &str, underneath: Option<BranchPullRequest>, agent: Option<&str>) -> WorldSnapshot {
+        let green = repo("acme/green");
+        let terminals = agent
+            .map(|status| term("t7", STACKED_WORKTREE, status, Some("claude"), Some(&green)))
+            .into_iter()
+            .collect();
+        WorldSnapshot {
+            projects: vec![ProjectWorld {
+                open_prs: Observed::Fresh(vec![open_pr(105, STACKED_BRANCH, current_base)]),
+                worktrees: Observed::Fresh(vec![managed(STACKED_WORKTREE, STACKED_BRANCH)]),
+                checkouts: Observed::Fresh(vec![Checkout {
+                    path: PathBuf::from(STACKED_WORKTREE),
+                    branch: STACKED_BRANCH.to_owned(),
+                    head: "h".to_owned(),
+                }]),
+                stacked_prs: Observed::Fresh(vec![StackedPullRequest {
+                    pr_number: 105,
+                    recorded_base: RECORDED_BASE.to_owned(),
+                    underneath,
+                }]),
+                ..plain_project(&green, Vec::new())
+            }],
+            terminals,
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        }
+    }
+
+    fn reconcile_stacks(snapshot: &WorldSnapshot) -> Vec<Intent> {
+        let cfg = base_config();
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        StackedPullRequests.reconcile(&view)
+    }
+
+    /// Returns the intents that settle a stack, leaving out the bookkeeping that records stacked bases.
+    fn settle_stacks(snapshot: &WorldSnapshot) -> Vec<Intent> {
+        reconcile_stacks(snapshot)
+            .into_iter()
+            .filter(|intent| !matches!(intent.effect, Effect::RecordStackedBase { .. }))
+            .collect()
+    }
+
+    fn handover_key(ended: &str) -> Option<EffectKey> {
+        Some(EffectKey {
+            kind: "stack",
+            subject: "acme/green pull request 105".to_owned(),
+            event: format!("base egregore/issue-87: pull request 87 {ended}"),
+        })
+    }
+
+    fn move_onto_main() -> Effect {
+        Effect::ChangePullRequestBase {
+            pr_number: 105,
+            underneath: 87,
+            from: RECORDED_BASE.to_owned(),
+            to: "main".to_owned(),
+        }
+    }
+
+    fn message_text(intent: &Intent) -> &str {
+        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::StackSettled(_) } = &intent.effect
+        else {
+            panic!("expected a stack message, got {:?}", intent.effect);
+        };
+        assert_eq!(terminal, "t7");
+        message
+    }
+
+    #[test]
+    fn a_merged_base_moves_the_stacked_pull_request_onto_main_and_tells_its_ready_agent() {
+        let world = stacked_world(RECORDED_BASE, merged_into_main(), Some("idle"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 2, "{intents:?}");
+        assert_eq!(intents[0].effect, move_onto_main());
+        assert_eq!(intents[0].key, None);
+        assert_eq!(intents[1].key, handover_key("merged"));
+        let message = message_text(&intents[1]);
+        for fact in ["pull request #105", "pull request #87", "abc123", "`main`"] {
+            assert!(message.contains(fact), "{fact} missing from {message}");
+        }
+    }
+
+    #[test]
+    fn a_base_the_forge_already_moved_gets_no_second_change_but_still_a_message() {
+        let world = stacked_world("main", merged_into_main(), Some("done"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 1, "{intents:?}");
+        assert_eq!(intents[0].key, handover_key("merged"));
+        assert!(message_text(&intents[0]).contains("abc123"));
+    }
+
+    #[test]
+    fn a_base_closed_unmerged_leaves_the_base_alone_and_tells_the_agent() {
+        let world = stacked_world(RECORDED_BASE, closed_unmerged(), Some("idle"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 1, "{intents:?}");
+        assert_eq!(intents[0].key, handover_key("closed"));
+        let message = message_text(&intents[0]);
+        assert!(message.contains("closed without merging"), "{message}");
+        assert!(message.contains("still targets `egregore/issue-87`"), "{message}");
+    }
+
+    #[test]
+    fn a_busy_agent_lets_the_base_move_and_hears_of_it_on_a_later_pass() {
+        let busy = stacked_world(RECORDED_BASE, merged_into_main(), Some("working"));
+        let idle_after_the_move = stacked_world("main", merged_into_main(), Some("idle"));
+
+        let while_busy = settle_stacks(&busy);
+        let once_idle = settle_stacks(&idle_after_the_move);
+
+        assert_eq!(while_busy.iter().map(|i| &i.effect).collect::<Vec<_>>(), vec![&move_onto_main()]);
+        assert!(while_busy.iter().all(|intent| intent.key.is_none()));
+        assert_eq!(once_idle.len(), 1, "{once_idle:?}");
+        assert_eq!(once_idle[0].key, handover_key("merged"));
+    }
+
+    #[test]
+    fn with_no_live_agent_the_base_still_moves_and_the_hand_over_settles_silently() {
+        let world = stacked_world(RECORDED_BASE, merged_into_main(), Some("error"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 2, "{intents:?}");
+        assert_eq!(intents[0].effect, move_onto_main());
+        assert_eq!(intents[1].effect, Effect::ConcludeStackHandover);
+        assert_eq!(intents[1].key, handover_key("merged"));
+    }
+
+    #[test]
+    fn the_pass_after_the_base_moved_repeats_only_the_hand_over_key_the_first_pass_used() {
+        let first_pass = settle_stacks(&stacked_world(RECORDED_BASE, merged_into_main(), Some("idle")));
+        let second_pass = settle_stacks(&stacked_world("main", merged_into_main(), Some("idle")));
+
+        let keyed = |intents: &[Intent]| intents.iter().filter_map(|i| i.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keyed(&second_pass), keyed(&first_pass));
+        assert!(second_pass.iter().all(|i| !matches!(i.effect, Effect::ChangePullRequestBase { .. })));
+    }
+
+    #[test]
+    fn a_pull_request_restacked_by_hand_onto_a_third_branch_is_left_alone() {
+        let world = stacked_world("egregore/issue-99", merged_into_main(), Some("idle"));
+
+        assert_eq!(settle_stacks(&world), Vec::new());
+    }
+
+    #[test]
+    fn nothing_settles_while_the_base_is_open_or_has_no_pull_request() {
+        let open =
+            Some(BranchPullRequest { number: 87, base_ref: "main".to_owned(), state: BranchPullRequestState::Open });
+
+        assert_eq!(settle_stacks(&stacked_world(RECORDED_BASE, open, Some("idle"))), Vec::new());
+        assert_eq!(settle_stacks(&stacked_world(RECORDED_BASE, None, Some("idle"))), Vec::new());
+    }
+
+    #[test]
+    fn only_factory_pull_requests_based_on_another_open_factory_pull_request_are_recorded_as_stacked() {
+        let green = repo("acme/green");
+        let snapshot = WorldSnapshot {
+            projects: vec![ProjectWorld {
+                open_prs: Observed::Fresh(vec![
+                    open_pr(87, RECORDED_BASE, "main"),
+                    open_pr(105, STACKED_BRANCH, RECORDED_BASE),
+                    open_pr(107, "hand/no-worktree", RECORDED_BASE),
+                    open_pr(108, "egregore/issue-108", "develop"),
+                ]),
+                worktrees: Observed::Fresh(vec![
+                    managed("/repo/.agents/worktrees/issue-87", RECORDED_BASE),
+                    managed(STACKED_WORKTREE, STACKED_BRANCH),
+                    managed("/repo/.agents/worktrees/issue-108", "egregore/issue-108"),
+                ]),
+                ..plain_project(&green, Vec::new())
+            }],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+
+        let intents = reconcile_stacks(&snapshot);
+
+        assert_eq!(
+            intents.iter().map(|i| &i.effect).collect::<Vec<_>>(),
+            vec![&Effect::RecordStackedBase { pr_number: 105, base_ref: RECORDED_BASE.to_owned() }]
+        );
+        assert_eq!(intents[0].key, None);
+    }
+
+    /// #87 sat on `egregore/issue-80` and merged into it, so #105 now targets `egregore/issue-80`, under the still open
+    /// #80. The ledger holds both of #105's bases.
+    fn one_level_down_world() -> WorldSnapshot {
+        let mut world = stacked_world("egregore/issue-80", merged_into_main(), Some("idle"));
+        let project = &mut world.projects[0];
+        let open_80 =
+            BranchPullRequest { number: 80, base_ref: "main".to_owned(), state: BranchPullRequestState::Open };
+        if let Observed::Fresh(stacked) = &mut project.stacked_prs {
+            stacked[0].underneath.as_mut().expect("merged #87").base_ref = "egregore/issue-80".to_owned();
+            stacked.push(StackedPullRequest {
+                pr_number: 105,
+                recorded_base: "egregore/issue-80".to_owned(),
+                underneath: Some(open_80),
+            });
+        }
+        if let Observed::Fresh(prs) = &mut project.open_prs {
+            prs.push(open_pr(80, "egregore/issue-80", "main"));
+        }
+        if let Observed::Fresh(worktrees) = &mut project.worktrees {
+            worktrees.push(managed("/repo/.agents/worktrees/issue-80", "egregore/issue-80"));
+        }
+        world
+    }
+
+    #[test]
+    fn a_pull_request_moved_one_level_down_a_stack_still_hears_of_the_merge_after_its_new_base_is_recorded() {
+        let intents = reconcile_stacks(&one_level_down_world());
+
+        assert_eq!(intents.len(), 1, "{intents:?}");
+        assert_eq!(intents[0].key, handover_key("merged"));
+        assert!(message_text(&intents[0]).contains("now targets `egregore/issue-80`"));
+    }
+
+    #[test]
+    fn a_base_already_recorded_is_not_written_again() {
+        let mut world = one_level_down_world();
+        if let Observed::Fresh(stacked) = &mut world.projects[0].stacked_prs {
+            stacked.remove(0);
+        }
+
+        assert_eq!(reconcile_stacks(&world), Vec::new());
     }
 }

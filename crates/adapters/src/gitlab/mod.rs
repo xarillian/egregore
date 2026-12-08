@@ -12,10 +12,11 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatus,
-    CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
-    IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue,
+    BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest,
+    CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
+    CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState,
+    IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -24,6 +25,8 @@ use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
 const RULESETS_UNSUPPORTED: &str = "GitLab has no branch rulesets that require a commit status";
+/// GitLab's Developer role, the lowest that may push to a repository.
+const DEVELOPER_ACCESS: u64 = 30;
 
 /// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
 pub struct GitLabAdapter {
@@ -84,8 +87,6 @@ impl GitLabAdapter {
         if add.is_empty() && remove.is_empty() {
             return Ok(());
         }
-        let project = self.encoded_project();
-        let path = format!("/projects/{project}/issues/{iid}");
         let mut payload = serde_json::Map::new();
         if !add.is_empty() {
             payload.insert("add_labels".to_owned(), serde_json::Value::String(add.join(",")));
@@ -93,8 +94,12 @@ impl GitLabAdapter {
         if !remove.is_empty() {
             payload.insert("remove_labels".to_owned(), serde_json::Value::String(remove.join(",")));
         }
-        let body = serde_json::Value::Object(payload);
-        let _: serde_json::Value = self.rest_put(&path, Some(&body))?;
+        self.update_issue(iid, &serde_json::Value::Object(payload))
+    }
+
+    fn update_issue(&self, iid: u64, payload: &serde_json::Value) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let _: serde_json::Value = self.rest_put(&path, Some(payload))?;
         Ok(())
     }
 
@@ -108,15 +113,18 @@ impl GitLabAdapter {
         let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
         let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
         let found_id = existing.into_iter().rev().find(|n| n.body.contains(FEEDBACK_MARKER)).map(|n| n.id);
-        let payload = serde_json::json!({ "body": body });
 
-        if let Some(note_id) = found_id {
-            let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
-            let _: serde_json::Value = self.rest_put(&patch_path, Some(&payload))?;
-        } else {
-            let post_path = format!("/projects/{project}/issues/{iid}/notes");
-            let _: serde_json::Value = self.rest_post(&post_path, &payload)?;
-        }
+        let Some(note_id) = found_id else {
+            return self.post_note(iid, body);
+        };
+        let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
+        let _: serde_json::Value = self.rest_put(&patch_path, Some(&serde_json::json!({ "body": body })))?;
+        Ok(())
+    }
+
+    fn post_note(&self, iid: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}/notes", self.encoded_project());
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
     }
 
@@ -150,6 +158,13 @@ impl GitLabAdapter {
             .header("PRIVATE-TOKEN", &self.token)
             .header("Accept", "application/json")
             .header("User-Agent", "egregore")
+    }
+
+    /// Lists merge requests whose source is `branch`, newest first.
+    fn merge_requests_for_branch<T: DeserializeOwned>(&self, branch: &str) -> Result<Vec<T>> {
+        let project = self.encoded_project();
+        let enc_branch = crate::encode_path_segment(branch);
+        self.rest_get(&format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20"))
     }
 
     fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -258,6 +273,7 @@ impl IssueTracker for GitLabAdapter {
                     branch_hint: None,
                     open_blockers,
                     marked_ready_by: None,
+                    label_actors: Vec::new(),
                 });
             }
         }
@@ -265,10 +281,19 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
-        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
-        self.update_issue_labels(iid, &[added], &[removed])?;
-        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name()).collect::<Vec<_>>();
+        self.update_issue_labels(iid, &names(added), &names(removed))?;
+        Ok(IssueTransition::moved(removed, added))
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -325,6 +350,13 @@ impl IssueTracker for GitLabAdapter {
             body.push_str(reason);
         }
         self.upsert_feedback_note(iid, &body)
+    }
+
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.post_note(iid, comment)?;
+        let close = serde_json::json!({ "add_labels": EgregoreLabel::Duplicate.name(), "state_event": "close" });
+        self.update_issue(iid, &close)
     }
 
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
@@ -457,10 +489,7 @@ impl CodeForge for GitLabAdapter {
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let project = self.encoded_project();
-        let enc_branch = crate::encode_path_segment(branch);
-        let path = format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20");
-        let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
+        let mrs: Vec<GitLabMrSummary> = self.merge_requests_for_branch(branch)?;
         if mrs.iter().any(|mr| mr.state == "opened") {
             return Ok(PullRequestBranchState::Open);
         }
@@ -473,16 +502,37 @@ impl CodeForge for GitLabAdapter {
         Ok(PullRequestBranchState::None)
     }
 
-    fn list_open_pull_requests(&self, comments_since: Option<u64>) -> Result<Vec<OpenPullRequest>> {
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        let mrs: Vec<GitLabBranchMr> = self.merge_requests_for_branch(branch)?;
+        let Some(mr) = crate::open_or_newest(mrs, |mr| mr.state == "opened") else {
+            return Ok(None);
+        };
+        let state = match mr.state.as_str() {
+            // A fast-forward merge makes no merge commit, so the merged head stands in for it.
+            "merged" => match mr.merge_commit_sha.or(mr.squash_commit_sha).or(mr.sha) {
+                Some(merge_commit_sha) => BranchPullRequestState::Merged { merge_commit_sha },
+                None => return Err(Error::Forge(format!("merged merge request !{} has no commit SHA", mr.iid))),
+            },
+            "closed" => BranchPullRequestState::Closed,
+            // `locked` means GitLab is merging it right now, so it has not ended yet.
+            _ => BranchPullRequestState::Open,
+        };
+        Ok(Some(BranchPullRequest { number: mr.iid, base_ref: mr.target_branch, state }))
+    }
+
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}", self.encoded_project());
+        let payload = serde_json::json!({ "target_branch": base });
+        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
+        Ok(())
+    }
+
+    fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests?state=opened&per_page=50");
         let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
         let mut out = Vec::with_capacity(open_mrs.len());
         for mr in open_mrs {
-            let new_comments = match comments_since {
-                Some(since) => self.mr_comments_since(mr.iid, since)?,
-                None => Vec::new(),
-            };
             out.push(OpenPullRequest {
                 number: mr.iid,
                 title: mr.title,
@@ -492,10 +542,28 @@ impl CodeForge for GitLabAdapter {
                 labels: mr.labels,
                 ci: self.head_ci(&mr.sha)?,
                 review_triage: self.review_triage_verdict(&mr.sha)?,
-                new_comments,
+                body: mr.description.unwrap_or_default(),
+                label_actors: Vec::new(),
             });
         }
         Ok(out)
+    }
+
+    fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
+        let mut notes = Vec::new();
+        for &iid in &watched.pull_requests {
+            notes.extend(self.discussion_notes(since, Noteable::MergeRequest(iid))?);
+        }
+        for &iid in &watched.issues {
+            notes.extend(self.discussion_notes(since, Noteable::Issue(iid))?);
+        }
+        let mut access = BTreeMap::new();
+        let mut comments = Vec::with_capacity(notes.len());
+        for (author_id, mut comment) in notes {
+            comment.author_can_write = crate::cached(&mut access, &author_id, |&id| self.can_write(id))?;
+            comments.push(comment);
+        }
+        Ok(comments)
     }
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
@@ -533,6 +601,7 @@ impl CodeForge for GitLabAdapter {
                     labels: mr.labels,
                     merged: mr.state == "merged",
                     closed_at_epoch_secs: closed_at,
+                    body: mr.description.unwrap_or_default(),
                 })
             })
             .collect())
@@ -683,25 +752,83 @@ impl GitLabAdapter {
             .map(|status| StatusVerdict { state: status.status, description: status.description.unwrap_or_default() }))
     }
 
-    fn mr_comments_since(&self, iid: u64, since: u64) -> Result<Vec<IssueComment>> {
+    /// Lists the notes created at or after `since` on `noteable`, each paired with its author's user ID. System notes,
+    /// which GitLab writes for events such as a label change, are left out.
+    fn discussion_notes(&self, since: u64, noteable: Noteable) -> Result<Vec<(u64, ForgeComment)>> {
         let project = self.encoded_project();
-        let path = format!("/projects/{project}/merge_requests/{iid}/notes?per_page=100");
-        let notes: Vec<GitLabNote> = self.rest_get(&path)?;
-        Ok(notes
-            .into_iter()
-            .filter(|note| !note.system)
-            .filter(|note| crate::parse_rfc3339_epoch_secs(&note.created_at).is_some_and(|at| at >= since))
-            .map(|note| IssueComment {
-                author_kind: if note.author.bot.unwrap_or(false) {
-                    CommentAuthorKind::Bot
-                } else {
-                    CommentAuthorKind::Human
-                },
-                author: note.author.username,
-                body: note.body,
-                created_at: note.created_at,
-            })
-            .collect())
+        let discussions: Vec<GitLabDiscussion> =
+            self.rest_pages(&format!("/projects/{project}/{}/discussions", noteable.path()))?;
+        let web_page = format!("{}/{}/-/{}", self.web_base_url(), self.repo, noteable.path());
+        let mut notes = Vec::new();
+        for discussion in discussions {
+            let thread_kind = discussion.kind();
+            for note in discussion.notes.into_iter().filter(|note| !note.system) {
+                let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(&note.created_at)
+                    .ok_or_else(|| Error::Forge(format!("note {} on {web_page} has an unreadable time", note.id)))?;
+                if created_at_epoch_secs < since {
+                    continue;
+                }
+                let kind = if note.kind.as_deref() == Some("DiffNote") { CommentKind::Inline } else { thread_kind };
+                let comment = ForgeComment {
+                    id: note.id,
+                    kind,
+                    target: noteable.target(),
+                    author: note.author.username,
+                    author_can_write: false,
+                    body: note.body,
+                    url: format!("{web_page}#note_{}", note.id),
+                    created_at_epoch_secs,
+                    location: note.position.and_then(GitLabPosition::into_location),
+                };
+                notes.push((note.author.id, comment));
+            }
+        }
+        Ok(notes)
+    }
+
+    /// Returns whether user `user_id` is a member of the project, directly or through a group, at Developer or higher.
+    fn can_write(&self, user_id: u64) -> Result<bool> {
+        let path = format!("/projects/{}/members/all/{user_id}", self.encoded_project());
+        let url = format!("{}{path}", self.api_base_url);
+        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        if response.status().as_u16() == 404 {
+            return Ok(false);
+        }
+        let member: GitLabMember = read_json_response("GET", &path, response)?;
+        Ok(member.access_level >= DEVELOPER_ACCESS)
+    }
+
+    /// Reads every page of a REST list.
+    fn rest_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
+        crate::read_all_pages(|page| self.rest_get(&format!("{path}?per_page={}&page={page}", crate::PAGE_SIZE)))
+    }
+
+    /// Returns the web address GitLab serves its pages from: the API base without `/api/v4`.
+    fn web_base_url(&self) -> &str {
+        self.api_base_url.strip_suffix("/api/v4").unwrap_or(&self.api_base_url)
+    }
+}
+
+/// Merge request or issue that GitLab notes sit on, by IID.
+#[derive(Debug, Clone, Copy)]
+enum Noteable {
+    MergeRequest(u64),
+    Issue(u64),
+}
+
+impl Noteable {
+    fn path(self) -> String {
+        match self {
+            Self::MergeRequest(iid) => format!("merge_requests/{iid}"),
+            Self::Issue(iid) => format!("issues/{iid}"),
+        }
+    }
+
+    const fn target(self) -> CommentTarget {
+        match self {
+            Self::MergeRequest(iid) => CommentTarget::PullRequest(iid),
+            Self::Issue(iid) => CommentTarget::Issue(iid),
+        }
     }
 }
 
@@ -756,6 +883,58 @@ struct GitLabNote {
 }
 
 #[derive(Debug, Deserialize)]
+struct GitLabDiscussion {
+    individual_note: bool,
+    notes: Vec<GitLabDiscussionNote>,
+}
+
+impl GitLabDiscussion {
+    /// Returns the kind of a note in this discussion that sits on no diff line: a lone note is a plain comment.
+    const fn kind(&self) -> CommentKind {
+        if self.individual_note { CommentKind::Comment } else { CommentKind::Discussion }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabDiscussionNote {
+    id: u64,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    body: String,
+    created_at: String,
+    system: bool,
+    author: GitLabNoteAuthor,
+    position: Option<GitLabPosition>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabNoteAuthor {
+    id: u64,
+    username: String,
+}
+
+/// Where a `DiffNote` sits. A note on a removed line has only the old side.
+#[derive(Debug, Deserialize)]
+struct GitLabPosition {
+    new_path: Option<String>,
+    new_line: Option<u64>,
+    old_path: Option<String>,
+    old_line: Option<u64>,
+}
+
+impl GitLabPosition {
+    fn into_location(self) -> Option<CodeLocation> {
+        let path = self.new_path.or(self.old_path)?;
+        Some(CodeLocation { path, line: self.new_line.or(self.old_line) })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabMember {
+    access_level: u64,
+}
+
+#[derive(Debug, Deserialize)]
 struct GitLabUser {
     username: String,
     bot: Option<bool>,
@@ -797,6 +976,16 @@ struct GitLabMrSummary {
 }
 
 #[derive(Debug, Deserialize)]
+struct GitLabBranchMr {
+    iid: u64,
+    state: String,
+    target_branch: String,
+    merge_commit_sha: Option<String>,
+    squash_commit_sha: Option<String>,
+    sha: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct GitLabOpenMr {
     iid: u64,
     title: String,
@@ -806,6 +995,7 @@ struct GitLabOpenMr {
     target_branch: String,
     #[serde(default)]
     labels: Vec<String>,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -819,6 +1009,7 @@ struct GitLabUpdatedMr {
     labels: Vec<String>,
     merged_at: Option<String>,
     closed_at: Option<String>,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, PassOverlay, ResourceSet, WorldView, is_busy_status};
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
@@ -20,9 +21,11 @@ use egregore_domain::ports::{
 };
 
 use crate::digest::{DigestDelivery, send_due_digest};
+use crate::status::ProjectOutlook;
 
 mod executor;
 pub mod mirror;
+mod observations;
 mod verdict_handover;
 
 pub use mirror::{ReadPolicy, observe_world};
@@ -68,6 +71,8 @@ pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
     /// Closed issues whose factory stage labels were removed in this pass.
     pub released_issues: Vec<(RepoId, IssueId)>,
+    /// Open issues whose stage labels moved in this pass because the pull request closing them closed or reopened.
+    pub relabelled_issues: Vec<(RepoId, IssueId)>,
     pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
     /// Ready issues not dispatched in this pass, paired with why each waits.
@@ -75,6 +80,8 @@ pub struct PassSummary {
     pub repaired_prs: Vec<u64>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
+    /// Sentences naming each project's queue, agents, and factory pull requests once the pass ends.
+    pub outlook: Vec<String>,
 }
 
 impl PassSummary {
@@ -125,6 +132,7 @@ pub fn run_pass_with(
 
     let observed =
         mirror::observe_world(config, projects, deps, ResourceSet::DAEMON_PASS, policy, current_hour, now_epoch_secs)?;
+    observations::log_observations(deps.log, &observed.diff)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
         if matches!(project.default_branch_failure, Observed::Fresh(Some(_))) {
@@ -164,8 +172,6 @@ pub fn run_pass_with(
         &mut summary,
     )?;
     skipped_repos.extend(handover_skipped);
-    mirror::commit_mirror_state(deps, &observed.snapshot, &observed.previous, &skipped_repos)?;
-
     let view = WorldView {
         config,
         snapshot: &observed.snapshot,
@@ -173,6 +179,7 @@ pub fn run_pass_with(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
+    mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     for project in &observed.snapshot.projects {
         if let Observed::Fresh(issues) = &project.issues {
             for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
@@ -186,7 +193,14 @@ pub fn run_pass_with(
             }
         }
     }
-    summary.waiting = forecast_dispatch(&view).waiting;
+    let forecast = forecast_dispatch(&view);
+    summary.outlook = observed
+        .snapshot
+        .projects
+        .iter()
+        .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), now_epoch_secs, &forecast).summary())
+        .collect();
+    summary.waiting = forecast.waiting;
     for WaitingIssue { issue, reason } in &summary.waiting {
         deps.log.record(&DaemonEvent::IssueWaiting {
             repo: &issue.repo,
@@ -226,7 +240,12 @@ pub fn record_pass_end(
     took_secs: u64,
     next_pass_at: Option<u64>,
 ) -> Result<()> {
-    log.record(&DaemonEvent::PassFinished { tally: summary.tally(), took_secs, next_pass_at })
+    log.record(&DaemonEvent::PassFinished {
+        tally: summary.tally(),
+        took_secs,
+        next_pass_at,
+        outlook: &summary.outlook,
+    })
 }
 
 /// Writes the line that closes a failed pass, naming the next pass time in loop mode or `Stopping.` in `--once`.
@@ -359,6 +378,7 @@ pub fn run_loop<N, S, D, C, W>(
                         tally: summary.tally(),
                         took_secs: finished_at.saturating_sub(started_at),
                         next_pass_at: Some(next_pass_at),
+                        outlook: &summary.outlook,
                     },
                 );
                 summary.active_runs
@@ -608,6 +628,7 @@ impl IssueKickoff<'_> {
     fn fill(&self, template: &str) -> String {
         let issue_id = self.issue.issue_id.to_string();
         template
+            .replace("{{agent_marker}}", &AgentMarker::for_issue(&self.issue.issue_id).to_string())
             .replace("{{issue_id}}", &issue_id)
             .replace("{{issue_arg}}", issue_id.trim_start_matches('#'))
             .replace("{{repo}}", &self.issue.repo.to_string())
@@ -642,6 +663,7 @@ mod tests {
             branch_hint: None,
             open_blockers: Vec::new(),
             marked_ready_by: None,
+            label_actors: Vec::new(),
         }
     }
 
@@ -668,7 +690,48 @@ mod tests {
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
         assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
+        assert!(
+            prompt.contains("End every comment you post on the forge with `<!-- egregore:agent issue-12 -->`."),
+            "{prompt}"
+        );
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_checks_the_default_branch_first_and_resolves_an_already_solved_issue() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        let check = prompt.find("## Before you change anything").expect("check section");
+        let implement = prompt.find("Follow `implementation-flow`").expect("implementation steps");
+        assert!(check < implement, "the check comes before implementing: {prompt}");
+        assert!(prompt.contains("Run `git fetch origin trunk` and read `origin/trunk`."), "{prompt}");
+        assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
+        assert!(
+            prompt
+                .contains("lists each acceptance criterion with the commit, pull request, file, or test that meets it"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("`egregore resolve 12 --file <path>`"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
+
+        assert!(
+            prompt.contains(
+                "Leave the pull request open once you open it, whatever review triage decides. Never merge it."
+            ),
+            "{prompt}"
+        );
+        let prompt_lowercase = prompt.to_lowercase();
+        assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
+        assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
     }
 
     #[test]

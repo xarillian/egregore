@@ -1,0 +1,453 @@
+//! The daemon returns an issue to implementation when the pull request closing it closes without merging, and moves it
+//! back to in progress when that pull request reopens. Each move happens once per event, across restarts too.
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, IssueReturn, Reconciler};
+use egregore_domain::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, ProjectMirrorState, RepoId};
+use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use support::{
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
+};
+
+/// 2026-12-07T00:00:00Z, the closed pull request cursor a previous pass left.
+const CURSOR: u64 = 1_796_601_600;
+/// 2026-12-07T00:05:00Z, when pull request 74 closed.
+const CLOSED_AT: &str = "2026-12-07T00:05:00Z";
+const NOW: u64 = CURSOR + 600;
+
+const IN_PROGRESS: &str = "egregore:in-progress";
+const IMPLEMENTATION: &str = "egregore:implementation";
+const TRIAGE: &str = "egregore:triage";
+
+const RETURNED_LINE: &str = "Relabelled acme/app#53 because pull request #74 closed without merging: removed \
+                             egregore:in-progress, added egregore:implementation.";
+const RECLAIMED_LINE: &str = "Relabelled acme/app#53 because pull request #74 reopened: removed \
+                              egregore:implementation, added egregore:in-progress.";
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Copy)]
+enum Forge {
+    GitHub,
+    GitLab,
+}
+
+/// How the forge lists pull request 74, which closes issue 53.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    ClosedUnmerged,
+    Open,
+    Absent,
+}
+
+/// What the forge double serves: issue 53's labels and pull request 74's listing.
+struct Scene {
+    labels: Vec<&'static str>,
+    pull_request: Listing,
+}
+
+/// A label change the forge double received for issue 53.
+#[derive(Debug, PartialEq, Eq)]
+enum LabelCall {
+    Removed(String),
+    Added(serde_json::Value),
+    Updated(serde_json::Value),
+}
+
+struct Factory {
+    work: TempRepo,
+    _origin: TempRepo,
+    server: MockServer,
+    scene: Arc<Mutex<Scene>>,
+    forge: Forge,
+}
+
+impl Factory {
+    fn new(prefix: &str, forge: Forge) -> TestResult<Self> {
+        let scene = Arc::new(Mutex::new(Scene { labels: vec![IN_PROGRESS], pull_request: Listing::ClosedUnmerged }));
+        let served = Arc::clone(&scene);
+        let server = match forge {
+            Forge::GitHub => MockServer::start(move |req| github(req, &served))?,
+            Forge::GitLab => MockServer::start(move |req| gitlab(req, &served))?,
+        };
+        let (origin, work) = setup_repo(prefix, forge)?;
+        let factory = Self { work, _origin: origin, server, scene, forge };
+        factory.rewind_cursor()?;
+        Ok(factory)
+    }
+
+    fn serve(&self, labels: &[&'static str], pull_request: Listing) -> TestResult {
+        let mut scene = self.scene.lock().map_err(|err| err.to_string())?;
+        *scene = Scene { labels: labels.to_vec(), pull_request };
+        Ok(())
+    }
+
+    /// Sets the closed pull request cursor before the close, as a pass left it. Rewinding after a pass lists the close
+    /// again, as a daemon that crashed before committing its cursor would.
+    fn rewind_cursor(&self) -> TestResult {
+        let state = ProjectMirrorState {
+            comments_cursor: None,
+            closed_prs_cursor: Some(CURSOR),
+            observed_prs: Vec::new(),
+            watched: None,
+        };
+        self.ledger()?.save_project_mirror(&RepoId::parse("acme/app")?, &state)?;
+        Ok(())
+    }
+
+    /// Runs one pass with `reconcilers` against a ledger opened afresh, as a restarted daemon would, and returns the
+    /// label changes the pass made.
+    fn pass(&self, reconcilers: &[&dyn Reconciler]) -> TestResult<(PassSummary, Vec<LabelCall>)> {
+        let before = self.server.requests().len();
+        let config = DaemonConfig::parse(&format!(
+            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
+             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n\
+             default_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+            self.work.path.display()
+        ))?;
+        let repo = RepoId::parse("acme/app")?;
+        let base = &self.server.base_url;
+        let github = GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok");
+        let gitlab = GitLabAdapter::with_api_base(repo.clone(), format!("{base}/api/v4"), "glpat");
+        let (tracker, forge): (&dyn IssueTracker, &dyn CodeForge) = match self.forge {
+            Forge::GitHub => (&github, &github),
+            Forge::GitLab => (&gitlab, &gitlab),
+        };
+        let projects = [ProjectHandle {
+            repo,
+            path: self.work.path.clone(),
+            config: ProjectConfig::load_from_repo(&self.work.path)?,
+            tracker,
+            forge,
+        }];
+        let launcher = HerdrAdapter::with_bin(
+            self.work.path.join("fake_hc.sh").display().to_string(),
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+        );
+        let ledger = self.ledger()?;
+        let log = daemon_log_in(&self.work.path)?;
+        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        let summary = run_pass_with(&config, &projects, &deps, reconcilers, ReadPolicy::Strict, 14, NOW)?;
+        let calls = self.server.requests().iter().skip(before).filter_map(label_call).collect();
+        Ok((summary, calls))
+    }
+
+    fn ledger(&self) -> TestResult<SqliteLedger> {
+        Ok(SqliteLedger::open(&self.work.path.join("egregore.db"))?)
+    }
+
+    fn log_messages(&self) -> TestResult<Vec<String>> {
+        Ok(logged_messages(&self.work.path)?)
+    }
+}
+
+fn setup_repo(prefix: &str, forge: Forge) -> TestResult<(TempRepo, TempRepo)> {
+    let origin = TempRepo::new(&format!("{prefix}-origin"))?;
+    origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
+    let work = TempRepo::new(prefix)?;
+    support::write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
+    if matches!(forge, Forge::GitLab) {
+        work.write(
+            ".agents/egregore.toml",
+            "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+        )?;
+    }
+    work.write("README.md", "ok\n")?;
+    work.init_git_with_base("main")?;
+    work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
+    work.git(&["push", "--quiet", "-u", "origin", "main"])?;
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        r#"#!/usr/bin/env sh
+set -eu
+case "$1" in
+  ls) echo '{"terminals":[]}' ;;
+  run) printf '%s\n' "$@" >> "$(dirname "$0")/hc_runs" ;;
+  get) echo '{"address":"t10","parent":null,"status":{"state":"working","msg":"active"},"labels":{}}' ;;
+  kill|rm) exit 0 ;;
+esac
+"#,
+    )?;
+    Ok((origin, work))
+}
+
+fn label_call(req: &RecordedRequest) -> Option<LabelCall> {
+    let body = || serde_json::from_str(&req.body).unwrap_or(serde_json::Value::Null);
+    match (req.method.as_str(), req.path.as_str()) {
+        ("DELETE", path) => {
+            path.strip_prefix("/repos/acme/app/issues/53/labels/").map(|label| LabelCall::Removed(label.to_owned()))
+        }
+        ("POST", "/repos/acme/app/issues/53/labels") => Some(LabelCall::Added(body())),
+        ("PUT", "/api/v4/projects/acme%2Fapp/issues/53") => Some(LabelCall::Updated(body())),
+        _ => None,
+    }
+}
+
+fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
+    let Ok(scene) = scene.lock() else {
+        return (500, "{}".to_owned());
+    };
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-06T00:00:00Z" }] })
+                .to_string(),
+        ),
+        ("GET", p) if p.starts_with("/repos/acme/app/pulls?state=closed") => {
+            let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
+                serde_json::json!({
+                    "number": 74,
+                    "head": { "ref": "feature/flag" },
+                    "base": { "ref": "main" },
+                    "labels": [],
+                    "merged_at": null,
+                    "closed_at": CLOSED_AT,
+                    "body": "Adds the flag.\n\nCloses #53"
+                })
+            });
+            (200, serde_json::Value::from(closed.into_iter().collect::<Vec<_>>()).to_string())
+        }
+        ("GET", p) if p.contains("/pulls?head=") || p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "issue": {
+                "number": 53, "title": "Add the flag", "body": "Add it.",
+                "labels": { "nodes": [] }, "blockedBy": { "nodes": [] }, "comments": { "nodes": [] }
+            } } } })
+            .to_string(),
+        ),
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+            let open = (scene.pull_request == Listing::Open).then(|| {
+                serde_json::json!({
+                    "number": 74,
+                    "title": "Add the flag",
+                    "body": "Adds the flag.\n\nCloses #53",
+                    "headRefOid": "sha-74",
+                    "headRefName": "feature/flag",
+                    "baseRefName": "main",
+                    "labels": { "nodes": [] },
+                    "commits": { "nodes": [] }
+                })
+            });
+            let nodes: Vec<_> = open.into_iter().collect();
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
+        }
+        ("POST", "/graphql") => {
+            let labels: Vec<_> = scene.labels.iter().map(|name| serde_json::json!({ "name": name })).collect();
+            let issue = serde_json::json!({
+                "number": 53,
+                "title": "Add the flag",
+                "createdAt": "2026-12-02T00:00:00Z",
+                "labels": { "nodes": labels },
+                "blockedBy": { "nodes": [] }
+            });
+            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [issue] } } } }).to_string())
+        }
+        ("DELETE", p) if p.starts_with("/repos/acme/app/issues/53/labels/") => (204, String::new()),
+        ("POST", "/repos/acme/app/issues/53/labels") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    }
+}
+
+fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
+    let Ok(scene) = scene.lock() else {
+        return (500, "{}".to_owned());
+    };
+    let project = "/api/v4/projects/acme%2Fapp";
+    let Some(path) = req.path.strip_prefix(project) else {
+        return (404, "{}".to_owned());
+    };
+    match (req.method.as_str(), path) {
+        ("GET", p) if p.starts_with("/pipelines?") => (
+            200,
+            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }]).to_string(),
+        ),
+        ("GET", p) if p.starts_with("/issues?state=opened&labels=") => {
+            let carries = scene.labels.iter().any(|name| p.contains(&name.replace(':', "%3A")));
+            let issue = carries.then(|| {
+                serde_json::json!({
+                    "iid": 53,
+                    "title": "Add the flag",
+                    "description": null,
+                    "labels": scene.labels,
+                    "issue_type": "issue",
+                    "created_at": "2026-12-02T00:00:00Z"
+                })
+            });
+            (200, serde_json::Value::from(issue.into_iter().collect::<Vec<_>>()).to_string())
+        }
+        ("GET", "/merge_requests?state=opened&per_page=50") => {
+            let open = (scene.pull_request == Listing::Open).then(|| {
+                serde_json::json!({
+                    "iid": 74,
+                    "title": "Add the flag",
+                    "sha": "sha-74",
+                    "source_branch": "feature/flag",
+                    "target_branch": "main",
+                    "labels": [],
+                    "description": "Adds the flag.\n\nCloses #53"
+                })
+            });
+            (200, serde_json::Value::from(open.into_iter().collect::<Vec<_>>()).to_string())
+        }
+        ("GET", p) if p.starts_with("/merge_requests?state=all&updated_after=") => {
+            let closed = (scene.pull_request == Listing::ClosedUnmerged).then(|| {
+                serde_json::json!({
+                    "iid": 74,
+                    "state": "closed",
+                    "source_branch": "feature/flag",
+                    "target_branch": "main",
+                    "labels": [],
+                    "merged_at": null,
+                    "closed_at": CLOSED_AT,
+                    "description": "Adds the flag.\n\nCloses #53"
+                })
+            });
+            (200, serde_json::Value::from(closed.into_iter().collect::<Vec<_>>()).to_string())
+        }
+        ("GET", p) if p.starts_with("/issues?state=closed") || p.contains("/statuses") || p.ends_with("/links") => {
+            (200, "[]".to_owned())
+        }
+        ("PUT", "/issues/53") => (200, "{}".to_owned()),
+        _ => (404, "{}".to_owned()),
+    }
+}
+
+fn github_removed(label: &str) -> LabelCall {
+    LabelCall::Removed(label.replace(':', "%3A"))
+}
+
+fn github_added(label: &str) -> LabelCall {
+    LabelCall::Added(serde_json::json!({ "labels": [label] }))
+}
+
+fn gitlab_moved(removed: &str, added: Option<&str>) -> LabelCall {
+    let mut body = serde_json::json!({ "remove_labels": removed });
+    if let Some(added) = added {
+        body["add_labels"] = serde_json::Value::from(added);
+    }
+    LabelCall::Updated(body)
+}
+
+fn returned_issue() -> TestResult<Vec<(RepoId, IssueId)>> {
+    Ok(vec![(RepoId::parse("acme/app")?, IssueId::GitHub(53))])
+}
+
+#[test]
+fn github_returns_an_issue_once_when_its_pull_request_closes_without_merging() -> TestResult {
+    let factory = Factory::new("return-github", Forge::GitHub)?;
+
+    let (summary, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, vec![github_removed(IN_PROGRESS), github_added(IMPLEMENTATION)]);
+    assert_eq!(summary.relabelled_issues, returned_issue()?);
+    assert!(factory.log_messages()?.contains(&RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+
+    factory.rewind_cursor()?;
+    let (again, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, Vec::new(), "the restarted daemon reads the same close again and moves nothing");
+    assert!(again.relabelled_issues.is_empty());
+    Ok(())
+}
+
+#[test]
+fn github_only_removes_in_progress_when_triage_holds_the_issue() -> TestResult {
+    let factory = Factory::new("return-github-triage", Forge::GitHub)?;
+    factory.serve(&[TRIAGE, IN_PROGRESS], Listing::ClosedUnmerged)?;
+
+    let (_, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, vec![github_removed(IN_PROGRESS)]);
+    Ok(())
+}
+
+#[test]
+fn github_dispatches_a_returned_issue_on_the_next_pass() -> TestResult {
+    let factory = Factory::new("return-github-dispatch", Forge::GitHub)?;
+    factory.pass(&[&IssueReturn])?;
+    factory.serve(&[IMPLEMENTATION], Listing::Absent)?;
+
+    let (summary, _) = factory.pass(&DEFAULT_RECONCILERS)?;
+
+    let launched: Vec<_> = summary.launched.iter().map(|plan| plan.issue.issue_id.clone()).collect();
+    assert_eq!(launched, vec![IssueId::GitHub(53)]);
+    Ok(())
+}
+
+#[test]
+fn github_reclaims_a_returned_issue_once_when_its_pull_request_reopens_and_launches_no_agent() -> TestResult {
+    let factory = Factory::new("return-github-reopen", Forge::GitHub)?;
+    factory.pass(&[&IssueReturn])?;
+    factory.serve(&[IMPLEMENTATION], Listing::Open)?;
+
+    let (summary, calls) = factory.pass(&DEFAULT_RECONCILERS)?;
+
+    assert_eq!(calls, vec![github_removed(IMPLEMENTATION), github_added(IN_PROGRESS)]);
+    assert_eq!(summary.relabelled_issues, returned_issue()?);
+    assert!(summary.launched.is_empty(), "the reclaimed issue must not get a new agent: {:?}", summary.launched);
+    assert!(factory.log_messages()?.contains(&RECLAIMED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+
+    let (_, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, Vec::new(), "the same reopen moves the issue only once");
+    Ok(())
+}
+
+#[test]
+fn gitlab_returns_an_issue_once_when_its_merge_request_closes_without_merging() -> TestResult {
+    let factory = Factory::new("return-gitlab", Forge::GitLab)?;
+
+    let (summary, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, Some(IMPLEMENTATION))]);
+    assert_eq!(summary.relabelled_issues, vec![(RepoId::parse("acme/app")?, IssueId::GitLab(53))]);
+    assert!(factory.log_messages()?.contains(&RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+
+    factory.rewind_cursor()?;
+    let (_, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, Vec::new());
+    Ok(())
+}
+
+#[test]
+fn gitlab_only_removes_in_progress_when_triage_holds_the_issue() -> TestResult {
+    let factory = Factory::new("return-gitlab-triage", Forge::GitLab)?;
+    factory.serve(&[TRIAGE, IN_PROGRESS], Listing::ClosedUnmerged)?;
+
+    let (_, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, None)]);
+    Ok(())
+}
+
+#[test]
+fn gitlab_reclaims_a_returned_issue_once_when_its_merge_request_reopens() -> TestResult {
+    let factory = Factory::new("return-gitlab-reopen", Forge::GitLab)?;
+    factory.pass(&[&IssueReturn])?;
+    factory.serve(&[IMPLEMENTATION], Listing::Open)?;
+
+    let (_, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, vec![gitlab_moved(IMPLEMENTATION, Some(IN_PROGRESS))]);
+    assert!(factory.log_messages()?.contains(&RECLAIMED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+
+    let (_, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, Vec::new());
+    Ok(())
+}

@@ -27,6 +27,12 @@ pub(crate) struct RecordedRequest {
     pub(crate) body: String,
 }
 
+/// Returns the string at JSON `pointer` in a recorded request's body, such as `/base`.
+pub(crate) fn written_field(req: &RecordedRequest, pointer: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
+    body.pointer(pointer)?.as_str().map(str::to_owned)
+}
+
 pub(crate) struct MockServer {
     pub(crate) base_url: String,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
@@ -268,6 +274,12 @@ pub(crate) fn create_executable_script(repo_path: &Path, rel: &str, body: &str) 
 pub(crate) fn daemon_log_in(dir: &Path) -> Result<DaemonLogWriter<fs::File>> {
     let console = fs::File::create(dir.join("stdout"))?;
     DaemonLogWriter::new(console, dir.join("state/egregore/daemon.log"))
+}
+
+/// Returns the message after the local time on each line of the `daemon.log` that [`daemon_log_in`] writes under `dir`.
+pub(crate) fn logged_messages(dir: &Path) -> std::io::Result<Vec<String>> {
+    let text = fs::read_to_string(dir.join("state/egregore/daemon.log"))?;
+    Ok(stamped_lines(&text).into_iter().map(|(_, message)| message).collect())
 }
 
 /// Splits each line of `text` into its leading local time and the message after it.

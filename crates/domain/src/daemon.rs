@@ -11,10 +11,11 @@ use serde::Deserialize;
 use crate::decision::DecisionConfig;
 use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, Priority};
-use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
+use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
 
+pub mod comment_handover;
 pub mod effect;
 pub mod reconciler;
 pub mod world;
@@ -248,9 +249,16 @@ pub struct QueuedIssue {
     /// Login of whoever last marked the issue ready, as GitHub's REST API writes it (`github-actions[bot]` for a bot).
     /// `None` when the tracker does not report it.
     pub marked_ready_by: Option<String>,
+    pub label_actors: Vec<LabelActor>,
 }
 
 impl QueuedIssue {
+    /// Returns the branch the daemon opens for the issue: the tracker's suggestion, else `egregore/<slug>`.
+    #[must_use]
+    pub fn branch(&self) -> String {
+        self.branch_hint.clone().unwrap_or_else(|| comment_handover::issue_branch(&self.issue_id))
+    }
+
     /// Returns who marked the issue ready when that was neither the maintainer (the repository owner) nor issue triage.
     #[must_use]
     pub fn untrusted_ready_marker(&self) -> Option<&str> {
@@ -580,6 +588,7 @@ mod tests {
             branch_hint: None,
             open_blockers: vec![],
             marked_ready_by: applier.map(str::to_owned),
+            label_actors: Vec::new(),
         }
     }
 
@@ -642,6 +651,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec![],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -655,6 +665,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec!["#99".into()],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -668,6 +679,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec![],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -681,6 +693,7 @@ effort = "low"
                 branch_hint: None,
                 open_blockers: vec![],
                 marked_ready_by: None,
+                label_actors: Vec::new(),
             },
         ];
 

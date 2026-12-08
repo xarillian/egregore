@@ -11,10 +11,12 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind,
-    CommitStatus, CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
-    IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue,
+    BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue,
+    ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
+    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
+    IssueReadinessState, IssueTracker, IssueTransition, LabelActor, LabelChangeKind, OpenPullRequest, PrReview,
+    PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy,
+    StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -146,6 +148,22 @@ impl GitHubAdapter {
             self.post_comment(number, body)?;
         }
         Ok(())
+    }
+
+    fn issue_path(&self, number: u64) -> String {
+        format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name)
+    }
+
+    fn update_issue(&self, number: u64, payload: &serde_json::Value) -> Result<()> {
+        let _: serde_json::Value = self.rest_json("PATCH", &self.issue_path(number), Some(payload))?;
+        Ok(())
+    }
+
+    /// Lists pull requests whose head is `branch` in this repository, newest first.
+    fn pulls_for_branch<T: for<'de> Deserialize<'de>>(&self, branch: &str) -> Result<Vec<T>> {
+        let head = crate::encode_path_segment(&format!("{}:{branch}", self.repo.owner));
+        let path = format!("/repos/{}/{}/pulls?head={head}&state=all&per_page=10", self.repo.owner, self.repo.name);
+        self.rest_json("GET", &path, Option::<&()>::None)
     }
 
     fn post_comment(&self, number: u64, body: &str) -> Result<()> {
@@ -337,13 +355,18 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &body)
     }
 
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.post_comment(number, comment)?;
+        self.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
+        self.update_issue(number, &serde_json::json!({ "state": "closed", "state_reason": "completed" }))
+    }
+
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
-        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
-        let current: RestIssueBody = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let current: RestIssueBody = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
         let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&serde_json::json!({ "body": body })))?;
-        Ok(())
+        self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
     fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {
@@ -373,8 +396,11 @@ impl IssueTracker for GitHubAdapter {
                     issueType { name }
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
-                    timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+                    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
                       nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
+                    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
                     }
                   }
                 }
@@ -395,7 +421,8 @@ impl IssueTracker for GitHubAdapter {
                 let stage = IssueStage::from_labels(labels.iter().map(String::as_str))?;
                 let priority = Priority::from_labels(labels.iter().map(String::as_str));
                 let open_blockers = self.open_blocker_names(node.blocked_by);
-                let marked_ready_by = last_ready_marker(node.timeline_items.nodes);
+                let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes);
+                let marked_ready_by = last_ready_marker(&label_actors);
                 Some(QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitHub(node.number),
@@ -408,17 +435,29 @@ impl IssueTracker for GitHubAdapter {
                     branch_hint: None,
                     open_blockers,
                     marked_ready_by,
+                    label_actors,
                 })
             })
             .collect())
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
-        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
-        self.remove_label(number, removed)?;
-        self.add_labels(number, &[added])?;
-        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+        for label in removed {
+            self.remove_label(number, label.name())?;
+        }
+        let added_names: Vec<&str> = added.iter().map(|label| label.name()).collect();
+        self.add_labels(number, &added_names)?;
+        Ok(IssueTransition::moved(removed, added))
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -546,9 +585,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let head = crate::encode_path_segment(&format!("{}:{branch}", self.repo.owner));
-        let path = format!("/repos/{}/{}/pulls?head={head}&state=all&per_page=10", self.repo.owner, self.repo.name);
-        let prs: Vec<RestBranchPr> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let prs: Vec<RestBranchPr> = self.pulls_for_branch(branch)?;
         if prs.iter().any(|pr| pr.state == "open") {
             return Ok(PullRequestBranchState::Open);
         }
@@ -561,7 +598,30 @@ impl CodeForge for GitHubAdapter {
         Ok(PullRequestBranchState::None)
     }
 
-    fn list_open_pull_requests(&self, comments_since: Option<u64>) -> Result<Vec<OpenPullRequest>> {
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        let prs: Vec<RestBranchPullRequest> = self.pulls_for_branch(branch)?;
+        let Some(pr) = crate::open_or_newest(prs, |pr| pr.state == "open") else {
+            return Ok(None);
+        };
+        let state = match (pr.state.as_str(), pr.merged_at, pr.merge_commit_sha) {
+            ("open", _, _) => BranchPullRequestState::Open,
+            (_, Some(_), Some(merge_commit_sha)) => BranchPullRequestState::Merged { merge_commit_sha },
+            (_, Some(_), None) => {
+                return Err(Error::Forge(format!("merged pull request #{} has no merge commit SHA", pr.number)));
+            }
+            (_, None, _) => BranchPullRequestState::Closed,
+        };
+        Ok(Some(BranchPullRequest { number: pr.number, base_ref: pr.base.ref_name, state }))
+    }
+
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
+        let path = format!("/repos/{}/{}/pulls/{number}", self.repo.owner, self.repo.name);
+        let payload = serde_json::json!({ "base": base });
+        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&payload))?;
+        Ok(())
+    }
+
+    fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let query = r"
             query($owner: String!, $name: String!) {
               repository(owner: $owner, name: $name) {
@@ -569,10 +629,17 @@ impl CodeForge for GitHubAdapter {
                   nodes {
                     number
                     title
+                    body
                     headRefOid
                     headRefName
                     baseRefName
                     labels(first: 50) { nodes { name } }
+                    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 25) {
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
+                    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 25) {
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
+                    }
                     commits(last: 1) {
                       nodes {
                         commit {
@@ -597,10 +664,6 @@ impl CodeForge for GitHubAdapter {
         let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name });
         let data: GraphQlOpenPrsData = self.graphql(query, &variables)?;
         let nodes = data.repository.map(|r| r.pull_requests.nodes).unwrap_or_default();
-        let mut comments = match comments_since {
-            Some(since) if !nodes.is_empty() => self.comments_by_issue_since(since)?,
-            _ => BTreeMap::new(),
-        };
 
         let mut out = Vec::with_capacity(nodes.len());
         for pr in nodes {
@@ -616,10 +679,26 @@ impl CodeForge for GitHubAdapter {
                 labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
                 ci,
                 review_triage,
-                new_comments: comments.remove(&pr.number).unwrap_or_default(),
+                body: pr.body,
+                label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes),
             });
         }
         Ok(out)
+    }
+
+    fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
+        let mut comments = self.conversation_comments(since, watched)?;
+        if !watched.pull_requests.is_empty() {
+            comments.extend(self.inline_comments(since, watched)?);
+        }
+        for &number in &watched.pull_requests {
+            comments.extend(self.review_bodies(since, number)?);
+        }
+        let mut access = BTreeMap::new();
+        for comment in &mut comments {
+            comment.author_can_write = crate::cached(&mut access, &comment.author, |login| self.can_write(login))?;
+        }
+        Ok(comments)
     }
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
@@ -648,6 +727,7 @@ impl CodeForge for GitHubAdapter {
                     labels: pr.labels.into_iter().map(|l| l.name).collect(),
                     merged: pr.merged_at.is_some(),
                     closed_at_epoch_secs: closed_at,
+                    body: pr.body.unwrap_or_default(),
                 })
             })
             .collect())
@@ -742,22 +822,8 @@ impl CodeForge for GitHubAdapter {
     fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>> {
         let encoded = crate::encode_path_segment(environment);
         let path = format!("/repos/{}/{}/environments/{encoded}/secrets?per_page=100", self.repo.owner, self.repo.name);
-        let url = format!("{}{path}", self.rest_base_url);
-        let mut response =
-            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 404 {
-            return Ok(None);
-        }
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
-        }
-        let listing: RestEnvironmentSecrets = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Forge(format!("invalid environment secrets JSON from GET {path}: {err}")))?;
-        Ok(Some(listing.secrets.into_iter().map(|secret| secret.name).collect()))
+        let listing: Option<RestEnvironmentSecrets> = self.rest_get_optional(&path)?;
+        Ok(listing.map(|listing| listing.secrets.into_iter().map(|secret| secret.name).collect()))
     }
 
     fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()> {
@@ -834,34 +900,159 @@ fn require_check(rules: &mut Vec<RestRule>, check: &RequiredCheck) -> Result<()>
 }
 
 impl GitHubAdapter {
-    /// Groups conversation comments on the repository posted at or after `since` by issue or pull request number.
-    fn comments_by_issue_since(&self, since: u64) -> Result<BTreeMap<u64, Vec<IssueComment>>> {
-        let since_rfc3339 = crate::format_rfc3339_utc(since)?;
-        let path = format!(
-            "/repos/{}/{}/issues/comments?since={}&per_page=100",
-            self.repo.owner,
-            self.repo.name,
-            crate::encode_path_segment(&since_rfc3339),
-        );
-        let comments: Vec<RestRepoComment> = self.rest_json("GET", &path, Option::<&()>::None)?;
-        let mut by_issue: BTreeMap<u64, Vec<IssueComment>> = BTreeMap::new();
-        for comment in comments {
-            let number = comment
-                .issue_url
-                .rsplit('/')
-                .next()
-                .and_then(|n| n.parse().ok())
-                .ok_or_else(|| Error::Forge(format!("comment names no issue number in {}", comment.issue_url)))?;
-            let author_kind =
-                if comment.user.kind == "Bot" { CommentAuthorKind::Bot } else { CommentAuthorKind::Human };
-            by_issue.entry(number).or_default().push(IssueComment {
-                author: comment.user.login,
-                body: comment.body,
-                created_at: comment.created_at,
-                author_kind,
-            });
+    /// Reads every page of a REST list, asking for the largest page GitHub serves.
+    fn rest_pages<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Vec<T>> {
+        let separator = if path.contains('?') { '&' } else { '?' };
+        crate::read_all_pages(|page| {
+            let paged = format!("{path}{separator}per_page={}&page={page}", crate::PAGE_SIZE);
+            self.rest_json("GET", &paged, Option::<&()>::None)
+        })
+    }
+
+    /// Lists conversation comments on watched pull requests and issues created at or after `since`.
+    fn conversation_comments(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
+        let path = format!("{}/issues/comments?{}", self.repo_path(), created_since_query(since)?);
+        let mut comments = Vec::new();
+        for comment in self.rest_pages::<RestConversationComment>(&path)? {
+            let number = number_at_end(&comment.issue_url)?;
+            let target = if watched.pull_requests.contains(&number) {
+                CommentTarget::PullRequest(number)
+            } else if watched.issues.contains(&number) {
+                CommentTarget::Issue(number)
+            } else {
+                continue;
+            };
+            let posted = Posted { id: comment.id, user: comment.user, body: comment.body, url: comment.html_url };
+            comments.extend(posted.into_comment(CommentKind::Comment, target, &comment.created_at, since, None)?);
         }
-        Ok(by_issue)
+        Ok(comments)
+    }
+
+    /// Lists inline review comments and replies on watched pull requests created at or after `since`.
+    fn inline_comments(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
+        let path = format!("{}/pulls/comments?{}", self.repo_path(), created_since_query(since)?);
+        let mut comments = Vec::new();
+        for comment in self.rest_pages::<RestReviewComment>(&path)? {
+            let number = number_at_end(&comment.pull_request_url)?;
+            if !watched.pull_requests.contains(&number) {
+                continue;
+            }
+            let location = CodeLocation { path: comment.path, line: comment.line.or(comment.original_line) };
+            let posted = Posted { id: comment.id, user: comment.user, body: comment.body, url: comment.html_url };
+            let target = CommentTarget::PullRequest(number);
+            comments.extend(posted.into_comment(
+                CommentKind::Inline,
+                target,
+                &comment.created_at,
+                since,
+                Some(location),
+            )?);
+        }
+        Ok(comments)
+    }
+
+    /// Lists the bodies of reviews submitted at or after `since` on pull request `number`. A review without a body is
+    /// left out, since its inline comments arrive on their own.
+    fn review_bodies(&self, since: u64, number: u64) -> Result<Vec<ForgeComment>> {
+        let mut comments = Vec::new();
+        for review in self.rest_pages::<RestReviewBody>(&format!("{}/pulls/{number}/reviews", self.repo_path()))? {
+            let (Some(body), Some(submitted_at)) =
+                (review.body.filter(|body| !body.trim().is_empty()), review.submitted_at)
+            else {
+                continue;
+            };
+            let posted = Posted { id: review.id, user: review.user, body, url: review.html_url };
+            let target = CommentTarget::PullRequest(number);
+            comments.extend(posted.into_comment(CommentKind::Review, target, &submitted_at, since, None)?);
+        }
+        Ok(comments)
+    }
+
+    /// Returns whether `login` may write to the repository. GitHub reports `maintain` as `write` in this field, and
+    /// answers 404 for a login that is no collaborator, such as a bot.
+    fn can_write(&self, login: &str) -> Result<bool> {
+        let path = format!("{}/collaborators/{}/permission", self.repo_path(), crate::encode_path_segment(login));
+        let permission: Option<RestPermission> = self.rest_get_optional(&path)?;
+        Ok(permission.is_some_and(|permission| matches!(permission.permission.as_str(), "admin" | "write")))
+    }
+
+    /// Reads `path` as JSON, or `None` when GitHub answers 404.
+    fn rest_get_optional<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Option<T>> {
+        let url = format!("{}{path}", self.rest_base_url);
+        let mut response =
+            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let status = response.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&status) {
+            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
+        }
+        let parsed = response
+            .body_mut()
+            .read_json()
+            .map_err(|err| Error::Forge(format!("GET {path} returned invalid JSON: {err}")))?;
+        Ok(Some(parsed))
+    }
+
+    fn repo_path(&self) -> String {
+        format!("/repos/{}/{}", self.repo.owner, self.repo.name)
+    }
+}
+
+/// Query naming comments updated at or after `since`, oldest first. GitHub filters `since` on update time, so callers
+/// still drop comments created earlier.
+fn created_since_query(since: u64) -> Result<String> {
+    let since = crate::encode_path_segment(&crate::format_rfc3339_utc(since)?);
+    Ok(format!("since={since}&sort=created&direction=asc"))
+}
+
+fn number_at_end(url: &str) -> Result<u64> {
+    url.rsplit('/')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| Error::Forge(format!("comment names no issue or pull request number in {url}")))
+}
+
+/// Comment fields every kind of GitHub comment shares.
+struct Posted {
+    id: u64,
+    user: Option<RestLogin>,
+    body: String,
+    url: String,
+}
+
+impl Posted {
+    /// Returns the comment when it was created at or after `since` by a user GitHub still knows, its write access not
+    /// yet resolved.
+    fn into_comment(
+        self,
+        kind: CommentKind,
+        target: CommentTarget,
+        created_at: &str,
+        since: u64,
+        location: Option<CodeLocation>,
+    ) -> Result<Option<ForgeComment>> {
+        let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(created_at)
+            .ok_or_else(|| Error::Forge(format!("comment {} has an unreadable time {created_at}", self.url)))?;
+        if created_at_epoch_secs < since {
+            return Ok(None);
+        }
+        let Some(user) = self.user else {
+            return Ok(None);
+        };
+        Ok(Some(ForgeComment {
+            id: self.id,
+            kind,
+            target,
+            author: user.login,
+            author_can_write: false,
+            body: self.body,
+            url: self.url,
+            created_at_epoch_secs,
+            location,
+        }))
     }
 }
 
@@ -1062,21 +1253,45 @@ struct RestClosedPr {
     labels: Vec<NamedNode>,
     merged_at: Option<String>,
     closed_at: Option<String>,
+    body: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct RestRepoComment {
+struct RestConversationComment {
+    id: u64,
     issue_url: String,
+    html_url: String,
     body: String,
     created_at: String,
-    user: RestCommentUser,
+    user: Option<RestLogin>,
 }
 
 #[derive(Debug, Deserialize)]
-struct RestCommentUser {
-    login: String,
-    #[serde(rename = "type", default)]
-    kind: String,
+struct RestReviewComment {
+    id: u64,
+    pull_request_url: String,
+    html_url: String,
+    body: String,
+    created_at: String,
+    user: Option<RestLogin>,
+    path: String,
+    line: Option<u64>,
+    original_line: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestReviewBody {
+    id: u64,
+    html_url: String,
+    body: Option<String>,
+    /// Absent on a pending review, which only its author sees.
+    submitted_at: Option<String>,
+    user: Option<RestLogin>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestPermission {
+    permission: String,
 }
 
 /// Latest status per context on a commit; GitHub drops older statuses under the same context.
@@ -1258,6 +1473,15 @@ struct RestBranchPr {
 }
 
 #[derive(Debug, Deserialize)]
+struct RestBranchPullRequest {
+    number: u64,
+    state: String,
+    merged_at: Option<String>,
+    merge_commit_sha: Option<String>,
+    base: RestBranchName,
+}
+
+#[derive(Debug, Deserialize)]
 struct RestCreatedPullRequest {
     number: u64,
     html_url: String,
@@ -1283,22 +1507,47 @@ struct GraphQlOpenIssue {
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
     #[serde(default)]
-    timeline_items: Nodes<GraphQlLabeledEvent>,
+    labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    unlabeled: Nodes<GraphQlLabelEvent>,
 }
 
+/// Timeline `LabeledEvent` or `UnlabeledEvent`. Each kind comes in its own list, so removals never push the
+/// application that marked an issue ready out of its window.
 #[derive(Debug, Deserialize)]
-struct GraphQlLabeledEvent {
+struct GraphQlLabelEvent {
     label: Option<NamedNode>,
     actor: Option<GraphQlActor>,
 }
 
-/// Returns who last applied `egregore:implementation` among `events`, oldest first, as the REST API names them.
-fn last_ready_marker(events: Vec<GraphQlLabeledEvent>) -> Option<String> {
-    events
+/// Returns who last applied and who last removed each label, from `labeled` and `unlabeled` events each listed oldest
+/// first, as the REST API names them.
+fn latest_label_actors(labeled: Vec<GraphQlLabelEvent>, unlabeled: Vec<GraphQlLabelEvent>) -> Vec<LabelActor> {
+    [(labeled, LabelChangeKind::Added), (unlabeled, LabelChangeKind::Removed)]
         .into_iter()
-        .rev()
-        .find(|event| event.label.as_ref().is_some_and(|label| label.name == EgregoreLabel::Implementation.name()))
-        .map(|event| rest_login(event.actor))
+        .flat_map(|(events, change)| latest_per_label(events, change))
+        .collect()
+}
+
+fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Vec<LabelActor> {
+    let mut latest: Vec<LabelActor> = Vec::new();
+    for event in events.into_iter().rev() {
+        let Some(label) = event.label else {
+            continue;
+        };
+        if !latest.iter().any(|seen| seen.label == label.name) {
+            latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor) });
+        }
+    }
+    latest
+}
+
+/// Returns who last applied `egregore:implementation`.
+fn last_ready_marker(label_actors: &[LabelActor]) -> Option<String> {
+    label_actors
+        .iter()
+        .find(|seen| seen.label == EgregoreLabel::Implementation.name() && seen.change == LabelChangeKind::Added)
+        .map(|seen| seen.actor.clone())
 }
 
 /// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is
@@ -1326,10 +1575,16 @@ struct GraphQlOpenPrsRepository {
 struct GraphQlOpenPr {
     number: u64,
     title: String,
+    #[serde(default)]
+    body: String,
     head_ref_oid: String,
     head_ref_name: String,
     base_ref_name: String,
     labels: Nodes<NamedNode>,
+    #[serde(default)]
+    labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    unlabeled: Nodes<GraphQlLabelEvent>,
     commits: Nodes<GraphQlCommitNode>,
 }
 
@@ -1373,4 +1628,53 @@ struct GraphQlCheckSuite {
 struct GraphQlWorkflowRun {
     url: String,
     workflow: Option<NamedNode>,
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::ports::{LabelActor, LabelChangeKind};
+
+    use super::{GraphQlLabelEvent, last_ready_marker, latest_label_actors};
+
+    fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
+        let nodes = changes
+            .iter()
+            .map(|(label, actor_type, login)| {
+                serde_json::json!({ "label": { "name": label }, "actor": { "__typename": actor_type, "login": login } })
+            })
+            .collect();
+        serde_json::from_value(serde_json::Value::Array(nodes)).expect("timeline events")
+    }
+
+    fn actor(label: &str, change: LabelChangeKind, actor: &str) -> LabelActor {
+        LabelActor { label: label.to_owned(), change, actor: actor.to_owned() }
+    }
+
+    #[test]
+    fn the_latest_application_and_removal_of_each_label_names_its_actor() {
+        let labeled =
+            events(&[("egregore:triage", "User", "xarillian"), ("egregore:implementation", "Bot", "github-actions")]);
+        let unlabeled = events(&[("egregore:triage", "User", "mallory"), ("egregore:triage", "Bot", "github-actions")]);
+
+        let actors = latest_label_actors(labeled, unlabeled);
+
+        assert_eq!(
+            actors,
+            [
+                actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]"),
+                actor("egregore:triage", LabelChangeKind::Added, "xarillian"),
+                actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ready_marker_is_whoever_last_applied_implementation_not_whoever_removed_it() {
+        let labeled =
+            events(&[("egregore:implementation", "User", "mallory"), ("egregore:implementation", "User", "xarillian")]);
+        let unlabeled = events(&[("egregore:implementation", "User", "mallory")]);
+
+        assert_eq!(last_ready_marker(&latest_label_actors(labeled, unlabeled)).as_deref(), Some("xarillian"));
+        assert_eq!(last_ready_marker(&[]), None);
+    }
 }

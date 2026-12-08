@@ -16,8 +16,8 @@ use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_engine::spec::SpecDesk;
 use support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
-    write_standard_classifiers,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
+    write_standard_classifiers, written_field,
 };
 
 const DESCRIPTION: &str = "# Description\n\nAdd a flag.\n\n# Acceptance Criteria\n\n- The flag exists.";
@@ -42,11 +42,6 @@ fn read(description: &Arc<Mutex<String>>) -> String {
     }
 }
 
-fn written_field(req: &RecordedRequest, pointer: &str) -> Option<String> {
-    let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
-    body.pointer(pointer)?.as_str().map(str::to_owned)
-}
-
 /// Submits a first spec, then a second one, then blocks: the trackers see the same three calls on every forge.
 fn submit_twice_then_block(
     tracker: &dyn IssueTracker,
@@ -62,10 +57,9 @@ fn submit_twice_then_block(
     assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222")?, 0);
     desk.block(repo, issue, "The flag's default contradicts the config schema.")?;
 
-    let stdout = std::fs::read_to_string(logs.path.join("stdout"))?;
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
-    assert!(messages.iter().any(|m| m.ends_with("in claim episode 0, written against bbb222.")), "{stdout}");
-    assert!(messages.iter().any(|m| m.contains("back to under-specified: The flag's default")), "{stdout}");
+    let messages = logged_messages(&logs.path)?;
+    assert!(messages.iter().any(|m| m.ends_with("in claim episode 0, written against bbb222.")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("back to under-specified: The flag's default")), "{messages:?}");
     Ok(ledger)
 }
 
@@ -112,6 +106,7 @@ fn a_github_spec_lands_collapsed_in_the_issue_body_and_a_blocked_spec_sends_the_
     let comment = written_field(comment, "/body").expect("comment body");
     assert!(comment.contains("The spec agent moved this issue to `egregore:under-specified`"), "{comment}");
     assert!(comment.contains("- The flag's default contradicts the config schema."), "{comment}");
+    assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "the watcher knows its own agent: {comment}");
     assert_eq!(requests.iter().filter(|r| r.method == "PATCH").count(), 2, "blocking writes no spec");
 }
 
@@ -161,6 +156,7 @@ fn a_gitlab_spec_lands_collapsed_in_the_issue_description_and_a_blocked_spec_sen
     assert_eq!(relabel["remove_labels"], "egregore:triage,egregore:in-progress", "{relabel}");
     let note = requests.iter().find(|r| r.method == "POST").and_then(|r| written_field(r, "/body")).expect("note");
     assert!(note.contains("The spec agent moved this issue"), "{note}");
+    assert!(note.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "the watcher knows its own agent: {note}");
 }
 
 #[test]
@@ -173,7 +169,7 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
         let data = if req.body.contains("commentCreate") {
             serde_json::json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("issueUpdate") {
-            if let Some(written) = written_field(req, "/variables/description") {
+            if let Some(written) = written_field(req, "/variables/input/description") {
                 *served.lock().expect("description") = written;
             }
             serde_json::json!({ "issueUpdate": { "success": true } })
@@ -187,9 +183,9 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
                 "labels": { "nodes": [] },
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
-                "team": { "states": { "nodes": [
-                    { "id": "st-in-progress", "name": "In Progress" },
-                    { "id": "st-not-ready", "name": not_ready }
+                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                    { "id": "st-in-progress", "name": "In Progress", "type": "started" },
+                    { "id": "st-not-ready", "name": not_ready, "type": "unstarted" }
                 ] } }
             } })
         };
@@ -210,6 +206,7 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
     let comment = requests.iter().find(|r| r.body.contains("commentCreate")).expect("comment");
     let comment = written_field(comment, "/variables/body").expect("comment body");
     assert!(comment.starts_with(&format!("The spec agent moved this issue back to {}", states.not_ready)), "{comment}");
+    assert!(comment.contains("\n\n<!-- egregore:agent issue-OPS-7 -->"), "{comment}");
 }
 
 #[test]
@@ -261,8 +258,7 @@ fn hc_runs(work: &TempRepo) -> std::io::Result<Vec<String>> {
 }
 
 fn daemon_messages(work: &TempRepo) -> std::io::Result<Vec<String>> {
-    let stdout = std::fs::read_to_string(work.path.join("stdout"))?;
-    Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+    logged_messages(&work.path)
 }
 
 #[test]

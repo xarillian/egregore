@@ -9,7 +9,7 @@ See [docs/SPEC.md](docs/SPEC.md) for the full spec on labels, manifests, the dae
 ## Pipeline
 
 1. **Issue triage.** Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`. Failing ones move to `egregore:under-specified` with a comment listing what's missing. The maintainer skips triage by adding `egregore:bypass`, and egregore takes back a skip label anyone else adds.
-2. **Dispatch.** `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal.
+2. **Dispatch.** `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore resolve` closes the issue with `egregore:duplicate` and a comment showing where each criterion is met, and the agent writes no code.
 3. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and PR descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
 4. **Review and merge.** After CI, `egregore triage review` evaluates the PR with its review classifiers and lints, using rules from the *default branch*, and enables auto-merge if it passes. Approve the head commit or add `egregore:bypass` to skip classifiers and lints.
 5. **CI repair.** On CI failure, the daemon resumes an agent in the PR's worktree to fix it (up to 2 attempts per head commit by default).
@@ -34,7 +34,7 @@ To onboard a repo:
 4. Verify with `egregore diagnose --repo <owner>/<repo>`.
 5. Add the repo to `[[projects]]` in `~/.config/egregore/config.toml`.
 
-**Tokens:** `GH_TOKEN`/`GITHUB_TOKEN` (GitHub), `GITLAB_TOKEN`/`GL_TOKEN` (GitLab), `LINEAR_API_KEY` (Linear).
+**Tokens:** `GH_TOKEN`/`GITHUB_TOKEN`, or else `gh auth token` (GitHub), `GITLAB_TOKEN`/`GL_TOKEN` (GitLab), `LINEAR_API_KEY` (Linear).
 
 ## Commands
 

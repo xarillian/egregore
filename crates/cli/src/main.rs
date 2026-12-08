@@ -28,7 +28,7 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind,
 };
-use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::{DaemonConfig, ProjectEntry};
 use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
@@ -40,7 +40,7 @@ use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
-use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
+use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, check_github_token, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
@@ -48,13 +48,20 @@ use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
+mod github_token;
+mod issue_command;
 mod issue_label;
+mod projects;
+mod resolve;
 mod review;
 mod snag;
 mod spec;
 mod update;
 
+use github_token::{NO_GITHUB_TOKEN, github_token_source, require_github_token};
 use issue_label::{IssueLabelArgs, handle_issue_label};
+use projects::{ProjectScope, ProjectScopeArgs, chosen_projects};
+use resolve::{ResolveArgs, handle_resolve};
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
 use spec::{SpecAction, handle_spec};
@@ -138,11 +145,13 @@ enum Commands {
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
     },
-    /// Run the multi-project dispatch and cleanup daemon.
+    /// Run the dispatch and cleanup daemon on the project checkout it starts in, or on the machine config's projects.
     Run {
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures the daemon's projects and harnesses.
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures harnesses and names the projects polled outside a project checkout or with `--all`.
         #[arg(long)]
         config: Option<PathBuf>,
+        #[command(flatten)]
+        scope: ProjectScopeArgs,
         /// Execute a single scheduling pass and exit.
         #[arg(long)]
         once: bool,
@@ -155,9 +164,11 @@ enum Commands {
     },
     /// Show running agents, stalled claims, ready-queue outlooks, and open factory pull requests.
     Status {
-        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) naming projects and harnesses.
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures harnesses and names the projects shown outside a project checkout or with `--all`.
         #[arg(long)]
         config: Option<PathBuf>,
+        #[command(flatten)]
+        scope: ProjectScopeArgs,
         /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -225,6 +236,9 @@ enum Commands {
         #[command(subcommand)]
         action: SpecAction,
     },
+    /// Close an issue the default branch already solves: comment where each criterion is met, label it
+    /// `egregore:duplicate`, and close it.
+    Resolve(ResolveArgs),
     /// Build the head of `main` from xarillian/egregore and install it over this binary.
     Update,
     /// Build or send the morning digest email.
@@ -345,11 +359,13 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Open { repo, title, body_file, head, base, repo_path } => {
             handle_open(&repo, title, &body_file, head, base, &repo_path)
         }
-        Commands::Run { config, once, interval_secs, ledger } => {
+        Commands::Run { config, scope, once, interval_secs, ledger } => {
             let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
-            handle_run(config.as_deref(), mode, ledger.as_deref())
+            handle_run(config.as_deref(), &scope.scope()?, mode, ledger.as_deref())
         }
-        Commands::Status { config, ledger } => handle_status(config.as_deref(), ledger.as_deref()),
+        Commands::Status { config, scope, ledger } => {
+            handle_status(config.as_deref(), &scope.scope()?, ledger.as_deref())
+        }
         Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
             let scope = match (labels_only, workflows_only) {
                 (true, _) => SyncScope::LabelsOnly,
@@ -368,6 +384,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Tally { ledger } => handle_tally(ledger.as_deref()),
         Commands::Report(args) => handle_report(args),
         Commands::Spec { action } => handle_spec(action),
+        Commands::Resolve(args) => handle_resolve(args),
         Commands::Brief { send, to, from, config, ledger } => {
             let mode = if send { BriefMode::Send } else { BriefMode::Print };
             handle_brief(mode, to, from, config.as_deref(), ledger.as_deref())
@@ -497,6 +514,8 @@ fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<
         Ok(forge) => run_doctor(repo_path, Ok(forge.as_ref())),
         Err(reason) => run_doctor(repo_path, Err(reason)),
     };
+    let token_source = github_token_source().map(|source| source.to_string());
+    findings.push(check_github_token(token_source.as_deref().ok_or(NO_GITHUB_TOKEN)));
     findings.extend(diagnose_decision_models(machine_config, project_config.as_ref()));
     let mut out = io::stdout().lock();
     let mut all_passed = true;
@@ -871,9 +890,9 @@ fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
     DaemonConfig::load(&cfg_path)
 }
 
-fn open_projects(daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
-    let mut owned = Vec::with_capacity(daemon_cfg.projects.len());
-    for entry in &daemon_cfg.projects {
+fn open_projects(entries: &[ProjectEntry]) -> Result<Vec<OwnedProject>> {
+    let mut owned = Vec::with_capacity(entries.len());
+    for entry in entries {
         let repo = RepoId::parse(&entry.repo)?;
         let proj_cfg = ProjectConfig::load_from_repo(&entry.path)?;
         let forge = build_forge(&repo, &proj_cfg)?;
@@ -883,10 +902,10 @@ fn open_projects(daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
     Ok(owned)
 }
 
-fn handle_status(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
+fn handle_status(config_path: Option<&Path>, scope: &ProjectScope, ledger_path: Option<&Path>) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?)?;
     let ledger = open_ledger(ledger_path)?;
-    let owned = open_projects(&daemon_cfg)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let worktrees = LocalWorktreeManager;
     let launcher = HerdrAdapter::default();
@@ -902,12 +921,17 @@ fn handle_status(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Resu
     Ok(ExitCode::SUCCESS)
 }
 
-fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Path>) -> Result<ExitCode> {
+fn handle_run(
+    config_path: Option<&Path>,
+    scope: &ProjectScope,
+    mode: RunMode,
+    ledger_path: Option<&Path>,
+) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?)?;
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let launcher = HerdrAdapter::default();
-    let owned = open_projects(&daemon_cfg)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
@@ -1064,17 +1088,6 @@ pub(crate) fn open_ledger(path: Option<&Path>) -> Result<SqliteLedger> {
 
 fn open_optional_ledger(path: Option<&Path>) -> Result<Option<SqliteLedger>> {
     path.map(|p| open_ledger(Some(p))).transpose()
-}
-
-fn require_github_token() -> Result<String> {
-    for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = env::var(var)
-            && !token.trim().is_empty()
-        {
-            return Ok(token);
-        }
-    }
-    Err(Error::Config("GH_TOKEN or GITHUB_TOKEN must be set".to_owned()))
 }
 
 fn require_gitlab_token() -> Result<String> {

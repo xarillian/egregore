@@ -91,7 +91,7 @@ auto_merge = "squash"
                         "labels": { "nodes": [{ "name": "Enhancement" }] },
                         "comments": { "nodes": [] },
                         "inverseRelations": { "nodes": [] },
-                        "team": { "states": { "nodes": [] } }
+                        "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [] } }
                     }
                 }
             })
@@ -253,7 +253,12 @@ backend = "none"
     let sync_report = sync_labels(&adapter).expect("sync labels");
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
-    assert_eq!(sync_report.created_labels.len(), 8);
+    assert_eq!(sync_report.created_labels.len(), 9);
+    assert!(
+        sync_report.created_labels.iter().any(|name| name == "egregore:duplicate"),
+        "{:?}",
+        sync_report.created_labels
+    );
 }
 
 #[test]
@@ -287,7 +292,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
     .expect("mock gitlab");
     let forge = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("slug"), &gl_server.base_url, "gl-tok");
 
-    let open = forge.list_open_pull_requests(None).expect("open merge requests");
+    let open = forge.list_open_pull_requests().expect("open merge requests");
     let latest = forge.commit_status("sha-7", "Review triage").expect("status on sha-7");
     let missing = forge.commit_status("sha-8", "Review triage").expect("status on sha-8");
 
@@ -303,7 +308,8 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             labels: Vec::new(),
             ci: egregore_domain::ports::HeadCi::Unfinished,
             review_triage: Some(expected.clone()),
-            new_comments: Vec::new(),
+            body: String::new(),
+            label_actors: Vec::new(),
         }]
     );
     assert_eq!(latest, Some(CommitStatus { verdict: expected, target_url: String::new() }));

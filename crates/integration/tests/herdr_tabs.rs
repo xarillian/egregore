@@ -140,8 +140,8 @@ impl Factory {
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let stdout = fs::read_to_string(self.work.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        let log_file = fs::read_to_string(self.work.path.join("state/egregore/daemon.log"))?;
+        Ok(stamped_lines(&log_file).into_iter().map(|(_, message)| message).collect())
     }
 }
 

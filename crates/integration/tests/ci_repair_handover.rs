@@ -15,7 +15,7 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::{LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const NOW: u64 = 1_796_385_600;
 const FAILED_AT: &str = "2026-12-04T11:40:00Z";
@@ -118,8 +118,7 @@ impl Factory {
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let stdout = fs::read_to_string(self.repo.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        Ok(logged_messages(&self.repo.path)?)
     }
 }
 
@@ -161,7 +160,9 @@ fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<Mo
         ("GET", p)
             if p.contains("/pulls?state=closed")
                 || p.contains("/issues?state=closed")
-                || p.contains("/issues/comments") =>
+                || p.contains("/issues/comments")
+                || p.contains("/pulls/comments")
+                || p.contains("/reviews") =>
         {
             (200, "[]".to_owned())
         }
@@ -299,6 +300,7 @@ fn launch_fallback_reuses_existing_worktree_or_main_checkout_instead_of_creating
     assert_eq!(wt_launches.len(), 1, "{wt_launches:?}");
     assert!(wt_launches[0].contains(&format!("--cwd {}", wt.display())), "{}", wt_launches[0]);
     assert!(wt_launches[0].contains("--name (PR #30) Fix #30 "), "repair heading: {}", wt_launches[0]);
+    assert!(wt_launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", wt_launches[0]);
     assert!(!wt_factory.main_checkout.join(".agents/worktrees/pr-30").exists());
 
     // Case B: branch checked out in the main checkout with no live agent -> launches in the main checkout.
@@ -313,6 +315,11 @@ fn launch_fallback_reuses_existing_worktree_or_main_checkout_instead_of_creating
     assert!(
         main_launches[0].contains(&format!("--cwd {}", main_factory.main_checkout.display())),
         "{}",
+        main_launches[0]
+    );
+    assert!(
+        main_launches[0].contains("<!-- egregore:agent pr-31 -->"),
+        "a branch naming no issue: {}",
         main_launches[0]
     );
     assert!(!main_factory.main_checkout.join(".agents/worktrees/pr-31").exists());

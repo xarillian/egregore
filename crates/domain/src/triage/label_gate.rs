@@ -66,7 +66,8 @@ pub fn gate_issue_label(applied: AppliedLabel<'_>) -> LabelGate {
         | EgregoreLabel::Triage
         | EgregoreLabel::UnderSpecified
         | EgregoreLabel::InProgress
-        | EgregoreLabel::Review => LabelGate::Allow,
+        | EgregoreLabel::Review
+        | EgregoreLabel::Duplicate => LabelGate::Allow,
     }
 }
 
@@ -137,5 +138,10 @@ mod tests {
     #[test]
     fn other_labels_stay_whoever_applies_them() {
         assert_eq!(applied(EgregoreLabel::Triage, "mallory"), LabelGate::Allow);
+    }
+
+    #[test]
+    fn anyones_duplicate_label_stays() {
+        assert_eq!(applied(EgregoreLabel::Duplicate, "mallory"), LabelGate::Allow);
     }
 }

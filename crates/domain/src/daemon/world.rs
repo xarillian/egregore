@@ -3,13 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::config::TrackerKind;
+use crate::daemon::comment_handover::comment_key;
+use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, AgentStage, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId,
-    ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
-    TerminalActivity, TerminalInfo,
+    AgentLaunchSpec, AgentStage, BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeadCi,
+    IssueId, LabelActor, LabelChangeKind, ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
+    RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -35,6 +38,7 @@ pub enum Resource {
     Comments,
     ClosedPrs,
     Worktrees,
+    StackedPrs,
 }
 
 impl Resource {
@@ -47,6 +51,7 @@ impl Resource {
             Self::Comments => 1 << 4,
             Self::ClosedPrs => 1 << 5,
             Self::Worktrees => 1 << 6,
+            Self::StackedPrs => 1 << 7,
         }
     }
 }
@@ -64,7 +69,8 @@ impl ResourceSet {
             | Resource::OpenPrs.bit()
             | Resource::Comments.bit()
             | Resource::ClosedPrs.bit()
-            | Resource::Worktrees.bit(),
+            | Resource::Worktrees.bit()
+            | Resource::StackedPrs.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -122,12 +128,23 @@ pub struct WorktreeState {
     pub dirty: bool,
 }
 
+/// Open pull request the ledger recorded as stacked, with the pull request whose head is its recorded base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedPullRequest {
+    pub pr_number: u64,
+    pub recorded_base: String,
+    /// `None` when no pull request has the recorded base as its head.
+    pub underneath: Option<BranchPullRequest>,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    pub default_branch: String,
+    pub tracker: TrackerKind,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
@@ -135,6 +152,21 @@ pub struct ProjectWorld {
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,
     pub worktrees: Observed<Vec<WorktreeState>>,
     pub checkouts: Observed<Vec<Checkout>>,
+    /// New comments on the pull requests and issues an agent's checkout works on, read after the checkouts.
+    pub comments: Observed<Vec<ForgeComment>>,
+    pub stacked_prs: Observed<Vec<StackedPullRequest>>,
+}
+
+impl ProjectWorld {
+    /// Returns the open pull requests whose head branch has a managed worktree.
+    #[must_use]
+    pub fn factory_pull_requests(&self) -> Vec<&OpenPullRequest> {
+        let Some(open_prs) = self.open_prs.as_ref() else {
+            return Vec::new();
+        };
+        let worktrees = self.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
+        open_prs.iter().filter(|pr| worktrees.iter().any(|state| state.worktree.branch == pr.head_ref)).collect()
+    }
 }
 
 /// Immutable point-in-time snapshot across all managed projects and live terminals.
@@ -166,12 +198,32 @@ pub struct PrTriageChange {
     pub current: Option<StatusVerdict>,
 }
 
-/// Conversation comments posted on an open pull request since the previous pass.
+/// Issue or pull request whose labels changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrComments {
-    pub pr_number: u64,
-    pub head_ref: String,
-    pub comments: Vec<IssueComment>,
+pub enum LabelSubject {
+    Issue(IssueId),
+    PullRequest(u64),
+}
+
+/// Label applied to or removed from a tracked issue or pull request since the previous pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelChange {
+    pub subject: LabelSubject,
+    pub label: String,
+    pub change: LabelChangeKind,
+    /// `None` when the forge does not report who changed the label.
+    pub actor: Option<String>,
+}
+
+/// Agent terminal that went idle, done, or into error since the previous pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentStatusChange {
+    pub address: String,
+    pub stage: Option<String>,
+    /// The issue (`#11`) or pull request (`pull request #9`) the agent works on.
+    pub work: Option<String>,
+    pub state: String,
+    pub message: Option<String>,
 }
 
 /// Changes detected for one repository between the previous persisted mirror and the current snapshot.
@@ -181,7 +233,10 @@ pub struct ProjectDiff {
     pub closed_prs: Vec<ClosedPullRequest>,
     pub ci_changed: Vec<PrCiChange>,
     pub triage_changed: Vec<PrTriageChange>,
-    pub new_comments: Vec<PrComments>,
+    pub label_changes: Vec<LabelChange>,
+    /// Issues, by display form, that were listed in the previous pass and are no longer listed.
+    pub unlisted_issues: Vec<String>,
+    pub agent_changes: Vec<AgentStatusChange>,
 }
 
 /// Typed transition set across all repositories computed once per pass.
@@ -199,18 +254,21 @@ impl WorldDiff {
             .iter()
             .map(|project| {
                 let prior = previous.get(&project.repo);
-                project_diff(prior, project)
+                project_diff(prior, project, &snapshot.terminals)
             })
             .collect();
         Self { projects }
     }
 }
 
-fn project_diff(previous: Option<&ProjectMirrorState>, project: &ProjectWorld) -> ProjectDiff {
+fn project_diff(
+    previous: Option<&ProjectMirrorState>,
+    project: &ProjectWorld,
+    terminals: &[TerminalInfo],
+) -> ProjectDiff {
     let closed_prs = project.closed_prs.as_ref().cloned().unwrap_or_default();
     let mut ci_changed = Vec::new();
     let mut triage_changed = Vec::new();
-    let mut new_comments = Vec::new();
 
     if let Some(open_prs) = project.open_prs.as_ref() {
         for pr in open_prs {
@@ -236,17 +294,148 @@ fn project_diff(previous: Option<&ProjectMirrorState>, project: &ProjectWorld) -
                     current: pr.review_triage.clone(),
                 });
             }
-            if !pr.new_comments.is_empty() {
-                new_comments.push(PrComments {
-                    pr_number: pr.number,
-                    head_ref: pr.head_ref.clone(),
-                    comments: pr.new_comments.clone(),
-                });
-            }
         }
     }
 
-    ProjectDiff { repo: project.repo.clone(), closed_prs, ci_changed, triage_changed, new_comments }
+    let watched = previous.and_then(|state| state.watched.as_ref());
+    let (label_changes, unlisted_issues, agent_changes) = match watched {
+        Some(watched) => (
+            issue_label_changes(watched, project).into_iter().chain(pr_label_changes(watched, project)).collect(),
+            unlisted_issues(watched, project),
+            agent_changes(watched, &project.repo, terminals),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+
+    ProjectDiff {
+        repo: project.repo.clone(),
+        closed_prs,
+        ci_changed,
+        triage_changed,
+        label_changes,
+        unlisted_issues,
+        agent_changes,
+    }
+}
+
+fn issue_label_changes(watched: &WatchedState, project: &ProjectWorld) -> Vec<LabelChange> {
+    let Some(issues) = project.issues.as_ref() else {
+        return Vec::new();
+    };
+    issues
+        .iter()
+        .flat_map(|issue| {
+            let before = watched.issue_labels.get(&issue.issue_id.to_string()).map_or(&[][..], Vec::as_slice);
+            label_diff(&LabelSubject::Issue(issue.issue_id.clone()), before, &issue.labels, &issue.label_actors)
+        })
+        .collect()
+}
+
+fn pr_label_changes(watched: &WatchedState, project: &ProjectWorld) -> Vec<LabelChange> {
+    let Some(open_prs) = project.open_prs.as_ref() else {
+        return Vec::new();
+    };
+    open_prs
+        .iter()
+        .flat_map(|pr| {
+            let before = watched.pr_labels.get(&pr.number).map_or(&[][..], Vec::as_slice);
+            label_diff(&LabelSubject::PullRequest(pr.number), before, &pr.labels, &pr.label_actors)
+        })
+        .collect()
+}
+
+/// Lists labels in `before` but not `after` as removed, then labels in `after` but not `before` as added.
+fn label_diff(subject: &LabelSubject, before: &[String], after: &[String], actors: &[LabelActor]) -> Vec<LabelChange> {
+    let removed = before.iter().filter(|label| !after.contains(label)).map(|label| (label, LabelChangeKind::Removed));
+    let added = after.iter().filter(|label| !before.contains(label)).map(|label| (label, LabelChangeKind::Added));
+    removed
+        .chain(added)
+        .map(|(label, change)| LabelChange {
+            subject: subject.clone(),
+            label: label.clone(),
+            change,
+            actor: actors.iter().find(|a| a.label == *label && a.change == change).map(|a| a.actor.clone()),
+        })
+        .collect()
+}
+
+/// Lists baseline issues missing from this pass's listing. Closing an issue and removing its last stage label both drop
+/// it from the listing, and the daemon cannot tell which happened.
+fn unlisted_issues(watched: &WatchedState, project: &ProjectWorld) -> Vec<String> {
+    let Some(issues) = project.issues.as_ref() else {
+        return Vec::new();
+    };
+    let listed: BTreeSet<String> = issues.iter().map(|issue| issue.issue_id.to_string()).collect();
+    watched.issue_labels.keys().filter(|key| !listed.contains(*key)).cloned().collect()
+}
+
+fn agent_changes(watched: &WatchedState, repo: &RepoId, terminals: &[TerminalInfo]) -> Vec<AgentStatusChange> {
+    terminals
+        .iter()
+        .filter(|terminal| is_agent_of(terminal, repo))
+        .filter(|terminal| {
+            watched.agent_states.get(&terminal.address).is_some_and(|before| *before != terminal.status_state)
+                && is_settled_status(&terminal.status_state)
+        })
+        .map(|terminal| AgentStatusChange {
+            address: terminal.address.clone(),
+            stage: terminal.labels.get(STAGE_LABEL).cloned(),
+            work: agent_work(terminal),
+            state: terminal.status_state.clone(),
+            message: terminal.activity.status_message.clone(),
+        })
+        .collect()
+}
+
+/// Returns whether `terminal` is an agent the daemon launched for `repo`.
+#[must_use]
+pub fn is_agent_of(terminal: &TerminalInfo, repo: &RepoId) -> bool {
+    terminal.labels.contains_key(HARNESS_LABEL)
+        && terminal.labels.get(REPO_LABEL).is_some_and(|label| *label == repo.to_string())
+}
+
+/// Returns whether an agent reported a state it stopped working in: `idle`, `done`, or `error`.
+fn is_settled_status(status_state: &str) -> bool {
+    !status_state.is_empty() && !is_busy_status(status_state)
+}
+
+fn agent_work(terminal: &TerminalInfo) -> Option<String> {
+    work_label(terminal.labels.get(PULL_REQUEST_LABEL), terminal.labels.get(ISSUE_LABEL))
+}
+
+/// Names an agent's work as its pull request (`pull request #9`) or, failing that, its issue (`#11`).
+#[must_use]
+pub fn work_label(pull_request: Option<&String>, issue: Option<&String>) -> Option<String> {
+    match (pull_request, issue) {
+        (Some(pr), _) => Some(format!("pull request #{pr}")),
+        (None, issue) => issue.cloned(),
+    }
+}
+
+/// Builds the labels and agent states to compare the next pass against.
+///
+/// A slice that was not freshly read keeps its `previous` entries, so one failed listing does not report every label
+/// as added on the pass after it. Returns `None` while there is no baseline and a slice was not freshly read, so the
+/// first baseline never starts from an empty listing.
+#[must_use]
+pub fn watched_state<'a>(
+    previous: Option<&WatchedState>,
+    project: &ProjectWorld,
+    terminals: impl Iterator<Item = &'a TerminalInfo>,
+) -> Option<WatchedState> {
+    let issue_labels = match project.issues.as_ref() {
+        Some(issues) => issues.iter().map(|issue| (issue.issue_id.to_string(), issue.labels.clone())).collect(),
+        None => previous?.issue_labels.clone(),
+    };
+    let pr_labels = match project.open_prs.as_ref() {
+        Some(prs) => prs.iter().map(|pr| (pr.number, pr.labels.clone())).collect(),
+        None => previous?.pr_labels.clone(),
+    };
+    let agent_states = terminals
+        .filter(|terminal| is_agent_of(terminal, &project.repo))
+        .map(|terminal| (terminal.address.clone(), terminal.status_state.clone()))
+        .collect();
+    Some(WatchedState { issue_labels, pr_labels, agent_states })
 }
 
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
@@ -258,6 +447,13 @@ pub struct LedgerSnapshot {
     /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
     /// agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
+    /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
+    /// episode, leaving out branches with commits beyond the default branch.
+    pub resolved_branches: BTreeSet<(RepoId, String)>,
+    /// Keys of snapshot comments already handed to an agent or skipped.
+    pub handled_comments: BTreeSet<EffectKey>,
+    /// Closes of each open pull request that returned its issue to implementation, by repository and number.
+    pub returns: BTreeMap<(RepoId, u64), u64>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -272,6 +468,7 @@ pub struct PassOverlay {
     pub claimed_issues: BTreeSet<(RepoId, IssueId)>,
     pub cooling_harnesses: BTreeSet<String>,
     pub taken_terminal_names: BTreeSet<String>,
+    pub handled_comments: BTreeSet<EffectKey>,
 }
 
 impl PassOverlay {
@@ -326,6 +523,11 @@ impl PassOverlay {
     /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
     pub fn message_terminal(&mut self, address: impl Into<String>) {
         self.messaged_terminals.insert(address.into());
+    }
+
+    /// Records comments handed to an agent or skipped in this pass, by key.
+    pub fn handle_comments(&mut self, keys: impl IntoIterator<Item = EffectKey>) {
+        self.handled_comments.extend(keys);
     }
 }
 
@@ -473,6 +675,13 @@ impl<'a> WorldView<'a> {
         self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
+    /// Counts the closes of pull request `pr_number` in `repo` that returned its issue, or 0 for a pull request the
+    /// mirror did not list as open.
+    #[must_use]
+    pub fn returns_of(&self, repo: &RepoId, pr_number: u64) -> u64 {
+        self.ledger.returns.get(&(repo.clone(), pr_number)).copied().unwrap_or(0)
+    }
+
     /// Returns whether `repo`'s manifest enables the `[spec]` stage.
     #[must_use]
     pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
@@ -483,6 +692,32 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {
         self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
+    }
+
+    /// Returns whether an agent closed the issue on `branch` in `repo` as already solved in its current claim episode
+    /// and the branch holds no commits beyond the default branch.
+    #[must_use]
+    pub fn is_branch_resolved(&self, repo: &RepoId, branch: &str) -> bool {
+        self.ledger.resolved_branches.contains(&(repo.clone(), branch.to_owned()))
+    }
+
+    /// Returns whether the comment under `key` was handed to an agent or skipped, in an earlier pass or this one.
+    #[must_use]
+    pub fn is_comment_handled(&self, key: &EffectKey) -> bool {
+        self.ledger.handled_comments.contains(key) || self.overlay.handled_comments.contains(key)
+    }
+
+    /// Returns when the earliest of `repo`'s snapshot comments that still waits for its agent was created.
+    #[must_use]
+    pub fn pending_comment_floor(&self, repo: &RepoId) -> Option<u64> {
+        let project = self.snapshot.projects.iter().find(|project| &project.repo == repo)?;
+        project
+            .comments
+            .as_ref()?
+            .iter()
+            .filter(|comment| !self.is_comment_handled(&comment_key(repo, comment)))
+            .map(|comment| comment.created_at_epoch_secs)
+            .min()
     }
 
     /// Returns the dispatch episode count for `(repo, issue_id)`.
@@ -497,25 +732,254 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
-    use crate::daemon::DaemonConfig;
+    use crate::config::TrackerKind;
     use crate::daemon::implementing_agent::ImplementingAgent;
+    use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+    use crate::labels::Priority;
     use crate::ports::{
-        AgentLaunchSpec, AgentWork, Checkout, CiFailure, ClosedPullRequest, CommentAuthorKind, HeadCi, IssueComment,
-        IssueId, ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
-        StatusVerdict, TerminalActivity, TerminalInfo,
+        AgentLaunchSpec, AgentWork, Checkout, CiFailure, ClosedPullRequest, HeadCi, IssueId, LabelActor,
+        LabelChangeKind, ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
+        RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
     };
 
     use super::{
-        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld,
-        REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+        AgentStatusChange, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
+        PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState,
+        WorldDiff, WorldSnapshot, WorldView, watched_state,
     };
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
     }
 
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    fn queued(number: u64, labels: &[&str], label_actors: Vec<LabelActor>) -> QueuedIssue {
+        QueuedIssue {
+            repo: repo("acme/green"),
+            issue_id: IssueId::GitHub(number),
+            stage: IssueStage::Triage,
+            title: "Work".to_owned(),
+            priority: Priority::Unset,
+            issue_type: None,
+            labels: strings(labels),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            marked_ready_by: None,
+            label_actors,
+        }
+    }
+
+    fn open_pr(number: u64, labels: &[&str]) -> OpenPullRequest {
+        OpenPullRequest {
+            number,
+            title: "Work".to_owned(),
+            head_sha: "sha".to_owned(),
+            head_ref: format!("egregore/issue-{number}"),
+            base_ref: "main".to_owned(),
+            labels: strings(labels),
+            ci: HeadCi::Passed,
+            review_triage: None,
+            body: String::new(),
+            label_actors: Vec::new(),
+        }
+    }
+
+    fn green_world(issues: Observed<Vec<QueuedIssue>>, open_prs: Vec<OpenPullRequest>) -> ProjectWorld {
+        ProjectWorld {
+            repo: repo("acme/green"),
+            spec_enabled: false,
+            default_branch: "main".to_owned(),
+            tracker: TrackerKind::GitHub,
+            default_branch_failure: Observed::Fresh(None),
+            issues,
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(open_prs),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(Vec::new()),
+            checkouts: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
+            stacked_prs: Observed::Skipped,
+        }
+    }
+
+    fn agent(address: &str, slug: &str, state: &str) -> TerminalInfo {
+        TerminalInfo {
+            address: address.to_owned(),
+            name: None,
+            cwd: PathBuf::from("/work"),
+            status_state: state.to_owned(),
+            labels: BTreeMap::from([
+                (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                (REPO_LABEL.to_owned(), slug.to_owned()),
+                (STAGE_LABEL.to_owned(), "implement".to_owned()),
+                (ISSUE_LABEL.to_owned(), "#11".to_owned()),
+            ]),
+            activity: TerminalActivity { status_message: Some("overloaded".to_owned()), ..TerminalActivity::default() },
+        }
+    }
+
+    fn diff_since(
+        watched: Option<WatchedState>,
+        project: ProjectWorld,
+        terminals: Vec<TerminalInfo>,
+    ) -> super::ProjectDiff {
+        let previous =
+            BTreeMap::from([(project.repo.clone(), ProjectMirrorState { watched, ..ProjectMirrorState::default() })]);
+        let snapshot = WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 200 };
+        WorldDiff::compute(&previous, &snapshot).projects.remove(0)
+    }
+
+    fn watching_issue_12(labels: &[&str]) -> WatchedState {
+        WatchedState { issue_labels: BTreeMap::from([("#12".to_owned(), strings(labels))]), ..WatchedState::default() }
+    }
+
     #[test]
-    fn world_diff_detects_ci_triage_comment_and_closed_pr_transitions() {
+    fn a_label_added_names_its_actor_and_one_removed_without_a_reported_actor_names_none() {
+        let actors = vec![LabelActor {
+            label: "egregore:implementation".to_owned(),
+            change: LabelChangeKind::Added,
+            actor: "github-actions[bot]".to_owned(),
+        }];
+        let now = queued(12, &["egregore:implementation", "p2"], actors);
+
+        let diff = diff_since(
+            Some(watching_issue_12(&["egregore:triage", "p2"])),
+            green_world(Observed::Fresh(vec![now]), Vec::new()),
+            Vec::new(),
+        );
+
+        let issue = LabelSubject::Issue(IssueId::GitHub(12));
+        assert_eq!(
+            diff.label_changes,
+            [
+                LabelChange {
+                    subject: issue.clone(),
+                    label: "egregore:triage".to_owned(),
+                    change: LabelChangeKind::Removed,
+                    actor: None,
+                },
+                LabelChange {
+                    subject: issue,
+                    label: "egregore:implementation".to_owned(),
+                    change: LabelChangeKind::Added,
+                    actor: Some("github-actions[bot]".to_owned()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_newly_listed_issue_or_pull_request_logs_its_labels_as_added_and_a_dropped_issue_is_unlisted() {
+        let watched = WatchedState {
+            issue_labels: BTreeMap::from([("#12".to_owned(), strings(&["egregore:triage"]))]),
+            pr_labels: BTreeMap::from([(9, strings(&["egregore:bypass"]))]),
+            agent_states: BTreeMap::new(),
+        };
+        let world = green_world(
+            Observed::Fresh(vec![queued(13, &["egregore:triage"], Vec::new())]),
+            vec![open_pr(9, &["egregore:bypass"]), open_pr(10, &["egregore:bypass"])],
+        );
+
+        let diff = diff_since(Some(watched), world, Vec::new());
+
+        let subjects: Vec<(&LabelSubject, &str, LabelChangeKind)> =
+            diff.label_changes.iter().map(|c| (&c.subject, c.label.as_str(), c.change)).collect();
+        assert_eq!(
+            subjects,
+            [
+                (&LabelSubject::Issue(IssueId::GitHub(13)), "egregore:triage", LabelChangeKind::Added),
+                (&LabelSubject::PullRequest(10), "egregore:bypass", LabelChangeKind::Added),
+            ]
+        );
+        assert_eq!(diff.unlisted_issues, ["#12"]);
+    }
+
+    #[test]
+    fn no_baseline_or_a_failed_issue_listing_reports_no_label_or_agent_changes() {
+        let issues = || Observed::Fresh(vec![queued(12, &["egregore:triage"], Vec::new())]);
+        let failed = Observed::Failed(SourceFailure { call: "list open issues", message: "502".to_owned() });
+        let idle = || vec![agent("t7", "acme/green", "idle")];
+
+        let unwatched = diff_since(None, green_world(issues(), vec![open_pr(9, &["x"])]), idle());
+        let after_failure = diff_since(Some(watching_issue_12(&["p2"])), green_world(failed, Vec::new()), idle());
+
+        assert!(unwatched.label_changes.is_empty(), "{:?}", unwatched.label_changes);
+        assert!(unwatched.unlisted_issues.is_empty());
+        assert!(unwatched.agent_changes.is_empty());
+        assert!(after_failure.label_changes.is_empty(), "{:?}", after_failure.label_changes);
+        assert!(after_failure.unlisted_issues.is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_goes_idle_done_or_into_error_is_reported_and_other_moves_are_not() {
+        let watched = WatchedState {
+            agent_states: [
+                ("t1", "working"),
+                ("t2", "working"),
+                ("t3", "working"),
+                ("t4", "idle"),
+                ("t5", "idle"),
+                ("t7", "working"),
+            ]
+            .into_iter()
+            .map(|(address, state)| (address.to_owned(), state.to_owned()))
+            .collect(),
+            ..WatchedState::default()
+        };
+        let terminals = vec![
+            agent("t1", "acme/green", "idle"),
+            agent("t2", "acme/green", "error"),
+            agent("t3", "acme/green", "done"),
+            agent("t4", "acme/green", "idle"),
+            agent("t5", "acme/green", "working"),
+            agent("t6", "acme/green", "idle"),
+            agent("t7", "acme/red", "idle"),
+        ];
+
+        let diff = diff_since(Some(watched), green_world(Observed::Fresh(Vec::new()), Vec::new()), terminals);
+
+        let reported: Vec<(&str, &str)> =
+            diff.agent_changes.iter().map(|c| (c.address.as_str(), c.state.as_str())).collect();
+        assert_eq!(reported, [("t1", "idle"), ("t2", "error"), ("t3", "done")]);
+        assert_eq!(
+            diff.agent_changes[1],
+            AgentStatusChange {
+                address: "t2".to_owned(),
+                stage: Some("implement".to_owned()),
+                work: Some("#11".to_owned()),
+                state: "error".to_owned(),
+                message: Some("overloaded".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn the_saved_baseline_keeps_earlier_issue_labels_when_the_listing_failed_and_only_this_repos_agents() {
+        let previous = watching_issue_12(&["egregore:triage"]);
+        let failed = Observed::Failed(SourceFailure { call: "list open issues", message: "502".to_owned() });
+        let terminals = [agent("t1", "acme/green", "working"), agent("t2", "acme/red", "idle")];
+
+        let after_failure =
+            watched_state(Some(&previous), &green_world(failed.clone(), vec![open_pr(9, &["x"])]), terminals.iter())
+                .expect("a baseline carries forward");
+        let fresh =
+            watched_state(Some(&previous), &green_world(Observed::Fresh(Vec::new()), Vec::new()), terminals.iter())
+                .expect("a fresh listing makes a baseline");
+        let first_after_failure = watched_state(None, &green_world(failed, Vec::new()), terminals.iter());
+
+        assert_eq!(after_failure.issue_labels, previous.issue_labels);
+        assert_eq!(after_failure.pr_labels, BTreeMap::from([(9, strings(&["x"]))]));
+        assert_eq!(after_failure.agent_states, BTreeMap::from([("t1".to_owned(), "working".to_owned())]));
+        assert!(fresh.issue_labels.is_empty());
+        assert_eq!(first_after_failure, None, "the first baseline waits for a fresh listing");
+    }
+
+    #[test]
+    fn world_diff_detects_ci_triage_and_closed_pr_transitions() {
         let green = repo("acme/green");
         let previous = BTreeMap::from([(
             green.clone(),
@@ -530,6 +994,7 @@ mod tests {
                     ci_key: "passed".to_owned(),
                     review_triage: Some(StatusVerdict { state: "pending".to_owned(), description: "Wait".to_owned() }),
                 }],
+                watched: None,
             },
         )]);
 
@@ -537,6 +1002,9 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -554,12 +1022,8 @@ mod tests {
                         has_newer_run: false,
                     }),
                     review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
-                    new_comments: vec![IssueComment {
-                        author: "maintainer".to_owned(),
-                        body: "Please rebase".to_owned(),
-                        created_at: "2026-12-07T01:00:00Z".to_owned(),
-                        author_kind: CommentAuthorKind::Human,
-                    }],
+                    body: String::new(),
+                    label_actors: Vec::new(),
                 }]),
                 closed_prs: Observed::Fresh(vec![ClosedPullRequest {
                     number: 5,
@@ -568,8 +1032,10 @@ mod tests {
                     labels: Vec::new(),
                     merged: true,
                     closed_at_epoch_secs: 180,
+                    body: String::new(),
                 }]),
                 worktrees: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: Vec::new(),
@@ -585,8 +1051,6 @@ mod tests {
         assert_eq!(project.ci_changed[0].previous.as_deref(), Some("passed"));
         assert_eq!(project.triage_changed.len(), 1);
         assert_eq!(project.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
-        assert_eq!(project.new_comments.len(), 1);
-        assert_eq!(project.new_comments[0].comments[0].body, "Please rebase");
     }
 
     #[test]
@@ -597,6 +1061,9 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -611,6 +1078,7 @@ mod tests {
                     pull_request: PullRequestBranchState::Open,
                     dirty: false,
                 }]),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(vec![Checkout {
                     path: wt_path.clone(),
                     branch: "egregore/1".to_owned(),
@@ -705,12 +1173,16 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Fresh(vec![
                     Checkout { path: main_path.clone(), branch: "hand-branch".to_owned(), head: "aaa".to_owned() },
                     Checkout { path: wt_path.clone(), branch: "egregore/7".to_owned(), head: "bbb".to_owned() },
@@ -790,12 +1262,16 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
+                tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(Vec::new()),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Skipped,
+                comments: Observed::Fresh(Vec::new()),
                 checkouts: Observed::Failed(SourceFailure { call: "list checkouts", message: "git failed".to_owned() }),
             }],
             terminals: Vec::new(),

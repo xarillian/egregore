@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
-    RepoId, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
+    RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
+    TriageVerdictRecord, WatchedState,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -120,6 +122,15 @@ CREATE TABLE IF NOT EXISTS spec_submissions (
     PRIMARY KEY (repo, issue, episode)
 );
 
+CREATE TABLE IF NOT EXISTS resolutions (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, issue, episode)
+);
+
 CREATE TABLE IF NOT EXISTS mirror_cursors (
     repo TEXT PRIMARY KEY,
     comments_cursor INTEGER,
@@ -136,6 +147,21 @@ CREATE TABLE IF NOT EXISTS observed_prs (
     review_triage_state TEXT,
     review_triage_description TEXT,
     PRIMARY KEY (repo, pr_number)
+);
+
+CREATE TABLE IF NOT EXISTS observed_watch (
+    repo TEXT PRIMARY KEY,
+    issue_labels TEXT NOT NULL,
+    pr_labels TEXT NOT NULL,
+    agent_states TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stacked_pull_requests (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    base_ref TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, pr_number, base_ref)
 );
 ";
 
@@ -186,6 +212,58 @@ impl SqliteLedger {
     pub fn default_path() -> Result<PathBuf> {
         crate::xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "ledger path")
     }
+
+    fn load_watched_state(&self, repo_key: &str) -> Result<Option<WatchedState>> {
+        let row: Option<(String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT issue_labels, pr_labels, agent_states FROM observed_watch WHERE repo = ?1",
+                params![repo_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        row.map(|(issue_labels, pr_labels, agent_states)| {
+            Ok(WatchedState {
+                issue_labels: from_json(&issue_labels)?,
+                pr_labels: from_json(&pr_labels)?,
+                agent_states: from_json(&agent_states)?,
+            })
+        })
+        .transpose()
+    }
+}
+
+/// Saves `watched` for `repo_key`, or deletes the row when there is no baseline.
+fn save_watched_state(conn: &Connection, repo_key: &str, watched: Option<&WatchedState>) -> Result<()> {
+    let Some(watched) = watched else {
+        conn.execute("DELETE FROM observed_watch WHERE repo = ?1", params![repo_key])
+            .map_err(|err| Error::Database(err.to_string()))?;
+        return Ok(());
+    };
+    conn.execute(
+        "INSERT INTO observed_watch (repo, issue_labels, pr_labels, agent_states) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(repo) DO UPDATE SET
+             issue_labels = excluded.issue_labels,
+             pr_labels = excluded.pr_labels,
+             agent_states = excluded.agent_states",
+        params![
+            repo_key,
+            to_json(&watched.issue_labels)?,
+            to_json(&watched.pr_labels)?,
+            to_json(&watched.agent_states)?
+        ],
+    )
+    .map_err(|err| Error::Database(err.to_string()))?;
+    Ok(())
+}
+
+fn to_json(value: &impl serde::Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|err| Error::Database(format!("encode watched state: {err}")))
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T> {
+    serde_json::from_str(raw).map_err(|err| Error::Database(format!("decode watched state: {err}")))
 }
 
 impl LedgerStore for SqliteLedger {
@@ -441,6 +519,46 @@ impl LedgerStore for SqliteLedger {
             .map_err(|err| Error::Database(err.to_string()))
     }
 
+    fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
+        let Resolution { repo, issue, episode, branch } = resolution;
+        let episode =
+            i64::try_from(*episode).map_err(|err| Error::Database(format!("claim episode overflow: {err}")))?;
+        self.conn
+            .execute(
+                "INSERT INTO resolutions (repo, issue, episode, branch) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(repo, issue, episode) DO UPDATE SET
+                     branch = excluded.branch,
+                     resolved_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+                params![repo.to_string(), issue.to_string(), episode, branch],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str, tracker: TrackerKind) -> Result<Option<Resolution>> {
+        let row: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT issue, episode FROM resolutions WHERE repo = ?1 AND branch = ?2
+                 ORDER BY resolved_at DESC, episode DESC LIMIT 1",
+                params![repo.to_string(), branch],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let Some((issue, episode)) = row else {
+            return Ok(None);
+        };
+        let episode =
+            u64::try_from(episode).map_err(|err| Error::Database(format!("negative claim episode: {err}")))?;
+        Ok(Some(Resolution {
+            repo: repo.clone(),
+            issue: IssueId::parse_for_tracker(&issue, tracker)?,
+            episode,
+            branch: branch.to_owned(),
+        }))
+    }
+
     fn is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
         self.conn
             .query_row(
@@ -516,7 +634,8 @@ impl LedgerStore for SqliteLedger {
             });
         }
 
-        Ok(ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs })
+        let watched = self.load_watched_state(&repo_key)?;
+        Ok(ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched })
     }
 
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()> {
@@ -547,8 +666,37 @@ impl LedgerStore for SqliteLedger {
             )
             .map_err(|err| Error::Database(err.to_string()))?;
         }
+        save_watched_state(&tx, &repo_key, state.watched.as_ref())?;
         tx.commit().map_err(|err| Error::Database(err.to_string()))
     }
+
+    fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO stacked_pull_requests (repo, pr_number, base_ref, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![repo.to_string(), pr_number_param(pr_number)?, base_ref, epoch_to_sql(recorded_at)?],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT pr_number, base_ref FROM stacked_pull_requests WHERE repo = ?1 ORDER BY pr_number, recorded_at, base_ref")
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![repo.to_string()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|err| Error::Database(err.to_string()))?;
+        rows.map(|row| {
+            let (number, base_ref) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
+            Ok(StackedBase { pr_number, base_ref })
+        })
+        .collect()
+    }
+
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         let row = self
             .conn
@@ -707,10 +855,13 @@ fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
         ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-        SpecSubmission, StatusVerdict, TriageVerdictRecord,
+        Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
     };
 
     use super::SqliteLedger;
@@ -760,6 +911,63 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_reports_its_latest_resolution_and_no_other_branch_or_repo_sees_it() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let resolution = |issue: IssueId, episode: u64, branch: &str| Resolution {
+            repo: repo.clone(),
+            issue,
+            episode,
+            branch: branch.to_owned(),
+        };
+        let reopened = resolution(IssueId::GitLab(7), 1, "egregore/issue-7");
+
+        ledger.record_resolution(&resolution(IssueId::GitLab(7), 0, "egregore/issue-7")).expect("first close");
+        ledger.record_resolution(&reopened).expect("close after a reopen");
+        ledger.record_resolution(&resolution(IssueId::Linear("OPS-3".to_owned()), 0, "ops-3")).expect("linear");
+
+        assert_eq!(
+            ledger.resolution_on_branch(&repo, "egregore/issue-7", TrackerKind::GitLab).expect("query"),
+            Some(reopened)
+        );
+        assert_eq!(
+            ledger.resolution_on_branch(&repo, "ops-3", TrackerKind::Linear).expect("query").map(|r| r.issue),
+            Some(IssueId::Linear("OPS-3".to_owned()))
+        );
+        assert_eq!(
+            ledger.resolution_on_branch(&repo, "egregore/issue-8", TrackerKind::GitLab).expect("other branch"),
+            None
+        );
+        let other_repo = RepoId::parse("acme/other").expect("repo");
+        assert_eq!(
+            ledger.resolution_on_branch(&other_repo, "egregore/issue-7", TrackerKind::GitLab).expect("other repo"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_stacked_pull_request_keeps_every_base_it_was_recorded_on_within_its_own_project() {
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let (app, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+
+        ledger.record_stacked_base(&app, 105, "egregore/issue-87", 100).expect("record");
+        ledger.record_stacked_base(&app, 101, "egregore/issue-87", 100).expect("record");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-80", 200).expect("one level down");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-87", 300).expect("again");
+        ledger.record_stacked_base(&other, 7, "feature/base", 100).expect("record");
+
+        assert_eq!(
+            ledger.stacked_bases(&app).expect("bases"),
+            vec![
+                StackedBase { pr_number: 101, base_ref: "egregore/issue-87".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-87".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-80".to_owned() },
+            ]
+        );
+        assert_eq!(ledger.stacked_bases(&other).expect("bases").len(), 1);
+    }
+
+    #[test]
     fn applied_effects_and_mirror_states_round_trip_per_project() {
         let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
         let first = EffectKey { kind: "claim", subject: "acme/app #7".to_owned(), event: "episode 0".to_owned() };
@@ -786,14 +994,41 @@ mod tests {
                 ci_key: "passed".to_owned(),
                 review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
             }],
+            watched: None,
         };
         ledger.save_project_mirror(&repo, &state).expect("save mirror");
         assert_eq!(ledger.load_project_mirror(&repo).expect("load mirror"), state);
 
-        let replaced =
-            ProjectMirrorState { comments_cursor: Some(600), closed_prs_cursor: Some(600), observed_prs: Vec::new() };
+        let replaced = ProjectMirrorState {
+            comments_cursor: Some(600),
+            closed_prs_cursor: Some(600),
+            observed_prs: Vec::new(),
+            watched: None,
+        };
         ledger.save_project_mirror(&repo, &replaced).expect("replace mirror");
         assert_eq!(ledger.load_project_mirror(&repo).expect("reload"), replaced);
+    }
+
+    #[test]
+    fn a_watched_baseline_round_trips_and_no_baseline_stays_none() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let watched = WatchedState {
+            issue_labels: BTreeMap::from([
+                ("#12".to_owned(), vec!["egregore:triage".to_owned(), "p2".to_owned()]),
+                ("OPS-7".to_owned(), Vec::new()),
+            ]),
+            pr_labels: BTreeMap::from([(9, vec!["egregore:bypass".to_owned()])]),
+            agent_states: BTreeMap::from([("t7".to_owned(), "working".to_owned())]),
+        };
+        let with_baseline = ProjectMirrorState { watched: Some(watched), ..ProjectMirrorState::default() };
+
+        ledger.save_project_mirror(&repo, &ProjectMirrorState::default()).expect("save without baseline");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("load").watched, None);
+        ledger.save_project_mirror(&repo, &with_baseline).expect("save baseline");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("load"), with_baseline);
+        ledger.save_project_mirror(&repo, &ProjectMirrorState::default()).expect("drop baseline");
+        assert_eq!(ledger.load_project_mirror(&repo).expect("load").watched, None);
     }
 
     #[test]

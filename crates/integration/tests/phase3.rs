@@ -19,7 +19,7 @@ use egregore_engine::digest::send_digest;
 use egregore_engine::snags::report_snag;
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
 
@@ -75,7 +75,9 @@ esac
             200,
             serde_json::json!([{ "state": "open", "merged_at": null }]).to_string(),
         ),
-        ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/issues/comments") || p.contains("/pulls/comments") || p.contains("/reviews?") => {
+            (200, "[]".to_owned())
+        }
         ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
@@ -207,14 +209,13 @@ default_effort = "high"
     assert_eq!(first.repaired_prs, vec![22]);
     assert_eq!(first.active_runs, 1);
     assert_eq!(ledger.ci_repair_attempts("xarillian/app", 22, "sha-stale").expect("attempts"), 1);
-    let stdout = std::fs::read_to_string(work_repo.path.join("stdout")).expect("stdout");
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
+    let messages = logged_messages(&work_repo.path).expect("daemon log");
     assert!(
         messages.iter().any(|m| m
             == "Repairing xarillian/app pull request #22, whose CI failed in \
                 https://github.com/xarillian/app/actions/runs/22, in terminal t7r (fxthsl) with claude, model \
                 claude-sonnet, effort high, on branch fix/stale-ci."),
-        "{stdout}"
+        "{messages:?}"
     );
 
     let runs = std::fs::read_to_string(work_repo.path.join("hc_runs")).expect("hc runs");
