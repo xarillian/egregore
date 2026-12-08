@@ -15,6 +15,7 @@ use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
 
+pub mod comment_handover;
 pub mod effect;
 pub mod reconciler;
 pub mod stall;
@@ -267,6 +268,12 @@ pub struct QueuedIssue {
 }
 
 impl QueuedIssue {
+    /// Returns the branch the daemon opens for the issue: the tracker's suggestion, else `egregore/<slug>`.
+    #[must_use]
+    pub fn branch(&self) -> String {
+        self.branch_hint.clone().unwrap_or_else(|| comment_handover::issue_branch(&self.issue_id))
+    }
+
     /// Returns who marked the issue ready when that was neither the maintainer (the repository owner) nor issue triage.
     #[must_use]
     pub fn untrusted_ready_marker(&self) -> Option<&str> {

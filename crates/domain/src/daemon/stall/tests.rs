@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::{Stall, StallNotice, StallReport, StallWatch, Verdict, assess};
+use crate::config::TrackerKind;
 use crate::daemon::effect::{Effect, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{
@@ -53,6 +54,7 @@ impl Scene {
         let project = ProjectWorld {
             repo: repo(),
             spec_enabled: true,
+            tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
             closed_issues: Observed::Fresh(Vec::new()),
@@ -63,6 +65,7 @@ impl Scene {
                 Checkout { path: PathBuf::from("/repo"), branch: "main".to_owned(), head: "base000".to_owned() },
                 Checkout { path: PathBuf::from(WORKTREE), branch: BRANCH.to_owned(), head: "abc1234".to_owned() },
             ]),
+            comments: Observed::Fresh(Vec::new()),
         };
         let terminal = TerminalInfo {
             address: "t-agent".to_owned(),
@@ -177,7 +180,6 @@ fn pull_request(ci: HeadCi) -> OpenPullRequest {
         labels: Vec::new(),
         ci,
         review_triage: None,
-        new_comments: Vec::new(),
     }
 }
 

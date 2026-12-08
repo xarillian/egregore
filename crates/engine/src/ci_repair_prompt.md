@@ -5,3 +5,4 @@ Failing workflow: `{{workflow_name}}` (remaining failed past the configured dela
 Failed run: {{run_url}}
 
 Inspect the workflow failure and repository checks locally, fix the root cause on branch `{{branch}}`, run verification until passing, and push commits to update PR #{{pr_number}}. Do not open a duplicate PR.
+End every comment you post on the forge with `{{agent_marker}}`.

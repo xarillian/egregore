@@ -2,16 +2,17 @@
 
 use std::path::PathBuf;
 
+use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
 use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
-use crate::ports::{ClosedIssue, IssueId, ManagedWorktree, RepoId};
+use crate::ports::{ClosedIssue, ForgeComment, IssueId, ManagedWorktree, RepoId};
 
 /// Effect kind used to count launch/claim episodes per issue.
 pub const CLAIM: &str = "claim";
 
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectKey {
     pub kind: &'static str,
     pub subject: String,
@@ -42,6 +43,8 @@ pub enum LaunchIntent {
         model: String,
         effort: String,
     },
+    /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
+    Comments { batch: CommentBatch, checkout: PathBuf, harness: String, model: String, effort: String },
 }
 
 /// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
@@ -49,6 +52,7 @@ pub enum LaunchIntent {
 pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
     Nudge(Box<StallNotice>),
+    Comments(Box<CommentBatch>),
 }
 
 /// Primitive port mutation executed by the daemon pass executor.
@@ -74,6 +78,10 @@ pub enum Effect {
     },
     RecordPause {
         failed_run_url: String,
+    },
+    SkipComment {
+        comment: ForgeComment,
+        reason: SkipReason,
     },
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
@@ -200,6 +208,39 @@ impl Intent {
         let key =
             EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue_id), event: format!("episode {episode}") };
         Self { repo, key: Some(key), effect: Effect::ClaimIssue { issue_id } }
+    }
+
+    /// Constructs the intent messaging `batch` to the agent in `terminal`.
+    ///
+    /// It carries no key because the executor records one key per comment.
+    #[must_use]
+    pub fn message_comments(batch: CommentBatch, terminal: String) -> Self {
+        let (repo, message) = (batch.repo.clone(), format_comment_message(&batch));
+        let purpose = MessagePurpose::Comments(Box::new(batch));
+        Self { repo, key: None, effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent launching an agent for `batch` in the existing `checkout` of its branch.
+    ///
+    /// It carries no key because the executor records one key per comment.
+    #[must_use]
+    pub fn launch_for_comments(
+        batch: CommentBatch,
+        checkout: PathBuf,
+        harness: String,
+        model: String,
+        effort: String,
+    ) -> Self {
+        let repo = batch.repo.clone();
+        let launch = LaunchIntent::Comments { batch, checkout, harness, model, effort };
+        Self { repo, key: None, effect: Effect::LaunchAgent(Box::new(launch)) }
+    }
+
+    /// Constructs the intent logging a skipped comment, keyed by the comment so it is logged once.
+    #[must_use]
+    pub fn skip_comment(repo: RepoId, comment: ForgeComment, reason: SkipReason) -> Self {
+        let key = comment_key(&repo, &comment);
+        Self { repo, key: Some(key), effect: Effect::SkipComment { comment, reason } }
     }
 
     /// Constructs a closed-issue label release intent keyed by issue and close timestamp.
