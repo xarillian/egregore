@@ -107,6 +107,7 @@ fn a_github_spec_lands_collapsed_in_the_issue_body_and_a_blocked_spec_sends_the_
     let comment = written_field(comment, "/body").expect("comment body");
     assert!(comment.contains("The spec agent moved this issue to `egregore:under-specified`"), "{comment}");
     assert!(comment.contains("- The flag's default contradicts the config schema."), "{comment}");
+    assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "the watcher knows its own agent: {comment}");
     assert_eq!(requests.iter().filter(|r| r.method == "PATCH").count(), 2, "blocking writes no spec");
 }
 
@@ -156,6 +157,7 @@ fn a_gitlab_spec_lands_collapsed_in_the_issue_description_and_a_blocked_spec_sen
     assert_eq!(relabel["remove_labels"], "egregore:triage,egregore:in-progress", "{relabel}");
     let note = requests.iter().find(|r| r.method == "POST").and_then(|r| written_field(r, "/body")).expect("note");
     assert!(note.contains("The spec agent moved this issue"), "{note}");
+    assert!(note.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "the watcher knows its own agent: {note}");
 }
 
 #[test]
@@ -205,6 +207,7 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
     let comment = requests.iter().find(|r| r.body.contains("commentCreate")).expect("comment");
     let comment = written_field(comment, "/variables/body").expect("comment body");
     assert!(comment.starts_with(&format!("The spec agent moved this issue back to {}", states.not_ready)), "{comment}");
+    assert!(comment.contains("\n\n<!-- egregore:agent issue-OPS-7 -->"), "{comment}");
 }
 
 #[test]

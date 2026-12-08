@@ -2,17 +2,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use egregore_domain::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest, WorktreeState,
-    WorldDiff, WorldSnapshot,
+    WorldDiff, WorldSnapshot, WorldView,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClosedPullRequest, HeadCi, IssueId, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
-    RepoId, StackedBase, WorktreeManager,
+    Checkout, ClosedPullRequest, ForgeComment, HeadCi, IssueId, ObservedPr, OpenPullRequest, ProjectMirrorState,
+    PullRequestBranchState, RepoId, StackedBase, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -88,6 +89,7 @@ pub fn observe_world(
                         repo: project.repo.clone(),
                         spec_enabled: project.config.spec.enabled,
                         default_branch: project.config.default_branch.clone(),
+                        tracker: project.config.tracker.kind,
                         default_branch_failure: Observed::Skipped,
                         issues: Observed::Skipped,
                         closed_issues: Observed::Skipped,
@@ -96,6 +98,7 @@ pub fn observe_world(
                         worktrees: Observed::Skipped,
                         checkouts: Observed::Skipped,
                         stacked_prs: Observed::Skipped,
+                        comments: Observed::Skipped,
                     },
                     errors: vec![("refresh project mirror", err)],
                 }
@@ -185,9 +188,7 @@ fn read_project(
     };
 
     let open_prs = if resources.includes(Resource::OpenPrs) {
-        let comments_since =
-            previous.and_then(|state| state.comments_cursor).filter(|_| resources.includes(Resource::Comments));
-        record_slice("list open pull requests", project.forge.list_open_pull_requests(comments_since), &mut errors)
+        record_slice("list open pull requests", project.forge.list_open_pull_requests(), &mut errors)
     } else {
         Observed::Skipped
     };
@@ -222,12 +223,18 @@ fn read_project(
         }
         Some(_) | None => Observed::Skipped,
     };
+    let comments = if resources.includes(Resource::Comments) {
+        read_comments(project, previous, open_prs.as_ref(), checkouts.as_ref(), &mut errors)
+    } else {
+        Observed::Skipped
+    };
 
     ProjectReadResult {
         world: ProjectWorld {
             repo: project.repo.clone(),
             spec_enabled: project.config.spec.enabled,
             default_branch: project.config.default_branch.clone(),
+            tracker: project.config.tracker.kind,
             default_branch_failure,
             issues,
             closed_issues,
@@ -236,6 +243,7 @@ fn read_project(
             worktrees,
             checkouts,
             stacked_prs,
+            comments,
         },
         errors,
     }
@@ -262,6 +270,28 @@ fn read_stacked_prs(
         }
     }
     stacked
+}
+
+/// Reads new comments on the pull requests and issues checked out in `project`, which depend on its open pull requests
+/// and checkouts. The first pass only sets the cursor, so an upgrade hands no agent a backlog of old comments.
+fn read_comments(
+    project: &ProjectHandle<'_>,
+    previous: Option<&ProjectMirrorState>,
+    open_prs: Option<&Vec<OpenPullRequest>>,
+    checkouts: Option<&Vec<Checkout>>,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<Vec<ForgeComment>> {
+    let (Some(open_prs), Some(checkouts)) = (open_prs, checkouts) else {
+        return Observed::Skipped;
+    };
+    let Some(since) = previous.and_then(|state| state.comments_cursor) else {
+        return Observed::Fresh(Vec::new());
+    };
+    let watched = watched_targets(open_prs, checkouts, project.config.tracker.kind);
+    if watched.is_empty() {
+        return Observed::Fresh(Vec::new());
+    }
+    record_slice("list comments", project.forge.list_comments_since(since, &watched), errors)
 }
 
 fn record_slice<T>(call: &'static str, result: Result<T>, errors: &mut Vec<(&'static str, Error)>) -> Observed<T> {
@@ -361,7 +391,14 @@ fn load_ledger_snapshot(
     let mut ci_repair_attempts = BTreeMap::new();
     let mut claim_episodes = BTreeMap::new();
     let mut awaiting_handover = BTreeMap::new();
+    let mut handled_comments = BTreeSet::new();
     for project in &snapshot.projects {
+        for comment in project.comments.as_ref().into_iter().flatten() {
+            let key = comment_key(&project.repo, comment);
+            if deps.check(Some(&project.repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
+                handled_comments.insert(key);
+            }
+        }
         if let Some(open_prs) = project.open_prs.as_ref() {
             let repo_str = project.repo.to_string();
             for pr in open_prs {
@@ -394,7 +431,7 @@ fn load_ledger_snapshot(
         }
     }
 
-    Ok(LedgerSnapshot { cooling_harnesses, ci_repair_attempts, claim_episodes, awaiting_handover })
+    Ok(LedgerSnapshot { cooling_harnesses, ci_repair_attempts, claim_episodes, awaiting_handover, handled_comments })
 }
 
 /// Returns the issue's current claim episode when its spec is submitted and no implementing agent has taken it over.
@@ -417,10 +454,11 @@ fn specced_episode(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> 
 /// cursors so no comment or close event is skipped.
 pub(super) fn commit_mirror_state(
     deps: &DaemonDeps<'_>,
-    snapshot: &WorldSnapshot,
+    view: &WorldView<'_>,
     previous: &BTreeMap<RepoId, ProjectMirrorState>,
     skipped_repos: &BTreeSet<RepoId>,
 ) -> Result<()> {
+    let snapshot = view.snapshot;
     for project in &snapshot.projects {
         if skipped_repos.contains(&project.repo) {
             continue;
@@ -436,10 +474,7 @@ pub(super) fn commit_mirror_state(
                 .and_then(|s| s.closed_prs_cursor)
                 .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
         });
-        let comments_cursor = Some(
-            prev.and_then(|s| s.comments_cursor)
-                .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
-        );
+        let comments_cursor = next_comments_cursor(view, project, prev);
         let observed_prs = open_prs
             .iter()
             .map(|pr| ObservedPr {
@@ -455,4 +490,20 @@ pub(super) fn commit_mirror_state(
         deps.check(Some(&project.repo), "save mirror state", deps.ledger.save_project_mirror(&project.repo, &state))?;
     }
     Ok(())
+}
+
+/// Advances the comment cursor to now, but never past a comment still waiting for its agent, such as one whose agent
+/// is busy. A cursor past it would drop the comment. A project whose comments were not read keeps its cursor.
+fn next_comments_cursor(
+    view: &WorldView<'_>,
+    project: &ProjectWorld,
+    prev: Option<&ProjectMirrorState>,
+) -> Option<u64> {
+    let previous = prev.and_then(|state| state.comments_cursor);
+    if project.comments.as_ref().is_none() {
+        return previous;
+    }
+    let now = view.snapshot.now_epoch_secs;
+    let advanced = previous.map_or(now, |cursor| cursor.max(now));
+    Some(view.pending_comment_floor(&project.repo).map_or(advanced, |floor| advanced.min(floor)))
 }

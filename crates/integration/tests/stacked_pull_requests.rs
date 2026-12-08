@@ -220,7 +220,10 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
         }
         ("GET", p) if p.contains("/pulls?head=acme%3Aegregore%2Fissue-90&") => (502, "{}".to_owned()),
         ("GET", p)
-            if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/issues/comments") =>
+            if p.contains("/pulls?")
+                || p.contains("/issues?state=closed")
+                || p.contains("/comments?")
+                || p.contains("/reviews?") =>
         {
             (200, "[]".to_owned())
         }
@@ -298,7 +301,8 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
             if p.contains("/issues?")
                 || p.contains("/merge_requests?")
                 || p.contains("/statuses")
-                || p.contains("/notes?") =>
+                || p.contains("/notes?")
+                || p.contains("/discussions?") =>
         {
             (200, "[]".to_owned())
         }
