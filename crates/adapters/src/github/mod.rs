@@ -11,10 +11,10 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, Bypasser, CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatusRequest,
-    CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel,
-    RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
+    BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind,
+    CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
+    IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
@@ -110,6 +110,26 @@ impl GitHubAdapter {
         }
         let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
         Err(Error::Forge(format!("DELETE {path} failed with HTTP {status}: {body}")))
+    }
+
+    fn open_blocker_names(&self, blockers: Nodes<BlockerNode>) -> Vec<String> {
+        let own = self.repo.to_string();
+        blockers
+            .nodes
+            .into_iter()
+            .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
+            .map(|b| match b.repository {
+                Some(repo) if repo.name_with_owner != own => format!("{}#{}", repo.name_with_owner, b.number),
+                _ => format!("#{}", b.number),
+            })
+            .collect()
+    }
+
+    fn closed_issues_labelled(&self, label: &str) -> Result<Vec<RestClosedIssue>> {
+        let (owner, name, encoded) = (&self.repo.owner, &self.repo.name, encode_path_segment(label));
+        let path = format!("/repos/{owner}/{name}/issues?state=closed&labels={encoded}&per_page=100");
+        let issues: Vec<RestClosedIssue> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(issues.into_iter().filter(|issue| issue.pull_request.is_none()).collect())
     }
 
     fn upsert_feedback_comment(&self, number: u64, body: &str) -> Result<()> {
@@ -214,7 +234,7 @@ impl IssueTracker for GitHubAdapter {
                   body
                   issueType { name }
                   labels(first: 50) { nodes { name } }
-                  blockedBy(first: 50) { nodes { number state } }
+                  blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }
                   comments(first: 100) {
                     nodes {
                       body
@@ -267,13 +287,7 @@ impl IssueTracker for GitHubAdapter {
             })
             .collect();
 
-        let open_blockers = raw
-            .blocked_by
-            .nodes
-            .into_iter()
-            .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
-            .map(|b| format!("#{}", b.number))
-            .collect();
+        let open_blockers = self.open_blocker_names(raw.blocked_by);
 
         Ok(TrackerIssue {
             id: IssueId::GitHub(raw.number),
@@ -319,7 +333,7 @@ impl IssueTracker for GitHubAdapter {
                     createdAt
                     issueType { name }
                     labels(first: 20) { nodes { name } }
-                    blockedBy(first: 20) { nodes { number state } }
+                    blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
                   }
                 }
               }
@@ -338,13 +352,7 @@ impl IssueTracker for GitHubAdapter {
                 let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
                 let stage = IssueStage::from_labels(labels.iter().map(String::as_str))?;
                 let priority = Priority::from_labels(labels.iter().map(String::as_str));
-                let open_blockers = node
-                    .blocked_by
-                    .nodes
-                    .into_iter()
-                    .filter(|b| b.state.eq_ignore_ascii_case("OPEN"))
-                    .map(|b| format!("#{}", b.number))
-                    .collect();
+                let open_blockers = self.open_blocker_names(node.blocked_by);
                 Some(QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitHub(node.number),
@@ -367,6 +375,28 @@ impl IssueTracker for GitHubAdapter {
         self.remove_label(number, removed)?;
         self.add_labels(number, &[added])?;
         Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+    }
+
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
+        let stage_labels = [EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name()];
+        let mut closed: Vec<ClosedIssue> = Vec::new();
+        for label in stage_labels {
+            for issue in self.closed_issues_labelled(label)? {
+                let id = IssueId::GitHub(issue.number);
+                if closed.iter().any(|seen| seen.id == id) {
+                    continue;
+                }
+                let labels =
+                    issue.labels.into_iter().map(|l| l.name).filter(|name| stage_labels.contains(&name.as_str()));
+                closed.push(ClosedIssue { id, closed_at: issue.closed_at, labels: labels.collect() });
+            }
+        }
+        Ok(closed)
+    }
+
+    fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        labels.iter().try_for_each(|label| self.remove_label(number, label))
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
@@ -907,6 +937,23 @@ struct NamedNode {
 struct BlockerNode {
     number: u64,
     state: String,
+    #[serde(default)]
+    repository: Option<BlockerRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlockerRepository {
+    name_with_owner: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestClosedIssue {
+    number: u64,
+    closed_at: String,
+    labels: Vec<NamedNode>,
+    #[serde(default)]
+    pull_request: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]

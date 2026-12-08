@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{ManagedWorktree, WorktreeManager};
+use egregore_domain::ports::{CommitMessage, ManagedWorktree, WorktreeManager};
+
+use crate::git::{COMMIT_LOG_FORMAT, parse_commit_log};
 
 /// Manages isolated git worktrees under `<common_root>/.agents/worktrees/`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -80,6 +82,12 @@ impl WorktreeManager for LocalWorktreeManager {
     fn is_dirty(&self, worktree: &Path) -> Result<bool> {
         let status = run_git(worktree, &["status", "--porcelain"])?;
         Ok(!status.trim().is_empty())
+    }
+
+    fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>> {
+        let log =
+            run_git(worktree, &[&["log"], COMMIT_LOG_FORMAT.as_slice(), &["HEAD", "--not", "--remotes"]].concat())?;
+        Ok(parse_commit_log(&log))
     }
 
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {

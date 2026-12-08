@@ -83,12 +83,9 @@ impl GitInspector for LocalGit {
     }
 
     fn commit_messages(&self, repo_path: &Path, base: &str, head: &str) -> Result<Vec<CommitMessage>> {
-        let log = run_git(repo_path, &["log", "-z", "--format=%h%n%B", &format!("{base}..{head}")])?;
-        Ok(log
-            .split('\0')
-            .filter_map(|entry| entry.split_once('\n'))
-            .map(|(sha, message)| CommitMessage { sha: sha.to_owned(), message: message.to_owned() })
-            .collect())
+        let range = format!("{base}..{head}");
+        let log = run_git(repo_path, &[&["log"], COMMIT_LOG_FORMAT.as_slice(), &[&range]].concat())?;
+        Ok(parse_commit_log(&log))
     }
 
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<ChangeDiff> {
@@ -108,6 +105,17 @@ impl GitInspector for LocalGit {
             sha => Ok(sha.to_owned()),
         }
     }
+}
+
+/// `git log` arguments printing each commit as abbreviated SHA, newline, and body, NUL-separated.
+pub(crate) const COMMIT_LOG_FORMAT: [&str; 2] = ["-z", "--format=%h%n%B"];
+
+/// Parses `git log` output formatted with [`COMMIT_LOG_FORMAT`].
+pub(crate) fn parse_commit_log(log: &str) -> Vec<CommitMessage> {
+    log.split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .map(|(sha, message)| CommitMessage { sha: sha.to_owned(), message: message.to_owned() })
+        .collect()
 }
 
 /// Pathspecs matching every file `.gitattributes` marks generated, as GitLab and GitHub's Linguist read the attributes:
