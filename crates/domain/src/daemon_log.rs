@@ -85,6 +85,14 @@ pub enum DaemonEvent<'a> {
     AgentStopped {
         report: &'a StallReport,
     },
+    TabNotNamed {
+        agent: &'a AgentTerminal,
+        reason: &'a str,
+    },
+    TabNamed {
+        address: &'a str,
+        name: &'a str,
+    },
     PullRequestBaseChanged {
         repo: &'a RepoId,
         pr_number: u64,
@@ -292,6 +300,10 @@ impl DaemonEvent<'_> {
             ),
             Self::AgentNudged { notice } => notice.summary(),
             Self::AgentStopped { report } => report.summary(&local_time(report.nudged_at)),
+            Self::TabNotNamed { agent, reason } => {
+                format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
+            }
+            Self::TabNamed { address, name } => format!("Named the Herdr tab of terminal {address} {name}."),
             Self::PullRequestBaseChanged { repo, pr_number, underneath, from, to } => format!(
                 "Moved {repo} pull request #{pr_number} from {from} onto {to} because pull request #{underneath} under \
                  it merged."
@@ -989,6 +1001,17 @@ mod tests {
             "Skipped comment https://github.com/acme/green/pull/12#c5 on acme/green issue #11 because it is the agent's \
              own comment."
         );
+    }
+
+    #[test]
+    fn a_tab_left_unnamed_gives_the_reason_and_a_named_tab_its_name() {
+        let agent = agent();
+
+        let pending = describe(&DaemonEvent::TabNotNamed { agent: &agent, reason: "the Herdr app did not answer" });
+        let named = describe(&DaemonEvent::TabNamed { address: "t42", name: "hndvrycm" });
+
+        assert_eq!(pending, "Herdr tab of terminal t42 (issue-11) is not named yet: the Herdr app did not answer.");
+        assert_eq!(named, "Named the Herdr tab of terminal t42 hndvrycm.");
     }
 
     #[test]

@@ -5,27 +5,39 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
+use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{AgentLaunchSpec, HarnessLauncher, LaunchOutcome, TerminalActivity, TerminalInfo};
+use egregore_domain::ports::{
+    AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TabNaming, TerminalActivity, TerminalInfo,
+};
+
+use app::{AppTab, HerdrApp};
+
+mod app;
+mod harness;
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const SPACE_LABEL: &str = "herdr.space";
+const TAB_LABEL: &str = "herdr.tab";
 
-/// Orchestrates agent terminals via the `hc` CLI.
+/// Orchestrates agent terminals via the `hc` CLI, and names their Herdr tabs via `herdr-app`.
 #[derive(Debug, Clone)]
 pub struct HerdrAdapter {
     hc_bin: String,
+    app: HerdrApp,
+    own_terminal: Option<String>,
     start_timeout: Duration,
     poll_interval: Duration,
 }
 
 impl Default for HerdrAdapter {
     fn default() -> Self {
-        Self { hc_bin: "hc".to_owned(), start_timeout: DEFAULT_START_TIMEOUT, poll_interval: POLL_INTERVAL }
+        Self::with_bin("hc", DEFAULT_START_TIMEOUT, POLL_INTERVAL)
     }
 }
 
@@ -33,7 +45,28 @@ impl HerdrAdapter {
     /// Creates an adapter invoking a custom `hc` executable and polling timings (for integration tests).
     #[must_use]
     pub fn with_bin(hc_bin: impl Into<String>, start_timeout: Duration, poll_interval: Duration) -> Self {
-        Self { hc_bin: hc_bin.into(), start_timeout, poll_interval }
+        Self {
+            hc_bin: hc_bin.into(),
+            app: HerdrApp::new("herdr-app"),
+            own_terminal: env::var("HC_TERMINAL_ID").ok().filter(|id| !id.is_empty()),
+            start_timeout,
+            poll_interval,
+        }
+    }
+
+    /// Replaces the `herdr-app` executable that names tabs (for integration tests).
+    #[must_use]
+    pub fn with_app_bin(mut self, app_bin: impl Into<String>) -> Self {
+        self.app = HerdrApp::new(app_bin);
+        self
+    }
+
+    /// Sets the terminal the daemon runs in, whose Herdr space new agents join, in place of `HC_TERMINAL_ID` (for
+    /// integration tests).
+    #[must_use]
+    pub fn inside_terminal(mut self, address: impl Into<String>) -> Self {
+        self.own_terminal = Some(address.into());
+        self
     }
 
     fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
@@ -45,7 +78,7 @@ impl HerdrAdapter {
     }
 
     fn resolve_herdr_space(&self) -> Option<String> {
-        let mut terminal = env::var("HC_TERMINAL_ID").ok().filter(|s| !s.is_empty());
+        let mut terminal = self.own_terminal.clone();
         let mut depth = 0usize;
         while let Some(id) = terminal.take() {
             if depth >= 16 {
@@ -54,7 +87,7 @@ impl HerdrAdapter {
             let Some(info) = self.get_terminal_detail(&id) else {
                 break;
             };
-            if let Some(space) = info.labels.get("herdr.space").filter(|s| !s.is_empty()) {
+            if let Some(space) = info.labels.get(SPACE_LABEL).filter(|s| !s.is_empty()) {
                 return Some(space.clone());
             }
             terminal = info.parent.filter(|s| !s.is_empty());
@@ -63,35 +96,39 @@ impl HerdrAdapter {
         None
     }
 
-    fn build_agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
-        match spec.harness.as_str() {
-            "claude" => {
-                let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), "auto".to_owned()];
-                if !spec.model.trim().is_empty() {
-                    cmd.extend(["--model".to_owned(), spec.model.clone()]);
-                }
-                cmd.push(spec.prompt.clone());
-                Ok(cmd)
-            }
-            "antigravity" => {
-                let settings = serde_json::json!({
-                    "trustedWorkspaces": [spec.worktree.display().to_string()],
-                })
-                .to_string();
-                let mut cmd = vec!["agy".to_owned(), "--mode".to_owned(), "auto".to_owned()];
-                if !spec.model.trim().is_empty() {
-                    cmd.extend(["--model".to_owned(), spec.model.clone()]);
-                }
-                if !spec.effort.trim().is_empty() {
-                    cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
-                }
-                cmd.extend(["--settings".to_owned(), settings, "--prompt-interactive".to_owned(), spec.prompt.clone()]);
-                Ok(cmd)
-            }
-            "pi" => Ok(vec!["pi".to_owned(), spec.prompt.clone()]),
-            other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
+    /// Names the agent's tab with its servitor sigil. Only a terminal placed in a Herdr space has a tab.
+    fn name_tab(&self, place: Option<&HerdrPlace>, name: &str) -> TabNaming {
+        match place {
+            Some(place) => self.app.rename_tab(&place.tab, name),
+            None => TabNaming::Pending { reason: "the daemon runs outside a Herdr space".to_owned() },
         }
     }
+}
+
+/// Herdr space and tab that an agent terminal joins through its `herdr.space` and `herdr.tab` labels.
+struct HerdrPlace {
+    space: String,
+    tab: String,
+}
+
+impl HerdrPlace {
+    /// Places agent `name` in a new tab of `space`. The time in the id keeps a reused sigil out of an old tab.
+    fn new(space: String, name: &str) -> Result<Self> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| Error::Config(format!("the system clock is set before 1970: {err}")))?;
+        Ok(Self { space, tab: format!("tb-egregore-{name}-{}", now.as_millis()) })
+    }
+}
+
+/// Returns the tab id and sigil of an agent terminal whose tab still has Herdr's positional name.
+fn unnamed_agent_tab<'a>(terminal: &'a TerminalInfo, tabs: &[AppTab]) -> Option<(&'a str, &'a str)> {
+    if !terminal.labels.contains_key(HARNESS_LABEL) {
+        return None;
+    }
+    let tab_id = terminal.labels.get(TAB_LABEL)?;
+    let name = terminal.name.as_deref()?;
+    tabs.iter().find(|tab| &tab.id == tab_id).filter(|tab| tab.has_positional_name()).map(|_| (tab_id.as_str(), name))
 }
 
 impl HarnessLauncher for HerdrAdapter {
@@ -138,7 +175,8 @@ impl HarnessLauncher for HerdrAdapter {
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
-        let agent_cmd = Self::build_agent_command(spec)?;
+        let agent_cmd = harness::agent_command(spec)?;
+        let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([
             "run",
@@ -161,8 +199,9 @@ impl HarnessLauncher for HerdrAdapter {
         if !spec.model.trim().is_empty() {
             cmd.args(["--label", &format!("egregore.model={}", spec.model)]);
         }
-        if let Some(space) = self.resolve_herdr_space() {
-            cmd.args(["--label", &format!("herdr.space={space}")]);
+        if let Some(place) = &place {
+            cmd.args(["--label", &format!("{SPACE_LABEL}={}", place.space)]);
+            cmd.args(["--label", &format!("{TAB_LABEL}={}", place.tab)]);
         }
         if let Some(target_dir) = &spec.cargo_target_dir {
             cmd.env("CARGO_TARGET_DIR", target_dir);
@@ -185,7 +224,8 @@ impl HarnessLauncher for HerdrAdapter {
                 let state = detail.status.as_ref().map_or("", HcStatusField::state);
                 let msg = detail.status.as_ref().and_then(HcStatusField::msg).unwrap_or("");
                 if state == "working" {
-                    return Ok(LaunchOutcome::Launched { terminal_address: detail.address });
+                    let tab = self.name_tab(place.as_ref(), &spec.name);
+                    return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
                 if state == "error" && looks_rate_limited(msg) {
                     return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
@@ -216,6 +256,24 @@ impl HarnessLauncher for HerdrAdapter {
             return Err(Error::Config(format!("`hc rm {address}` failed: {}", stderr.trim())));
         }
         Ok(())
+    }
+
+    fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+        if !terminals.iter().any(|terminal| terminal.labels.contains_key(TAB_LABEL)) {
+            return Ok(Vec::new());
+        }
+        let Some(tabs) = self.app.tabs()? else {
+            return Ok(Vec::new());
+        };
+        let mut named = Vec::new();
+        for terminal in terminals {
+            if let Some((tab_id, name)) = unnamed_agent_tab(terminal, &tabs)
+                && self.app.rename_tab(tab_id, name) == TabNaming::Named
+            {
+                named.push(NamedTab { address: terminal.address.clone(), name: name.to_owned() });
+            }
+        }
+        Ok(named)
     }
 }
 
@@ -302,7 +360,43 @@ struct HcStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::{HcForeground, HcListResponse, HcStatusField, HcTerminalDetail};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use egregore_domain::ports::{TerminalActivity, TerminalInfo};
+
+    use super::app::AppTab;
+    use super::{HcForeground, HcListResponse, HcStatusField, HcTerminalDetail, unnamed_agent_tab};
+
+    fn terminal(labels: &[(&str, &str)], name: Option<&str>) -> TerminalInfo {
+        TerminalInfo {
+            address: "t42".to_owned(),
+            name: name.map(str::to_owned),
+            cwd: PathBuf::from("/wt"),
+            status_state: "working".to_owned(),
+            labels: labels
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    #[test]
+    fn only_an_agent_whose_listed_tab_has_a_positional_name_is_pending() {
+        let tabs = [AppTab { id: "tb-a".to_owned(), name: "3".to_owned() }];
+        let agent = [("egregore.harness", "claude"), ("herdr.tab", "tb-a")];
+
+        assert_eq!(unnamed_agent_tab(&terminal(&agent, Some("fxbg")), &tabs), Some(("tb-a", "fxbg")));
+        assert_eq!(unnamed_agent_tab(&terminal(&[("herdr.tab", "tb-a")], Some("fxbg")), &tabs), None);
+        assert_eq!(unnamed_agent_tab(&terminal(&agent, None), &tabs), None);
+        assert_eq!(
+            unnamed_agent_tab(&terminal(&[("egregore.harness", "claude"), ("herdr.tab", "tb-b")], Some("x")), &tabs),
+            None
+        );
+        let named = [AppTab { id: "tb-a".to_owned(), name: "fix login".to_owned() }];
+        assert_eq!(unnamed_agent_tab(&terminal(&agent, Some("fxbg")), &named), None);
+    }
 
     #[test]
     fn parses_live_hc_ls_and_get_json_schemas() {
