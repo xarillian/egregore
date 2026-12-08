@@ -18,6 +18,10 @@ pub enum DaemonEvent<'a> {
         took_secs: u64,
         next_pass_at: Option<u64>,
     },
+    PassFailed {
+        took_secs: u64,
+        next_pass_at: Option<u64>,
+    },
     AgentLaunched {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
@@ -84,8 +88,8 @@ pub enum DaemonEvent<'a> {
         call: &'a str,
         error: &'a Error,
     },
-    WatcherSkipped {
-        watcher: &'a str,
+    ReconcilerSkipped {
+        reconciler: &'a str,
         repo: Option<&'a RepoId>,
         call: &'a str,
         error: &'a Error,
@@ -135,6 +139,9 @@ impl DaemonEvent<'_> {
             Self::PassFinished { tally, took_secs, next_pass_at } => {
                 describe_pass_end(*tally, *took_secs, next_pass_at.map(local_time))
             }
+            Self::PassFailed { took_secs, next_pass_at } => {
+                describe_pass_failure(*took_secs, next_pass_at.map(local_time))
+            }
             Self::AgentLaunched { repo, issue_id, title, priority, agent } => format!(
                 "Launched {} \"{title}\" ({}) {}.",
                 issue_ref(repo, issue_id),
@@ -180,12 +187,12 @@ impl DaemonEvent<'_> {
                 format!("Rate-limited {harness} until {}: {reason}", local_time(*cooldown_ends_at))
             }
             Self::CallFailed { repo, call, error } => match repo {
-                Some(repo) => format!("Stopping: {call} failed for {repo}: {error}"),
-                None => format!("Stopping: {call} failed: {error}"),
+                Some(repo) => format!("{call} failed for {repo}: {error}"),
+                None => format!("{call} failed: {error}"),
             },
-            Self::WatcherSkipped { watcher, repo, call, error } => match repo {
-                Some(repo) => format!("Skipping {watcher} for {repo} this pass: {call} failed: {error}"),
-                None => format!("Skipping {watcher} this pass: {call} failed: {error}"),
+            Self::ReconcilerSkipped { reconciler, repo, call, error } => match repo {
+                Some(repo) => format!("Skipping {reconciler} for {repo} this pass: {call} failed: {error}"),
+                None => format!("Skipping {reconciler} this pass: {call} failed: {error}"),
             },
             Self::SourceFailed { repo, call, error } => {
                 format!("Skipping {repo} ({call}) this pass: {error}")
@@ -219,6 +226,11 @@ fn describe_pass_end(tally: PassTally, took_secs: u64, next_pass_at: Option<Stri
         "Pass complete in {took_secs}s: {launched} launched, {repaired} repaired, {cleaned} cleaned, {paused} paused \
          (default branch red), {rate_limited} rate-limited, {active} active. {next}"
     )
+}
+
+fn describe_pass_failure(took_secs: u64, next_pass_at: Option<String>) -> String {
+    let next = next_pass_at.map_or_else(|| "Stopping.".to_owned(), |at| format!("Next pass by {at}."));
+    format!("Pass failed in {took_secs}s. {next}")
 }
 
 fn describe_agent(agent: &AgentTerminal) -> String {
@@ -301,6 +313,15 @@ mod tests {
              active. Next pass by <300>."
         );
         assert!(describe(&once).ends_with("6 active. No next pass."), "{}", describe(&once));
+    }
+
+    #[test]
+    fn a_pass_failure_names_the_next_pass_in_loop_mode_or_stopping_in_once_mode() {
+        let looping = DaemonEvent::PassFailed { took_secs: 2, next_pass_at: Some(300) };
+        let once = DaemonEvent::PassFailed { took_secs: 2, next_pass_at: None };
+
+        assert_eq!(describe(&looping), "Pass failed in 2s. Next pass by <300>.");
+        assert_eq!(describe(&once), "Pass failed in 2s. Stopping.");
     }
 
     #[test]
@@ -466,23 +487,23 @@ mod tests {
             describe(&DaemonEvent::CallFailed { repo: Some(&green), call: "list ready issues", error: &error });
         let for_daemon = describe(&DaemonEvent::CallFailed { repo: None, call: "list terminals", error: &error });
 
-        assert_eq!(for_project, "Stopping: list ready issues failed for acme/green: Code forge error: 502 Bad Gateway");
-        assert_eq!(for_daemon, "Stopping: list terminals failed: Code forge error: 502 Bad Gateway");
+        assert_eq!(for_project, "list ready issues failed for acme/green: Code forge error: 502 Bad Gateway");
+        assert_eq!(for_daemon, "list terminals failed: Code forge error: 502 Bad Gateway");
     }
 
     #[test]
-    fn a_skipped_watcher_or_source_failure_names_its_target_call_and_error() {
+    fn a_skipped_reconciler_or_source_failure_names_its_target_call_and_error() {
         let green = repo("acme/green");
         let error = Error::Forge("502 Bad Gateway".to_owned());
 
-        let with_repo = describe(&DaemonEvent::WatcherSkipped {
-            watcher: "dispatch",
+        let with_repo = describe(&DaemonEvent::ReconcilerSkipped {
+            reconciler: "dispatch",
             repo: Some(&green),
             call: "claim issue",
             error: &error,
         });
-        let without_repo = describe(&DaemonEvent::WatcherSkipped {
-            watcher: "dispatch",
+        let without_repo = describe(&DaemonEvent::ReconcilerSkipped {
+            reconciler: "dispatch",
             repo: None,
             call: "reconcile",
             error: &error,

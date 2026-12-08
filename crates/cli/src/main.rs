@@ -38,11 +38,8 @@ use egregore_domain::ports::{
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
-use egregore_engine::daemon::{
-    DaemonDeps, ProjectHandle, WaitOptions, log_failure, record_pass_end, run_pass, sync_sleep_inhibition,
-    wait_for_next_pass,
-};
-use egregore_engine::digest::{build_digest, send_digest};
+use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
+use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
@@ -889,8 +886,7 @@ fn handle_status(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Resu
     let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
 
     let now = now_epoch_secs();
-    let regina_hour = u8::try_from((now.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
-    let status = collect_status(&daemon_cfg, &handles, &deps, regina_hour, now)?;
+    let status = collect_status(&daemon_cfg, &handles, &deps, regina_hour(now), now)?;
     let mut out = io::stdout().lock();
     for line in status.lines() {
         writeln!(out, "{line}")?;
@@ -909,42 +905,32 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
     let mut inhibitor = SystemSleepInhibitor::default();
-    let interval = match mode {
-        RunMode::Once => None,
-        RunMode::Loop(interval_override) => {
-            Some(interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs)))
+    match mode {
+        RunMode::Once => {
+            let _summary = run_once(&daemon_cfg, &handles, &deps, &mut inhibitor, now_epoch_secs, || {
+                digest_delivery(&daemon_cfg)
+            })?;
         }
-    };
-
-    loop {
-        let started_at = now_epoch_secs();
-        let regina_hour = u8::try_from((started_at.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
-        let summary = run_pass(&daemon_cfg, &handles, &deps, regina_hour, started_at)?;
-        log_failure(&log, None, "hold sleep inhibitor", sync_sleep_inhibition(&mut inhibitor, summary.active_runs))?;
-        let digest = maybe_send_scheduled_digest(&daemon_cfg, &ledger, regina_hour, started_at);
-        log_failure(&log, None, "send digest", digest)?;
-
-        let finished_at = now_epoch_secs();
-        let next_pass_at = interval.map(|wait| finished_at.saturating_add(wait.as_secs()));
-        record_pass_end(&log, &summary, finished_at.saturating_sub(started_at), next_pass_at)?;
-        let Some(interval) = interval else {
-            return Ok(ExitCode::SUCCESS);
-        };
-        let wait = wait_for_next_pass(
-            &daemon_cfg,
-            &launcher,
-            &ledger,
-            &mut inhibitor,
-            WaitOptions {
-                initial_active_runs: summary.active_runs,
-                interval,
-                poll_step: Duration::from_secs(30),
-                now_epoch_secs,
-                sleep_fn: thread::sleep,
-            },
-        );
-        let _wake = log_failure(&log, None, "wait for next pass", wait)?;
+        RunMode::Loop(interval_override) => {
+            let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
+            run_loop(
+                &daemon_cfg,
+                &handles,
+                &deps,
+                &mut inhibitor,
+                LoopOptions {
+                    interval,
+                    poll_step: Duration::from_secs(30),
+                    now_epoch_secs,
+                    sleep_fn: thread::sleep,
+                    connect_digest: || digest_delivery(&daemon_cfg),
+                    keep_running: || true,
+                    stderr: io::stderr(),
+                },
+            );
+        }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn now_epoch_secs() -> u64 {
@@ -1166,47 +1152,10 @@ fn digest_addresses(
     (recipient, sender)
 }
 
-fn maybe_send_scheduled_digest(
-    daemon_cfg: &DaemonConfig,
-    ledger: &SqliteLedger,
-    regina_hour: u8,
-    now_secs: u64,
-) -> Result<()> {
-    if !daemon_cfg.digest.enabled || daemon_cfg.effective_digest_hour() != Some(regina_hour) {
-        return Ok(());
-    }
-    let Some(api_key) = resolve_resend_api_key() else {
-        return Ok(());
+fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
+    let api_key = resolve_resend_api_key()?;
+    let (Some(to), from) = digest_addresses(Some(daemon_cfg), None, None) else {
+        return None;
     };
-    let (Some(recipient), sender) = digest_addresses(Some(daemon_cfg), None, None) else {
-        return Ok(());
-    };
-    let now_iso = epoch_secs_to_iso(now_secs);
-    let today = now_iso.get(..10).unwrap_or("");
-    if ledger.last_digest_cursor()?.as_deref().and_then(|s| s.get(..10)) == Some(today) {
-        return Ok(());
-    }
-    let adapter = ResendEmailAdapter::new(api_key);
-    let _sent = send_digest(ledger, &adapter, &recipient, &sender, &now_iso)?;
-    Ok(())
-}
-
-fn epoch_secs_to_iso(epoch_secs: u64) -> String {
-    let secs_i = i64::try_from(epoch_secs).unwrap_or(0);
-    let days = secs_i.div_euclid(86_400);
-    let secs_of_day = secs_i.rem_euclid(86_400);
-    let hour = secs_of_day / 3600;
-    let minute = (secs_of_day % 3600) / 60;
-    let second = secs_of_day % 60;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+    Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from })
 }
