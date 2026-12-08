@@ -256,6 +256,7 @@ impl IssueTracker for GitLabAdapter {
                     created_at: issue.created_at,
                     branch_hint: None,
                     open_blockers,
+                    marked_ready_by: None,
                 });
             }
         }
@@ -312,6 +313,14 @@ impl IssueTracker for GitLabAdapter {
             body.push_str(reason);
         }
         self.upsert_feedback_note(iid, &body)
+    }
+
+    fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
+        Err(Error::Tracker("skipping issue triage is not supported on GitLab yet".to_owned()))
+    }
+
+    fn refuse_label(&self, _id: &IssueId, _label: EgregoreLabel, _note: &str) -> Result<()> {
+        Err(Error::Tracker("refusing issue labels is not supported on GitLab yet".to_owned()))
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {

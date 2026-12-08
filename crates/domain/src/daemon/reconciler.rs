@@ -206,7 +206,11 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
         .iter()
         .filter_map(|project| project.issues.as_ref())
         .flatten()
-        .filter(|issue| issue.stage == IssueStage::Ready && !world.is_issue_claimed(&issue.repo, &issue.issue_id))
+        .filter(|issue| {
+            issue.stage == IssueStage::Ready
+                && issue.untrusted_ready_marker().is_none()
+                && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+        })
         .cloned()
         .collect();
 
@@ -440,7 +444,10 @@ default_effort = "high"
 
         let intents = CiRepair.reconcile(&view);
         assert_eq!(intents.len(), 1);
-        let Effect::LaunchAgent(LaunchIntent::CiRepair { candidate, harness, .. }) = &intents[0].effect else {
+        let Effect::LaunchAgent(launch) = &intents[0].effect else {
+            panic!("expected CI repair launch intent, got {:?}", intents[0].effect);
+        };
+        let LaunchIntent::CiRepair { candidate, harness, .. } = launch.as_ref() else {
             panic!("expected CI repair launch intent, got {:?}", intents[0].effect);
         };
         assert_eq!(candidate.attempt, 2);
@@ -467,6 +474,7 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: Vec::new(),
+                        marked_ready_by: None,
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
@@ -487,6 +495,7 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: Vec::new(),
+                        marked_ready_by: None,
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),
@@ -539,6 +548,7 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: Vec::new(),
+                        marked_ready_by: None,
                     }]),
                     closed_issues: Observed::Fresh(vec![closed.clone()]),
                     open_prs: Observed::Fresh(Vec::new()),
@@ -559,6 +569,7 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: vec!["#2".to_owned()],
+                        marked_ready_by: None,
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
                     open_prs: Observed::Fresh(Vec::new()),

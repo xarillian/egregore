@@ -7,6 +7,16 @@ on:
         description: GitHub issue number to evaluate
         required: true
         type: number
+      label:
+        description: Label whose application started the run
+        required: false
+        type: string
+        default: egregore:triage
+      sender:
+        description: Login of whoever applied the label
+        required: false
+        type: string
+        default: ''
       egregore_ref:
         description: Git ref of xarillian/egregore to run
         required: false
@@ -52,6 +62,7 @@ jobs:
           workspaces: egregore
 
       - name: Run issue triage
+        if: inputs.label == 'egregore:triage'
         env:
           GH_TOKEN: ${{ github.token }}
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
@@ -64,3 +75,14 @@ jobs:
             exit 0
           fi
           exit "$status"
+
+      - name: Gate the applied label
+        if: inputs.label != 'egregore:triage'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABEL: ${{ inputs.label }}
+          SENDER: ${{ inputs.sender }}
+        run: |
+          cargo run --manifest-path egregore/Cargo.toml --package egregore --locked -- \
+            triage issue-label "${{ github.repository }}" "${{ inputs.issue_number }}" \
+            --label "$LABEL" --sender "$SENDER" --repo-path target

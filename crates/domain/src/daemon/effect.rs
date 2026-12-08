@@ -26,7 +26,7 @@ pub enum LaunchIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     RemoveWorktree { worktree: ManagedWorktree, reason: CleanupReason, terminals: Vec<String> },
-    LaunchAgent(LaunchIntent),
+    LaunchAgent(Box<LaunchIntent>),
     ClaimIssue { issue_id: IssueId },
     RemoveIssueLabels { issue_id: IssueId, labels: Vec<String> },
     RecordPause { failed_run_url: String },
@@ -76,7 +76,7 @@ impl Intent {
         Self {
             repo,
             key: Some(key),
-            effect: Effect::LaunchAgent(LaunchIntent::CiRepair { candidate, harness, model, effort }),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair { candidate, harness, model, effort })),
         }
     }
 
@@ -89,7 +89,7 @@ impl Intent {
             subject: issue_subject(&repo, &plan.issue.issue_id),
             event: format!("episode {episode}"),
         };
-        Self { repo, key: Some(key), effect: Effect::LaunchAgent(LaunchIntent::Issue(plan)) }
+        Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(LaunchIntent::Issue(plan))) }
     }
 
     /// Constructs an issue-claim intent keyed by issue and dispatch episode.

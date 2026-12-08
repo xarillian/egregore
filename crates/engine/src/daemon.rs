@@ -9,7 +9,7 @@ use std::time::Duration;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, ResourceSet, WorldView, is_busy_status};
-use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, WaitingIssue};
+use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
@@ -143,6 +143,19 @@ pub fn run_pass_with(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
+    for project in &observed.snapshot.projects {
+        if let Observed::Fresh(issues) = &project.issues {
+            for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
+                if let Some(marked_ready_by) = issue.untrusted_ready_marker() {
+                    deps.log.record(&DaemonEvent::IssueSkipped {
+                        repo: &issue.repo,
+                        issue_id: &issue.issue_id,
+                        marked_ready_by,
+                    })?;
+                }
+            }
+        }
+    }
     summary.waiting = forecast_dispatch(&view).waiting;
     for WaitingIssue { issue, reason } in &summary.waiting {
         deps.log.record(&DaemonEvent::IssueWaiting {
@@ -319,6 +332,7 @@ mod tests {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
+            marked_ready_by: None,
         };
 
         let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");

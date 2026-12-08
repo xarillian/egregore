@@ -136,15 +136,21 @@ impl GitHubAdapter {
         let list_path = format!("/repos/{}/{}/issues/{number}/comments?per_page=100", self.repo.owner, self.repo.name);
         let existing: Vec<RestIssueComment> = self.rest_json("GET", &list_path, Option::<&()>::None)?;
         let found_id = existing.into_iter().rev().find(|c| c.body.contains(FEEDBACK_MARKER)).map(|c| c.id);
-        let payload = serde_json::json!({ "body": body });
 
         if let Some(comment_id) = found_id {
             let patch_path = format!("/repos/{}/{}/issues/comments/{comment_id}", self.repo.owner, self.repo.name);
+            let payload = serde_json::json!({ "body": body });
             let _: serde_json::Value = self.rest_json("PATCH", &patch_path, Some(&payload))?;
         } else {
-            let post_path = format!("/repos/{}/{}/issues/{number}/comments", self.repo.owner, self.repo.name);
-            let _: serde_json::Value = self.rest_json("POST", &post_path, Some(&payload))?;
+            self.post_comment(number, body)?;
         }
+        Ok(())
+    }
+
+    fn post_comment(&self, number: u64, body: &str) -> Result<()> {
+        let path = format!("/repos/{}/{}/issues/{number}/comments", self.repo.owner, self.repo.name);
+        let payload = serde_json::json!({ "body": body });
+        let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
         Ok(())
     }
 
@@ -322,6 +328,21 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &body)
     }
 
+    fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        for skipped in [EgregoreLabel::Bypass, EgregoreLabel::Triage, EgregoreLabel::UnderSpecified] {
+            self.remove_label(number, skipped.name())?;
+        }
+        self.add_labels(number, &[EgregoreLabel::Implementation.name()])?;
+        self.post_comment(number, note)
+    }
+
+    fn refuse_label(&self, id: &IssueId, label: EgregoreLabel, note: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.remove_label(number, label.name())?;
+        self.post_comment(number, note)
+    }
+
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let query = r"
             query($owner: String!, $name: String!, $labels: [String!]) {
@@ -334,6 +355,9 @@ impl IssueTracker for GitHubAdapter {
                     issueType { name }
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
+                    timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
                   }
                 }
               }
@@ -353,6 +377,7 @@ impl IssueTracker for GitHubAdapter {
                 let stage = IssueStage::from_labels(labels.iter().map(String::as_str))?;
                 let priority = Priority::from_labels(labels.iter().map(String::as_str));
                 let open_blockers = self.open_blocker_names(node.blocked_by);
+                let marked_ready_by = last_ready_marker(node.timeline_items.nodes);
                 Some(QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitHub(node.number),
@@ -364,6 +389,7 @@ impl IssueTracker for GitHubAdapter {
                     created_at: node.created_at,
                     branch_hint: None,
                     open_blockers,
+                    marked_ready_by,
                 })
             })
             .collect())
@@ -1211,6 +1237,33 @@ struct GraphQlOpenIssue {
     issue_type: Option<NamedNode>,
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
+    #[serde(default)]
+    timeline_items: Nodes<GraphQlLabeledEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQlLabeledEvent {
+    label: Option<NamedNode>,
+    actor: Option<GraphQlActor>,
+}
+
+/// Returns who last applied `egregore:implementation` among `events`, oldest first, as the REST API names them.
+fn last_ready_marker(events: Vec<GraphQlLabeledEvent>) -> Option<String> {
+    events
+        .into_iter()
+        .rev()
+        .find(|event| event.label.as_ref().is_some_and(|label| label.name == EgregoreLabel::Implementation.name()))
+        .map(|event| rest_login(event.actor))
+}
+
+/// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is
+/// `ghost`.
+fn rest_login(actor: Option<GraphQlActor>) -> String {
+    match actor {
+        Some(GraphQlActor { typename, login }) if typename.as_deref() == Some("Bot") => format!("{login}[bot]"),
+        Some(GraphQlActor { login, .. }) => login,
+        None => "ghost".to_owned(),
+    }
 }
 #[derive(Debug, Deserialize)]
 struct GraphQlOpenPrsData {

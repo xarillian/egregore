@@ -51,10 +51,12 @@ use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
+mod issue_label;
 mod review;
 mod snag;
 mod update;
 
+use issue_label::{IssueLabelArgs, handle_issue_label};
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
 use update::handle_update;
@@ -300,6 +302,9 @@ enum TriageTarget {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Respond to a label applied to an issue: the maintainer's `egregore:bypass` skips issue triage, and anyone else's
+    /// `egregore:bypass` or `egregore:implementation` comes back off.
+    IssueLabel(IssueLabelArgs),
     /// Evaluate a pull request (a merge request on GitLab) against maintainer sign-off, fixed rules, and review classifiers.
     Review(ReviewArgs),
 }
@@ -599,6 +604,7 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 }
             }
         }
+        TriageTarget::IssueLabel(args) => handle_issue_label(&args),
         TriageTarget::Review(args) => handle_review(&args),
     }
 }

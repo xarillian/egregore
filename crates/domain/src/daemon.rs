@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
+use crate::triage::label_gate::may_mark_ready;
 
 pub mod effect;
 pub mod reconciler;
@@ -242,6 +243,17 @@ pub struct QueuedIssue {
     pub created_at: String,
     pub branch_hint: Option<String>,
     pub open_blockers: Vec<String>,
+    /// Login of whoever last marked the issue ready, as GitHub's REST API writes it (`github-actions[bot]` for a bot).
+    /// `None` when the tracker does not report it.
+    pub marked_ready_by: Option<String>,
+}
+
+impl QueuedIssue {
+    /// Returns who marked the issue ready when that was neither the maintainer (the repository owner) nor issue triage.
+    #[must_use]
+    pub fn untrusted_ready_marker(&self) -> Option<&str> {
+        self.marked_ready_by.as_deref().filter(|applier| !may_mark_ready(applier, &self.repo.owner))
+    }
 }
 
 /// Live slot usage and cooldown state for one harness.
@@ -538,6 +550,30 @@ mod tests {
     use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
     use crate::triage::issue_rules::IssueType;
 
+    fn marked_ready_by(applier: Option<&str>) -> QueuedIssue {
+        QueuedIssue {
+            repo: RepoId::parse("xarillian/green").expect("repo"),
+            issue_id: IssueId::GitHub(12),
+            stage: IssueStage::Ready,
+            title: "Ready".into(),
+            priority: Priority::Unset,
+            issue_type: None,
+            labels: vec![],
+            created_at: "2026-12-01T00:00:00Z".into(),
+            branch_hint: None,
+            open_blockers: vec![],
+            marked_ready_by: applier.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn only_someone_besides_the_owner_and_issue_triage_is_an_untrusted_ready_marker() {
+        assert_eq!(marked_ready_by(Some("mallory")).untrusted_ready_marker(), Some("mallory"));
+        assert_eq!(marked_ready_by(Some("xarillian")).untrusted_ready_marker(), None);
+        assert_eq!(marked_ready_by(Some("github-actions[bot]")).untrusted_ready_marker(), None);
+        assert_eq!(marked_ready_by(None).untrusted_ready_marker(), None);
+    }
+
     fn sample_config() -> DaemonConfig {
         DaemonConfig::parse(
             r#"
@@ -588,6 +624,7 @@ effort = "low"
                 created_at: "2026-12-01T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec![],
+                marked_ready_by: None,
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -600,6 +637,7 @@ effort = "low"
                 created_at: "2026-12-01T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec!["#99".into()],
+                marked_ready_by: None,
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -612,6 +650,7 @@ effort = "low"
                 created_at: "2026-12-02T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec![],
+                marked_ready_by: None,
             },
             QueuedIssue {
                 repo: chorus.clone(),
@@ -624,6 +663,7 @@ effort = "low"
                 created_at: "2026-12-03T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec![],
+                marked_ready_by: None,
             },
         ];
 

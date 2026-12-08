@@ -56,6 +56,11 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         failed_run_url: &'a str,
     },
+    IssueSkipped {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        marked_ready_by: &'a str,
+    },
     HarnessRateLimited {
         harness: &'a str,
         cooldown_ends_at: u64,
@@ -140,6 +145,10 @@ impl DaemonEvent<'_> {
             Self::ProjectPaused { repo, failed_run_url } => {
                 format!("Paused dispatch to {repo} because its default branch CI failed in {failed_run_url}.")
             }
+            Self::IssueSkipped { repo, issue_id, marked_ready_by } => format!(
+                "Skipped {} because {marked_ready_by}, not the maintainer or issue triage, applied egregore:implementation.",
+                issue_ref(repo, issue_id)
+            ),
             Self::HarnessRateLimited { harness, cooldown_ends_at, reason } => {
                 format!("Rate-limited {harness} until {}: {reason}", local_time(*cooldown_ends_at))
             }
@@ -340,6 +349,20 @@ mod tests {
 
         assert_eq!(claimed(&IssueId::GitLab(4), &labels), "Relabelled acme/green#4: removed ready, added busy, mine.");
         assert_eq!(claimed(&IssueId::Linear("OPS-7".to_owned()), &state), "Moved acme/green OPS-7 to In Progress.");
+    }
+
+    #[test]
+    fn a_skipped_issue_names_who_marked_it_ready() {
+        let skipped = describe(&DaemonEvent::IssueSkipped {
+            repo: &repo("acme/green"),
+            issue_id: &IssueId::GitHub(12),
+            marked_ready_by: "mallory",
+        });
+
+        assert_eq!(
+            skipped,
+            "Skipped acme/green#12 because mallory, not the maintainer or issue triage, applied egregore:implementation."
+        );
     }
 
     #[test]
