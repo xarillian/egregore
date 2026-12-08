@@ -135,10 +135,12 @@ impl Reconciler for StackedPullRequests {
 }
 
 fn record_intents(project: &ProjectWorld) -> impl Iterator<Item = Intent> + '_ {
+    let recorded = project.stacked_prs.as_ref().map_or(&[][..], Vec::as_slice);
     project
         .factory_pull_requests()
         .into_iter()
         .filter(|pr| pr.base_ref != project.default_branch)
+        .filter(|pr| !recorded.iter().any(|entry| entry.pr_number == pr.number && entry.recorded_base == pr.base_ref))
         .map(|pr| Intent::record_stacked_base(project.repo.clone(), pr.number, pr.base_ref.clone()))
 }
 
@@ -147,26 +149,30 @@ fn settle_intents(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> 
         return Vec::new();
     };
     let mut intents = Vec::new();
-    for entry in stacked {
-        let Some(pr) = open_prs.iter().find(|pr| pr.number == entry.pr_number) else {
-            continue;
-        };
-        let Some(settlement) = settlement(&project.repo, pr, entry) else {
-            continue;
-        };
-        if let StackOutcome::Merged { new_base, .. } = &settlement.outcome
-            && pr.base_ref == settlement.recorded_base
-        {
-            intents.push(Intent::change_stacked_base(&settlement, new_base));
+    for (pr, settlement) in stacked.iter().filter_map(|entry| settlement(&project.repo, open_prs, entry)) {
+        let on_recorded_base = pr.base_ref == settlement.recorded_base;
+        match &settlement.outcome {
+            StackOutcome::Merged { new_base, .. } if on_recorded_base => {
+                intents.push(Intent::change_stacked_base(&settlement, new_base));
+            }
+            StackOutcome::Merged { new_base, .. } if pr.base_ref == *new_base => {}
+            StackOutcome::Closed if on_recorded_base => {}
+            // Someone restacked the pull request by hand onto a third branch, and the next record replaces its row.
+            StackOutcome::Merged { .. } | StackOutcome::Closed => continue,
         }
         intents.extend(hand_over(world, settlement));
     }
     intents
 }
 
-/// Returns how the pull request under `pr` ended, or `None` while it is open or when someone restacked `pr` by
-/// hand onto a third branch.
-fn settlement(repo: &RepoId, pr: &OpenPullRequest, entry: &StackedPullRequest) -> Option<StackSettlement> {
+/// Returns the open stacked pull request and how the pull request underneath it ended, or `None` while that one is
+/// open or the stacked one has closed.
+fn settlement<'a>(
+    repo: &RepoId,
+    open_prs: &'a [OpenPullRequest],
+    entry: &StackedPullRequest,
+) -> Option<(&'a OpenPullRequest, StackSettlement)> {
+    let pr = open_prs.iter().find(|pr| pr.number == entry.pr_number)?;
     let underneath = entry.underneath.as_ref()?;
     let outcome = match &underneath.state {
         BranchPullRequestState::Open => return None,
@@ -175,18 +181,15 @@ fn settlement(repo: &RepoId, pr: &OpenPullRequest, entry: &StackedPullRequest) -
         }
         BranchPullRequestState::Closed => StackOutcome::Closed,
     };
-    let moved_already = matches!(&outcome, StackOutcome::Merged { new_base, .. } if pr.base_ref == *new_base);
-    if pr.base_ref != entry.recorded_base && !moved_already {
-        return None;
-    }
-    Some(StackSettlement {
+    let settlement = StackSettlement {
         repo: repo.clone(),
         pr_number: pr.number,
         head_ref: pr.head_ref.clone(),
         recorded_base: entry.recorded_base.clone(),
         underneath: underneath.number,
         outcome,
-    })
+    };
+    Some((pr, settlement))
 }
 
 /// Tells a ready agent, or settles the hand-over silently when no agent works on the branch. A busy agent hears of
@@ -1409,5 +1412,14 @@ default_effort = "high"
             vec![&Effect::RecordStackedBase { pr_number: 105, base_ref: RECORDED_BASE.to_owned() }]
         );
         assert_eq!(intents[0].key, None);
+    }
+
+    #[test]
+    fn a_base_already_recorded_is_not_written_again() {
+        let world = stacked_world(RECORDED_BASE, None, Some("idle"));
+
+        let intents = reconcile_stacks(&world);
+
+        assert_eq!(intents, Vec::new());
     }
 }

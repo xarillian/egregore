@@ -5,7 +5,7 @@ mod support;
 
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use egregore_adapters::github::GitHubAdapter;
@@ -18,7 +18,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::{BranchPullRequest, BranchPullRequestState, CodeForge, IssueTracker, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines, written_field,
 };
 
 const NOW: u64 = 1_796_385_600;
@@ -41,18 +41,10 @@ fn shared_stack() -> SharedStack {
 }
 
 fn lock(stack: &SharedStack) -> MutexGuard<'_, Stack> {
-    match stack.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+    stack.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn written_field(req: &RecordedRequest, field: &str) -> Option<String> {
-    let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
-    body.get(field)?.as_str().map(str::to_owned)
-}
-
-/// The request a forge takes to change #105's base, and the body field naming the new base.
+/// The request a forge takes to change #105's base, and the JSON pointer to the new base in its body.
 struct BaseChange {
     method: &'static str,
     path: &'static str,
@@ -213,7 +205,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
             (200, "[]".to_owned())
         }
         ("PATCH", "/repos/acme/app/pulls/105") => {
-            if let Some(base) = written_field(req, "base") {
+            if let Some(base) = written_field(req, "/base") {
                 lock(&served).stacked_base = base;
             }
             (200, "{}".to_owned())
@@ -275,7 +267,7 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
             (200, gitlab_underneath(&lock(&served)).to_string())
         }
         ("PUT", "/projects/acme%2Fapp/merge_requests/105") => {
-            if let Some(base) = written_field(req, "target_branch") {
+            if let Some(base) = written_field(req, "/target_branch") {
                 lock(&served).stacked_base = base;
             }
             (200, "{}".to_owned())
@@ -308,7 +300,7 @@ fn github_moves_a_stacked_pull_request_onto_main_and_tells_its_agent_once_when_t
     let server = github_forge(&stack)?;
     let repo = RepoId::parse("acme/app")?;
     let forge = GitHubAdapter::with_urls(repo, &server.base_url, format!("{}/graphql", server.base_url), "tok");
-    let change = BaseChange { method: "PATCH", path: "/repos/acme/app/pulls/105", field: "base" };
+    let change = BaseChange { method: "PATCH", path: "/repos/acme/app/pulls/105", field: "/base" };
 
     settles_once_across_a_restart(&factory, &forge, &server, &stack, &change)
 }
@@ -320,7 +312,7 @@ fn gitlab_moves_a_stacked_merge_request_onto_main_and_tells_its_agent_once_when_
     let stack = shared_stack();
     let server = gitlab_forge(&stack)?;
     let forge = GitLabAdapter::with_api_base(RepoId::parse("acme/app")?, &server.base_url, "gl-tok");
-    let change = BaseChange { method: "PUT", path: "/projects/acme%2Fapp/merge_requests/105", field: "target_branch" };
+    let change = BaseChange { method: "PUT", path: "/projects/acme%2Fapp/merge_requests/105", field: "/target_branch" };
 
     settles_once_across_a_restart(&factory, &forge, &server, &stack, &change)
 }

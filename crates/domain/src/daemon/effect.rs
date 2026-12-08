@@ -55,52 +55,25 @@ pub struct StackSettlement {
     pub outcome: StackOutcome,
 }
 
-/// How the pull request under a stacked pull request ended.
+/// How the pull request under a stacked pull request ended. A merge names its commit and the base it merged into,
+/// which the stacked pull request moves onto.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StackOutcome {
-    /// Merged as `merge_commit_sha` into `new_base`, which the stacked pull request moves onto.
-    Merged {
-        merge_commit_sha: String,
-        new_base: String,
-    },
+    Merged { merge_commit_sha: String, new_base: String },
     Closed,
 }
 
 /// Primitive port mutation executed by the daemon pass executor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    RemoveWorktree {
-        worktree: ManagedWorktree,
-        reason: CleanupReason,
-        terminals: Vec<String>,
-    },
+    RemoveWorktree { worktree: ManagedWorktree, reason: CleanupReason, terminals: Vec<String> },
     LaunchAgent(Box<LaunchIntent>),
-    MessageAgent {
-        terminal: String,
-        message: String,
-        purpose: MessagePurpose,
-    },
-    ClaimIssue {
-        issue_id: IssueId,
-    },
-    RemoveIssueLabels {
-        issue_id: IssueId,
-        labels: Vec<String>,
-    },
-    RecordPause {
-        failed_run_url: String,
-    },
-    RecordStackedBase {
-        pr_number: u64,
-        base_ref: String,
-    },
-    ChangePullRequestBase {
-        pr_number: u64,
-        underneath: u64,
-        from: String,
-        to: String,
-    },
-    /// Settles a stacked pull request's hand-over without a message, because no agent works on it.
+    MessageAgent { terminal: String, message: String, purpose: MessagePurpose },
+    ClaimIssue { issue_id: IssueId },
+    RemoveIssueLabels { issue_id: IssueId, labels: Vec<String> },
+    RecordPause { failed_run_url: String },
+    RecordStackedBase { pr_number: u64, base_ref: String },
+    ChangePullRequestBase { pr_number: u64, underneath: u64, from: String, to: String },
     ConcludeStackHandover,
 }
 
