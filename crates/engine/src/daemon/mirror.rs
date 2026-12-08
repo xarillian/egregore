@@ -400,7 +400,7 @@ pub(super) fn commit_mirror_state(
             })
             .collect();
         let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project, terminals.iter().copied());
-        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched: Some(watched) };
+        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched };
         deps.check(Some(&project.repo), "save mirror state", deps.ledger.save_project_mirror(&project.repo, &state))?;
     }
     Ok(())

@@ -401,26 +401,27 @@ pub fn work_label(pull_request: Option<&String>, issue: Option<&String>) -> Opti
 /// Builds the labels and agent states to compare the next pass against.
 ///
 /// A slice that was not freshly read keeps its `previous` entries, so one failed listing does not report every label
-/// as added on the pass after it.
+/// as added on the pass after it. Returns `None` while there is no baseline and a slice was not freshly read, so the
+/// first baseline never starts from an empty listing.
 #[must_use]
 pub fn watched_state<'a>(
     previous: Option<&WatchedState>,
     project: &ProjectWorld,
     terminals: impl Iterator<Item = &'a TerminalInfo>,
-) -> WatchedState {
+) -> Option<WatchedState> {
     let issue_labels = match project.issues.as_ref() {
         Some(issues) => issues.iter().map(|issue| (issue.issue_id.to_string(), issue.labels.clone())).collect(),
-        None => previous.map_or_else(BTreeMap::new, |state| state.issue_labels.clone()),
+        None => previous?.issue_labels.clone(),
     };
     let pr_labels = match project.open_prs.as_ref() {
         Some(prs) => prs.iter().map(|pr| (pr.number, pr.labels.clone())).collect(),
-        None => previous.map_or_else(BTreeMap::new, |state| state.pr_labels.clone()),
+        None => previous?.pr_labels.clone(),
     };
     let agent_states = terminals
         .filter(|terminal| is_agent_of(terminal, &project.repo))
         .map(|terminal| (terminal.address.clone(), terminal.status_state.clone()))
         .collect();
-    WatchedState { issue_labels, pr_labels, agent_states }
+    Some(WatchedState { issue_labels, pr_labels, agent_states })
 }
 
 /// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
@@ -898,14 +899,18 @@ mod tests {
         let terminals = [agent("t1", "acme/green", "working"), agent("t2", "acme/red", "idle")];
 
         let after_failure =
-            watched_state(Some(&previous), &green_world(failed, vec![open_pr(9, &["x"])]), terminals.iter());
+            watched_state(Some(&previous), &green_world(failed.clone(), vec![open_pr(9, &["x"])]), terminals.iter())
+                .expect("a baseline carries forward");
         let fresh =
-            watched_state(Some(&previous), &green_world(Observed::Fresh(Vec::new()), Vec::new()), terminals.iter());
+            watched_state(Some(&previous), &green_world(Observed::Fresh(Vec::new()), Vec::new()), terminals.iter())
+                .expect("a fresh listing makes a baseline");
+        let first_after_failure = watched_state(None, &green_world(failed, Vec::new()), terminals.iter());
 
         assert_eq!(after_failure.issue_labels, previous.issue_labels);
         assert_eq!(after_failure.pr_labels, BTreeMap::from([(9, strings(&["x"]))]));
         assert_eq!(after_failure.agent_states, BTreeMap::from([("t1".to_owned(), "working".to_owned())]));
         assert!(fresh.issue_labels.is_empty());
+        assert_eq!(first_after_failure, None, "the first baseline waits for a fresh listing");
     }
 
     #[test]
