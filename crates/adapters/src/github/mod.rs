@@ -374,7 +374,7 @@ impl IssueTracker for GitHubAdapter {
                     issueType { name }
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
-timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
+                    timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
                       nodes {
                         __typename
                         ... on LabeledEvent { label { name } actor { __typename login } }

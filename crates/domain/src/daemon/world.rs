@@ -202,9 +202,6 @@ pub struct AgentStatusChange {
     pub message: Option<String>,
 }
 
-/// Agent states worth a line when a terminal moves into them.
-const REPORTED_AGENT_STATES: [&str; 3] = ["idle", "done", "error"];
-
 /// Changes detected for one repository between the previous persisted mirror and the current snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDiff {
@@ -364,7 +361,7 @@ fn agent_changes(watched: &WatchedState, repo: &RepoId, terminals: &[TerminalInf
         .filter(|terminal| is_agent_of(terminal, repo))
         .filter(|terminal| {
             watched.agent_states.get(&terminal.address).is_some_and(|before| *before != terminal.status_state)
-                && REPORTED_AGENT_STATES.contains(&terminal.status_state.as_str())
+                && is_settled_status(&terminal.status_state)
         })
         .map(|terminal| AgentStatusChange {
             address: terminal.address.clone(),
@@ -383,10 +380,19 @@ pub fn is_agent_of(terminal: &TerminalInfo, repo: &RepoId) -> bool {
         && terminal.labels.get(REPO_LABEL).is_some_and(|label| *label == repo.to_string())
 }
 
-/// Names the pull request (`pull request #9`) or issue (`#11`) an agent terminal is labelled with.
+/// Returns whether an agent reported a state it stopped working in: `idle`, `done`, or `error`.
+fn is_settled_status(status_state: &str) -> bool {
+    !status_state.is_empty() && !is_busy_status(status_state)
+}
+
+fn agent_work(terminal: &TerminalInfo) -> Option<String> {
+    work_label(terminal.labels.get(PULL_REQUEST_LABEL), terminal.labels.get(ISSUE_LABEL))
+}
+
+/// Names an agent's work as its pull request (`pull request #9`) or, failing that, its issue (`#11`).
 #[must_use]
-pub fn agent_work(terminal: &TerminalInfo) -> Option<String> {
-    match (terminal.labels.get(PULL_REQUEST_LABEL), terminal.labels.get(ISSUE_LABEL)) {
+pub fn work_label(pull_request: Option<&String>, issue: Option<&String>) -> Option<String> {
+    match (pull_request, issue) {
         (Some(pr), _) => Some(format!("pull request #{pr}")),
         (None, issue) => issue.cloned(),
     }

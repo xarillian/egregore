@@ -3,7 +3,7 @@
 use egregore_domain::daemon::reconciler::forecast_dispatch;
 use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
-    STAGE_LABEL, WorldSnapshot, WorldView, is_agent_of,
+    STAGE_LABEL, WorldSnapshot, WorldView, is_agent_of, work_label,
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
 use egregore_domain::error::Result;
@@ -283,11 +283,8 @@ impl RunningAgent {
 
     fn summary_entry(&self) -> String {
         let stage = self.stage.as_deref().unwrap_or("agent");
-        let work = match (&self.pull_request, &self.issue) {
-            (Some(pr), _) => format!("pull request #{pr}"),
-            (None, Some(issue)) => issue.clone(),
-            (None, None) => "unlabelled work".to_owned(),
-        };
+        let work =
+            work_label(self.pull_request.as_ref(), self.issue.as_ref()).unwrap_or_else(|| "unlabelled work".to_owned());
         format!("{stage} {work} in {} ({})", self.terminal, self.state)
     }
 
