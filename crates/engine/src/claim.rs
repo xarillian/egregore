@@ -1,0 +1,28 @@
+//! The daemon's claims on issues, as the ledger records them.
+
+use egregore_domain::daemon::effect::{CLAIM, issue_subject};
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{IssueId, LedgerStore, RepoId};
+
+/// Returns the issue's current claim episode, counting from 0 for the daemon's first claim, or `None` when the
+/// daemon never claimed it.
+///
+/// # Errors
+///
+/// Returns any ledger failure.
+pub(crate) fn claim_episode(ledger: &dyn LedgerStore, repo: &RepoId, issue: &IssueId) -> Result<Option<u64>> {
+    Ok(ledger.count_effects(CLAIM, &issue_subject(repo, issue))?.checked_sub(1))
+}
+
+/// Returns the issue's current claim episode for an agent-facing command, which only a claimed issue takes.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] for an issue the daemon never claimed, and any ledger failure.
+pub(crate) fn current_episode(ledger: &dyn LedgerStore, repo: &RepoId, issue: &IssueId) -> Result<u64> {
+    claim_episode(ledger, repo, issue)?.ok_or_else(|| {
+        Error::Validation(format!(
+            "{repo} {issue} has no claim in this ledger; only an issue the daemon claimed takes this command"
+        ))
+    })
+}

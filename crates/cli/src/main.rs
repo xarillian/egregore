@@ -48,13 +48,16 @@ use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
+mod issue_command;
 mod issue_label;
+mod resolve;
 mod review;
 mod snag;
 mod spec;
 mod update;
 
 use issue_label::{IssueLabelArgs, handle_issue_label};
+use resolve::{ResolveArgs, handle_resolve};
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
 use spec::{SpecAction, handle_spec};
@@ -225,6 +228,9 @@ enum Commands {
         #[command(subcommand)]
         action: SpecAction,
     },
+    /// Close an issue the default branch already solves: comment where each criterion is met, label it
+    /// `egregore:duplicate`, and close it.
+    Resolve(ResolveArgs),
     /// Build the head of `main` from xarillian/egregore and install it over this binary.
     Update,
     /// Build or send the morning digest email.
@@ -368,6 +374,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Tally { ledger } => handle_tally(ledger.as_deref()),
         Commands::Report(args) => handle_report(args),
         Commands::Spec { action } => handle_spec(action),
+        Commands::Resolve(args) => handle_resolve(args),
         Commands::Brief { send, to, from, config, ledger } => {
             let mode = if send { BriefMode::Send } else { BriefMode::Print };
             handle_brief(mode, to, from, config.as_deref(), ledger.as_deref())

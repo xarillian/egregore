@@ -37,7 +37,8 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 7] =
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClaimRelease;
 
-/// Reconciles finished managed worktrees whose pull requests merged or closed.
+/// Reconciles finished managed worktrees whose pull requests merged or closed, or whose issue an agent closed as
+/// already solved.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorktreeCleanup;
 
@@ -101,7 +102,7 @@ impl Reconciler for WorktreeCleanup {
 }
 
 fn removal_intent(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -> Option<Intent> {
-    let reason = cleanup_reason(state.pull_request)?;
+    let reason = cleanup_reason(world, repo, state)?;
     if state.dirty {
         return None;
     }
@@ -113,10 +114,13 @@ fn removal_intent(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -
     Some(Intent::remove_worktree(repo.clone(), state.worktree.clone(), reason, terminals))
 }
 
-const fn cleanup_reason(state: PullRequestBranchState) -> Option<CleanupReason> {
-    match state {
+fn cleanup_reason(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -> Option<CleanupReason> {
+    match state.pull_request {
         PullRequestBranchState::Merged => Some(CleanupReason::PullRequestMerged),
         PullRequestBranchState::Closed => Some(CleanupReason::PullRequestClosed),
+        PullRequestBranchState::None if world.is_branch_resolved(repo, &state.worktree.branch) => {
+            Some(CleanupReason::IssueResolved)
+        }
         PullRequestBranchState::Open | PullRequestBranchState::None => None,
     }
 }
@@ -597,6 +601,67 @@ default_effort = "high"
                 reason: CleanupReason::PullRequestMerged,
                 terminals: vec!["t-agent".to_owned()],
             }
+        );
+    }
+
+    #[test]
+    fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_and_has_no_pull_request() {
+        let green = repo("acme/green");
+        let snapshot = WorldSnapshot {
+            projects: vec![ProjectWorld {
+                repo: green.clone(),
+                spec_enabled: false,
+                default_branch: "main".to_owned(),
+                tracker: TrackerKind::GitHub,
+                default_branch_failure: Observed::Fresh(None),
+                issues: Observed::Fresh(Vec::new()),
+                closed_issues: Observed::Fresh(Vec::new()),
+                open_prs: Observed::Fresh(Vec::new()),
+                closed_prs: Observed::Fresh(Vec::new()),
+                worktrees: Observed::Fresh(vec![
+                    worktree_state("solved", PullRequestBranchState::None, TreeState::Clean),
+                    worktree_state("solved-dirty", PullRequestBranchState::None, TreeState::Dirty),
+                    worktree_state("solved-open", PullRequestBranchState::Open, TreeState::Clean),
+                    worktree_state("unresolved", PullRequestBranchState::None, TreeState::Clean),
+                ]),
+                checkouts: Observed::Fresh(Vec::new()),
+                comments: Observed::Fresh(Vec::new()),
+                stacked_prs: Observed::Skipped,
+            }],
+            terminals: vec![TerminalInfo {
+                address: "t-agent".to_owned(),
+                name: Some("agent".to_owned()),
+                cwd: PathBuf::from("/wt/solved"),
+                status_state: "idle".to_owned(),
+                labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+                activity: TerminalActivity::default(),
+            }],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let cfg = base_config();
+        let diff = WorldDiff::default();
+        let mut ledger = LedgerSnapshot::default();
+        for name in ["solved", "solved-dirty", "solved-open"] {
+            ledger.resolved_branches.insert((green.clone(), format!("egregore/{name}")));
+        }
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = WorktreeCleanup.reconcile(&view);
+
+        let removed: Vec<_> = intents.iter().map(|intent| &intent.effect).collect();
+        assert_eq!(
+            removed,
+            [&Effect::RemoveWorktree {
+                worktree: ManagedWorktree {
+                    path: PathBuf::from("/wt/solved"),
+                    branch: "egregore/solved".to_owned(),
+                    head: "head-solved".to_owned(),
+                },
+                reason: CleanupReason::IssueResolved,
+                terminals: vec!["t-agent".to_owned()],
+            }]
         );
     }
 

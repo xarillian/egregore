@@ -4,12 +4,14 @@
 
 pub mod authoring;
 mod change;
+mod claim;
 pub mod daemon;
 pub mod digest;
 pub mod doctor;
 pub mod hooks;
 pub mod lint;
 pub mod merge_rule;
+pub mod resolve;
 pub mod snags;
 pub mod spec;
 pub mod status;
