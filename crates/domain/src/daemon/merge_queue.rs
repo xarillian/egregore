@@ -9,18 +9,22 @@ use crate::daemon::effect::{EffectKey, Intent, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
-use crate::ports::{BranchUpdate, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+use crate::ports::{BranchUpdate, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
 /// Effect kind recording that an agent heard of, or had no agent to hear of, a branch update.
 pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
 
 /// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
-/// branch, `Review triage` passed on its head, no review thread waits for an answer, and the forge reports that it
-/// merges cleanly.
+/// branch, `Review triage` and CI both passed on its head, no review thread waits for an answer, and the forge reports
+/// that it merges cleanly.
+///
+/// CI is checked apart from review triage because `egregore:bypass` passes review triage without looking at CI, and
+/// the maintainer's token can bypass the ruleset's required checks.
 #[must_use]
 pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str) -> bool {
     pr.base_ref == default_branch
         && pr.review_triage.as_ref().is_some_and(StatusVerdict::passed)
+        && pr.ci == HeadCi::Passed
         && !pr.unresolved_threads
         && pr.mergeable == Mergeability::Clean
 }
@@ -163,8 +167,8 @@ mod tests {
         WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::ports::{
-        BranchUpdate, Checkout, HeadCi, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId, StatusVerdict,
-        TerminalActivity, TerminalInfo,
+        BranchUpdate, Checkout, CiFailure, HeadCi, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId,
+        StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     const TIP: &str = "tip-sha";
@@ -351,6 +355,25 @@ mod tests {
 
         assert_eq!(step(no_worktrees), []);
         assert_eq!(step(no_merge_state), []);
+    }
+
+    #[test]
+    fn a_bypassed_pull_request_whose_head_ci_failed_or_is_unfinished_neither_merges_nor_updates() {
+        let bypassed =
+            StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() };
+        let failed = HeadCi::Failed(CiFailure {
+            workflow_name: "CI".to_owned(),
+            run_url: "https://ci.example/7".to_owned(),
+            failed_at_epoch_secs: 0,
+            has_newer_run: false,
+        });
+
+        for ci in [failed, HeadCi::Unfinished] {
+            let red = OpenPullRequest { review_triage: Some(bypassed.clone()), ci: ci.clone(), ..candidate(7) };
+
+            assert_eq!(step(project(vec![red.clone()], &[7])), [], "{ci:?} on a head at the tip");
+            assert_eq!(step(project(vec![red], &[])), [], "{ci:?} on a head behind the tip");
+        }
     }
 
     #[test]

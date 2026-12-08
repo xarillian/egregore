@@ -41,6 +41,7 @@ enum Fact {
     UnresolvedThread,
     MainCiFailed,
     HeadMovesBeforeMerge,
+    HeadCiFailed,
 }
 
 struct PullRequest {
@@ -271,7 +272,7 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
         "labels": { "nodes": [] },
         "commits": { "nodes": [{ "commit": { "status": { "contexts": contexts }, "checkSuites": { "nodes": [{
             "status": "COMPLETED",
-            "conclusion": "SUCCESS",
+            "conclusion": if pr.has(Fact::HeadCiFailed) { "FAILURE" } else { "SUCCESS" },
             "createdAt": "2026-12-04T11:00:00Z",
             "updatedAt": "2026-12-04T11:00:00Z",
             "workflowRun": { "url": "https://ci.example/7", "workflow": { "name": "CI" } }
@@ -347,6 +348,23 @@ fn github_merges_nothing_while_a_review_thread_is_unresolved_or_main_is_red() ->
          {FAILED_MAIN_RUN}."
     );
     assert_eq!(count(&factory.log_messages()?, &paused), 1);
+    Ok(())
+}
+
+#[test]
+fn github_does_not_merge_a_pull_request_that_passed_review_triage_while_its_head_ci_failed() -> TestResult {
+    let factory = Factory::new("merge-gh-red-head", "github")?;
+    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadCiFailed]);
+    let (server, forge) = github(&pr)?;
+
+    factory.pass(&forge, &factory.ledger()?)?;
+
+    assert_eq!(writes_to(&server, GITHUB_MERGE), Vec::<String>::new(), "a bypass must not merge red CI");
+
+    lock(&pr).facts.remove(&Fact::HeadCiFailed);
+    factory.pass(&forge, &factory.ledger()?)?;
+
+    assert_eq!(writes_to(&server, GITHUB_MERGE).len(), 1, "the same head merges once its CI passes");
     Ok(())
 }
 
