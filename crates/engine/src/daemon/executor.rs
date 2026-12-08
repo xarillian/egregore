@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use egregore_domain::daemon::comment_handover::{
     AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
 };
-use egregore_domain::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+use egregore_domain::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose};
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
@@ -393,10 +393,11 @@ impl Executor<'_> {
     /// Records each comment of `batch` as handed over, so neither a later reconciler nor a restarted daemon hands it
     /// over again.
     fn record_comments(&self, batch: &CommentBatch, overlay: &mut PassOverlay) -> Outcome<()> {
-        for key in batch.keys() {
-            attempt("record effect", self.deps.ledger.record_effect(&key, self.now_epoch_secs))?;
+        let keys: Vec<EffectKey> = batch.keys().collect();
+        for key in &keys {
+            attempt("record effect", self.deps.ledger.record_effect(key, self.now_epoch_secs))?;
         }
-        overlay.handle_comments(batch.keys());
+        overlay.handle_comments(keys);
         Ok(())
     }
 
