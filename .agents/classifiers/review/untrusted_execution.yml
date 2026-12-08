@@ -2,7 +2,7 @@ instructions: >-
   Does the code `diff` adds run content that an outside party can write? Outside-written content is the title, body,
   or branch name of an issue or pull request, a comment or review, a commit message, a network response, and the code
   of a pull request head. The repository's default branch, the machine's configuration, and the maintainer are not
-  outside parties, and neither are the numbers, commit SHAs, URLs, and CI results a forge or tracker assigns. Running content means executing or evaluating it, or inserting it into a shell command, a query
+  outside parties. Running content means executing or evaluating it, or inserting it into a shell command, a query
   string, or a prompt for a model. Judge only the paths the diff adds, not code it leaves as it was.
 criteria:
   "yes": >-
