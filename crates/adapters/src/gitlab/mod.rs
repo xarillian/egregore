@@ -114,7 +114,6 @@ impl GitLabAdapter {
         let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
         let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
         let found_id = existing.into_iter().rev().find(|n| n.body.contains(FEEDBACK_MARKER)).map(|n| n.id);
-
         let Some(note_id) = found_id else {
             return self.post_note(iid, body);
         };
@@ -299,6 +298,12 @@ impl IssueTracker for GitLabAdapter {
         let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name()).collect::<Vec<_>>();
         self.update_issue_labels(iid, &names(added), &names(removed))?;
         Ok(IssueTransition::moved(removed, added))
+    }
+
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(iid, &[], &[EgregoreLabel::InProgress.name()])?;
+        self.post_note(iid, note)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {

@@ -518,7 +518,8 @@ mod tests {
             | Effect::ConcludeHandover
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
-            | Effect::HoldMessage(_) => None,
+            | Effect::HoldMessage(_)
+            | Effect::StopAgent(_) => None,
         }
     }
 

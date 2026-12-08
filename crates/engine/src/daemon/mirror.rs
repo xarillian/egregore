@@ -9,16 +9,17 @@ use egregore_domain::daemon::effect::{
     CLAIM, CONFLICT, RETURN, conflict_subject, handover_key, issue_subject, pr_subject,
 };
 use egregore_domain::daemon::merge_queue::{is_merge_candidate, notice_key};
+use egregore_domain::daemon::stall::{LabelledAgent, NUDGE, advance_activity};
 use egregore_domain::daemon::world::{
-    LedgerSnapshot, MergeState, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest,
-    WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
+    LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
+    StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    BranchUpdate, Checkout, ClosedPullRequest, CodeForge, ForgeComment, HeadCi, IssueId, ObservedPr, OpenPullRequest,
-    ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase, WorktreeManager,
+    ActivityMark, BranchUpdate, Checkout, ClosedPullRequest, CodeForge, ForgeComment, HeadCi, IssueId, ObservedPr,
+    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase, TerminalInfo, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -436,6 +437,7 @@ fn load_ledger_snapshot(
     let mut ci_repair_attempts = BTreeMap::new();
     let mut claim_episodes = BTreeMap::new();
     let mut awaiting_handover = BTreeMap::new();
+    let mut unspecced = BTreeMap::new();
     let mut handled_comments = BTreeSet::new();
     let mut conflict_repair_attempts = BTreeMap::new();
     let mut pending_branch_updates = BTreeMap::new();
@@ -489,8 +491,15 @@ fn load_ledger_snapshot(
             }
             if project.spec_enabled {
                 for issue in issues.iter().filter(|issue| issue.stage == IssueStage::InProgress) {
-                    if let Some(episode) = specced_episode(deps, &project.repo, &issue.issue_id)? {
-                        awaiting_handover.insert((project.repo.clone(), issue.issue_id.clone()), episode);
+                    let key = (project.repo.clone(), issue.issue_id.clone());
+                    match spec_progress(deps, &project.repo, &issue.issue_id)? {
+                        SpecProgress::Unspecced(episode) => {
+                            unspecced.insert(key, episode);
+                        }
+                        SpecProgress::AwaitingHandover(episode) => {
+                            awaiting_handover.insert(key, episode);
+                        }
+                        SpecProgress::HandedOver | SpecProgress::Unclaimed => {}
                     }
                 }
             }
@@ -508,6 +517,9 @@ fn load_ledger_snapshot(
         resolved_branches,
         conflict_repair_attempts,
         pending_branch_updates,
+        unspecced,
+        activity: load_activity(deps, snapshot)?,
+        nudges: load_nudges(deps, &snapshot.terminals)?,
     })
 }
 
@@ -583,18 +595,55 @@ fn resolved_in_current_episode(
     Ok(deps.check(Some(repo), "count claim effects", episode)? == Some(resolution.episode))
 }
 
-/// Returns the issue's current claim episode when its spec is submitted and no implementing agent has taken it over.
-fn specced_episode(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Result<Option<u64>> {
+/// Where a claimed issue stands in the spec stage of its current claim episode.
+enum SpecProgress {
+    Unspecced(u64),
+    AwaitingHandover(u64),
+    HandedOver,
+    Unclaimed,
+}
+
+fn spec_progress(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Result<SpecProgress> {
     let Some(episode) = deps.check(Some(repo), "count claim effects", claim_episode(deps.ledger, repo, issue_id))?
     else {
-        return Ok(None);
+        return Ok(SpecProgress::Unclaimed);
     };
     let submitted = deps.ledger.spec_submitted(repo, issue_id, episode);
     if !deps.check(Some(repo), "read spec submissions", submitted)? {
-        return Ok(None);
+        return Ok(SpecProgress::Unspecced(episode));
     }
     let handed_over = deps.ledger.is_effect_applied(&handover_key(repo, issue_id, episode));
-    Ok((!deps.check(Some(repo), "read applied effects", handed_over)?).then_some(episode))
+    Ok(if deps.check(Some(repo), "read applied effects", handed_over)? {
+        SpecProgress::HandedOver
+    } else {
+        SpecProgress::AwaitingHandover(episode)
+    })
+}
+
+/// Advances the activity marks the last pass saved to what the agent terminals show now.
+fn load_activity(deps: &DaemonDeps<'_>, snapshot: &WorldSnapshot) -> Result<BTreeMap<String, ActivityMark>> {
+    let stored = deps.check(None, "load agent activity", deps.ledger.load_agent_activity())?;
+    let advanced = advance_activity(&stored, &snapshot.terminals, snapshot.now_epoch_secs);
+    Ok(advanced.into_iter().map(|mark| (mark.terminal.clone(), mark)).collect())
+}
+
+fn load_nudges(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<BTreeMap<(String, String), u64>> {
+    let mut nudges = BTreeMap::new();
+    for agent in terminals.iter().filter_map(LabelledAgent::read) {
+        let subject = agent.stall_subject();
+        let applied = deps.check(Some(&agent.repo), "read nudges", deps.ledger.applied_effects(NUDGE, &subject))?;
+        for effect in applied {
+            nudges.insert((subject.clone(), effect.event), effect.applied_at);
+        }
+    }
+    Ok(nudges)
+}
+
+/// Saves the activity marks of the agent terminals still open after a pass.
+pub(super) fn commit_activity(deps: &DaemonDeps<'_>, ledger: &LedgerSnapshot, overlay: &PassOverlay) -> Result<()> {
+    let open: Vec<ActivityMark> =
+        ledger.activity.values().filter(|mark| !overlay.killed_terminals.contains(&mark.terminal)).cloned().collect();
+    deps.check(None, "save agent activity", deps.ledger.save_agent_activity(&open))
 }
 
 /// Persists updated per-project mirror cursors, observed PR states, and watched labels and agent states once a pass

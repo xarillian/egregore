@@ -83,6 +83,10 @@ pub struct PassSummary {
     pub repaired_prs: Vec<u64>,
     /// Messages for idle agents that wait for a slot on their harness.
     pub held_messages: Vec<(RepoId, HeldMessage)>,
+    /// Terminals of stalled agents nudged in this pass.
+    pub nudged: Vec<String>,
+    /// Terminals of stalled agents stopped in this pass.
+    pub stopped: Vec<String>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
     /// Sentences naming each project's queue, agents, and factory pull requests once the pass ends.
@@ -190,6 +194,7 @@ pub fn run_pass_with(
         overlay: &overlay,
     };
     mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
+    mirror::commit_activity(deps, &observed.ledger, &overlay)?;
     for project in &observed.snapshot.projects {
         if let Observed::Fresh(issues) = &project.issues {
             for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
@@ -208,7 +213,7 @@ pub fn run_pass_with(
         .snapshot
         .projects
         .iter()
-        .flat_map(|project| ProjectOutlook::new(project, &view, &forecast).summary())
+        .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), &view, &forecast).summary())
         .collect();
     summary.waiting = forecast.waiting;
     for WaitingIssue { issue, reason } in &summary.waiting {

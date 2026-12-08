@@ -159,6 +159,7 @@ impl HarnessLauncher for HerdrAdapter {
                         started_at_epoch_secs: detail.created_ms.map(|ms| ms / 1000),
                         status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
                         status_message: detail.status.as_ref().and_then(HcStatusField::msg).map(str::to_owned),
+                        foreground: detail.foreground.as_ref().and_then(HcForeground::command),
                     };
                 }
                 TerminalInfo {
@@ -309,6 +310,22 @@ struct HcTerminalDetail {
     status: Option<HcStatusField>,
     #[serde(default)]
     labels: BTreeMap<String, String>,
+    #[serde(default)]
+    foreground: Option<HcForeground>,
+}
+
+/// Process in a terminal's foreground. `hc` sometimes reports its name without its `argv`.
+#[derive(Debug, Deserialize)]
+struct HcForeground {
+    #[serde(default)]
+    argv: Vec<String>,
+    name: Option<String>,
+}
+
+impl HcForeground {
+    fn command(&self) -> Option<String> {
+        if self.argv.is_empty() { self.name.clone() } else { Some(self.argv.join(" ")) }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -349,7 +366,7 @@ mod tests {
     use egregore_domain::ports::{TerminalActivity, TerminalInfo};
 
     use super::app::AppTab;
-    use super::{HcListResponse, HcStatusField, HcTerminalDetail, unnamed_agent_tab};
+    use super::{HcForeground, HcListResponse, HcStatusField, HcTerminalDetail, unnamed_agent_tab};
 
     fn terminal(labels: &[(&str, &str)], name: Option<&str>) -> TerminalInfo {
         TerminalInfo {
@@ -398,5 +415,21 @@ mod tests {
         let agent_detail: HcTerminalDetail = serde_json::from_str(get_obj_json).expect("hc get object status");
         assert_eq!(agent_detail.status.as_ref().map(HcStatusField::state), Some("working"));
         assert_eq!(agent_detail.parent.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn the_foreground_command_is_its_argv_or_else_its_name() {
+        let with_argv = r#"{"address":"t62","parent":null,"foreground":{"argv":["cargo","test","--workspace"],"name":"cargo","pid":7,"cwd":"/w"}}"#;
+        let name_only = r#"{"address":"t63","parent":null,"foreground":{"name":"2.1.339","pid":8}}"#;
+        let absent = r#"{"address":"t64","parent":null}"#;
+
+        let command = |json: &str| {
+            let detail: HcTerminalDetail = serde_json::from_str(json).expect("hc get schema");
+            detail.foreground.as_ref().and_then(HcForeground::command)
+        };
+
+        assert_eq!(command(with_argv).as_deref(), Some("cargo test --workspace"));
+        assert_eq!(command(name_only).as_deref(), Some("2.1.339"));
+        assert_eq!(command(absent), None);
     }
 }

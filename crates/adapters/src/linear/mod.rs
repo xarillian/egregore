@@ -546,6 +546,13 @@ impl IssueTracker for LinearAdapter {
         Ok(IssueTransition::State { to: self.states.claimed.clone() })
     }
 
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        self.move_to_state(&raw, &self.states.not_ready)?;
+        self.create_comment(&raw, note)
+    }
+
     fn move_issue_labels(
         &self,
         id: &IssueId,

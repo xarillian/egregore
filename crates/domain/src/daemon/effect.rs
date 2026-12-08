@@ -7,6 +7,7 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, for
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::slots::HoldReason;
+use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
 use crate::labels::EgregoreLabel;
@@ -27,6 +28,13 @@ pub struct EffectKey {
     pub kind: &'static str,
     pub subject: String,
     pub event: String,
+}
+
+/// Event of an effect the daemon applied, and when (Unix epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedEffect {
+    pub event: String,
+    pub applied_at: u64,
 }
 
 /// Agent launch parameters for an issue's spec or implementation, or for CI repair.
@@ -57,6 +65,7 @@ pub enum LaunchIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
+    Nudge(Box<StallNotice>),
     Comments(Box<CommentBatch>),
     StackSettled(Box<StackSettlement>),
     BranchUpdated(Box<BranchUpdateNotice>),
@@ -69,6 +78,7 @@ impl MessagePurpose {
     pub fn describe(&self) -> String {
         match self {
             Self::CiRepair(candidate) => format!("CI repair for pull request #{}", candidate.pr_number),
+            Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
             Self::Comments(batch) => {
                 let count = batch.comments.len();
                 let noun = if count == 1 { "comment" } else { "comments" };
@@ -184,6 +194,8 @@ pub enum Effect {
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
+    /// Stops a stalled agent's terminal and releases its issue, if it has one.
+    StopAgent(Box<StallReport>),
 }
 
 /// Effect targeted at one repository with an optional idempotency key.
@@ -252,6 +264,30 @@ impl Intent {
             repo,
             key: Some(key),
             effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(Box::new(candidate)) },
+        }
+    }
+
+    /// Constructs the intent nudging a stalled agent, once per stall.
+    #[must_use]
+    pub fn nudge_agent(notice: StallNotice) -> Self {
+        let key = stall_key(NUDGE, &notice.observation, &notice.stall);
+        let (repo, terminal) = (notice.observation.agent.repo.clone(), notice.observation.agent.terminal.clone());
+        let message = notice.nudge_message();
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::Nudge(Box::new(notice)) },
+        }
+    }
+
+    /// Constructs the intent stopping an agent still stalled after its nudge, once per stall.
+    #[must_use]
+    pub fn stop_agent(report: StallReport) -> Self {
+        let key = stall_key(STOP, &report.observation, &report.stall);
+        Self {
+            repo: report.observation.agent.repo.clone(),
+            key: Some(key),
+            effect: Effect::StopAgent(Box::new(report)),
         }
     }
 

@@ -2,15 +2,14 @@
 
 use egregore_domain::daemon::reconciler::forecast_dispatch;
 use egregore_domain::daemon::slots::{HarnessSlots, WaitingOn, harness_slots, waiting_on};
+use egregore_domain::daemon::stall::{assess, format_duration, pull_request_state};
 use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
     STAGE_LABEL, WorldView, is_agent_of, work_label,
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
 use egregore_domain::error::Result;
-use egregore_domain::ports::{
-    AgentStage, CommitMessage, HeldMessage, OpenPullRequest, RepoId, StatusVerdict, TerminalInfo,
-};
+use egregore_domain::ports::{AgentStage, CommitMessage, HeldMessage, OpenPullRequest, RepoId, TerminalInfo};
 
 /// Order of agents in the pass summary; agents without a stage come after these.
 const STAGE_ORDER: [AgentStage; 3] = [AgentStage::Spec, AgentStage::Implement, AgentStage::Repair];
@@ -64,6 +63,8 @@ pub struct RunningAgent {
     pub running_secs: Option<u64>,
     pub state_secs: Option<u64>,
     pub message: Option<String>,
+    /// What the stall watch saw of a stalled or nudged agent.
+    pub stall: Option<String>,
     pub slot: AgentSlot,
 }
 
@@ -128,12 +129,12 @@ fn project_status(
     forecast: &DispatchForecast,
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
-    let agents: Vec<&TerminalInfo> = view.active_terminals().filter(|t| is_agent_of(t, &project.repo)).collect();
+    let agents: Vec<&TerminalInfo> = view.snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
     Ok(ProjectStatus {
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
-        outlook: ProjectOutlook::new(project, view, forecast),
+        outlook: ProjectOutlook::new(project, agents.into_iter(), view, forecast),
     })
 }
 
@@ -147,17 +148,19 @@ fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<
 }
 
 impl ProjectOutlook {
-    /// Builds `project`'s outlook from the live agents in `view` and the dispatch `forecast` across all projects.
+    /// Builds `project`'s outlook from the live `terminals` and the dispatch `forecast` across all projects, judging
+    /// each agent against `view` for the stall watch.
     #[must_use]
-    pub fn new(project: &ProjectWorld, view: &WorldView<'_>, forecast: &DispatchForecast) -> Self {
+    pub fn new<'a>(
+        project: &ProjectWorld,
+        terminals: impl Iterator<Item = &'a TerminalInfo>,
+        view: &WorldView<'_>,
+        forecast: &DispatchForecast,
+    ) -> Self {
         let in_repo = |issue: &QueuedIssue| issue.repo == project.repo;
         Self {
             repo: project.repo.clone(),
-            agents: view
-                .active_terminals()
-                .filter(|t| is_agent_of(t, &project.repo))
-                .map(|t| running_agent(t, view))
-                .collect(),
+            agents: terminals.filter(|t| is_agent_of(t, &project.repo)).map(|t| running_agent(t, view)).collect(),
             queue: DispatchForecast {
                 dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
                 waiting: forecast.waiting.iter().filter(|waiting| in_repo(&waiting.issue)).cloned().collect(),
@@ -231,6 +234,7 @@ fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent 
         state_secs: since(terminal.activity.status_since_epoch_secs),
         message: terminal.activity.status_message.clone(),
         slot,
+        stall: assess(view, terminal).and_then(|assessment| assessment.stall_note(view)),
     }
 }
 
@@ -335,9 +339,9 @@ impl RunningAgent {
             (None, None, _) => "unlabelled issue".to_owned(),
         };
         let model = self.model.as_deref().unwrap_or("default model");
-        let running = self.running_secs.map(|secs| format!(", running {}", duration(secs))).unwrap_or_default();
+        let running = self.running_secs.map(|secs| format!(", running {}", format_duration(secs))).unwrap_or_default();
         let state = match self.state_secs {
-            Some(secs) => format!("{} for {}", self.state, duration(secs)),
+            Some(secs) => format!("{} for {}", self.state, format_duration(secs)),
             None => self.state.clone(),
         };
         let message = self.message.as_deref().map(|msg| format!(": {msg}")).unwrap_or_default();
@@ -346,14 +350,15 @@ impl RunningAgent {
             AgentSlot::Waiting(on) => format!("waiting on {on}, holds no slot"),
             AgentSlot::Free => "holds no slot".to_owned(),
         };
-        format!("{work} in {}: {}, {model}{running}, {state}{message}; {slot}", self.terminal, self.harness)
+        let stall = self.stall.as_deref().map(|note| format!("; {note}")).unwrap_or_default();
+        format!("{work} in {}: {}, {model}{running}, {state}{message}{stall}; {slot}", self.terminal, self.harness)
     }
 }
 
 impl WaitingMessage {
     fn line(&self) -> String {
         let HeldMessage { terminal, about, reason } = &self.message;
-        format!("{terminal}: {about}: {reason}, held for {}", duration(self.held_secs))
+        format!("{terminal}: {about}: {reason}, held for {}", format_duration(self.held_secs))
     }
 }
 
@@ -375,18 +380,7 @@ impl StalledIssue {
 }
 
 fn pull_request_line(pr: &OpenPullRequest) -> String {
-    let triage = pr.review_triage.as_ref().map_or_else(|| "not posted".to_owned(), StatusVerdict::describe);
-    format!("#{} ({}): CI {}, review triage {triage}", pr.number, pr.head_ref, pr.ci.describe())
-}
-
-fn duration(secs: u64) -> String {
-    let (days, hours, minutes) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
-    match (days, hours, minutes) {
-        (0, 0, 0) => format!("{secs}s"),
-        (0, 0, m) => format!("{m}m"),
-        (0, h, m) => format!("{h}h{m}m"),
-        (d, h, _) => format!("{d}d{h}h"),
-    }
+    format!("#{} ({}): {}", pr.number, pr.head_ref, pull_request_state(&pr.ci, pr.review_triage.as_ref()))
 }
 
 #[cfg(test)]
@@ -414,6 +408,7 @@ mod tests {
             state_secs: None,
             message: None,
             slot: AgentSlot::Holds,
+            stall: None,
         }
     }
 

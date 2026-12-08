@@ -8,6 +8,7 @@ use crate::daemon::effect::{Intent, LaunchIntent, MessagePurpose, StackOutcome, 
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::Slots;
+use crate::daemon::stall::StallWatch;
 use crate::daemon::world::{HARNESS_LABEL, Observed, ProjectWorld, StackedPullRequest, WorktreeState, WorldView};
 use crate::daemon::{
     DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs, select_issue_harness,
@@ -31,16 +32,18 @@ pub trait Reconciler {
 }
 
 /// Default daemon reconcilers in execution order, which is also the order free harness slots go in: after verdict
-/// handover (run before any reconciler), agents with work on an open pull request take slots first (stacked pull
-/// request messages, branch-update notices, CI repair, conflict handover, comment handover), then spec handovers, then
-/// new issues in queue order. Release and cleanup run first to free labels and slots. The merge queue's merges and
-/// branch updates take no slot. Conflict handover follows CI repair, so an agent whose pull request is both red and
-/// conflicting hears of CI first and of the conflict on a later pass. Comment handover holds back comments on an issue
-/// whose spec awaits handover, so they reach the implementing agent instead of waking the finished spec agent. Issue
-/// return precedes dispatch, so an issue it reclaims for a reopened pull request gets no new agent in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 10] = [
+/// handover (run before any reconciler), stall nudges to resting agents come first, then agents with work on an open
+/// pull request (stacked pull request messages, branch-update notices, CI repair, conflict handover, comment handover),
+/// then spec handovers, then new issues in queue order. Release, cleanup, and stopping stalled agents run first to free
+/// labels and slots. The merge queue's merges and branch updates take no slot. Conflict handover follows CI repair, so
+/// an agent whose pull request is both red and conflicting hears of CI first and of the conflict on a later pass.
+/// Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing agent
+/// instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a reopened
+/// pull request gets no new agent in the same pass.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 11] = [
     &ClaimRelease,
     &WorktreeCleanup,
+    &StallWatch,
     &StackedPullRequests,
     &IssueReturn,
     &MergeQueue,

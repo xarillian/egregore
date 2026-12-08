@@ -1,0 +1,329 @@
+//! Stall watch: judges each daemon-launched agent by its stage and what its session shows, nudges a stalled agent
+//! once per stall, and stops it when it is still stalled a stall window after the nudge.
+
+use crate::daemon::IssueStage;
+use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
+use crate::daemon::implementing_agent::innermost_checkout;
+use crate::daemon::reconciler::Reconciler;
+use crate::daemon::slots::Slots;
+use crate::daemon::world::{
+    HARNESS_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, REPO_LABEL, STAGE_LABEL, WorldView, is_busy_status,
+};
+use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, RepoId, TerminalInfo};
+
+mod activity;
+#[cfg(test)]
+mod tests;
+mod text;
+
+pub use activity::advance_activity;
+pub use text::{format_duration, pull_request_state, shorten};
+
+/// Effect kind recording a nudge, keyed by stall subject and event.
+pub const NUDGE: &str = "nudge";
+/// Effect kind recording a stop, keyed by stall subject and event.
+pub const STOP: &str = "stop";
+
+/// Nudges each stalled agent once per stall and stops one still stalled a stall window after its nudge.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StallWatch;
+
+/// A daemon-launched agent as its terminal labels name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelledAgent {
+    pub terminal: String,
+    pub repo: RepoId,
+    pub harness: String,
+    pub stage: AgentStage,
+    pub work: Work,
+}
+
+/// The issue or pull request an agent works on, as its terminal label writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    /// An issue as `IssueId` displays it: `#21` or `OPS-7`.
+    Issue(String),
+    PullRequest(u64),
+}
+
+/// What the daemon saw of an agent in one pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub agent: LabelledAgent,
+    pub state: String,
+    pub status_message: Option<String>,
+    pub foreground: Option<String>,
+    /// When the agent last changed its state, status message, or foreground command (Unix epoch seconds).
+    pub quiet_since: u64,
+    pub observed_at: u64,
+    /// The issue a spec or implementing agent works on and its stage, when the tracker lists it as open at a stage.
+    pub issue: Option<(IssueId, IssueStage)>,
+    /// The branch checked out where the agent works, or `None` when no checkout holds its working directory.
+    pub branch: Option<BranchObservation>,
+}
+
+/// A branch, its head commit, and its open pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchObservation {
+    pub name: String,
+    pub head: String,
+    pub pull_request: Option<OpenPullRequest>,
+}
+
+/// An agent's observation and the daemon's judgment of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assessment {
+    pub observation: Observation,
+    pub verdict: Verdict,
+}
+
+/// Whether an agent is doing what its stage expects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Working, and not stuck on one status.
+    Acting,
+    /// Resting with nothing expected of it yet, such as an implementing agent whose pull request awaits CI or review.
+    Waiting,
+    Stalled(Stall),
+}
+
+/// The step an agent's stage expects and the agent has not taken for its stall window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stall {
+    /// A spec agent rests with no spec submitted for the claim episode.
+    NoSpec { episode: u64 },
+    /// An implementing agent rests with no open pull request on its branch.
+    NoPullRequest,
+    /// A CI repair agent rests while CI still fails on the head the daemon gave it.
+    RedCi { pr_number: u64, head_sha: String },
+    /// A working agent keeps one status message and foreground command.
+    SameStatus,
+}
+
+/// A stalled agent the daemon nudges, and the stall window it gives the nudge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StallNotice {
+    pub observation: Observation,
+    pub stall: Stall,
+    pub window_minutes: u64,
+}
+
+/// A stalled agent the daemon stops, and when it was nudged (Unix epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StallReport {
+    pub observation: Observation,
+    pub stall: Stall,
+    pub nudged_at: u64,
+}
+
+impl Reconciler for StallWatch {
+    fn name(&self) -> &'static str {
+        "stall watch"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut slots = Slots::from_world(world);
+        world.active_terminals().filter_map(|terminal| intervene(world, &mut slots, terminal)).collect()
+    }
+}
+
+fn intervene(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo) -> Option<Intent> {
+    let Assessment { observation, verdict: Verdict::Stalled(stall) } = assess(world, terminal)? else {
+        return None;
+    };
+    let window_minutes = world.config.stall_minutes(&observation.agent.harness);
+    match nudged_at(world, &observation, &stall) {
+        None => Some(nudge(world, slots, terminal, StallNotice { observation, stall, window_minutes })),
+        Some(nudged_at)
+            if world.snapshot.now_epoch_secs >= nudged_at.saturating_add(window_minutes.saturating_mul(60)) =>
+        {
+            Some(Intent::stop_agent(StallReport { observation, stall, nudged_at }))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Nudges a working agent, which already holds its slot, at once. A resting agent wakes only once it gets a slot, and
+/// its nudge is held for a later pass otherwise.
+fn nudge(world: &WorldView<'_>, slots: &mut Slots, terminal: &TerminalInfo, notice: StallNotice) -> Intent {
+    if world.holds_slot(terminal) {
+        return Intent::nudge_agent(notice);
+    }
+    match slots.grant(world, terminal) {
+        Ok(()) => Intent::nudge_agent(notice),
+        Err(reason) => {
+            let repo = notice.observation.agent.repo.clone();
+            Intent::hold_message(repo, &terminal.address, &MessagePurpose::Nudge(Box::new(notice)), &reason)
+        }
+    }
+}
+
+/// Judges the agent in `terminal`, or returns `None` when it cannot be judged: it lacks stage labels, the daemon
+/// launched or messaged it earlier in this pass, it has no activity mark yet, or a slice its stage needs was not
+/// freshly read.
+#[must_use]
+pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessment> {
+    let agent = LabelledAgent::read(terminal)?;
+    let touched = world.overlay.messaged_terminals.contains(&terminal.address)
+        || world.overlay.launched_agents.iter().any(|launched| launched.address == terminal.address);
+    if touched {
+        return None;
+    }
+    let project = world.snapshot.projects.iter().find(|project| project.repo == agent.repo)?;
+    let open_prs = project.open_prs.as_ref()?;
+    let checkouts = world.active_checkouts(&agent.repo)?;
+    let issue = match &agent.work {
+        Work::Issue(label) => {
+            let listed = project.issues.as_ref()?.iter().find(|issue| issue.issue_id.to_string() == *label);
+            listed.map(|issue| (issue.issue_id.clone(), issue.stage))
+        }
+        Work::PullRequest(_) => None,
+    };
+    let mark = world.ledger.activity.get(&terminal.address)?;
+    let branch = innermost_checkout(&terminal.cwd, &checkouts).map(|checkout| BranchObservation {
+        name: checkout.branch.clone(),
+        head: checkout.head.clone(),
+        pull_request: open_prs.iter().find(|pr| pr.head_ref == checkout.branch).cloned(),
+    });
+    let observation = Observation {
+        agent,
+        state: terminal.status_state.clone(),
+        status_message: terminal.activity.status_message.clone(),
+        foreground: terminal.activity.foreground.clone(),
+        quiet_since: mark.since.max(terminal.activity.status_since_epoch_secs.unwrap_or(0)),
+        observed_at: world.snapshot.now_epoch_secs,
+        issue,
+        branch,
+    };
+    let verdict = judge(world, &observation, open_prs);
+    Some(Assessment { observation, verdict })
+}
+
+fn judge(world: &WorldView<'_>, observation: &Observation, open_prs: &[OpenPullRequest]) -> Verdict {
+    let working = is_busy_status(&observation.state);
+    let expected = if working { Some(Stall::SameStatus) } else { expected_step(world, observation, open_prs) };
+    let window_secs = world.config.stall_minutes(&observation.agent.harness).saturating_mul(60);
+    match expected {
+        Some(stall) if observation.quiet_secs() >= window_secs => Verdict::Stalled(stall),
+        _ if working => Verdict::Acting,
+        _ => Verdict::Waiting,
+    }
+}
+
+/// Returns the step a resting agent's stage still expects of it, or `None` when it waits on someone else.
+fn expected_step(world: &WorldView<'_>, observation: &Observation, open_prs: &[OpenPullRequest]) -> Option<Stall> {
+    let agent = &observation.agent;
+    match (&agent.stage, &agent.work) {
+        (AgentStage::Spec, _) => {
+            let issue = observation.claimed_issue()?;
+            let episode = world.ledger.unspecced.get(&(agent.repo.clone(), issue.clone()))?;
+            Some(Stall::NoSpec { episode: *episode })
+        }
+        (AgentStage::Implement, _) => {
+            observation.claimed_issue()?;
+            let branch = observation.branch.as_ref()?;
+            branch.pull_request.is_none().then_some(Stall::NoPullRequest)
+        }
+        (AgentStage::Repair, Work::PullRequest(number)) => {
+            let pr = open_prs.iter().find(|pr| pr.number == *number)?;
+            let HeadCi::Failed(failure) = &pr.ci else {
+                return None;
+            };
+            let handed_out = world.ci_repair_attempts(&agent.repo, pr.number, &pr.head_sha) >= 1;
+            (handed_out && !failure.has_newer_run)
+                .then(|| Stall::RedCi { pr_number: pr.number, head_sha: pr.head_sha.clone() })
+        }
+        (AgentStage::Repair, Work::Issue(_)) => None,
+    }
+}
+
+/// Returns when the stall watch nudged the agent for this stall, if it did.
+#[must_use]
+pub fn nudged_at(world: &WorldView<'_>, observation: &Observation, stall: &Stall) -> Option<u64> {
+    world.ledger.nudges.get(&(observation.agent.stall_subject(), stall.event(observation))).copied()
+}
+
+/// Returns the key recording `kind` (a nudge or a stop) for `stall` of the observed agent.
+#[must_use]
+pub fn stall_key(kind: &'static str, observation: &Observation, stall: &Stall) -> EffectKey {
+    EffectKey { kind, subject: observation.agent.stall_subject(), event: stall.event(observation) }
+}
+
+impl LabelledAgent {
+    /// Reads an agent's labels, or returns `None` for a terminal lacking its harness, repository, stage, or the issue
+    /// or pull request its stage works on.
+    #[must_use]
+    pub fn read(terminal: &TerminalInfo) -> Option<Self> {
+        let label = |key: &str| terminal.labels.get(key);
+        let stage = AgentStage::from_label(label(STAGE_LABEL)?)?;
+        let work = match stage {
+            AgentStage::Spec | AgentStage::Implement => Work::Issue(label(ISSUE_LABEL)?.clone()),
+            AgentStage::Repair => Work::PullRequest(label(PULL_REQUEST_LABEL)?.parse().ok()?),
+        };
+        Some(Self {
+            terminal: terminal.address.clone(),
+            repo: RepoId::parse(label(REPO_LABEL)?).ok()?,
+            harness: label(HARNESS_LABEL)?.clone(),
+            stage,
+            work,
+        })
+    }
+
+    /// Returns the ledger subject of this agent's nudges and stops.
+    #[must_use]
+    pub fn stall_subject(&self) -> String {
+        let work = match &self.work {
+            Work::Issue(issue) => issue.clone(),
+            Work::PullRequest(number) => format!("pull request {number}"),
+        };
+        format!("{} {} {work} {}", self.repo, self.stage.as_str(), self.terminal)
+    }
+}
+
+impl Observation {
+    /// Returns how long the agent has shown the same state, status message, and foreground command.
+    #[must_use]
+    pub const fn quiet_secs(&self) -> u64 {
+        self.observed_at.saturating_sub(self.quiet_since)
+    }
+
+    /// Returns the agent's issue while the tracker shows it claimed.
+    #[must_use]
+    pub fn claimed_issue(&self) -> Option<&IssueId> {
+        self.issue.as_ref().filter(|(_, stage)| *stage == IssueStage::InProgress).map(|(issue, _)| issue)
+    }
+}
+
+impl Stall {
+    /// Returns the ledger event naming this stall. Each event gets one nudge.
+    ///
+    /// A resting agent keeps its event while it flips between resting and working, so an agent that answers a nudge
+    /// with a few words and rests again is stopped rather than nudged again. A working agent's event changes with its
+    /// status, so an agent that moved on and later sticks on another step gets a new nudge.
+    #[must_use]
+    pub fn event(&self, observation: &Observation) -> String {
+        match self {
+            Self::NoSpec { episode } => format!("no spec in episode {episode}"),
+            Self::NoPullRequest => "no pull request".to_owned(),
+            Self::RedCi { head_sha, .. } => format!("red CI at {head_sha}"),
+            Self::SameStatus => format!("same status since {}", observation.quiet_since),
+        }
+    }
+}
+
+impl Assessment {
+    /// Returns what `egregore status` adds to a stalled agent's line, or `None` for an acting or waiting agent.
+    #[must_use]
+    pub fn stall_note(&self, world: &WorldView<'_>) -> Option<String> {
+        let Verdict::Stalled(stall) = &self.verdict else {
+            return None;
+        };
+        let seen = stall.describe(&self.observation);
+        Some(match nudged_at(world, &self.observation, stall) {
+            Some(at) => {
+                format!("nudged {} ago: {seen}", format_duration(self.observation.observed_at.saturating_sub(at)))
+            }
+            None => format!("stalled: {seen}"),
+        })
+    }
+}

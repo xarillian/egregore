@@ -12,6 +12,7 @@ use egregore_domain::daemon::effect::{
     Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent, StackOutcome,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
+use egregore_domain::daemon::stall::StallReport;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent, QueueStep};
@@ -162,6 +163,7 @@ impl Executor<'_> {
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
+            Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
             Effect::MoveIssueLabels(relabel) => self.move_issue_labels(&intent.repo, relabel, overlay, summary)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =
@@ -425,6 +427,10 @@ impl Executor<'_> {
                 })?;
                 summary.repaired_prs.push(candidate.pr_number);
             }
+            MessagePurpose::Nudge(notice) => {
+                self.log(&DaemonEvent::AgentNudged { notice })?;
+                summary.nudged.push(terminal.to_owned());
+            }
             MessagePurpose::StackSettled(settlement) => {
                 let merged = match &settlement.outcome {
                     StackOutcome::Merged { merge_commit_sha, .. } => Some(merge_commit_sha.as_str()),
@@ -449,6 +455,29 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::ConflictMessaged { conflict, terminal })?;
             }
         }
+        Ok(Applied::Done)
+    }
+
+    /// Stops a stalled agent's terminal, then releases its issue with the report as a comment.
+    fn stop_agent(
+        &self,
+        repo: &RepoId,
+        report: &StallReport,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let terminal = &report.observation.agent.terminal;
+        // Stop the terminal first, so its slot and the sleep block free up even when the tracker refuses the release.
+        attempt("stop stalled agent", self.deps.launcher.kill_and_remove(terminal))?;
+        overlay.close_terminals(std::slice::from_ref(terminal));
+        if let Some(issue) = report.observation.claimed_issue() {
+            // Sign the report so comment handover takes it for the stopped agent's own comment, not work for a new one.
+            let signed = format!("{}\n\n{}", report.issue_comment(), AgentMarker::for_issue(issue));
+            attempt("release stalled issue", project.tracker.drop_claim(issue, &signed))?;
+        }
+        self.log(&DaemonEvent::AgentStopped { report })?;
+        summary.stopped.push(terminal.clone());
         Ok(Applied::Done)
     }
 

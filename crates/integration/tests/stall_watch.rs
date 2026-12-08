@@ -1,0 +1,495 @@
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
+use egregore_domain::error::Result;
+use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, WorktreeManager};
+use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_once, run_pass};
+use egregore_engine::spec::SpecDesk;
+use egregore_engine::status::collect_status;
+use support::{
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
+    write_standard_classifiers,
+};
+
+const T0: u64 = 1_700_000_000;
+const MINUTE: u64 = 60;
+
+/// Fake `hc`: lists the terminals in `terminals.json`, answers `get` for an address from `get-<address>.json` (or as
+/// a freshly launched working agent), and records each run, send, and closed terminal. Removing a terminal empties
+/// the list.
+const FAKE_HC: &str = r#"#!/usr/bin/env sh
+set -eu
+dir=$(dirname "$0")
+cmd=$1
+shift
+case "$cmd" in
+  ls) if [ -f "$dir/terminals.json" ]; then cat "$dir/terminals.json"; else echo '{"terminals":[]}'; fi ;;
+  get)
+    for arg in "$@"; do id=$arg; done
+    if [ -f "$dir/get-$id.json" ]; then cat "$dir/get-$id.json"; else echo '{"address":"t-new","parent":null,"status":{"state":"working","msg":"active"},"labels":{}}'; fi ;;
+  run) printf '%s\n' "$@" end-of-run >> "$dir/hc_runs" ;;
+  send) printf '%s\n' "$@" end-of-send >> "$dir/hc_sends" ;;
+  kill) echo "kill $1" >> "$dir/hc_closed" ;;
+  rm) echo "rm $1" >> "$dir/hc_closed"; rm -f "$dir/terminals.json" ;;
+esac
+"#;
+
+/// A managed repository with issue #21's worktree checked out on `egregore/issue-21`.
+struct Factory {
+    _origin: TempRepo,
+    work: TempRepo,
+    worktree: PathBuf,
+}
+
+impl Factory {
+    fn new(prefix: &str, manifest: &str) -> std::io::Result<Self> {
+        let origin = TempRepo::new(&format!("{prefix}-origin"))?;
+        origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
+        let work = TempRepo::new(prefix)?;
+        write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
+        work.write(".agents/egregore.toml", manifest)?;
+        work.init_git_with_base("main")?;
+        work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
+        work.git(&["push", "--quiet", "-u", "origin", "main"])?;
+        create_executable_script(&work.path, "fake_hc.sh", FAKE_HC)?;
+        let opened = LocalWorktreeManager
+            .open_or_reuse(&work.path, "main", "issue-21", "egregore/issue-21")
+            .map_err(std::io::Error::other)?;
+        let worktree = std::fs::canonicalize(opened)?;
+        Ok(Self { _origin: origin, work, worktree })
+    }
+
+    fn daemon_config(&self) -> Result<DaemonConfig> {
+        DaemonConfig::parse(&format!(
+            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\nstall_minutes = 30\n",
+            self.work.path.display()
+        ))
+    }
+
+    fn launcher(&self) -> HerdrAdapter {
+        HerdrAdapter::with_bin(
+            self.work.path.join("fake_hc.sh").display().to_string(),
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+        )
+    }
+
+    /// Shows one agent on issue #21 in its worktree, in `state` with `message` and `argv` in its foreground.
+    fn show_agent(&self, address: &str, stage: &str, state: &str, message: &str, argv: &[&str]) -> std::io::Result<()> {
+        let listed = serde_json::json!({ "terminals": [{
+            "address": address,
+            "name": address,
+            "cwd": self.worktree.display().to_string(),
+            "status": state,
+            "labels": {
+                "egregore.repo": "acme/app",
+                "egregore.harness": "claude",
+                "egregore.stage": stage,
+                "egregore.issue": "#21"
+            }
+        }] });
+        let detail = serde_json::json!({
+            "address": address,
+            "parent": null,
+            "created_ms": (T0 - 3_600) * 1_000,
+            "status_ms": (T0 - 3_600) * 1_000,
+            "status": { "state": state, "msg": message },
+            "labels": {},
+            "foreground": { "argv": argv, "name": argv.first(), "pid": 7 }
+        });
+        self.work.write("terminals.json", &listed.to_string())?;
+        self.work.write(&format!("get-{address}.json"), &detail.to_string())
+    }
+
+    fn sends(&self) -> std::io::Result<Vec<String>> {
+        recorded(&self.work.path.join("hc_sends"), "end-of-send\n")
+    }
+
+    fn closed(&self) -> std::io::Result<Vec<String>> {
+        recorded(&self.work.path.join("hc_closed"), "\n")
+    }
+
+    fn runs(&self) -> std::io::Result<Vec<String>> {
+        recorded(&self.work.path.join("hc_runs"), "end-of-run\n")
+    }
+
+    fn daemon_messages(&self) -> std::io::Result<Vec<String>> {
+        logged_messages(&self.work.path)
+    }
+}
+
+/// Reads what the fake `hc` recorded at `path`, split into entries, or none when it recorded nothing.
+fn recorded(path: &Path, separator: &str) -> std::io::Result<Vec<String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    Ok(text.split(separator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
+}
+
+/// Issue #21 as the GitHub mock holds it.
+struct Issue {
+    /// The stage label, `None` once the daemon removes it.
+    stage: Option<&'static str>,
+    body: String,
+    /// Bodies of the comments posted on the issue, listed back as the maintainer's.
+    comments: Vec<String>,
+}
+
+impl Issue {
+    fn claimed(body: &str) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self { stage: Some("egregore:in-progress"), body: body.to_owned(), comments: Vec::new() }))
+    }
+}
+
+/// GitHub serving `issue`, no pull requests, and a green default branch. It records description writes and comments.
+fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
+    let issue = Arc::clone(issue);
+    MockServer::start(move |req| {
+        let mut issue = issue.lock().unwrap_or_else(PoisonError::into_inner);
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+                200,
+                serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+            ),
+            ("GET", p) if p.starts_with("/repos/acme/app/issues/comments?") => {
+                let listed: Vec<_> = issue.comments.iter().zip(1_u64..).map(|(body, id)| serde_json::json!({
+                    "id": id,
+                    "issue_url": "https://api.github.example/repos/acme/app/issues/21",
+                    "html_url": format!("https://github.example/acme/app/issues/21#issuecomment-{id}"),
+                    "user": { "login": "maintainer" },
+                    "body": body,
+                    "created_at": "2023-11-14T23:16:20Z"
+                })).collect();
+                (200, serde_json::Value::Array(listed).to_string())
+            }
+            ("GET", "/repos/acme/app/collaborators/maintainer/permission") => {
+                (200, serde_json::json!({ "permission": "admin" }).to_string())
+            }
+            ("GET", p) if p.contains("/pulls?") || p.contains("/pulls/comments?") || p.contains("/issues?state=closed") => {
+                (200, "[]".to_owned())
+            }
+            ("DELETE", "/repos/acme/app/issues/21/labels/egregore%3Ain-progress") => {
+                issue.stage = None;
+                (200, "[]".to_owned())
+            }
+            ("POST", "/repos/acme/app/issues/21/comments") => {
+                let Some(body) = written_field(req, "/body") else {
+                    return (422, "{}".to_owned());
+                };
+                issue.comments.push(body);
+                (201, "{}".to_owned())
+            }
+            ("POST", "/repos/acme/app/issues/21/labels") => (201, "{}".to_owned()),
+            ("GET", "/repos/acme/app/issues/21") => (200, serde_json::json!({ "body": issue.body }).to_string()),
+            ("PATCH", "/repos/acme/app/issues/21") => {
+                let Some(body) = written_field(req, "/body") else {
+                    return (422, "{}".to_owned());
+                };
+                issue.body = body;
+                (200, "{}".to_owned())
+            }
+            ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+                200,
+                serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+            ),
+            ("POST", "/graphql") if req.body.contains("issue(number:") => (
+                200,
+                serde_json::json!({ "data": { "repository": { "issue": {
+                    "number": 21,
+                    "title": "Add a flag",
+                    "body": issue.body,
+                    "labels": { "nodes": [] },
+                    "blockedBy": { "nodes": [] },
+                    "comments": { "nodes": [] }
+                } } } })
+                .to_string(),
+            ),
+            ("POST", "/graphql") => {
+                let mut labels = vec![serde_json::json!({ "name": "p1" })];
+                labels.extend(issue.stage.map(|name| serde_json::json!({ "name": name })));
+                let node = serde_json::json!({
+                    "number": 21,
+                    "title": "Add a flag",
+                    "createdAt": "2026-12-02T00:00:00Z",
+                    "issueType": { "name": "Feature" },
+                    "labels": { "nodes": labels },
+                    "blockedBy": { "nodes": [] }
+                });
+                (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [node] } } } }).to_string())
+            }
+            _ => (404, "{}".to_owned()),
+        }
+    })
+}
+
+fn written_field(req: &RecordedRequest, pointer: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
+    body.pointer(pointer)?.as_str().map(str::to_owned)
+}
+
+#[derive(Default)]
+struct RecordingInhibitor {
+    active: bool,
+}
+
+impl SleepInhibitor for RecordingInhibitor {
+    fn acquire(&mut self, _reason: &str) -> Result<()> {
+        self.active = true;
+        Ok(())
+    }
+
+    fn release(&mut self) -> Result<()> {
+        self.active = false;
+        Ok(())
+    }
+
+    fn is_active(&self) -> bool {
+        self.active
+    }
+}
+
+#[test]
+fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() {
+    let factory = Factory::new("stall-spec", "default_branch = \"main\"\n\n[spec]\nenabled = true\n").expect("factory");
+    let issue = Issue::claimed("# Description\n\nAdd a flag.");
+    let server = github(&issue).expect("github mock");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo: repo.clone(),
+        path: factory.work.path.clone(),
+        config: ProjectConfig::load_from_repo(&factory.work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
+    let log = daemon_log_in(&factory.work.path).expect("daemon log");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let claim =
+        EffectKey { kind: CLAIM, subject: issue_subject(&repo, &IssueId::GitHub(21)), event: "episode 0".to_owned() };
+    ledger.record_effect(&claim, T0 - 3_600).expect("claim");
+    let pass = |at: u64| {
+        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        run_pass(&config, &projects, &deps, 14, at).expect("pass")
+    };
+    let spec_argv = ["claude", "--permission-mode", "auto", "# Spec #21 (acme/app)\n\nRead the issue."];
+    factory.show_agent("t-spec", "spec", "idle", "Reading the issue", &spec_argv).expect("agent");
+
+    // The spec agent goes idle without submitting a spec, and stays idle past its window.
+    pass(T0);
+    let nudged = pass(T0 + 31 * MINUTE);
+
+    assert_eq!(nudged.nudged, ["t-spec"]);
+    let sends = factory.sends().expect("sends");
+    let [nudge] = sends.as_slice() else { panic!("one nudge: {sends:?}") };
+    assert!(nudge.starts_with("t-spec\nEgregore stall watch: you are the spec agent for acme/app#21"), "{nudge}");
+    assert!(nudge.contains("`egregore spec submit 21 --file <path>`"), "{nudge}");
+    let messages = factory.daemon_messages().expect("daemon log");
+    let nudge_line = "Nudged spec agent t-spec on acme/app#21: idle 31m with no spec submitted for claim episode 0.";
+    assert!(messages.iter().any(|m| m == nudge_line), "{messages:?}");
+
+    // The nudge works: the agent submits its spec and rests again.
+    let cli_logs = TempRepo::new("stall-spec-cli").expect("cli log dir");
+    let cli_log = daemon_log_in(&cli_logs.path).expect("cli log");
+    SpecDesk { tracker: &adapter, ledger: &ledger, log: &cli_log }
+        .submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123")
+        .expect("submit");
+    factory.show_agent("t-spec", "spec", "idle", "Submitted the spec", &spec_argv).expect("agent");
+
+    let handed = pass(T0 + 62 * MINUTE);
+
+    assert!(handed.stopped.is_empty(), "{handed:?}");
+    assert_eq!(
+        factory.closed().expect("closed"),
+        ["kill t-spec", "rm t-spec"],
+        "only the spec handover closes the agent"
+    );
+    assert_eq!(handed.launched.len(), 1);
+    assert!(
+        factory.runs().expect("runs").iter().any(|run| run.contains("egregore.stage=implement\n")),
+        "{:?}",
+        factory.runs().expect("runs")
+    );
+    assert!(!server.requests().iter().any(|r| r.method == "DELETE"), "the claim stays");
+    assert_eq!(factory.sends().expect("sends").len(), 1, "one nudge only");
+}
+
+#[test]
+fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported() {
+    let factory = Factory::new("stall-stop", "default_branch = \"main\"\n").expect("factory");
+    let head = factory.work.git(&["rev-parse", "egregore/issue-21"]).expect("head");
+    let issue = Issue::claimed("");
+    let server = github(&issue).expect("github mock");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo,
+        path: factory.work.path.clone(),
+        config: ProjectConfig::load_from_repo(&factory.work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
+    let log = daemon_log_in(&factory.work.path).expect("daemon log");
+    let ledger_path = factory.work.path.join("ledger.db");
+    let mut inhibitor = RecordingInhibitor::default();
+    let mut pass = |ledger: &SqliteLedger, at: u64| -> PassSummary {
+        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let summary = run_once(&config, &projects, &deps, &mut inhibitor, || at, || None).expect("pass");
+        assert_eq!(inhibitor.is_active(), summary.active_runs > 0, "the sleep block follows the active agents");
+        summary
+    };
+    factory
+        .show_agent("t-impl", "implement", "working", "Running tests", &["cargo", "test", "--workspace"])
+        .expect("agent");
+    let ledger = SqliteLedger::open(&ledger_path).expect("ledger");
+
+    let agent_line = |ledger: &SqliteLedger, at: u64| -> String {
+        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let status = collect_status(&config, &projects, &deps, 14, at).expect("status");
+        status.lines().into_iter().find(|line| line.contains("in t-impl")).expect("agent line")
+    };
+
+    // A working agent keeps one status and one foreground command, with no pull request, past its window.
+    assert_eq!(pass(&ledger, T0).active_runs, 1);
+    let stalled_line = agent_line(&ledger, T0 + 31 * MINUTE);
+    let nudged = pass(&ledger, T0 + 31 * MINUTE);
+
+    assert_eq!((nudged.nudged.as_slice(), nudged.active_runs), (&["t-impl".to_owned()][..], 1));
+    let sends = factory.sends().expect("sends");
+    let [nudge] = sends.as_slice() else { panic!("one nudge: {sends:?}") };
+    assert!(nudge.contains("working 31m on the same status \"Running tests\" in cargo test --workspace"), "{nudge}");
+
+    // A restarted daemon reads the nudge back from the ledger, so it neither nudges again nor stops early.
+    drop(ledger);
+    let ledger = SqliteLedger::open(&ledger_path).expect("reopened ledger");
+    let waiting = pass(&ledger, T0 + 45 * MINUTE);
+
+    assert!(waiting.nudged.is_empty() && waiting.stopped.is_empty(), "{waiting:?}");
+    assert_eq!(factory.sends().expect("sends").len(), 1);
+    assert!(
+        stalled_line.ends_with(
+            ": Running tests; stalled: working 31m on the same status \"Running tests\" in cargo test --workspace; \
+             holds a claude slot"
+        ),
+        "{stalled_line}"
+    );
+    let nudged_line = agent_line(&ledger, T0 + 45 * MINUTE);
+    assert!(
+        nudged_line.ends_with(
+            ": Running tests; nudged 14m ago: working 45m on the same status \"Running tests\" in cargo test \
+             --workspace; holds a claude slot"
+        ),
+        "{nudged_line}"
+    );
+
+    // Still stuck a window after the nudge: the daemon stops the agent, releases the issue, and reports.
+    let stopped = pass(&ledger, T0 + 62 * MINUTE);
+
+    assert_eq!((stopped.stopped.as_slice(), stopped.active_runs), (&["t-impl".to_owned()][..], 0));
+    assert_eq!(factory.closed().expect("closed"), ["kill t-impl", "rm t-impl"]);
+    let requests = server.requests();
+    assert!(
+        requests.iter().any(|r| r.method == "DELETE" && r.path.ends_with("/issues/21/labels/egregore%3Ain-progress"))
+    );
+    let comments = issue.lock().unwrap_or_else(PoisonError::into_inner).comments.clone();
+    let [comment] = comments.as_slice() else { panic!("one comment: {comments:?}") };
+    assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "comment handover skips it: {comment}");
+    for part in [
+        "Egregore stopped the implementing agent on this issue",
+        "- **Stage:** implement\n",
+        "- **Stall:** working 1h2m on the same status \"Running tests\" in cargo test --workspace\n",
+        "- **Foreground command:** `cargo test --workspace`\n",
+        "- **Nudge:** sent 31m before the stop\n",
+        &format!("- **Last commit:** {head} on egregore/issue-21\n"),
+        "- **Pull request:** none\n",
+    ] {
+        assert!(comment.contains(part), "{part} in {comment}");
+    }
+    let messages = factory.daemon_messages().expect("daemon log");
+    let stop_line = "Stopped implementing agent t-impl on acme/app#21 and released the issue: working 1h2m";
+    assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
+
+    // The released issue carries no stage label, and comment handover reads the report as the stopped agent's own, so
+    // nothing picks the issue up until the maintainer marks it ready.
+    let after = pass(&ledger, T0 + 70 * MINUTE);
+
+    assert!(after.launched.is_empty(), "{after:?}");
+    assert!(factory.runs().expect("runs").is_empty());
+}
+
+fn note_body(req: &RecordedRequest) -> Option<String> {
+    written_field(req, "/body")
+}
+
+#[test]
+fn a_gitlab_claim_is_dropped_by_removing_the_in_progress_label_and_adding_a_note() {
+    let gitlab = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("PUT", "/projects/acme%2Fapp/issues/21") => (200, "{}".to_owned()),
+        ("POST", "/projects/acme%2Fapp/issues/21/notes") => (201, "{}".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("gitlab mock");
+    let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), &gitlab.base_url, "gl-tok");
+
+    tracker.drop_claim(&IssueId::GitLab(21), "Egregore stopped the agent.").expect("drop claim");
+
+    let requests = gitlab.requests();
+    let relabel: serde_json::Value = serde_json::from_str(&requests[0].body).expect("label update");
+    assert_eq!(relabel, serde_json::json!({ "remove_labels": "egregore:in-progress" }));
+    assert_eq!(requests.iter().filter_map(note_body).collect::<Vec<_>>(), ["Egregore stopped the agent."]);
+}
+
+#[test]
+fn a_linear_claim_is_dropped_by_moving_the_issue_to_the_not_ready_state_with_a_comment() {
+    let states = LinearStates::default();
+    let not_ready = states.not_ready.clone();
+    let linear = MockServer::start(move |req| {
+        let data = if req.body.contains("commentCreate") {
+            serde_json::json!({ "commentCreate": { "success": true } })
+        } else if req.body.contains("issueUpdate") {
+            serde_json::json!({ "issueUpdate": { "success": true } })
+        } else {
+            serde_json::json!({ "issue": {
+                "id": "uuid-ops-7",
+                "identifier": "OPS-7",
+                "title": "Add a flag",
+                "description": "Work.",
+                "state": { "name": "In Progress" },
+                "labels": { "nodes": [] },
+                "comments": { "nodes": [] },
+                "inverseRelations": { "nodes": [] },
+                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                    { "id": "st-in-progress", "name": "In Progress", "type": "started" },
+                    { "id": "st-not-ready", "name": not_ready, "type": "unstarted" }
+                ] } }
+            } })
+        };
+        (200, serde_json::json!({ "data": data }).to_string())
+    })
+    .expect("linear mock");
+    let tracker = LinearAdapter::with_graphql_url(LinearAuth::ApiKey("lin_key".to_owned()), &linear.base_url, states);
+
+    tracker.drop_claim(&IssueId::Linear("OPS-7".to_owned()), "Egregore stopped the agent.").expect("drop claim");
+
+    let requests = linear.requests();
+    assert!(requests.iter().any(|r| r.body.contains("issueUpdate") && r.body.contains("st-not-ready")), "moved back");
+    let comment = requests.iter().find(|r| r.body.contains("commentCreate")).expect("comment");
+    assert_eq!(written_field(comment, "/variables/body").as_deref(), Some("Egregore stopped the agent."));
+}
