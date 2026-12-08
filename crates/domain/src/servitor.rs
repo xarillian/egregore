@@ -30,7 +30,7 @@ impl Servitor {
     }
 }
 
-/// Returns the sigil of `title`: its consonants a to z, lowercased, each kept once, cut to eight.
+/// Returns the sigil of `title` as its consonants a to z, lowercased, each kept once, cut to eight.
 #[must_use]
 pub fn sigil(title: &str) -> String {
     let mut sigil = String::with_capacity(SIGIL_LETTERS);

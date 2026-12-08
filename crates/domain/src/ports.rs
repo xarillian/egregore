@@ -763,7 +763,7 @@ pub trait GitInspector {
     /// Returns [`Error::Git`] if `git diff` fails.
     fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff>;
 
-    /// Returns a commit holding the working tree's tracked files, staged or not, without moving any ref; `HEAD` itself
+    /// Returns a commit holding the working tree's tracked files, staged or not, without moving any ref, or `HEAD` itself
     /// when nothing differs from it.
     ///
     /// # Errors
