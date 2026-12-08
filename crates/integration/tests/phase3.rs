@@ -130,6 +130,7 @@ esac
             200,
             serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
         ),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");

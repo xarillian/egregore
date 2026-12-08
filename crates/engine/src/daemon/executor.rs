@@ -10,7 +10,9 @@ use egregore_domain::daemon::watchers::Watcher;
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{AgentLaunchSpec, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord};
+use egregore_domain::ports::{
+    AgentLaunchSpec, ClosedIssue, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord,
+};
 
 use super::{DaemonDeps, PassSummary, ProjectHandle, format_kickoff_prompt};
 
@@ -128,6 +130,7 @@ impl Executor<'_> {
             }
             Action::Launch { plan, .. } => self.launch(plan, snapshot, summary)?,
             Action::Claim { repo, issue_id, .. } => self.claim(repo, issue_id, snapshot)?,
+            Action::ReleaseIssue { repo, issue } => self.release(repo, issue, summary)?,
         };
         if applied == Applied::Done {
             attempt("record action", self.deps.ledger.record_action(&key, self.now_epoch_secs))?;
@@ -245,6 +248,14 @@ impl Executor<'_> {
         let transition = attempt("claim issue", project.tracker.claim_issue(issue_id))?;
         self.log(&DaemonEvent::IssueClaimed { repo, issue_id, transition: &transition })?;
         snapshot.claim_issue(repo, issue_id);
+        Ok(Applied::Done)
+    }
+
+    fn release(&self, repo: &RepoId, issue: &ClosedIssue, summary: &mut PassSummary) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        attempt("release issue", project.tracker.release_issue(&issue.id, &issue.labels))?;
+        self.log(&DaemonEvent::IssueReleased { repo, issue_id: &issue.id, removed: &issue.labels })?;
+        summary.released_issues.push((repo.clone(), issue.id.clone()));
         Ok(Applied::Done)
     }
 

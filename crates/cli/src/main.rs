@@ -47,6 +47,7 @@ use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models,
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
+use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
@@ -147,6 +148,16 @@ enum Commands {
         /// Polling interval in seconds when running continuously (defaults to daemon config's `poll_interval_secs`, 300s).
         #[arg(long)]
         interval_secs: Option<u64>,
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
+    /// Show every project's running agents, stalled claims, queued issues and why each waits, and open factory pull
+    /// requests.
+    Status {
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that configures the daemon's projects and harnesses.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -364,6 +375,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
             handle_run(config.as_deref(), mode, ledger.as_deref())
         }
+        Commands::Status { config, ledger } => handle_status(config.as_deref(), ledger.as_deref()),
         Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
             let mut out = io::stdout().lock();
             let config = manifest_or_default(&repo_path)?;
@@ -767,46 +779,12 @@ enum RunMode {
 }
 
 fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Path>) -> Result<ExitCode> {
-    let cfg_path = match config_path {
-        Some(p) => p.to_path_buf(),
-        None => DaemonConfig::default_path()?,
-    };
-    let daemon_cfg = DaemonConfig::load(&cfg_path)?;
-    let db_path = match ledger_path {
-        Some(p) => p.to_path_buf(),
-        None => SqliteLedger::default_path()?,
-    };
-    let ledger = SqliteLedger::open(&db_path)?;
+    let daemon_cfg = load_daemon_config(config_path)?;
+    let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let launcher = HerdrAdapter::default();
-
-    struct OwnedProject {
-        repo: RepoId,
-        path: PathBuf,
-        config: ProjectConfig,
-        forge: Box<dyn CodeForge>,
-        tracker: Box<dyn IssueTracker>,
-    }
-
-    let mut owned = Vec::with_capacity(daemon_cfg.projects.len());
-    for entry in &daemon_cfg.projects {
-        let repo = RepoId::parse(&entry.repo)?;
-        let proj_cfg = ProjectConfig::load_from_repo(&entry.path)?;
-        let forge = build_forge(&repo, &proj_cfg)?;
-        let tracker = build_tracker(&repo, &proj_cfg)?;
-        owned.push(OwnedProject { repo, path: entry.path.clone(), config: proj_cfg, forge, tracker });
-    }
-
-    let handles: Vec<ProjectHandle<'_>> = owned
-        .iter()
-        .map(|p| ProjectHandle {
-            repo: p.repo.clone(),
-            path: p.path.clone(),
-            config: p.config.clone(),
-            tracker: p.tracker.as_ref(),
-            forge: p.forge.as_ref(),
-        })
-        .collect();
+    let owned = open_projects(&daemon_cfg)?;
+    let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
@@ -820,7 +798,7 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
 
     loop {
         let started_at = now_epoch_secs();
-        let regina_hour = u8::try_from((started_at.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
+        let regina_hour = regina_hour(started_at);
         let summary = run_pass(&daemon_cfg, &handles, &deps, regina_hour, started_at)?;
         log_failure(&log, None, "hold sleep inhibitor", sync_sleep_inhibition(&mut inhibitor, summary.active_runs))?;
         let digest = maybe_send_scheduled_digest(&daemon_cfg, &ledger, regina_hour, started_at);
@@ -849,8 +827,78 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
     }
 }
 
+fn handle_status(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
+    let daemon_cfg = load_daemon_config(config_path)?;
+    let ledger = open_ledger(ledger_path)?;
+    let owned = open_projects(&daemon_cfg)?;
+    let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
+    // Name a failed call on stderr, keeping a status read out of the daemon's log.
+    let log = DaemonLogWriter::console_only(io::stderr());
+    let deps =
+        DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &HerdrAdapter::default(), ledger: &ledger, log: &log };
+    let now_secs = now_epoch_secs();
+    let status = collect_status(&daemon_cfg, &handles, &deps, regina_hour(now_secs), now_secs)?;
+    let mut out = io::stdout().lock();
+    for line in status.lines() {
+        writeln!(out, "{line}")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A project from the machine config, with its manifest loaded and its forge and tracker connected.
+struct OwnedProject {
+    repo: RepoId,
+    path: PathBuf,
+    config: ProjectConfig,
+    forge: Box<dyn CodeForge>,
+    tracker: Box<dyn IssueTracker>,
+}
+
+impl OwnedProject {
+    fn handle(&self) -> ProjectHandle<'_> {
+        ProjectHandle {
+            repo: self.repo.clone(),
+            path: self.path.clone(),
+            config: self.config.clone(),
+            tracker: self.tracker.as_ref(),
+            forge: self.forge.as_ref(),
+        }
+    }
+}
+
+fn open_projects(daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
+    let mut owned = Vec::with_capacity(daemon_cfg.projects.len());
+    for entry in &daemon_cfg.projects {
+        let repo = RepoId::parse(&entry.repo)?;
+        let config = ProjectConfig::load_from_repo(&entry.path)?;
+        let forge = build_forge(&repo, &config)?;
+        let tracker = build_tracker(&repo, &config)?;
+        owned.push(OwnedProject { repo, path: entry.path.clone(), config, forge, tracker });
+    }
+    Ok(owned)
+}
+
+fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
+    match config_path {
+        Some(path) => DaemonConfig::load(path),
+        None => DaemonConfig::load(&DaemonConfig::default_path()?),
+    }
+}
+
+fn open_ledger(ledger_path: Option<&Path>) -> Result<SqliteLedger> {
+    match ledger_path {
+        Some(path) => SqliteLedger::open(path),
+        None => SqliteLedger::open(&SqliteLedger::default_path()?),
+    }
+}
+
 fn now_epoch_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Returns the hour of day in `America/Regina`, which keeps UTC-6 all year.
+fn regina_hour(epoch_secs: u64) -> u8 {
+    u8::try_from((epoch_secs.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0)
 }
 
 fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {

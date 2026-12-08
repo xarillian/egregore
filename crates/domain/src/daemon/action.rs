@@ -2,7 +2,7 @@
 
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
-use crate::ports::{IssueId, ManagedWorktree, RepoId};
+use crate::ports::{ClosedIssue, IssueId, ManagedWorktree, RepoId};
 
 /// One change a watcher decided on, which only the pass's executor carries out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +18,8 @@ pub enum Action {
     Launch { plan: DispatchPlan, episode: u64 },
     /// Marks an issue as claimed by the agent launched on it in the same `episode`.
     Claim { repo: RepoId, issue_id: IssueId, episode: u64 },
+    /// Removes the factory stage labels from a closed issue.
+    ReleaseIssue { repo: RepoId, issue: ClosedIssue },
 }
 
 /// Names one action on one event, such as the second repair of a head commit.
@@ -39,7 +41,10 @@ impl Action {
     #[must_use]
     pub const fn repo(&self) -> &RepoId {
         match self {
-            Self::RemoveWorktree { repo, .. } | Self::PauseDispatch { repo, .. } | Self::Claim { repo, .. } => repo,
+            Self::RemoveWorktree { repo, .. }
+            | Self::PauseDispatch { repo, .. }
+            | Self::Claim { repo, .. }
+            | Self::ReleaseIssue { repo, .. } => repo,
             Self::RepairCi { candidate, .. } => &candidate.repo,
             Self::Launch { plan, .. } => &plan.issue.repo,
         }
@@ -63,6 +68,9 @@ impl Action {
             }
             Self::Claim { repo, issue_id, episode } => {
                 key(CLAIM, issue_subject(repo, issue_id), episode_event(*episode))
+            }
+            Self::ReleaseIssue { repo, issue } => {
+                key("release", issue_subject(repo, &issue.id), format!("closed at {}", issue.closed_at))
             }
         }
     }

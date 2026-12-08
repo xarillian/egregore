@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::daemon::action::{Action, CLAIM, issue_subject};
 use egregore_domain::daemon::snapshot::{ProjectSnapshot, Snapshot, WorktreeState};
-use egregore_domain::daemon::watchers::{CiRepair, Dispatch, Watcher, WorktreeCleanup};
+use egregore_domain::daemon::watchers::{
+    CiRepair, ClaimRelease, Dispatch, Watcher, WorktreeCleanup, forecast_dispatch,
+};
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::CleanupReason;
 use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
-    AgentLaunchSpec, CiFailure, HeadCi, IssueId, LedgerStore, ManagedWorktree, OpenPullRequest, PullRequestBranchState,
-    RepoId, TerminalInfo,
+    AgentLaunchSpec, CiFailure, ClosedIssue, HeadCi, IssueId, LedgerStore, ManagedWorktree, OpenPullRequest,
+    PullRequestBranchState, RepoId, TerminalInfo,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -36,6 +38,7 @@ fn project() -> ProjectSnapshot {
         repo: repo(),
         default_branch_failure: None,
         issues: Vec::new(),
+        closed_issues: Vec::new(),
         open_prs: Vec::new(),
         closed_prs: Vec::new(),
         worktrees: Vec::new(),
@@ -67,7 +70,14 @@ fn worktree(slug: &str, pull_request: PullRequestBranchState) -> WorktreeState {
 
 fn terminal(address: &str, cwd: &str, harness: Option<&str>) -> TerminalInfo {
     let labels = harness.map(|h| BTreeMap::from([("egregore.harness".to_owned(), h.to_owned())])).unwrap_or_default();
-    TerminalInfo { address: address.to_owned(), cwd: PathBuf::from(cwd), status_state: "idle".to_owned(), labels }
+    let status_state = "idle".to_owned();
+    TerminalInfo {
+        address: address.to_owned(),
+        cwd: PathBuf::from(cwd),
+        status_state,
+        labels,
+        activity: Default::default(),
+    }
 }
 
 fn issue(number: u64, stage: IssueStage) -> QueuedIssue {
@@ -188,7 +198,10 @@ fn dispatch_launches_and_claims_each_ready_issue_while_slots_last() -> TestResul
         .map(|action| match action {
             Action::Launch { plan, episode } => format!("launch {} episode {episode}", plan.issue.issue_id),
             Action::Claim { issue_id, episode, .. } => format!("claim {issue_id} episode {episode}"),
-            other @ (Action::RemoveWorktree { .. } | Action::PauseDispatch { .. } | Action::RepairCi { .. }) => {
+            other @ (Action::RemoveWorktree { .. }
+            | Action::PauseDispatch { .. }
+            | Action::RepairCi { .. }
+            | Action::ReleaseIssue { .. }) => {
                 format!("{other:?}")
             }
         })
@@ -262,5 +275,66 @@ fn ci_repair_names_the_next_attempt_and_skips_a_branch_an_agent_works_on() -> Te
         })
         .collect();
     assert_eq!(repairs, [(21, 2)]);
+    Ok(())
+}
+
+#[test]
+fn claim_release_releases_a_closed_issue_once_for_each_time_it_closed() -> TestResult {
+    let closed = |closed_at: &str| ClosedIssue {
+        id: IssueId::GitHub(30),
+        closed_at: closed_at.to_owned(),
+        labels: vec!["egregore:in-progress".to_owned()],
+    };
+    let mut state = project();
+    state.closed_issues = vec![closed("2026-12-03T00:00:00Z")];
+    let mut reopened = project();
+    reopened.closed_issues = vec![closed("2026-12-05T00:00:00Z")];
+
+    let first = watch(&ClaimRelease, &config(1)?, &snapshot(state))?;
+    let again = watch(&ClaimRelease, &config(1)?, &snapshot(reopened))?;
+
+    assert_eq!(first, [Action::ReleaseIssue { repo: repo(), issue: closed("2026-12-03T00:00:00Z") }]);
+    let keys: Vec<String> = first.iter().chain(&again).map(|action| action.key().event).collect();
+    assert_eq!(keys, ["closed at 2026-12-03T00:00:00Z", "closed at 2026-12-05T00:00:00Z"]);
+    Ok(())
+}
+
+#[test]
+fn the_dispatch_forecast_names_why_each_ready_issue_it_cannot_dispatch_waits() -> TestResult {
+    let config = DaemonConfig::parse(
+        "[[projects]]\nrepo = \"acme/app\"\npath = \"/repo\"\nmax_concurrent = 1\n\n\
+         [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+    )?;
+    let in_repo = |number: u64, slug: &str| -> TestResult<QueuedIssue> {
+        Ok(QueuedIssue { repo: RepoId::parse(slug)?, ..issue(number, IssueStage::Ready) })
+    };
+    let mut app = project();
+    app.issues = vec![issue(1, IssueStage::Ready), issue(2, IssueStage::Ready), issue(3, IssueStage::Ready)];
+    app.issues[0].open_blockers = vec!["#99".to_owned()];
+    let mut other = project();
+    other.repo = RepoId::parse("acme/other")?;
+    other.issues = vec![in_repo(4, "acme/other")?];
+    let mut red = project();
+    red.repo = RepoId::parse("acme/red")?;
+    red.default_branch_failure = Some("https://ci.example/red".to_owned());
+    red.issues = vec![in_repo(5, "acme/red")?];
+    let mut snapshot = snapshot(app);
+    snapshot.projects.extend([other, red]);
+
+    let forecast = forecast_dispatch(&config, &snapshot);
+
+    let dispatched: Vec<String> = forecast.dispatched.iter().map(|plan| plan.issue.issue_id.to_string()).collect();
+    let waiting: Vec<String> =
+        forecast.waiting.iter().map(|w| format!("{}{}: {}", w.issue.repo, w.issue.issue_id, w.reason)).collect();
+    assert_eq!(dispatched, ["#2"]);
+    assert_eq!(
+        waiting,
+        [
+            "acme/app#1: blocked by #99",
+            "acme/app#3: project already runs its max_concurrent of 1",
+            "acme/other#4: no free harness slot",
+            "acme/red#5: default branch CI is red",
+        ]
+    );
     Ok(())
 }

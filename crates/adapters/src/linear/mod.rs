@@ -10,8 +10,8 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
-    CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RepoId,
-    TrackerIssue,
+    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
+    IssueTransition, RepoId, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 
@@ -391,6 +391,15 @@ impl IssueTracker for LinearAdapter {
         let raw = self.fetch_raw_issue(identifier)?;
         self.move_to_state(&raw, &self.states.claimed)?;
         Ok(IssueTransition::State { to: self.states.claimed.clone() })
+    }
+
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
+        // A Linear issue's stage is its workflow state, which closing the issue replaces.
+        Ok(Vec::new())
+    }
+
+    fn release_issue(&self, id: &IssueId, _labels: &[String]) -> Result<()> {
+        Err(Error::Tracker(format!("Linear issue {id} has no stage labels to release")))
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {

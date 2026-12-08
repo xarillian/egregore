@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::daemon::action::{Action, CLAIM, issue_subject};
 use crate::daemon::snapshot::{HARNESS_LABEL, Snapshot, WorktreeState, is_busy_status};
 use crate::daemon::{
-    ActiveHarnessState, DaemonConfig, IssueStage, QueuedIssue, select_ci_repairs, select_next_dispatch,
-    select_repair_harness,
+    ActiveHarnessState, DaemonConfig, DispatchForecast, IssueStage, QueuedIssue, select_ci_repairs,
+    select_next_dispatch, select_repair_harness, waiting_issues,
 };
 use crate::daemon_log::CleanupReason;
 use crate::error::Result;
@@ -26,8 +26,13 @@ pub trait Watcher {
     fn watch(&self, config: &DaemonConfig, snapshot: &Snapshot, ledger: &dyn LedgerStore) -> Result<Vec<Action>>;
 }
 
-/// The watchers every pass runs, in order: cleanup frees worktrees and slots before repairs and dispatch claim them.
-pub const DEFAULT_WATCHERS: [&dyn Watcher; 3] = [&WorktreeCleanup, &CiRepair, &Dispatch];
+/// The watchers every pass runs, in order: release and cleanup tidy closed issues and finished worktrees, and cleanup
+/// frees slots before repairs and dispatch claim them.
+pub const DEFAULT_WATCHERS: [&dyn Watcher; 4] = [&ClaimRelease, &WorktreeCleanup, &CiRepair, &Dispatch];
+
+/// Removes the factory stage labels from closed issues.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClaimRelease;
 
 /// Removes clean worktrees whose pull request merged or closed.
 #[derive(Debug, Clone, Copy, Default)]
@@ -40,6 +45,20 @@ pub struct CiRepair;
 /// Pauses projects with a red default branch and launches agents on ready issues.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Dispatch;
+
+impl Watcher for ClaimRelease {
+    fn name(&self) -> &'static str {
+        "claim release"
+    }
+
+    fn watch(&self, _config: &DaemonConfig, snapshot: &Snapshot, _ledger: &dyn LedgerStore) -> Result<Vec<Action>> {
+        let releases = snapshot.projects.iter().flat_map(|project| {
+            let repo = &project.repo;
+            project.closed_issues.iter().map(|issue| Action::ReleaseIssue { repo: repo.clone(), issue: issue.clone() })
+        });
+        Ok(releases.collect())
+    }
+}
 
 impl Watcher for WorktreeCleanup {
     fn name(&self) -> &'static str {
@@ -144,45 +163,53 @@ impl Watcher for Dispatch {
     }
 
     fn watch(&self, config: &DaemonConfig, snapshot: &Snapshot, ledger: &dyn LedgerStore) -> Result<Vec<Action>> {
-        let mut actions = Vec::new();
-        let mut green_repos = BTreeSet::new();
-        for project in &snapshot.projects {
-            match &project.default_branch_failure {
-                Some(url) => {
-                    actions.push(Action::PauseDispatch { repo: project.repo.clone(), failed_run_url: url.clone() })
-                }
-                None => {
-                    green_repos.insert(project.repo.clone());
-                }
-            }
-        }
-
-        let mut queued: Vec<QueuedIssue> = snapshot
+        let mut actions: Vec<Action> = snapshot
             .projects
             .iter()
-            .flat_map(|project| &project.issues)
-            .filter(|issue| issue.stage == IssueStage::Ready)
-            .cloned()
+            .filter_map(|project| {
+                let failed_run_url = project.default_branch_failure.clone()?;
+                Some(Action::PauseDispatch { repo: project.repo.clone(), failed_run_url })
+            })
             .collect();
-        let mut slots = Slots::count(config, snapshot);
-        while let Some(plan) = select_next_dispatch(
-            config,
-            &slots.harnesses,
-            &slots.repo_counts,
-            &green_repos,
-            &queued,
-            snapshot.current_hour,
-        ) {
+        for plan in forecast_dispatch(config, snapshot).dispatched {
             let (repo, issue_id) = (plan.issue.repo.clone(), plan.issue.issue_id.clone());
             // An issue claimed and later sent back to the queue starts a new episode, so it can launch again.
             let episode = ledger.count_actions(CLAIM, &issue_subject(&repo, &issue_id))?;
-            slots.occupy(&plan.harness, &repo);
-            queued.retain(|q| !(q.repo == repo && q.issue_id == issue_id));
             actions.push(Action::Launch { plan, episode });
             actions.push(Action::Claim { repo, issue_id, episode });
         }
         Ok(actions)
     }
+}
+
+/// Plans the launches dispatch would make from `snapshot`, in order, and names why each other ready issue waits.
+#[must_use]
+pub fn forecast_dispatch(config: &DaemonConfig, snapshot: &Snapshot) -> DispatchForecast {
+    let green_repos: BTreeSet<RepoId> = snapshot
+        .projects
+        .iter()
+        .filter(|project| project.default_branch_failure.is_none())
+        .map(|project| project.repo.clone())
+        .collect();
+    let mut queued: Vec<QueuedIssue> = snapshot
+        .projects
+        .iter()
+        .flat_map(|project| &project.issues)
+        .filter(|issue| issue.stage == IssueStage::Ready)
+        .cloned()
+        .collect();
+    let mut slots = Slots::count(config, snapshot);
+    let mut dispatched = Vec::new();
+    while let Some(plan) =
+        select_next_dispatch(config, &slots.harnesses, &slots.repo_counts, &green_repos, &queued, snapshot.current_hour)
+    {
+        slots.occupy(&plan.harness, &plan.issue.repo);
+        queued.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
+        dispatched.push(plan);
+    }
+    let waiting =
+        waiting_issues(config, &slots.harnesses, &slots.repo_counts, &green_repos, &queued, snapshot.current_hour);
+    DispatchForecast { dispatched, waiting }
 }
 
 /// Busy harness slots and per-repository run counts, updated as a watcher plans launches.

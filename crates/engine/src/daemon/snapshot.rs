@@ -8,20 +8,34 @@ use egregore_domain::error::Result;
 
 use super::{DaemonDeps, ProjectHandle};
 
-/// Reads the live terminals, the harnesses in cooldown, and every project, then marks this pass as the one later
-/// passes count new comments and closed pull requests from.
-pub(super) fn read(
+/// Reads the snapshot for a pass, then marks this pass as the one later passes count new comments and closed pull
+/// requests from.
+pub(super) fn read_for_pass(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     current_hour: u8,
     now_epoch_secs: u64,
 ) -> Result<Snapshot> {
+    let since = deps.check(None, "read last pass time", deps.ledger.last_pass_at())?;
+    let snapshot = read(config, projects, deps, since, current_hour, now_epoch_secs)?;
+    deps.check(None, "record pass time", deps.ledger.record_pass(now_epoch_secs))?;
+    Ok(snapshot)
+}
+
+/// Reads the live terminals, the harnesses in cooldown, and every project, with the comments and closed pull requests
+/// that came after `since`, or none when `since` is `None`.
+pub(crate) fn read(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    since: Option<u64>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<Snapshot> {
     let terminals = deps.check(None, "list terminals", deps.launcher.list_terminals())?;
     let cooling_harnesses = read_cooldowns(config, deps, now_epoch_secs)?;
-    let since = deps.check(None, "read last pass time", deps.ledger.last_pass_at())?;
     let projects = projects.iter().map(|project| read_project(project, deps, since)).collect::<Result<Vec<_>>>()?;
-    deps.check(None, "record pass time", deps.ledger.record_pass(now_epoch_secs))?;
     Ok(Snapshot {
         projects,
         terminals,
@@ -48,13 +62,22 @@ fn read_project(project: &ProjectHandle<'_>, deps: &DaemonDeps<'_>, since: Optio
     let failure = forge.default_branch_failure(&project.config.default_branch);
     let default_branch_failure = deps.check(repo, "read default branch CI", failure)?;
     let issues = read_issues(project, deps)?;
+    let closed_issues = deps.check(repo, "list closed issues", project.tracker.list_closed_unreleased_issues())?;
     let open_prs = deps.check(repo, "list open pull requests", forge.list_open_pull_requests(since))?;
     let closed_prs = match since {
         Some(since) => deps.check(repo, "list closed pull requests", forge.list_closed_pull_requests(since))?,
         None => Vec::new(),
     };
     let worktrees = read_worktrees(project, deps)?;
-    Ok(ProjectSnapshot { repo: project.repo.clone(), default_branch_failure, issues, open_prs, closed_prs, worktrees })
+    Ok(ProjectSnapshot {
+        repo: project.repo.clone(),
+        default_branch_failure,
+        issues,
+        closed_issues,
+        open_prs,
+        closed_prs,
+        worktrees,
+    })
 }
 
 fn read_issues(project: &ProjectHandle<'_>, deps: &DaemonDeps<'_>) -> Result<Vec<QueuedIssue>> {
