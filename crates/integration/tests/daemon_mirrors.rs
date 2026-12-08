@@ -435,7 +435,7 @@ impl Reconciler for DiffRecorder<'_> {
 }
 
 #[test]
-fn world_diff_reports_ci_triage_comment_and_close_transitions_across_passes() {
+fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
     let (_bare, work) = setup_repo("multi-pass-diff").expect("setup");
     let hc_bin = fake_hc(&work).expect("fake hc");
     let pass_two = Arc::new(AtomicBool::new(false));
@@ -496,16 +496,6 @@ fn world_diff_reports_ci_triage_comment_and_close_transitions_across_passes() {
         ("POST", "/graphql") => {
             (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned())
         }
-        ("GET", p) if p.starts_with("/repos/acme/app/issues/comments") => (
-            200,
-            serde_json::json!([{
-                "issue_url": "https://api.github.com/repos/acme/app/issues/7",
-                "body": "Please rebase",
-                "created_at": "2026-12-07T00:02:00Z",
-                "user": { "login": "xarillian", "type": "User" }
-            }])
-            .to_string(),
-        ),
         ("GET", p) if p.starts_with("/repos/acme/app/pulls?state=closed") => (
             200,
             serde_json::json!([{
@@ -554,8 +544,6 @@ fn world_diff_reports_ci_triage_comment_and_close_transitions_across_passes() {
     assert!(matches!(p2.ci_changed[0].current, HeadCi::Failed(_)));
     assert_eq!(p2.triage_changed.len(), 1);
     assert_eq!(p2.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
-    assert_eq!(p2.new_comments.len(), 1);
-    assert_eq!(p2.new_comments[0].comments[0].body, "Please rebase");
     assert_eq!(p2.closed_prs.len(), 1);
     assert_eq!(p2.closed_prs[0].number, 4);
     assert!(p2.closed_prs[0].merged);
@@ -614,17 +602,6 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ("GET", "/api/v4/projects/group%2Fapp/repository/statuses/sha-8?name=Review%20triage&per_page=20") => {
             (200, serde_json::json!([{ "id": 1, "status": "success", "description": "Pass" }]).to_string())
         }
-        ("GET", "/api/v4/projects/group%2Fapp/merge_requests/8/notes?per_page=100") => (
-            200,
-            serde_json::json!([{
-                "id": 10,
-                "body": "Looks good",
-                "created_at": "2026-12-07T00:05:00Z",
-                "system": false,
-                "author": { "username": "xarillian", "bot": false }
-            }])
-            .to_string(),
-        ),
         ("GET", p) if p.contains("/merge_requests?state=all") => (
             200,
             serde_json::json!([{
@@ -650,12 +627,11 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     assert_eq!(issues[0].stage, IssueStage::Triage);
     assert_eq!(issues[1].stage, IssueStage::Ready);
 
-    let open_mrs = adapter.list_open_pull_requests(Some(1_796_601_600)).expect("open MRs");
+    let open_mrs = adapter.list_open_pull_requests().expect("open MRs");
     assert_eq!(open_mrs.len(), 1);
     assert_eq!(open_mrs[0].base_ref, "main");
     assert_eq!(open_mrs[0].ci, HeadCi::Passed);
     assert_eq!(open_mrs[0].review_triage.as_ref().map(|v| v.state.as_str()), Some("success"));
-    assert_eq!(open_mrs[0].new_comments.len(), 1);
 
     let closed_mrs = adapter.list_closed_pull_requests(1_796_601_600).expect("closed MRs");
     assert_eq!(closed_mrs.len(), 1);

@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use crate::daemon::WaitReason;
+use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::error::Error;
 use crate::labels::Priority;
-use crate::ports::{AgentStage, IssueId, IssueTransition, RepoId, StatusVerdict};
+use crate::ports::{AgentStage, ForgeComment, IssueId, IssueTransition, RepoId, StatusVerdict};
 
 /// One action or outcome of a daemon pass, written as one line of the daemon log.
 #[derive(Debug)]
@@ -65,6 +66,19 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         terminal: &'a str,
         verdict: &'a StatusVerdict,
+    },
+    CommentsMessaged {
+        batch: &'a CommentBatch,
+        terminal: &'a str,
+    },
+    CommentsLaunched {
+        batch: &'a CommentBatch,
+        agent: &'a AgentTerminal,
+    },
+    CommentSkipped {
+        repo: &'a RepoId,
+        comment: &'a ForgeComment,
+        reason: SkipReason,
     },
     WorktreeRemoved {
         worktree: &'a Path,
@@ -203,6 +217,16 @@ impl DaemonEvent<'_> {
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
                 verdict.state, verdict.description
             ),
+            Self::CommentsMessaged { batch, terminal } => {
+                format!("Handed {} to terminal {terminal}: {}.", describe_batch(batch), batch_links(batch))
+            }
+            Self::CommentsLaunched { batch, agent } => format!(
+                "Handed {} to a new agent {}: {}.",
+                describe_batch(batch),
+                describe_agent(agent),
+                batch_links(batch)
+            ),
+            Self::CommentSkipped { repo, comment, reason } => describe_skipped_comment(repo, comment, *reason),
             Self::WorktreeRemoved { worktree, branch, reason } => {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }
@@ -282,6 +306,27 @@ fn describe_agent(agent: &AgentTerminal) -> String {
     format!("in terminal {address} ({name}) with {harness}, model {model}, effort {effort}, on branch {branch}")
 }
 
+fn describe_batch(batch: &CommentBatch) -> String {
+    let count = match batch.comments.len() {
+        1 => "1 comment".to_owned(),
+        n => format!("{n} comments"),
+    };
+    format!("{count} on {} {}", batch.repo, batch.work.describe())
+}
+
+fn batch_links(batch: &CommentBatch) -> String {
+    let links: Vec<&str> = batch.comments.iter().map(|comment| comment.url.as_str()).collect();
+    links.join(", ")
+}
+
+fn describe_skipped_comment(repo: &RepoId, comment: &ForgeComment, reason: SkipReason) -> String {
+    let skipped = format!("Skipped comment {} on {repo} {}", comment.url, comment.target);
+    match reason {
+        SkipReason::NoWriteAccess => format!("{skipped} by {}, who lacks write access.", comment.author),
+        SkipReason::OwnComment => format!("{skipped} because it is the agent's own comment."),
+    }
+}
+
 fn describe_claim(issue: &str, transition: &IssueTransition) -> String {
     match transition {
         IssueTransition::Labels { removed, added } => {
@@ -310,9 +355,12 @@ mod tests {
 
     use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally};
     use crate::daemon::WaitReason;
+    use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
     use crate::error::Error;
     use crate::labels::Priority;
-    use crate::ports::{AgentStage, IssueId, IssueTransition, RepoId, StatusVerdict};
+    use crate::ports::{
+        AgentStage, CommentKind, CommentTarget, ForgeComment, IssueId, IssueTransition, RepoId, StatusVerdict,
+    };
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("slug")
@@ -511,6 +559,94 @@ mod tests {
             line,
             "Told terminal t10p that review triage on acme/green pull request #106 is now success: Bypassed by the \
              maintainer"
+        );
+    }
+
+    fn forge_comment(id: u64, author: &str, target: CommentTarget) -> ForgeComment {
+        ForgeComment {
+            id,
+            kind: CommentKind::Comment,
+            target,
+            author: author.to_owned(),
+            author_can_write: true,
+            body: "Please rebase.".to_owned(),
+            url: format!("https://github.com/acme/green/pull/12#c{id}"),
+            created_at_epoch_secs: 100,
+            location: None,
+        }
+    }
+
+    fn batch(work: BranchWork, comments: Vec<ForgeComment>) -> CommentBatch {
+        CommentBatch {
+            repo: repo("acme/green"),
+            branch: "egregore/issue-11".to_owned(),
+            work,
+            title: String::new(),
+            comments,
+        }
+    }
+
+    #[test]
+    fn a_comment_message_names_the_pull_request_and_issue_the_comment_links_and_the_terminal() {
+        let both = batch(
+            BranchWork::Issue { issue: IssueId::GitHub(11), pull_request: Some(12) },
+            vec![
+                forge_comment(1, "xarillian", CommentTarget::PullRequest(12)),
+                forge_comment(2, "xarillian", CommentTarget::Issue(11)),
+            ],
+        );
+
+        let line = describe(&DaemonEvent::CommentsMessaged { batch: &both, terminal: "t42" });
+
+        assert_eq!(
+            line,
+            "Handed 2 comments on acme/green pull request #12 and issue #11 to terminal t42: \
+             https://github.com/acme/green/pull/12#c1, https://github.com/acme/green/pull/12#c2."
+        );
+    }
+
+    #[test]
+    fn a_comment_launch_names_the_issue_the_new_agent_and_the_comment_link() {
+        let (agent, one) = (
+            agent(),
+            batch(
+                BranchWork::Issue { issue: IssueId::GitHub(11), pull_request: None },
+                vec![forge_comment(3, "xarillian", CommentTarget::Issue(11))],
+            ),
+        );
+
+        let line = describe(&DaemonEvent::CommentsLaunched { batch: &one, agent: &agent });
+
+        assert_eq!(
+            line,
+            "Handed 1 comment on acme/green issue #11 to a new agent in terminal t42 (issue-11) with claude, model \
+             opus, effort high, on branch egregore/issue-11: https://github.com/acme/green/pull/12#c3."
+        );
+    }
+
+    #[test]
+    fn a_skipped_comment_names_its_link_target_and_why() {
+        let green = repo("acme/green");
+        let reader = forge_comment(4, "mallory", CommentTarget::PullRequest(12));
+        let own = forge_comment(5, "xarillian", CommentTarget::Issue(11));
+
+        let unwritable = describe(&DaemonEvent::CommentSkipped {
+            repo: &green,
+            comment: &reader,
+            reason: SkipReason::NoWriteAccess,
+        });
+        let echoed =
+            describe(&DaemonEvent::CommentSkipped { repo: &green, comment: &own, reason: SkipReason::OwnComment });
+
+        assert_eq!(
+            unwritable,
+            "Skipped comment https://github.com/acme/green/pull/12#c4 on acme/green pull request #12 by mallory, who \
+             lacks write access."
+        );
+        assert_eq!(
+            echoed,
+            "Skipped comment https://github.com/acme/green/pull/12#c5 on acme/green issue #11 because it is the agent's \
+             own comment."
         );
     }
 
