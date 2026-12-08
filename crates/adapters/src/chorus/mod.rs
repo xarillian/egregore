@@ -23,8 +23,8 @@ pub use queue::DecisionQueue;
 const DECISION_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EXCERPT_CHARS: usize = 200;
-// Clef-Flash measured about 3.2 bytes per token on egregore's own diffs; 3 errs toward refusing a request that would
-// barely fit over loading a model only to have it fail.
+// Clef-Flash measured about 3.2 bytes per token on egregore's own diffs, so 3 errs toward refusing a request that
+// would barely fit over loading a model only to have it fail.
 const BYTES_PER_TOKEN: usize = 3;
 
 /// Runs one `chorus-decide` process per request, which loads the model, answers one JSON line, and exits.
@@ -49,7 +49,7 @@ struct Finished {
     stderr: String,
 }
 
-/// One stdout line: answers on success, or the error that kept the model from answering.
+/// One stdout line holding either answers on success or the error that kept the model from answering.
 #[derive(Debug, Deserialize)]
 struct DecideLine {
     answers: Option<BTreeMap<String, ClassifierAnswer>>,
@@ -137,7 +137,6 @@ impl ChorusDecideAdapter {
             })
     }
 
-    /// Waits for `child` to exit, stopping it once the timeout passes.
     fn wait(&self, child: &mut Child) -> Result<ExitStatus> {
         let started = Instant::now();
         loop {

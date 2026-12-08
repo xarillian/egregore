@@ -97,7 +97,7 @@ impl GitHubAdapter {
     }
 
     fn remove_label(&self, number: u64, label: &str) -> Result<()> {
-        let encoded = encode_path_segment(label);
+        let encoded = crate::encode_path_segment(label);
         let path = format!("/repos/{}/{}/issues/{number}/labels/{encoded}", self.repo.owner, self.repo.name);
         let url = format!("{}{path}", self.rest_base_url);
         let mut response =
@@ -460,7 +460,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
-        let encoded = encode_path_segment(branch);
+        let encoded = crate::encode_path_segment(branch);
         let path = format!("/repos/{}/{}/actions/runs?branch={encoded}&per_page=20", self.repo.owner, self.repo.name);
         let raw: RestWorkflowRuns = self.rest_json("GET", &path, Option::<&()>::None)?;
         let latest_ci = raw.workflow_runs.into_iter().find(|run| run.name == "CI" && run.conclusion.is_some());
@@ -468,7 +468,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let head = encode_path_segment(&format!("{}:{branch}", self.repo.owner));
+        let head = crate::encode_path_segment(&format!("{}:{branch}", self.repo.owner));
         let path = format!("/repos/{}/{}/pulls?head={head}&state=all&per_page=10", self.repo.owner, self.repo.name);
         let prs: Vec<RestBranchPr> = self.rest_json("GET", &path, Option::<&()>::None)?;
         if prs.iter().any(|pr| pr.state == "open") {
@@ -549,7 +549,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn branch_rulesets(&self, branch: &str) -> Result<Vec<BranchRuleset>> {
-        let encoded = encode_path_segment(branch);
+        let encoded = crate::encode_path_segment(branch);
         let path = format!("/repos/{}/{}/rules/branches/{encoded}?per_page=100", self.repo.owner, self.repo.name);
         let rules: Vec<RestBranchRule> = self.rest_json("GET", &path, Option::<&()>::None)?;
         let mut ids: Vec<u64> = rules
@@ -608,7 +608,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>> {
-        let encoded = encode_path_segment(environment);
+        let encoded = crate::encode_path_segment(environment);
         let path = format!("/repos/{}/{}/environments/{encoded}/secrets?per_page=100", self.repo.owner, self.repo.name);
         let url = format!("{}{path}", self.rest_base_url);
         let mut response =
@@ -657,7 +657,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
-        let encoded = encode_path_segment(spec.name);
+        let encoded = crate::encode_path_segment(spec.name);
         let path = format!("/repos/{}/{}/labels/{encoded}", self.repo.owner, self.repo.name);
         let payload = serde_json::json!({
             "new_name": spec.name,
@@ -699,18 +699,6 @@ fn require_check(rules: &mut Vec<RestRule>, check: &RequiredCheck) -> Result<()>
     };
     parameters.insert(REQUIRED_STATUS_CHECKS.to_owned(), checks);
     Ok(())
-}
-
-fn encode_path_segment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
 }
 
 #[derive(Debug, Deserialize)]
@@ -1006,15 +994,4 @@ struct GraphQlReadyIssue {
     issue_type: Option<NamedNode>,
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::encode_path_segment;
-
-    #[test]
-    fn encodes_colon_and_spaces_for_label_urls() {
-        assert_eq!(encode_path_segment("egregore:triage"), "egregore%3Atriage");
-        assert_eq!(encode_path_segment("area: parity"), "area%3A%20parity");
-    }
 }

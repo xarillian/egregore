@@ -3,6 +3,11 @@
 //! Concrete adapters implementing `egregore-domain` ports for GitHub, Linear, Jev, local decision models, CLI
 //! harnesses, git, and SQLite.
 
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use egregore_domain::error::{Error, Result};
+
 pub mod chorus;
 pub mod daemon_log;
 pub mod email;
@@ -17,24 +22,56 @@ pub mod linear;
 pub mod sleep;
 pub mod worktree;
 
-/// Parses an RFC 3339 / ISO-8601 UTC date-time prefix (`YYYY-MM-DDTHH:MM:SS...`) into Unix epoch seconds.
+/// Parses an RFC 3339 timestamp into Unix epoch seconds.
 pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
-    let year: i64 = iso.get(0..4)?.parse().ok()?;
-    let month: i64 = iso.get(5..7)?.parse().ok()?;
-    let day: i64 = iso.get(8..10)?.parse().ok()?;
-    let hour: i64 = iso.get(11..13)?.parse().ok()?;
-    let minute: i64 = iso.get(14..16)?.parse().ok()?;
-    let second: i64 = iso.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59 {
-        return None;
+    let ts: jiff::Timestamp = iso.parse().ok()?;
+    u64::try_from(ts.as_second()).ok()
+}
+
+/// Resolves `$<env_var>/egregore/<leaf>`, falling back to `$HOME/<fallback_under_home...>/egregore/<leaf>`.
+pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, purpose: &str) -> Result<PathBuf> {
+    if let Ok(xdg) = std::env::var(env_var)
+        && !xdg.is_empty()
+    {
+        return Ok(PathBuf::from(xdg).join("egregore").join(leaf));
+    }
+    let home = std::env::var("HOME")
+        .map_err(|err| Error::Config(format!("neither {env_var} nor HOME is set for {purpose}: {err}")))?;
+    let mut path = PathBuf::from(home);
+    for segment in fallback_under_home {
+        path.push(segment);
+    }
+    Ok(path.join("egregore").join(leaf))
+}
+
+/// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
+pub(crate) fn encode_path_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _res = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{encode_path_segment, parse_rfc3339_epoch_secs};
+
+    #[test]
+    fn parses_rfc3339_timestamps_with_utc_or_numeric_offsets() {
+        assert_eq!(parse_rfc3339_epoch_secs("2023-11-14T22:13:20Z"), Some(1_700_000_000));
+        assert_eq!(parse_rfc3339_epoch_secs("2023-11-14T16:13:20-06:00"), Some(1_700_000_000));
+        assert_eq!(parse_rfc3339_epoch_secs("not-a-timestamp"), None);
     }
 
-    let adj_year = year - i64::from(month <= 2);
-    let era = adj_year.div_euclid(400);
-    let yoe = adj_year.rem_euclid(400);
-    let adj_month = month + if month > 2 { -3 } else { 9 };
-    let doy = (153 * adj_month + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+    #[test]
+    fn encodes_colon_and_spaces_for_path_segments() {
+        assert_eq!(encode_path_segment("egregore:triage"), "egregore%3Atriage");
+        assert_eq!(encode_path_segment("area: parity"), "area%3A%20parity");
+        assert_eq!(encode_path_segment("acme/platform/payments"), "acme%2Fplatform%2Fpayments");
+    }
 }
