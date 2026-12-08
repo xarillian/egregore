@@ -150,8 +150,7 @@ fn stalled_issues(
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {
             continue;
         }
-        let default_branch = format!("egregore/{}", issue.issue_id.worktree_slug());
-        let expected_branch = issue.branch_hint.as_deref().unwrap_or(&default_branch);
+        let expected_branch = issue.branch();
         let unpushed = match worktrees.iter().find(|state| state.worktree.branch == expected_branch) {
             Some(state) => {
                 let commits = deps.check(
