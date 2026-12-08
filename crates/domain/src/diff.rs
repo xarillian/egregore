@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-/// Most generated files [`ChangeDiff::for_model`] names; it counts the rest.
+/// Maximum generated files [`ChangeDiff::for_model`] names before counting the rest.
 const NAMED_GENERATED_FILES: usize = 20;
 
 /// A change's unified diff without its generated files, and the generated files it also touches.
@@ -15,7 +15,7 @@ pub struct ChangeDiff {
 }
 
 impl ChangeDiff {
-    /// Counts the lines the authored diff adds or removes; generated files never count.
+    /// Counts the lines the authored diff adds or removes, excluding generated files.
     #[must_use]
     pub fn changed_lines(&self) -> usize {
         changed_lines(&self.authored)
@@ -31,7 +31,7 @@ impl ChangeDiff {
         }
     }
 
-    /// Renders what the decision model judges: the authored diff, then a note naming the generated files left out.
+    /// Renders the authored diff followed by a note naming any generated files left out.
     #[must_use]
     pub fn for_model(&self) -> String {
         if self.generated.is_empty() {

@@ -5,7 +5,12 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
+
+// Serialize executable writes against child `fork` + `exec` so a concurrent test thread cannot
+// inherit an open writable fd to a copied binary and trigger `ETXTBSY`.
+static EXEC_LOCK: Mutex<()> = Mutex::new(());
 
 const HEAD_OF_MAIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -37,11 +42,13 @@ impl Install {
             fs::remove_dir_all(&root)?;
         }
         let install = Self { root };
+        let _guard = EXEC_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fs::create_dir_all(install.root.join("bin"))?;
         fs::create_dir_all(install.root.join("fakes"))?;
         fs::copy(env!("CARGO_BIN_EXE_egregore"), install.binary())?;
         install.fake("git", &format!("printf '%s\\trefs/heads/main\\n' {head}"))?;
         install.fake("cargo", &format!("echo \"$@\" >> '{}'\n{cargo}", install.cargo_log().display()))?;
+        drop(_guard);
         Ok(install)
     }
 
@@ -51,7 +58,9 @@ impl Install {
 
     fn update(&self) -> io::Result<Output> {
         let path = format!("{}:/usr/bin:/bin", self.root.join("fakes").display());
-        Command::new(self.binary()).arg("update").env("PATH", path).output()
+        let mut cmd = Command::new(self.binary());
+        cmd.arg("update").env("PATH", path);
+        run_command(&mut cmd)
     }
 
     /// Returns each `cargo` call's arguments, one call per line.
@@ -82,9 +91,20 @@ fn make_executable(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
+fn run_command(cmd: &mut Command) -> io::Result<Output> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = {
+        let _guard = EXEC_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cmd.spawn()?
+    };
+    child.wait_with_output()
+}
+
 /// Returns `egregore --version` from the binary under test.
 fn version() -> io::Result<String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_egregore")).arg("--version").output()?;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_egregore"));
+    cmd.arg("--version");
+    let output = run_command(&mut cmd)?;
     Ok(text(&output.stdout))
 }
 
@@ -97,7 +117,9 @@ fn built_commit() -> io::Result<String> {
 
 /// Returns the commit of the checkout these tests run in, or `unknown` outside a git checkout.
 fn checkout_commit() -> io::Result<String> {
-    let output = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(env!("CARGO_MANIFEST_DIR")).output()?;
+    let mut cmd = Command::new("git");
+    cmd.args(["rev-parse", "HEAD"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    let output = run_command(&mut cmd)?;
     Ok(if output.status.success() { text(&output.stdout).trim().to_owned() } else { "unknown".to_owned() })
 }
 

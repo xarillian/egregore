@@ -89,17 +89,26 @@ pub fn load_lints(repo_path: &Path) -> Result<Option<BTreeMap<String, ReviewClas
     load_merging_classifiers(&dir, "lint").map(Some)
 }
 
+/// Builds the choice questions a decision model answers for each issue classifier.
+#[must_use]
+pub fn issue_choice_questions(classifiers: &BTreeMap<String, IssueClassifier>) -> BTreeMap<String, ClassifierQuestion> {
+    build_choice_questions(classifiers.iter().map(|(name, c)| (name, &c.instructions, &c.criteria)))
+}
+
 /// Builds the choice questions a decision model answers for each review classifier or lint.
 #[must_use]
 pub fn choice_questions(classifiers: &BTreeMap<String, ReviewClassifier>) -> BTreeMap<String, ClassifierQuestion> {
-    classifiers
-        .iter()
-        .map(|(name, c)| {
-            let question = ClassifierQuestion {
-                kind: "choice",
-                instructions: c.instructions.clone(),
-                criteria: c.criteria.clone(),
-            };
+    build_choice_questions(classifiers.iter().map(|(name, c)| (name, &c.instructions, &c.criteria)))
+}
+
+fn build_choice_questions<'a>(
+    items: impl IntoIterator<Item = (&'a String, &'a String, &'a BTreeMap<String, String>)>,
+) -> BTreeMap<String, ClassifierQuestion> {
+    items
+        .into_iter()
+        .map(|(name, instructions, criteria)| {
+            let question =
+                ClassifierQuestion { kind: "choice", instructions: instructions.clone(), criteria: criteria.clone() };
             (name.clone(), question)
         })
         .collect()
@@ -275,8 +284,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{
-        IssueClassifier, ReviewClassifier, choice_questions, load_issue_classifiers, load_lints,
-        load_review_classifiers, score_issue_answers, score_review_answers,
+        IssueClassifier, ReviewClassifier, choice_questions, issue_choice_questions, load_issue_classifiers,
+        load_lints, load_review_classifiers, score_issue_answers, score_review_answers,
     };
     use crate::config::ProbabilityFloor;
     use crate::ports::ClassifierAnswer;
@@ -399,6 +408,23 @@ mod tests {
         assert_eq!(question.kind, "choice");
         assert_eq!(question.instructions, "Does a comment restate the code?");
         assert_eq!(question.criteria["restates"], "Yes.");
+    }
+
+    #[test]
+    fn issue_choice_questions_carry_each_issue_rubric_under_its_name() {
+        let issue = IssueClassifier {
+            instructions: "Is scope bounded?".to_owned(),
+            criteria: BTreeMap::from([("bounded".to_owned(), "Clear.".to_owned())]),
+            starts_on: vec!["bounded".to_owned()],
+        };
+        let classifiers = BTreeMap::from([("scope".to_owned(), issue)]);
+
+        let questions = issue_choice_questions(&classifiers);
+
+        let question = &questions["scope"];
+        assert_eq!(question.kind, "choice");
+        assert_eq!(question.instructions, "Is scope bounded?");
+        assert_eq!(question.criteria["bounded"], "Clear.");
     }
 
     #[test]

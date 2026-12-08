@@ -45,8 +45,9 @@ use egregore_engine::daemon::{
 use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
-use egregore_engine::lint::{LintDeps, run_lints};
+use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
+use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
@@ -60,7 +61,7 @@ use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
 use update::handle_update;
 
-/// Holds the `--version` text: the package version and the commit it was built from.
+/// Package version and commit SHA embedded at build time.
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 
 #[derive(Parser)]
@@ -153,6 +154,15 @@ enum Commands {
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
+    /// Show running agents, stalled claims, ready-queue outlooks, and open factory pull requests.
+    Status {
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) naming projects and harnesses.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
     /// Synchronize forge labels and, for GitHub, the review triage merge rule and the reusable workflow caller stubs.
     Sync {
         /// Repository slug (`owner/repo`). Required unless `--workflows-only` is set.
@@ -185,18 +195,18 @@ enum Commands {
     },
     /// Judge the working tree's changes against the decision-model lints in `.agents/lints/`.
     ///
-    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run. With `[lint] fallback =
-    /// "local"`, the machine's `[decision].default` judges when the project's model cannot be built or fails a call.
+    /// Exits 0 when every lint passes, 1 when a lint fails, and 2 when the lints cannot run, saying that review triage
+    /// in CI will judge them. With `[lint] fallback = "local"`, the machine's `[decision].default` judges when the
+    /// project's model cannot be built or fails a call.
     Lint {
-        /// Branch or commit to diff from: the diff runs from its merge base with `HEAD` to the working tree (defaults to
-        /// `default_branch` in `.agents/egregore.toml`).
+        /// Branch or commit to diff from (defaults to `default_branch` in `.agents/egregore.toml`).
         #[arg(long)]
         base: Option<String>,
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
-        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config. Naming one
-        /// turns off the `[lint]` fallback.
+        /// Decision model to classify with (`jev` or a name under `[decision.models]` in the machine config). Naming
+        /// one turns off the `[lint]` fallback.
         #[arg(long)]
         decision_model: Option<String>,
         /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
@@ -282,10 +292,10 @@ enum TriageTarget {
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
-        /// Path to the SQLite ledger; triage records no verdict without it.
+        /// Path to the SQLite ledger (triage records no verdict without it).
         #[arg(long)]
         ledger: Option<PathBuf>,
-        /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+        /// Decision model to classify with (`jev` or a name under `[decision.models]` in the machine config).
         #[arg(long)]
         decision_model: Option<String>,
         /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
@@ -318,188 +328,245 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Hook { harness, event, payload, file, head_ref } => {
             handle_hooks(harness.into(), event.into(), payload, file.as_deref(), &head_ref)
         }
-        Commands::File { repo, title, body_file, priority, r#type, labels, triage, repo_path } => {
-            let repo_id = RepoId::parse(&repo)?;
-            let config = ProjectConfig::load_from_repo(&repo_path)?;
-            let tracker = build_tracker(&repo_id, &config)?;
-            let body = fs::read_to_string(&body_file)?;
-            let parsed_priority = match priority.as_deref() {
-                Some(p) => Priority::from_name(p)
-                    .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
-                None => Priority::Unset,
-            };
-            let created_id = create_issue(
-                tracker.as_ref(),
-                &IssueDraft {
-                    title,
-                    body,
-                    priority: parsed_priority,
-                    issue_type: r#type.as_deref().map(IssueType::from_name),
-                    labels,
-                    ready_for_triage: triage,
-                },
-            )?;
-            writeln!(io::stdout().lock(), "Created {repo_id} {created_id}.")?;
-            Ok(ExitCode::SUCCESS)
-        }
+        Commands::File { repo, title, body_file, priority, r#type, labels, triage, repo_path } => handle_file(
+            &repo,
+            title,
+            &body_file,
+            priority.as_deref(),
+            r#type.as_deref(),
+            labels,
+            if triage { FileTriage::Immediate } else { FileTriage::Deferred },
+            &repo_path,
+        ),
         Commands::Open { repo, title, body_file, head, base, repo_path } => {
-            let repo_id = RepoId::parse(&repo)?;
-            let config = ProjectConfig::load_from_repo(&repo_path)?;
-            let forge = build_forge(&repo_id, &config)?;
-            let body = fs::read_to_string(&body_file)?;
-            let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
-            let git = LocalGit::for_forge(config.forge.kind);
-            let connect = lint_model(None, None);
-            let fallback = lint_fallback(None, None);
-            let opened = create_pr(
-                forge.as_ref(),
-                &repo_path,
-                &PullRequestDraft { title, body, head_branch: head, base_branch },
-                &LintDeps { git: &git, connect: &connect, fallback: &fallback },
-            )?;
-            let mut out = io::stdout().lock();
-            if let Some(notice) = opened.notice {
-                writeln!(out, "{notice}")?;
-            }
-            writeln!(out, "Opened PR #{}: {}", opened.pull_request.number, opened.pull_request.url)?;
-            Ok(ExitCode::SUCCESS)
+            handle_open(&repo, title, &body_file, head, base, &repo_path)
         }
         Commands::Run { config, once, interval_secs, ledger } => {
             let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
             handle_run(config.as_deref(), mode, ledger.as_deref())
         }
+        Commands::Status { config, ledger } => handle_status(config.as_deref(), ledger.as_deref()),
         Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
-            let mut out = io::stdout().lock();
-            let config = manifest_or_default(&repo_path)?;
-            if !workflows_only {
-                let slug = repo.ok_or_else(|| {
-                    Error::Validation("--repo <owner/repo> is required unless --workflows-only is set".to_owned())
-                })?;
-                let repo_id = RepoId::parse(&slug)?;
-                let forge = build_forge(&repo_id, &config)?;
-                let report = sync_labels(forge.as_ref())?;
-                writeln!(
-                    out,
-                    "Labels synced on {repo_id}: {} created, {} updated, {} unchanged.",
-                    report.created_labels.len(),
-                    report.updated_labels.len(),
-                    report.unchanged_labels.len()
-                )?;
-                if !labels_only && config.forge.kind == ForgeKind::GitHub {
-                    let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch)?;
-                    writeln!(
-                        out,
-                        "Merge rule on {repo_id}: {}",
-                        describe_merge_rule(&outcome, &config.default_branch)
-                    )?;
-                }
-            }
-            if !labels_only {
-                let files = write_workflow_stubs(&repo_path, &egregore_ref, &config.triage.environment)?;
-                for path in files {
-                    writeln!(out, "Wrote {}", path.display())?;
-                }
-            }
-            Ok(ExitCode::SUCCESS)
+            let scope = match (labels_only, workflows_only) {
+                (true, _) => SyncScope::LabelsOnly,
+                (_, true) => SyncScope::WorkflowsOnly,
+                (false, false) => SyncScope::All,
+            };
+            handle_sync(repo.as_deref(), &repo_path, &egregore_ref, scope)
         }
         Commands::Diagnose { repo, repo_path, config } => {
-            let forge = doctor_forge(repo.as_deref(), &repo_path);
-            let mut findings = match &forge {
-                Ok(forge) => run_doctor(&repo_path, Ok(forge.as_ref())),
-                Err(reason) => run_doctor(&repo_path, Err(reason)),
-            };
-            findings.extend(doctor_decision_models(config.as_deref(), &repo_path));
-            let mut out = io::stdout().lock();
-            let mut all_passed = true;
-            for finding in &findings {
-                let badge = match finding.status {
-                    CheckStatus::Pass => "PASS",
-                    CheckStatus::Skip => "SKIP",
-                    CheckStatus::Fail => {
-                        all_passed = false;
-                        "FAIL"
-                    }
-                };
-                writeln!(out, "[{badge}] {:<20} {}", finding.check, finding.detail)?;
-            }
-            Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+            handle_diagnose(repo.as_deref(), &repo_path, config.as_deref())
         }
         Commands::Update => handle_update(),
         Commands::Lint { base, repo_path, decision_model, config } => {
             Ok(handle_lint(base.as_deref(), &repo_path, decision_model.as_deref(), config.as_deref()))
         }
-        Commands::Tally { ledger } => {
-            let path = match ledger {
-                Some(path) => path,
-                None => SqliteLedger::default_path()?,
-            };
-            let ledger_conn = SqliteLedger::open(&path)?;
-            let stats = ledger_conn.classifier_override_stats()?;
-            let mut out = io::stdout().lock();
-            if stats.is_empty() {
-                writeln!(out, "No review triage verdicts recorded yet in {}.", path.display())?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            writeln!(out, "{:<30} {:<24} {:>6} {:>9} {:>8}", "REPO", "CLASSIFIER", "HOLDS", "OVERRIDES", "RATE")?;
-            for row in stats {
-                let rate = if row.holds == 0 {
-                    0.0
-                } else {
-                    let overrides_f = f64::from(u32::try_from(row.overrides).unwrap_or(u32::MAX));
-                    let holds_f = f64::from(u32::try_from(row.holds).unwrap_or(u32::MAX));
-                    (overrides_f / holds_f) * 100.0
-                };
-                writeln!(
-                    out,
-                    "{:<30} {:<24} {:>6} {:>9} {:>7.1}%",
-                    row.repo, row.classifier, row.holds, row.overrides, rate
-                )?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        Commands::Tally { ledger } => handle_tally(ledger.as_deref()),
         Commands::Report(args) => handle_report(args),
         Commands::Brief { send, to, from, config, ledger } => {
-            let daemon_cfg = load_optional_daemon_config(config.as_deref())?;
-            let db_path = match ledger {
-                Some(p) => p,
-                None => SqliteLedger::default_path()?,
-            };
-            let ledger_conn = SqliteLedger::open(&db_path)?;
-            let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let now_iso = epoch_secs_to_iso(now_secs);
-            let recipient = to
-                .or_else(|| daemon_cfg.as_ref().and_then(|c| c.digest.to.clone()))
-                .or_else(|| env::var("EGREGORE_DIGEST_TO").ok())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "dry-run@localhost".to_owned());
-            let sender_addr = from
-                .or_else(|| daemon_cfg.as_ref().and_then(|c| c.digest.from.clone()))
-                .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "egregore@resend.dev".to_owned());
-
-            if send {
-                if recipient == "dry-run@localhost" {
-                    return Err(Error::Config(
-                        "--to, [digest].to, or EGREGORE_DIGEST_TO must be set with --send".to_owned(),
-                    ));
-                }
-                let api_key = resolve_resend_api_key().ok_or_else(|| {
-                    Error::Config(
-                        "RESEND_API_KEY must be set in env or system keyring (`service egregore key RESEND_API_KEY`) with --send"
-                            .to_owned(),
-                    )
-                })?;
-                let adapter = ResendEmailAdapter::new(api_key);
-                let email = send_digest(&ledger_conn, &adapter, &recipient, &sender_addr, &now_iso)?;
-                writeln!(io::stdout().lock(), "Sent digest `{}` to {recipient}.", email.subject)?;
-            } else {
-                let email = build_digest(&ledger_conn, &recipient, &sender_addr, &now_iso)?;
-                writeln!(io::stdout().lock(), "Subject: {}\n\n{}", email.subject, email.text_body)?;
-            }
-            Ok(ExitCode::SUCCESS)
+            let mode = if send { BriefMode::Send } else { BriefMode::Print };
+            handle_brief(mode, to, from, config.as_deref(), ledger.as_deref())
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileTriage {
+    Immediate,
+    Deferred,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncScope {
+    All,
+    LabelsOnly,
+    WorkflowsOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BriefMode {
+    Print,
+    Send,
+}
+
+#[expect(clippy::too_many_arguments, reason = "maps directly to `egregore file` CLI flags")]
+fn handle_file(
+    repo: &str,
+    title: String,
+    body_file: &Path,
+    priority: Option<&str>,
+    issue_type: Option<&str>,
+    labels: Vec<String>,
+    triage: FileTriage,
+    repo_path: &Path,
+) -> Result<ExitCode> {
+    let repo_id = RepoId::parse(repo)?;
+    let config = ProjectConfig::load_from_repo(repo_path)?;
+    let tracker = build_tracker(&repo_id, &config)?;
+    let body = fs::read_to_string(body_file)?;
+    let parsed_priority = match priority {
+        Some(p) => Priority::from_name(p)
+            .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
+        None => Priority::Unset,
+    };
+    let created_id = create_issue(
+        tracker.as_ref(),
+        &IssueDraft {
+            title,
+            body,
+            priority: parsed_priority,
+            issue_type: issue_type.map(IssueType::from_name),
+            labels,
+            ready_for_triage: triage == FileTriage::Immediate,
+        },
+    )?;
+    writeln!(io::stdout().lock(), "Created {repo_id} {created_id}.")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_open(
+    repo: &str,
+    title: String,
+    body_file: &Path,
+    head: String,
+    base: Option<String>,
+    repo_path: &Path,
+) -> Result<ExitCode> {
+    let repo_id = RepoId::parse(repo)?;
+    let config = ProjectConfig::load_from_repo(repo_path)?;
+    let forge = build_forge(&repo_id, &config)?;
+    let body = fs::read_to_string(body_file)?;
+    let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
+    let git = LocalGit::for_forge(config.forge.kind);
+    let connect = lint_model(None, None);
+    let fallback = lint_fallback(None, None);
+    let opened = create_pr(
+        forge.as_ref(),
+        repo_path,
+        &PullRequestDraft { title, body, head_branch: head, base_branch },
+        &LintDeps { git: &git, connect: &connect, fallback: &fallback },
+    )?;
+    let mut out = io::stdout().lock();
+    if let Some(notice) = opened.notice {
+        writeln!(out, "{notice}")?;
+    }
+    writeln!(out, "Opened PR #{}: {}", opened.pull_request.number, opened.pull_request.url)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_sync(repo: Option<&str>, repo_path: &Path, egregore_ref: &str, scope: SyncScope) -> Result<ExitCode> {
+    let mut out = io::stdout().lock();
+    let config = ProjectConfig::load_or_default(repo_path)?;
+    if scope != SyncScope::WorkflowsOnly {
+        let slug = repo.ok_or_else(|| {
+            Error::Validation("--repo <owner/repo> is required unless --workflows-only is set".to_owned())
+        })?;
+        let repo_id = RepoId::parse(slug)?;
+        let forge = build_forge(&repo_id, &config)?;
+        let report = sync_labels(forge.as_ref())?;
+        writeln!(
+            out,
+            "Labels synced on {repo_id}: {} created, {} updated, {} unchanged.",
+            report.created_labels.len(),
+            report.updated_labels.len(),
+            report.unchanged_labels.len()
+        )?;
+        if scope == SyncScope::All && config.forge.kind == ForgeKind::GitHub {
+            let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch)?;
+            writeln!(out, "Merge rule on {repo_id}: {}", describe_merge_rule(&outcome, &config.default_branch))?;
+        }
+    }
+    if scope != SyncScope::LabelsOnly {
+        let files = write_workflow_stubs(repo_path, egregore_ref, &config.triage.environment)?;
+        for path in files {
+            writeln!(out, "Wrote {}", path.display())?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<&Path>) -> Result<ExitCode> {
+    let project_config = ProjectConfig::load_from_repo(repo_path).ok();
+    let forge = diagnose_forge(repo, project_config.as_ref());
+    let mut findings = match &forge {
+        Ok(forge) => run_doctor(repo_path, Ok(forge.as_ref())),
+        Err(reason) => run_doctor(repo_path, Err(reason)),
+    };
+    findings.extend(diagnose_decision_models(machine_config, project_config.as_ref()));
+    let mut out = io::stdout().lock();
+    let mut all_passed = true;
+    for finding in &findings {
+        let badge = match finding.status {
+            CheckStatus::Pass => "PASS",
+            CheckStatus::Skip => "SKIP",
+            CheckStatus::Fail => {
+                all_passed = false;
+                "FAIL"
+            }
+        };
+        writeln!(out, "[{badge}] {:<20} {}", finding.check, finding.detail)?;
+    }
+    Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+fn handle_tally(ledger_path: Option<&Path>) -> Result<ExitCode> {
+    let path = resolve_ledger_path(ledger_path)?;
+    let ledger_conn = SqliteLedger::open(&path)?;
+    let stats = ledger_conn.classifier_override_stats()?;
+    let mut out = io::stdout().lock();
+    if stats.is_empty() {
+        writeln!(out, "No review triage verdicts recorded yet in {}.", path.display())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(out, "{:<30} {:<24} {:>6} {:>9} {:>8}", "REPO", "CLASSIFIER", "HOLDS", "OVERRIDES", "RATE")?;
+    for row in stats {
+        let rate = if row.holds == 0 {
+            0.0
+        } else {
+            let overrides_f = f64::from(u32::try_from(row.overrides).unwrap_or(u32::MAX));
+            let holds_f = f64::from(u32::try_from(row.holds).unwrap_or(u32::MAX));
+            (overrides_f / holds_f) * 100.0
+        };
+        writeln!(out, "{:<30} {:<24} {:>6} {:>9} {:>7.1}%", row.repo, row.classifier, row.holds, row.overrides, rate)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_brief(
+    mode: BriefMode,
+    to: Option<String>,
+    from: Option<String>,
+    config: Option<&Path>,
+    ledger: Option<&Path>,
+) -> Result<ExitCode> {
+    let daemon_cfg = load_optional_daemon_config(config)?;
+    let ledger_conn = open_ledger(ledger)?;
+    let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now_iso = epoch_secs_to_iso(now_secs);
+    let (recipient, sender_addr) = digest_addresses(daemon_cfg.as_ref(), to, from);
+
+    match mode {
+        BriefMode::Send => {
+            let recipient = recipient.filter(|addr| addr != "dry-run@localhost").ok_or_else(|| {
+                Error::Config("--to, [digest].to, or EGREGORE_DIGEST_TO must be set with --send".to_owned())
+            })?;
+            let api_key = resolve_resend_api_key().ok_or_else(|| {
+                Error::Config(
+                    "RESEND_API_KEY must be set in env or system keyring (`service egregore key RESEND_API_KEY`) with --send"
+                        .to_owned(),
+                )
+            })?;
+            let adapter = ResendEmailAdapter::new(api_key);
+            let email = send_digest(&ledger_conn, &adapter, &recipient, &sender_addr, &now_iso)?;
+            writeln!(io::stdout().lock(), "Sent digest `{}` to {recipient}.", email.subject)?;
+        }
+        BriefMode::Print => {
+            let recipient = recipient.as_deref().unwrap_or("dry-run@localhost");
+            let email = build_digest(&ledger_conn, recipient, &sender_addr, &now_iso)?;
+            writeln!(io::stdout().lock(), "Subject: {}\n\n{}", email.subject, email.text_body)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
@@ -547,8 +614,13 @@ const COULD_NOT_RUN: u8 = 2;
 
 /// Reports why a command could not run and returns [`COULD_NOT_RUN`].
 fn could_not_run(err: &Error) -> ExitCode {
+    report_could_not_run(&format!("Error: {err}"))
+}
+
+/// Writes `report` to stderr and returns [`COULD_NOT_RUN`].
+fn report_could_not_run(report: &str) -> ExitCode {
     // The exit code already says the command could not run, so a closed stderr loses only the detail.
-    if writeln!(io::stderr().lock(), "Error: {err}").is_err() {
+    if writeln!(io::stderr().lock(), "{report}").is_err() {
         return ExitCode::from(COULD_NOT_RUN);
     }
     ExitCode::from(COULD_NOT_RUN)
@@ -557,7 +629,7 @@ fn could_not_run(err: &Error) -> ExitCode {
 fn handle_lint(base: Option<&str>, repo_path: &Path, flag: Option<&str>, machine_config: Option<&Path>) -> ExitCode {
     match run_lint_command(base, repo_path, flag, machine_config) {
         Ok(code) => code,
-        Err(err) => could_not_run(&err),
+        Err(err) => report_could_not_run(&format!("Error: {err}\n{LINTS_JUDGED_IN_CI}")),
     }
 }
 
@@ -766,28 +838,35 @@ enum RunMode {
     Loop(Option<Duration>),
 }
 
-fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Path>) -> Result<ExitCode> {
+struct OwnedProject {
+    repo: RepoId,
+    path: PathBuf,
+    config: ProjectConfig,
+    forge: Box<dyn CodeForge>,
+    tracker: Box<dyn IssueTracker>,
+}
+
+impl OwnedProject {
+    fn handle(&self) -> ProjectHandle<'_> {
+        ProjectHandle {
+            repo: self.repo.clone(),
+            path: self.path.clone(),
+            config: self.config.clone(),
+            tracker: self.tracker.as_ref(),
+            forge: self.forge.as_ref(),
+        }
+    }
+}
+
+fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
     let cfg_path = match config_path {
         Some(p) => p.to_path_buf(),
         None => DaemonConfig::default_path()?,
     };
-    let daemon_cfg = DaemonConfig::load(&cfg_path)?;
-    let db_path = match ledger_path {
-        Some(p) => p.to_path_buf(),
-        None => SqliteLedger::default_path()?,
-    };
-    let ledger = SqliteLedger::open(&db_path)?;
-    let worktrees = LocalWorktreeManager;
-    let launcher = HerdrAdapter::default();
+    DaemonConfig::load(&cfg_path)
+}
 
-    struct OwnedProject {
-        repo: RepoId,
-        path: PathBuf,
-        config: ProjectConfig,
-        forge: Box<dyn CodeForge>,
-        tracker: Box<dyn IssueTracker>,
-    }
-
+fn open_projects(daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
     let mut owned = Vec::with_capacity(daemon_cfg.projects.len());
     for entry in &daemon_cfg.projects {
         let repo = RepoId::parse(&entry.repo)?;
@@ -796,17 +875,36 @@ fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Pa
         let tracker = build_tracker(&repo, &proj_cfg)?;
         owned.push(OwnedProject { repo, path: entry.path.clone(), config: proj_cfg, forge, tracker });
     }
+    Ok(owned)
+}
 
-    let handles: Vec<ProjectHandle<'_>> = owned
-        .iter()
-        .map(|p| ProjectHandle {
-            repo: p.repo.clone(),
-            path: p.path.clone(),
-            config: p.config.clone(),
-            tracker: p.tracker.as_ref(),
-            forge: p.forge.as_ref(),
-        })
-        .collect();
+fn handle_status(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
+    let daemon_cfg = load_daemon_config(config_path)?;
+    let ledger = open_ledger(ledger_path)?;
+    let owned = open_projects(&daemon_cfg)?;
+    let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
+    let worktrees = LocalWorktreeManager;
+    let launcher = HerdrAdapter::default();
+    let log = DaemonLogWriter::console_only(io::stderr());
+    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let now = now_epoch_secs();
+    let regina_hour = u8::try_from((now.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0);
+    let status = collect_status(&daemon_cfg, &handles, &deps, regina_hour, now)?;
+    let mut out = io::stdout().lock();
+    for line in status.lines() {
+        writeln!(out, "{line}")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn handle_run(config_path: Option<&Path>, mode: RunMode, ledger_path: Option<&Path>) -> Result<ExitCode> {
+    let daemon_cfg = load_daemon_config(config_path)?;
+    let ledger = open_ledger(ledger_path)?;
+    let worktrees = LocalWorktreeManager;
+    let launcher = HerdrAdapter::default();
+    let owned = open_projects(&daemon_cfg)?;
+    let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
@@ -920,12 +1018,10 @@ fn build_manifest_classifier(classifier: &ClassifierConfig) -> Result<Option<Box
     }
 }
 
-/// Checks the local decision models in the machine config against the project's classifier backend, or reports why the
-/// machine config could not be read.
-fn doctor_decision_models(machine_config: Option<&Path>, repo_path: &Path) -> Vec<DoctorFinding> {
+fn diagnose_decision_models(machine_config: Option<&Path>, project: Option<&ProjectConfig>) -> Vec<DoctorFinding> {
     let search_path = env::var_os("PATH");
-    // run_doctor already reports a manifest that fails to load; here it only leaves no backend to check.
-    let backend = ProjectConfig::load_from_repo(repo_path).ok().map(|project| project.classifier.backend);
+    // run_doctor already reports a manifest that fails to load, so here it only leaves no backend to check.
+    let backend = project.map(|cfg| cfg.classifier.backend);
     match load_optional_daemon_config(machine_config) {
         Ok(machine) => check_decision_models(
             Ok(machine.as_ref().and_then(|m| m.decision.as_ref())),
@@ -936,16 +1032,6 @@ fn doctor_decision_models(machine_config: Option<&Path>, repo_path: &Path) -> Ve
     }
 }
 
-/// Returns the repository's manifest, or the defaults a repository without one gets.
-fn manifest_or_default(repo_path: &Path) -> Result<ProjectConfig> {
-    if repo_path.join(".agents").join("egregore.toml").is_file() {
-        ProjectConfig::load_from_repo(repo_path)
-    } else {
-        ProjectConfig::parse("")
-    }
-}
-
-/// Describes what `egregore sync` did to the rulesets on `branch`.
 fn describe_merge_rule(outcome: &MergeRuleSync, branch: &str) -> String {
     match outcome {
         MergeRuleSync::AlreadyRequired { ruleset } => {
@@ -961,19 +1047,29 @@ fn describe_merge_rule(outcome: &MergeRuleSync, branch: &str) -> String {
     }
 }
 
-/// Builds the forge `diagnose` reads the triage environment and rulesets from, or explains why it cannot.
-fn doctor_forge(repo: Option<&str>, repo_path: &Path) -> std::result::Result<Box<dyn CodeForge>, String> {
+fn diagnose_forge(
+    repo: Option<&str>,
+    config: Option<&ProjectConfig>,
+) -> std::result::Result<Box<dyn CodeForge>, String> {
     let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to read the repository on the forge".to_owned())?;
     let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;
-    let config = ProjectConfig::load_from_repo(repo_path).map_err(|err| err.to_string())?;
-    build_forge(&repo_id, &config).map_err(|err| err.to_string())
+    let config = config.ok_or_else(|| "project manifest failed to load".to_owned())?;
+    build_forge(&repo_id, config).map_err(|err| err.to_string())
+}
+
+fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
+    match path {
+        Some(path) => Ok(path.to_path_buf()),
+        None => SqliteLedger::default_path(),
+    }
+}
+
+pub(crate) fn open_ledger(path: Option<&Path>) -> Result<SqliteLedger> {
+    SqliteLedger::open(&resolve_ledger_path(path)?)
 }
 
 fn open_optional_ledger(path: Option<&Path>) -> Result<Option<SqliteLedger>> {
-    match path {
-        Some(path) => Ok(Some(SqliteLedger::open(path)?)),
-        None => Ok(None),
-    }
+    path.map(|p| open_ledger(Some(p))).transpose()
 }
 
 fn require_github_token() -> Result<String> {
@@ -1053,6 +1149,23 @@ fn resolve_resend_api_key() -> Option<String> {
     (!val.is_empty()).then_some(val)
 }
 
+fn digest_addresses(
+    daemon_cfg: Option<&DaemonConfig>,
+    to: Option<String>,
+    from: Option<String>,
+) -> (Option<String>, String) {
+    let recipient = to
+        .or_else(|| daemon_cfg.and_then(|c| c.digest.to.clone()))
+        .or_else(|| env::var("EGREGORE_DIGEST_TO").ok())
+        .filter(|s| !s.trim().is_empty());
+    let sender = from
+        .or_else(|| daemon_cfg.and_then(|c| c.digest.from.clone()))
+        .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "egregore@resend.dev".to_owned());
+    (recipient, sender)
+}
+
 fn maybe_send_scheduled_digest(
     daemon_cfg: &DaemonConfig,
     ledger: &SqliteLedger,
@@ -1065,9 +1178,7 @@ fn maybe_send_scheduled_digest(
     let Some(api_key) = resolve_resend_api_key() else {
         return Ok(());
     };
-    let Some(recipient) =
-        daemon_cfg.digest.to.clone().or_else(|| env::var("EGREGORE_DIGEST_TO").ok()).filter(|s| !s.trim().is_empty())
-    else {
+    let (Some(recipient), sender) = digest_addresses(Some(daemon_cfg), None, None) else {
         return Ok(());
     };
     let now_iso = epoch_secs_to_iso(now_secs);
@@ -1075,13 +1186,6 @@ fn maybe_send_scheduled_digest(
     if ledger.last_digest_cursor()?.as_deref().and_then(|s| s.get(..10)) == Some(today) {
         return Ok(());
     }
-    let sender = daemon_cfg
-        .digest
-        .from
-        .clone()
-        .or_else(|| env::var("EGREGORE_DIGEST_FROM").ok())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "egregore@resend.dev".to_owned());
     let adapter = ResendEmailAdapter::new(api_key);
     let _sent = send_digest(ledger, &adapter, &recipient, &sender, &now_iso)?;
     Ok(())

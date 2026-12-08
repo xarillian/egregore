@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{ManagedWorktree, WorktreeManager};
+use egregore_domain::ports::{CommitMessage, ManagedWorktree, WorktreeManager};
+
+use crate::git::{COMMIT_LOG_FORMAT, parse_commit_log};
 
 /// Manages isolated git worktrees under `<common_root>/.agents/worktrees/`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -29,18 +31,24 @@ impl WorktreeManager for LocalWorktreeManager {
 
         let mut managed = Vec::new();
         let mut current_path: Option<PathBuf> = None;
+        let mut current_head: Option<String> = None;
 
         for line in output.lines() {
             if let Some(path_str) = line.strip_prefix("worktree ") {
                 current_path = Some(PathBuf::from(path_str));
+                current_head = None;
+            } else if let Some(head_sha) = line.strip_prefix("HEAD ") {
+                current_head = Some(head_sha.trim().to_owned());
             } else if let Some(branch_ref) = line.strip_prefix("branch ")
                 && let Some(wt_path) = current_path.take()
                 && wt_path.starts_with(&worktree_root)
             {
                 let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref).to_owned();
-                managed.push(ManagedWorktree { path: wt_path, branch });
+                let head = current_head.take().unwrap_or_default();
+                managed.push(ManagedWorktree { path: wt_path, branch, head });
             } else if line.is_empty() {
                 current_path = None;
+                current_head = None;
             }
         }
         Ok(managed)
@@ -74,6 +82,12 @@ impl WorktreeManager for LocalWorktreeManager {
     fn is_dirty(&self, worktree: &Path) -> Result<bool> {
         let status = run_git(worktree, &["status", "--porcelain"])?;
         Ok(!status.trim().is_empty())
+    }
+
+    fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>> {
+        let log =
+            run_git(worktree, &[&["log"], COMMIT_LOG_FORMAT.as_slice(), &["HEAD", "--not", "--remotes"]].concat())?;
+        Ok(parse_commit_log(&log))
     }
 
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {

@@ -1,5 +1,6 @@
 mod support;
 
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -10,12 +11,11 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
-use std::cell::RefCell;
-
 use egregore_domain::ports::{
-    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RepoId, RunRecord,
-    SnagInput, SnagRecord, TriageVerdictRecord,
+    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId,
+    RunRecord, SnagInput, SnagRecord, TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
@@ -510,7 +510,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
 }
 
 #[test]
-fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
+fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
     let repo = TempRepo::new("review-jev-hold").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write("src/lib.rs", "pub fn ok() -> u8 { 1 }\n").expect("write");
@@ -549,7 +549,7 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
             serde_json::json!([{
                 "event": "labeled",
                 "label": { "name": "egregore:bypass" },
-                "actor": { "login": "xarillian" },
+                "actor": { "login": "contributor" },
                 "created_at": "2026-12-04T10:00:00Z"
             }])
             .to_string(),
@@ -1039,6 +1039,26 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn is_effect_applied(&self, _key: &EffectKey) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_effect(&self, _key: &EffectKey, _applied_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn count_effects(&self, _kind: &str, _subject: &str) -> Result<u64, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn load_project_mirror(&self, _repo: &RepoId) -> Result<ProjectMirrorState, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn save_project_mirror(&self, _repo: &RepoId, _state: &ProjectMirrorState) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

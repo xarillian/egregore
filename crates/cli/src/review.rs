@@ -1,4 +1,4 @@
-//! `egregore triage review`: publishes review triage on a pull request, or prints the verdict it would give.
+//! `egregore triage review` publishes review triage on a pull request or prints the verdict it would give.
 
 use std::env;
 use std::fs;
@@ -31,7 +31,7 @@ pub(crate) struct ReviewArgs {
     /// Head commit SHA (used by `workflow_run` triggers).
     #[arg(long)]
     head_sha: Option<String>,
-    /// Name of the CI event that triggered triage; `workflow_run` finds the pull request from `--head-sha`.
+    /// Name of the CI event that triggered triage (`workflow_run` finds the pull request from `--head-sha`).
     #[arg(long, default_value = "workflow_dispatch")]
     event: String,
     /// URL of the CI run the commit status links to for details.
@@ -43,10 +43,10 @@ pub(crate) struct ReviewArgs {
     /// Target repository checkout path.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
-    /// Path to the SQLite ledger; triage records no verdict without it.
+    /// Path to the SQLite ledger (triage records no verdict without it).
     #[arg(long, conflicts_with = "dry_run")]
     ledger: Option<PathBuf>,
-    /// Decision model to classify with: `jev` or a name under `[decision.models]` in the machine config.
+    /// Decision model to classify with (`jev` or a name under `[decision.models]` in the machine config).
     #[arg(long)]
     decision_model: Option<String>,
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision models.
@@ -74,7 +74,6 @@ impl ReviewArgs {
     }
 }
 
-/// Runs review triage, or prints the verdict it would give when `--dry-run` is set.
 pub(crate) fn handle_review(args: &ReviewArgs) -> Result<ExitCode> {
     if !args.dry_run {
         return publish_review(args);

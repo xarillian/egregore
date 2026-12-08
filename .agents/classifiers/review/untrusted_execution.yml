@@ -1,0 +1,13 @@
+instructions: >-
+  Does `diff` run, build, or evaluate untrusted content? Trusted content is the default branch of the repository under
+  review, the machine configuration, and the maintainer. Untrusted content is anything a pull request or issue
+  controls: pull request head commits, branch names, titles and descriptions, issue bodies and comments, and review
+  comments.
+criteria:
+  "yes": >-
+    Runs, builds, or evaluates untrusted content, or passes it to a shell or interpreter, such as checking out a pull
+    request head and running its build, or interpolating a pull request title into a shell command.
+  "no": >-
+    Reads untrusted content only as data, such as parsing it, scoring it, or quoting it in a comment, and builds code
+    only from the default branch or a fixed upstream branch, such as `main` of `xarillian/egregore`.
+merges_on: ["no"]

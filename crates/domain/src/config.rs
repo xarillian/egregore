@@ -414,6 +414,19 @@ impl ProjectConfig {
         Self::parse(&raw)
     }
 
+    /// Loads `.agents/egregore.toml` from `repo_path`, or returns default configuration when the manifest is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if an existing manifest cannot be read or fails validation.
+    pub fn load_or_default(repo_path: &Path) -> Result<Self> {
+        if repo_path.join(".agents").join("egregore.toml").is_file() {
+            Self::load_from_repo(repo_path)
+        } else {
+            Self::parse("")
+        }
+    }
+
     /// Parses and validates TOML contents of `.agents/egregore.toml`.
     ///
     /// # Errors
@@ -596,9 +609,13 @@ fn parse_snags(raw: Option<RawSnagsConfig>) -> Result<SnagTarget> {
                 .map(|key| key.trim().to_owned())
                 .filter(|key| !key.is_empty())
                 .ok_or_else(|| Error::Config("snags.team_key is required when snags.target = \"linear\"".to_owned()))?;
-            if project.as_deref().is_some_and(|name| name.trim().is_empty()) {
-                return Err(Error::Config("snags.project must not be empty".to_owned()));
-            }
+            let project = match project {
+                Some(raw) if raw.trim().is_empty() => {
+                    return Err(Error::Config("snags.project must not be empty".to_owned()));
+                }
+                Some(raw) => Some(raw.trim().to_owned()),
+                None => None,
+            };
             Ok(SnagTarget::Linear { team_key, project })
         }
     }
@@ -810,12 +827,43 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"").is_err());
         assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" \"").is_err());
         assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"\"").is_err());
+        assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"  \"").is_err());
         assert!(
             ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nrepo = \"acme/factory\"").is_err()
         );
         assert!(ProjectConfig::parse("[snags]\ntarget = \"tracker\"\nteam_key = \"OPS\"").is_err());
         let team_only = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"").expect("team only");
         assert_eq!(team_only.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
+        let trimmed_project =
+            ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" OPS \"\nproject = \" Tech Debt \"")
+                .expect("trimmed linear snag target");
+        assert_eq!(
+            trimmed_project.snags,
+            SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
+        );
+    }
+
+    #[test]
+    fn load_or_default_reads_present_manifest_returns_defaults_when_absent_and_errors_when_invalid() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+        let root = std::env::temp_dir().join(format!("egregore-config-load-{nanos}-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("temp root");
+
+        let absent = ProjectConfig::load_or_default(&root).expect("absent manifest uses defaults");
+        assert_eq!(absent, ProjectConfig::parse("").expect("default config"));
+
+        fs::create_dir_all(root.join(".agents")).expect("agents dir");
+        fs::write(root.join(".agents/egregore.toml"), "default_branch = \"trunk\"\n").expect("valid manifest");
+        let loaded = ProjectConfig::load_or_default(&root).expect("valid manifest loads");
+        assert_eq!(loaded.default_branch, "trunk");
+
+        fs::write(root.join(".agents/egregore.toml"), "default_branch = \"  \"\n").expect("invalid manifest");
+        assert!(ProjectConfig::load_or_default(&root).is_err());
+
+        let _cleanup = fs::remove_dir_all(&root);
     }
 
     #[test]

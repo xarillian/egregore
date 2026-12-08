@@ -11,7 +11,7 @@ See [docs/SPEC.md](docs/SPEC.md) for the full spec on labels, manifests, the dae
 1. **Issue triage.** Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`. Failing ones move to `egregore:under-specified` with a comment listing what's missing. The maintainer skips triage by adding `egregore:bypass`, and egregore takes back a skip label anyone else adds.
 2. **Dispatch.** `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal.
 3. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and PR descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
-4. **Review & merge.** After CI, `egregore triage review` evaluates the PR with its review classifiers and lints, using rules from the *default branch*, and enables auto-merge if it passes. Approve the head commit or add `egregore:bypass` to skip classifiers and lints.
+4. **Review and merge.** After CI, `egregore triage review` evaluates the PR with its review classifiers and lints, using rules from the *default branch*, and enables auto-merge if it passes. Approve the head commit or add `egregore:bypass` to skip classifiers and lints.
 5. **CI repair.** On CI failure, the daemon resumes an agent in the PR's worktree to fix it (up to 2 attempts per head commit by default).
 
 Supports GitHub (default), GitLab, and Linear (workflow states replace labels). Triage defaults to Jev, with agent-harness voting and local models via `chorus-decide` as alternatives.
@@ -44,19 +44,19 @@ Run `egregore <command> --help` for flags.
 |---|---|
 | `triage issue` / `triage review` | Judge an issue or PR (`--dry-run` checks local changes without publishing). |
 | `lint` | Check the working tree diff against `.agents/lints/`. |
-| `run` | Start the daemon (`--once` for a single pass). |
+| `run` / `status` | Start the daemon (`--once` for a single pass) / print live agents, stalled claims, queue order, and open factory PRs. |
 | `hook` | Lifecycle hook handler for Claude Code, Antigravity, and Pi. |
 | `file` / `open` | File a tracker issue / validate and open a PR. |
 | `sync` / `diagnose` | Provision labels, merge rule, and workflow / verify repo config, secrets, merge rule, and local models. |
 | `report` | Log agent friction and file a snag issue per `[snags]`. |
-| `tally` / `brief` | Print override/hold rates / print or `--send` the morning digest from the ledger. |
+| `tally` / `brief` | Print override and hold rates / print or `--send` the morning digest from the ledger. |
 | `update` | Install the head of `main` over the running binary. |
 
 ## Layout
 
 - `crates/domain`: Types, manifest parsing, guardrails, triage rules, port traits (no HTTP/SQLite/CLI deps).
 - `crates/engine`: Command workflows (depends only on `domain`).
-- `crates/adapters`: GitHub, GitLab, Linear, Jev, harness voting, `chorus-decide`, git/worktrees, Herdr, SQLite, email.
+- `crates/adapters`: GitHub, GitLab, Linear, Jev, harness voting, `chorus-decide`, git and worktrees, Herdr, SQLite, email.
 - `crates/cli`: `egregore` binary and wiring.
 - `crates/integration`: End-to-end tests against local HTTP servers, temp repos, and SQLite.
 - `oneironautics`: Separate memory system binary that stores and searches agent transcripts and pinned facts in SQLite.

@@ -53,7 +53,7 @@ fn closed_loop_ci_repair_ignores_review_triage_waits_grace_period_and_caps_attem
 set -eu
 case "$1" in
   ls) echo '{"terminals":[]}' ;;
-  run) exit 0 ;;
+  run) printf '%s\n' "$@" >> "$(dirname "$0")/hc_runs" ;;
   get) echo '{"address":"t7r","parent":null,"status":{"state":"working","msg":"repairing"},"labels":{}}' ;;
   kill|rm) exit 0 ;;
 esac
@@ -75,52 +75,79 @@ esac
             200,
             serde_json::json!([{ "state": "open", "merged_at": null }]).to_string(),
         ),
-        ("GET", "/repos/xarillian/app/pulls?state=open&per_page=50") => (
-            200,
-            serde_json::json!([
-                { "number": 21, "state": "open", "head": { "sha": "sha-review", "ref": "fix/review-only" } },
-                { "number": 22, "state": "open", "head": { "sha": "sha-stale", "ref": "fix/stale-ci" } },
-                { "number": 23, "state": "open", "head": { "sha": "sha-recent", "ref": "fix/recent-ci" } },
-                { "number": 24, "state": "open", "head": { "sha": "sha-rerunning", "ref": "fix/rerunning" } }
-            ])
-            .to_string(),
-        ),
-        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-review&per_page=20") => (
+        ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
             serde_json::json!({
-                "workflow_runs": [
-                    { "name": "Review triage", "html_url": "https://github.example/runs/2", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" },
-                    { "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "success", "created_at": "2026-12-04T11:25:00Z" }
-                ]
-            })
-            .to_string(),
-        ),
-        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-stale&per_page=20") => (
-            200,
-            serde_json::json!({
-                "workflow_runs": [
-                    { "name": "Review triage", "html_url": "https://github.example/runs/4", "conclusion": "action_required", "created_at": "2026-12-04T11:41:00Z" },
-                    { "name": "CI", "html_url": "https://github.com/xarillian/app/actions/runs/22", "conclusion": "failure", "created_at": "2026-12-04T11:39:00Z", "updated_at": "2026-12-04T11:40:00Z" }
-                ]
-            })
-            .to_string(),
-        ),
-        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-recent&per_page=20") => (
-            200,
-            serde_json::json!({
-                "workflow_runs": [
-                    { "name": "CI", "html_url": "https://github.example/runs/6", "conclusion": "failure", "created_at": "2026-12-04T11:54:00Z", "updated_at": "2026-12-04T11:55:00Z" }
-                ]
-            })
-            .to_string(),
-        ),
-        ("GET", "/repos/xarillian/app/actions/runs?head_sha=sha-rerunning&per_page=20") => (
-            200,
-            serde_json::json!({
-                "workflow_runs": [
-                    { "name": "CI", "html_url": "https://github.example/runs/7", "conclusion": null, "created_at": "2026-12-04T11:59:00Z" },
-                    { "name": "CI", "html_url": "https://github.example/runs/8", "conclusion": "failure", "created_at": "2026-12-04T11:30:00Z" }
-                ]
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [
+                                {
+                                    "number": 21,
+                                    "title": "Hold for review",
+                                    "headRefOid": "sha-review",
+                                    "headRefName": "fix/review-only",
+                                    "baseRefName": "main",
+                                    "labels": { "nodes": [] },
+                                    "commits": { "nodes": [{ "commit": {
+                                        "status": null,
+                                        "checkSuites": { "nodes": [
+                                            { "status": "COMPLETED", "conclusion": "FAILURE", "createdAt": "2026-12-04T11:30:00Z", "updatedAt": "2026-12-04T11:30:00Z", "workflowRun": { "url": "https://github.example/runs/2", "workflow": { "name": "Review triage" } } },
+                                            { "status": "COMPLETED", "conclusion": "SUCCESS", "createdAt": "2026-12-04T11:25:00Z", "updatedAt": "2026-12-04T11:25:00Z", "workflowRun": { "url": "https://github.example/runs/3", "workflow": { "name": "CI" } } }
+                                        ] }
+                                    } }] }
+                                },
+                                {
+                                    "number": 22,
+                                    "title": "Fix the stale suite",
+                                    "headRefOid": "sha-stale",
+                                    "headRefName": "fix/stale-ci",
+                                    "baseRefName": "main",
+                                    "labels": { "nodes": [] },
+                                    "commits": { "nodes": [{ "commit": {
+                                        "status": null,
+                                        "checkSuites": { "nodes": [
+                                            { "status": "COMPLETED", "conclusion": "ACTION_REQUIRED", "createdAt": "2026-12-04T11:41:00Z", "updatedAt": "2026-12-04T11:41:00Z", "workflowRun": { "url": "https://github.example/runs/4", "workflow": { "name": "Review triage" } } },
+                                            { "status": "COMPLETED", "conclusion": "FAILURE", "createdAt": "2026-12-04T11:39:00Z", "updatedAt": "2026-12-04T11:40:00Z", "workflowRun": { "url": "https://github.com/xarillian/app/actions/runs/22", "workflow": { "name": "CI" } } }
+                                        ] }
+                                    } }] }
+                                },
+                                {
+                                    "number": 23,
+                                    "title": "Fix a fresh failure",
+                                    "headRefOid": "sha-recent",
+                                    "headRefName": "fix/recent-ci",
+                                    "baseRefName": "main",
+                                    "labels": { "nodes": [] },
+                                    "commits": { "nodes": [{ "commit": {
+                                        "status": null,
+                                        "checkSuites": { "nodes": [
+                                            { "status": "COMPLETED", "conclusion": "FAILURE", "createdAt": "2026-12-04T11:54:00Z", "updatedAt": "2026-12-04T11:55:00Z", "workflowRun": { "url": "https://github.example/runs/6", "workflow": { "name": "CI" } } }
+                                        ] }
+                                    } }] }
+                                },
+                                {
+                                    "number": 24,
+                                    "title": "Rerun the suite",
+                                    "headRefOid": "sha-rerunning",
+                                    "headRefName": "fix/rerunning",
+                                    "baseRefName": "main",
+                                    "labels": { "nodes": [] },
+                                    "commits": { "nodes": [{ "commit": {
+                                        "status": null,
+                                        "checkSuites": { "nodes": [
+                                            { "status": "IN_PROGRESS", "conclusion": null, "createdAt": "2026-12-04T11:59:00Z", "updatedAt": "2026-12-04T11:59:00Z", "workflowRun": { "url": "https://github.example/runs/7", "workflow": { "name": "CI" } } },
+                                            { "status": "COMPLETED", "conclusion": "FAILURE", "createdAt": "2026-12-04T11:30:00Z", "updatedAt": "2026-12-04T11:30:00Z", "workflowRun": { "url": "https://github.example/runs/8", "workflow": { "name": "CI" } } }
+                                        ] }
+                                    } }] }
+                                }
+                            ]
+                        }
+                    }
+                }
             })
             .to_string(),
         ),
@@ -184,10 +211,14 @@ default_effort = "high"
     assert!(
         messages.iter().any(|m| m
             == "Repairing xarillian/app pull request #22, whose CI failed in \
-                https://github.com/xarillian/app/actions/runs/22, in terminal t7r (pr-22) with claude, model \
+                https://github.com/xarillian/app/actions/runs/22, in terminal t7r (fxthsl) with claude, model \
                 claude-sonnet, effort high, on branch fix/stale-ci."),
         "{stdout}"
     );
+
+    let runs = std::fs::read_to_string(work_repo.path.join("hc_runs")).expect("hc runs");
+    assert!(runs.contains("--name\nfxthsl\n"), "{runs}");
+    assert!(runs.contains("--label\negregore.title=PR #22: Fix the stale suite\n"), "{runs}");
 
     // Pass 2 (+60s): PR #22 is capped at max_ci_repair_attempts=1, and PR #23 is still inside the 10m grace window.
     let second = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 60).expect("pass 2");

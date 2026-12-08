@@ -83,12 +83,9 @@ impl GitInspector for LocalGit {
     }
 
     fn commit_messages(&self, repo_path: &Path, base: &str, head: &str) -> Result<Vec<CommitMessage>> {
-        let log = run_git(repo_path, &["log", "-z", "--format=%h%n%B", &format!("{base}..{head}")])?;
-        Ok(log
-            .split('\0')
-            .filter_map(|entry| entry.split_once('\n'))
-            .map(|(sha, message)| CommitMessage { sha: sha.to_owned(), message: message.to_owned() })
-            .collect())
+        let range = format!("{base}..{head}");
+        let log = run_git(repo_path, &[&["log"], COMMIT_LOG_FORMAT.as_slice(), &[&range]].concat())?;
+        Ok(parse_commit_log(&log))
     }
 
     fn diff(&self, repo_path: &Path, base: &str, head: &str) -> Result<ChangeDiff> {
@@ -110,8 +107,19 @@ impl GitInspector for LocalGit {
     }
 }
 
-/// Pathspecs matching every file `.gitattributes` marks generated, as GitLab and GitHub's Linguist read the attributes:
-/// set bare or to `true`.
+/// `git log` arguments printing each commit as abbreviated SHA, newline, and body, NUL-separated.
+pub(crate) const COMMIT_LOG_FORMAT: [&str; 2] = ["-z", "--format=%h%n%B"];
+
+/// Parses `git log` output formatted with [`COMMIT_LOG_FORMAT`].
+pub(crate) fn parse_commit_log(log: &str) -> Vec<CommitMessage> {
+    log.split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .map(|(sha, message)| CommitMessage { sha: sha.to_owned(), message: message.to_owned() })
+        .collect()
+}
+
+/// Pathspecs matching every file `.gitattributes` marks generated, set bare or to `true` as GitLab and GitHub's
+/// Linguist read the attributes.
 const GENERATED: [&str; 4] = [
     ":(top,attr:gitlab-generated)",
     ":(top,attr:gitlab-generated=true)",
@@ -128,7 +136,6 @@ const AUTHORED: [&str; 5] = [
     ":(top,exclude,attr:linguist-generated=true)",
 ];
 
-/// Diffs `revisions` into the authored diff and the generated files, reading attributes from `attr_source`.
 fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> Result<ChangeDiff> {
     let attr_source = format!("--attr-source={attr_source}");
     let diff = [attr_source.as_str(), "diff"];

@@ -1,4 +1,4 @@
-//! Decision-model lints (`egregore lint`): rubrics in `.agents/lints/` judged against the diff a change makes.
+//! Decision-model lints (`egregore lint`), rubrics in `.agents/lints/` judged against the diff a change makes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,6 +13,10 @@ use egregore_domain::triage::summary::ReviewClassifierSummary;
 
 use crate::change::{WorkingChange, working_change};
 use crate::triage::review::{judge, score_line};
+
+/// Tells an agent whose lints cannot run locally that the pull request need not wait for them.
+pub const LINTS_JUDGED_IN_CI: &str =
+    "Review triage in CI will judge the lints, so the pull request need not wait for a local result.";
 
 /// Builds a decision model for a project, or returns `None` when there is none to build.
 pub type ModelConnector<'a> = dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a;
@@ -126,8 +130,8 @@ pub(crate) fn lints_need_a_model() -> Error {
 }
 
 /// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing
-/// the pull request: lints are advisory locally, and review triage holds a pull request while a lint fails. Nothing to
-/// judge allows without a notice.
+/// the pull request because lints are advisory locally and review triage holds a pull request while a lint fails. Lints
+/// that cannot run point to review triage rather than to another local run. Nothing to judge allows without a notice.
 #[must_use]
 pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &Path, base: &str) -> HookVerdict {
     let advisory = format!(
@@ -140,7 +144,7 @@ pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &
             let verdict = if outcome.passed() { "Lints passed." } else { "Lints failed." };
             HookVerdict::AllowWithNotice(format!("{verdict} {advisory}\n{}", outcome.lines().join("\n")))
         }
-        Err(err) => HookVerdict::AllowWithNotice(format!("Lints could not run: {err}\n{advisory}")),
+        Err(err) => HookVerdict::AllowWithNotice(format!("Lints could not run: {err}\n{LINTS_JUDGED_IN_CI}")),
     }
 }
 
@@ -281,8 +285,8 @@ mod tests {
     /// Names a lint, the model's top choice for it, and the probability of each choice.
     type Answer<'a> = (&'a str, &'a str, &'a [(&'a str, f64)]);
 
-    /// Answers every request with fixed probabilities per lint, or fails when it has none; clones share one record
-    /// of the requests they were sent.
+    /// Answers every request with fixed probabilities per lint, or fails when it has none, sharing one request record
+    /// across clones.
     #[derive(Clone)]
     struct FakeModel {
         name: &'static str,
@@ -665,8 +669,7 @@ mod tests {
             advise(&FakeModel::failing(), &repo),
             HookVerdict::AllowWithNotice(
                 "Lints could not run: Classifier error: model unreachable\n\
-                 Lints are advisory here and do not block the pull request, but review triage holds the pull request \
-                 while a lint fails. `egregore lint --base origin/main` judges them again."
+                 Review triage in CI will judge the lints, so the pull request need not wait for a local result."
                     .to_owned()
             )
         );

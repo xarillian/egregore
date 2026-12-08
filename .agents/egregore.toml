@@ -9,7 +9,7 @@ backend = "jev"
 model = "jev-1.14.0"
 
 [review]
-max_diff_lines = 500
+max_diff_lines = 1500
 min_probability = 0.8
 auto_merge = "squash"
 
