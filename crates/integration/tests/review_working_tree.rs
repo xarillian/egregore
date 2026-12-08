@@ -174,7 +174,10 @@ fn uncommitted_lines_count_toward_the_size_limit() {
 
     assert_eq!(
         lines(&verdict),
-        ["[FAIL] fixed rules          changes 501 lines, over the limit of 500", "Verdict: Requires maintainer review"]
+        [
+            "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500",
+            "Verdict: Requires maintainer review"
+        ]
     );
 }
 
@@ -204,7 +207,10 @@ fn a_change_cannot_mark_its_own_files_generated() {
 
     let verdict = review(&repo, &passing_model(), BRANCH, "").expect("review");
 
-    assert_eq!(lines(&verdict)[0], "[FAIL] fixed rules          changes 502 lines, over the limit of 500");
+    assert_eq!(
+        lines(&verdict)[0],
+        "[FAIL] fixed rules          changes 502 code lines (502 in all), over the limit of 500"
+    );
 }
 
 #[test]
@@ -219,7 +225,7 @@ fn the_size_hold_says_how_many_generated_files_it_left_uncounted() {
 
     assert_eq!(
         lines(&verdict)[0],
-        "[FAIL] fixed rules          changes 501 lines, over the limit of 500 (1 generated file not counted)"
+        "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500 (1 generated file not counted)"
     );
 }
 
@@ -255,7 +261,7 @@ fn change_naming_no_issue_is_held_without_connecting_to_the_tracker() {
 }
 
 #[test]
-fn failing_lint_holds_the_working_tree_judged_on_the_classifiers_diff() {
+fn failing_lint_passes_the_working_tree_judged_on_the_classifiers_diff() {
     let repo = repo_with_lint_and_change("review-wt-lint").expect("repo");
     let model = passing_model().and_answering("comments", "clean", 0.3, "restates");
 
@@ -267,7 +273,7 @@ fn failing_lint_holds_the_working_tree_judged_on_the_classifiers_diff() {
             "[PASS] fixed rules          none hold the change",
             "[PASS] diff                 same_intent; passing choices 0.95",
             "[FAIL] lint:comments        clean; passing choices 0.30, needs 0.80",
-            "Verdict: Requires maintainer review",
+            "Verdict: May merge on its own",
         ]
     );
     let requests = model.requests_seen();

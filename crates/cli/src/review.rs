@@ -15,8 +15,8 @@ use egregore_domain::error::Result;
 use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
-    CommitSource, ReviewDeps, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps, WorkingTreeReview, decide_review,
-    review_working_tree, run_review_triage,
+    CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps,
+    WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
 };
 
 use crate::{build_classifier, build_forge, build_tracker, could_not_run, open_optional_ledger, triage_decision};
@@ -89,9 +89,13 @@ fn publish_review(args: &ReviewArgs) -> Result<ExitCode> {
     let ports = ReviewPorts::connect(args, &config, &choice)?;
     let ledger = open_optional_ledger(args.ledger.as_deref())?;
     let deps = ports.deps(ledger.as_ref().map(|l| -> &dyn LedgerStore { l }));
-    let conclusion = run_review_triage(&deps, &ports.input(args))?;
-    writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
-    Ok(ExitCode::SUCCESS)
+    match run_review_triage(&deps, &ports.input(args))? {
+        ReviewOutcome::Concluded(conclusion) => {
+            writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ReviewOutcome::Stale { head_sha } => skip_stale(&head_sha),
+    }
 }
 
 fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
@@ -100,8 +104,23 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
         return dry_run_working_tree(args, &config, &choice);
     }
     let ports = ReviewPorts::connect(args, &config, &choice)?;
-    let verdict = decide_review(&ports.deps(None), &ports.input(args), &config)?.into_verdict()?;
-    print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict)
+    match decide_review(&ports.deps(None), &ports.input(args), &config)? {
+        ReviewDecision::Stale { head_sha } => skip_stale(&head_sha),
+        ReviewDecision::Decided { verdict, .. } => {
+            print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict)
+        }
+        ReviewDecision::Unclassified { failure, .. } => Err(failure),
+    }
+}
+
+/// Reports a run for a commit that a merge, a close, or a newer push left behind. A stale run is not a failure, so it
+/// exits 0.
+fn skip_stale(head_sha: &str) -> Result<ExitCode> {
+    writeln!(
+        io::stdout().lock(),
+        "Review triage skipped: commit {head_sha} is no longer the head of an open pull request"
+    )?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<ExitCode> {

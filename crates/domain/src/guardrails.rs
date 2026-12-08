@@ -1,5 +1,7 @@
 //! Pattern matching for `.agents/guardrails` and `.agents/protected`.
 
+use std::ffi::OsStr;
+use std::iter;
 use std::path::{Component, Path, PathBuf};
 
 /// Parses non-empty, non-comment pattern lines from a guardrail or protected path list.
@@ -11,35 +13,56 @@ pub fn listed_patterns(content: &str) -> Vec<&str> {
 /// Returns whether `pattern` covers `relative_path`.
 ///
 /// Supports exact paths (`clippy.toml`), directory prefixes (`dir/`), and recursive filename or
-/// directory matches (`**/AGENTS.md`, `**/.github/workflows/`). Component boundaries are respected
-/// so `.cargo/` does not match `.cargo-backup/x`.
+/// directory matches (`**/AGENTS.md`, `**/.github/workflows/`). A `*` matches any run of characters
+/// within one path component, so `**/*.md` covers `docs/SPEC.md` but `*.md` does not. Component
+/// boundaries are respected so `.cargo/` does not match `.cargo-backup/x`.
 #[must_use]
 pub fn covers(pattern: &str, relative_path: &Path) -> bool {
+    let path = components(relative_path);
     if let Some(suffix) = pattern.strip_prefix("**/") {
         if let Some(dir) = suffix.strip_suffix('/') {
-            if dir.is_empty() {
-                return false;
-            }
-            let dir_parts: Vec<Component<'_>> = Path::new(dir).components().collect();
-            let path_parts: Vec<Component<'_>> = relative_path.components().collect();
-            return path_parts.windows(dir_parts.len()).any(|window| window == dir_parts.as_slice());
+            let dir = components(Path::new(dir));
+            return !dir.is_empty() && path.windows(dir.len()).any(|window| components_match(&dir, window));
         }
-        if suffix.is_empty() {
-            return false;
-        }
-        let suffix_parts: Vec<Component<'_>> = Path::new(suffix).components().collect();
-        let path_parts: Vec<Component<'_>> = relative_path.components().collect();
-        return path_parts.len() >= suffix_parts.len() && path_parts.ends_with(&suffix_parts);
+        let name = components(Path::new(suffix));
+        let tail = path.len().checked_sub(name.len()).and_then(|start| path.get(start..));
+        return !name.is_empty() && tail.is_some_and(|tail| components_match(&name, tail));
     }
 
     if let Some(directory) = pattern.strip_suffix('/') {
-        if directory.is_empty() {
-            return false;
-        }
-        return relative_path.starts_with(Path::new(directory));
+        let directory = components(Path::new(directory));
+        let head = path.get(..directory.len());
+        return !directory.is_empty() && head.is_some_and(|head| components_match(&directory, head));
     }
 
-    relative_path == Path::new(pattern)
+    components_match(&components(Path::new(pattern)), &path)
+}
+
+fn components(path: &Path) -> Vec<&OsStr> {
+    path.components().map(Component::as_os_str).collect()
+}
+
+fn components_match(patterns: &[&OsStr], names: &[&OsStr]) -> bool {
+    patterns.len() == names.len() && patterns.iter().zip(names).all(|(pattern, name)| component_matches(pattern, name))
+}
+
+fn component_matches(pattern: &OsStr, name: &OsStr) -> bool {
+    match (pattern.to_str(), name.to_str()) {
+        (Some(pattern), Some(name)) => wildcard_matches(pattern, name),
+        _ => pattern == name,
+    }
+}
+
+/// Matches `name` against `pattern`, where each `*` stands for any run of characters.
+fn wildcard_matches(pattern: &str, name: &str) -> bool {
+    let Some((head, tail)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(rest) = name.strip_prefix(head) else {
+        return false;
+    };
+    let starts = rest.char_indices().map(|(index, _)| index).chain(iter::once(rest.len()));
+    starts.filter_map(|start| rest.get(start..)).any(|remainder| wildcard_matches(tail, remainder))
 }
 
 /// Returns the subset of `paths` covered by at least one pattern in `patterns`.
@@ -81,6 +104,24 @@ mod tests {
         assert!(!covers("**/", Path::new("README.md")));
         assert!(!covers("**//", Path::new("README.md")));
         assert!(!covers("/", Path::new("README.md")));
+    }
+
+    #[test]
+    fn star_matches_any_run_of_characters_within_one_component() {
+        assert!(covers("**/*.md", Path::new("docs/SPEC.md")));
+        assert!(covers("**/*.md", Path::new("README.md")));
+        assert!(covers("**/*_test.rs", Path::new("src/a/foo_test.rs")));
+        assert!(covers("**/*_test.rs", Path::new("_test.rs")));
+        assert!(!covers("**/*_test.rs", Path::new("src/a/foo_test.rs.orig")));
+        assert!(covers("src/*/mod.rs", Path::new("src/a/mod.rs")));
+        assert!(covers("crates/*/", Path::new("crates/domain/src/lib.rs")));
+    }
+
+    #[test]
+    fn star_never_crosses_a_slash() {
+        assert!(!covers("*.md", Path::new("docs/SPEC.md")));
+        assert!(!covers("src/*.rs", Path::new("src/a/lib.rs")));
+        assert!(!covers("**/*.md", Path::new("notes.md/todo.txt")));
     }
 
     #[test]

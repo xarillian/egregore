@@ -23,10 +23,11 @@ pub struct ReviewJudgement {
 }
 
 impl ReviewJudgement {
-    /// Returns whether every classifier and lint allows the change.
+    /// Returns whether every classifier allows the change. Lints are feedback for the implementing agent and never
+    /// hold it.
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.summaries().flat_map(|summary| &summary.answers).all(|score| score.allowed)
+        self.classifiers.answers.iter().all(|score| score.allowed)
     }
 
     /// Returns the classifiers' summary, then the lints' when there are lints.
@@ -42,12 +43,32 @@ impl ReviewJudgement {
 /// How the summary names one set of model-judged scores.
 struct Group {
     noun: &'static str,
+    /// What the floor is to this group, such as the merge threshold.
+    floor: &'static str,
+    /// Says what happens to the failing scores, after their list.
+    consequence: Option<&'static str>,
     passed: &'static str,
     breakdown: &'static str,
+    /// Status a failing score shows in the breakdown.
+    failed: &'static str,
 }
 
-const CLASSIFIERS: Group = Group { noun: "check", passed: "Passed", breakdown: "classifier" };
-const LINTS: Group = Group { noun: "lint", passed: "Lints passed", breakdown: "lint" };
+const CLASSIFIERS: Group = Group {
+    noun: "check",
+    floor: "merge threshold",
+    consequence: None,
+    passed: "Passed",
+    breakdown: "classifier",
+    failed: "Hold",
+};
+const LINTS: Group = Group {
+    noun: "lint",
+    floor: "lint floor",
+    consequence: Some("> Lints never hold the merge. The implementing agent fixes what a failing lint names."),
+    passed: "Lints passed",
+    breakdown: "lint",
+    failed: "Fail",
+};
 
 const BYPASS_NOTE: &str = "> **Override:** Approve the head commit or add the `egregore:bypass` label to merge anyway.";
 
@@ -92,9 +113,10 @@ fn push_scores(out: &mut String, group: &Group, summary: &ReviewClassifierSummar
         push_line(
             out,
             &format!(
-                "**{} of {total} {noun} fell below the {} merge threshold:**\n",
+                "**{} of {total} {noun} fell below the {} {}:**\n",
                 failed.len(),
-                format_percent(summary.floor.get())
+                format_percent(summary.floor.get()),
+                group.floor
             ),
         );
         for item in &failed {
@@ -117,6 +139,9 @@ fn push_scores(out: &mut String, group: &Group, summary: &ReviewClassifierSummar
             }
         }
         out.push('\n');
+        if let Some(consequence) = group.consequence {
+            push_line(out, &format!("{consequence}\n"));
+        }
     }
 
     if !passed.is_empty() {
@@ -139,7 +164,7 @@ fn push_breakdown(out: &mut String, group: &Group, summary: &ReviewClassifierSum
     push_line(out, "| Status | Check | Question | Top answer | Merging | Breakdown |");
     push_line(out, "|---|---|---|---|---|---|");
     for item in &summary.answers {
-        let status = if item.allowed { "Pass" } else { "Hold" };
+        let status = if item.allowed { "Pass" } else { group.failed };
         let breakdown = format_breakdown(item);
         push_line(
             out,
@@ -249,22 +274,25 @@ mod tests {
     }
 
     #[test]
-    fn failing_lint_shows_under_its_own_floor_beside_passing_classifiers() {
+    fn failing_lint_shows_under_its_own_floor_as_feedback_without_holding() {
         let judgement = ReviewJudgement {
             classifiers: scored("jev-1.14.0", 0.8, vec![passing("diff", 0.95)]),
             lints: Some(scored("jev-1.14.0", 0.9, vec![holding("lint:comments", 0.85), passing("lint:names", 0.93)])),
         };
 
-        let summary = render_summary("Requires maintainer review", &[], Some(&judgement));
+        let summary = render_summary("May merge on its own", &[], Some(&judgement));
 
-        assert!(!judgement.passed());
+        assert!(judgement.passed());
         assert!(summary.contains("**Passed:** `diff` (95%)"), "{summary}");
-        assert!(summary.contains("**1 of 2 lints fell below the 90% merge threshold:**"), "{summary}");
+        assert!(summary.contains("**1 of 2 lints fell below the 90% lint floor:**"), "{summary}");
         assert!(summary.contains("- **`lint:comments`** - **85%** toward merging\n"), "{summary}");
+        assert!(
+            summary.contains("> Lints never hold the merge. The implementing agent fixes what a failing lint names.")
+        );
         assert!(summary.contains("**Lints passed:** `lint:names` (93%)"), "{summary}");
-        assert!(summary.contains("egregore:bypass"));
+        assert!(!summary.contains("egregore:bypass"), "{summary}");
         assert!(summary.contains("<summary>Full lint breakdown (jev-1.14.0 · 1200 tokens)</summary>"), "{summary}");
-        assert!(summary.contains("| Hold | `lint:comments` |"), "{summary}");
+        assert!(summary.contains("| Fail | `lint:comments` |"), "{summary}");
         assert!(summary.contains("| Pass | `lint:names` |"), "{summary}");
     }
 
@@ -275,9 +303,9 @@ mod tests {
             lints: Some(scored("jev-1.14.0", 0.8, vec![holding("lint:comments", 0.3)])),
         };
 
-        let summary = render_summary("Requires maintainer review", &[], Some(&judgement));
+        let summary = render_summary("May merge on its own", &[], Some(&judgement));
 
-        assert!(summary.contains("**1 of 1 lint fell below the 80% merge threshold:**"), "{summary}");
+        assert!(summary.contains("**1 of 1 lint fell below the 80% lint floor:**"), "{summary}");
     }
 
     #[test]
