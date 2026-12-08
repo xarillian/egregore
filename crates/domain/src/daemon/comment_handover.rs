@@ -382,6 +382,7 @@ mod tests {
             labels: Vec::new(),
             ci: HeadCi::Passed,
             review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+            body: String::new(),
         }
     }
 
@@ -497,6 +498,7 @@ mod tests {
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }
+            | Effect::MoveIssueLabels(_)
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }

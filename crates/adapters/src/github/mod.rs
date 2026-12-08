@@ -149,6 +149,15 @@ impl GitHubAdapter {
         Ok(())
     }
 
+    fn issue_path(&self, number: u64) -> String {
+        format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name)
+    }
+
+    fn update_issue(&self, number: u64, payload: &serde_json::Value) -> Result<()> {
+        let _: serde_json::Value = self.rest_json("PATCH", &self.issue_path(number), Some(payload))?;
+        Ok(())
+    }
+
     /// Lists pull requests whose head is `branch` in this repository, newest first.
     fn pulls_for_branch<T: for<'de> Deserialize<'de>>(&self, branch: &str) -> Result<Vec<T>> {
         let head = crate::encode_path_segment(&format!("{}:{branch}", self.repo.owner));
@@ -345,13 +354,18 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &body)
     }
 
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.post_comment(number, comment)?;
+        self.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
+        self.update_issue(number, &serde_json::json!({ "state": "closed", "state_reason": "completed" }))
+    }
+
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
-        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
-        let current: RestIssueBody = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let current: RestIssueBody = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
         let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&serde_json::json!({ "body": body })))?;
-        Ok(())
+        self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
     fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {
@@ -422,11 +436,22 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
-        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
-        self.remove_label(number, removed)?;
-        self.add_labels(number, &[added])?;
-        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+        for label in removed {
+            self.remove_label(number, label.name())?;
+        }
+        let added_names: Vec<&str> = added.iter().map(|label| label.name()).collect();
+        self.add_labels(number, &added_names)?;
+        Ok(IssueTransition::moved(removed, added))
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -598,6 +623,7 @@ impl CodeForge for GitHubAdapter {
                   nodes {
                     number
                     title
+                    body
                     headRefOid
                     headRefName
                     baseRefName
@@ -641,6 +667,7 @@ impl CodeForge for GitHubAdapter {
                 labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
                 ci,
                 review_triage,
+                body: pr.body,
             });
         }
         Ok(out)
@@ -687,6 +714,7 @@ impl CodeForge for GitHubAdapter {
                     labels: pr.labels.into_iter().map(|l| l.name).collect(),
                     merged: pr.merged_at.is_some(),
                     closed_at_epoch_secs: closed_at,
+                    body: pr.body.unwrap_or_default(),
                 })
             })
             .collect())
@@ -1212,6 +1240,7 @@ struct RestClosedPr {
     labels: Vec<NamedNode>,
     merged_at: Option<String>,
     closed_at: Option<String>,
+    body: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1508,6 +1537,8 @@ struct GraphQlOpenPrsRepository {
 struct GraphQlOpenPr {
     number: u64,
     title: String,
+    #[serde(default)]
+    body: String,
     head_ref_oid: String,
     head_ref_name: String,
     base_ref_name: String,

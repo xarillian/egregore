@@ -1,0 +1,165 @@
+//! Runs `egregore run --once` and `egregore status` from different directories to check which projects each picks.
+
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// Points the forge and tracker at a closed local port so no pass reaches a real network.
+const GITLAB_MANIFEST: &str =
+    "[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n[tracker]\nkind = \"gitlab\"\n";
+
+/// Holds a scratch directory unique to one test, with a failing `hc` on `PATH`, and removes it on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> io::Result<Self> {
+        let path = env::temp_dir().join(format!(
+            "egregore-cli-project-scope-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(path.join("bin"))?;
+        fs::create_dir_all(path.join("state"))?;
+        let fake_hc = path.join("bin/hc");
+        fs::write(&fake_hc, "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
+        make_executable(&fake_hc)?;
+        Ok(Self(path))
+    }
+
+    /// Creates a committed GitLab project checkout at `name` whose `origin` is `remote`.
+    fn project(&self, name: &str, remote: &str) -> io::Result<PathBuf> {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.join(".agents"))?;
+        fs::write(path.join(".agents/egregore.toml"), GITLAB_MANIFEST)?;
+        git(&path, &["init", "--quiet"])?;
+        git(&path, &["remote", "add", "origin", remote])?;
+        git(&path, &["add", "."])?;
+        git(&path, &["commit", "--quiet", "-m", "base"])?;
+        Ok(path)
+    }
+
+    /// Writes a machine config listing `projects` as `(slug, path)` pairs.
+    fn machine_config(&self, projects: &[(&str, &Path)]) -> io::Result<PathBuf> {
+        let entries: String = projects
+            .iter()
+            .map(|(repo, path)| format!("[[projects]]\nrepo = \"{repo}\"\npath = \"{}\"\n\n", path.display()))
+            .collect();
+        let path = self.0.join("config.toml");
+        fs::write(&path, entries)?;
+        Ok(path)
+    }
+
+    /// Runs `egregore <args> --config <config> --ledger <scratch ledger>` from `cwd`.
+    fn egregore(&self, cwd: &Path, args: &[&str], config: &Path) -> io::Result<Output> {
+        Command::new(env!("CARGO_BIN_EXE_egregore"))
+            .args(args)
+            .arg("--config")
+            .arg(config)
+            .arg("--ledger")
+            .arg(self.0.join("ledger.db"))
+            .current_dir(cwd)
+            .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
+            .env("XDG_STATE_HOME", self.0.join("state"))
+            .env("GITLAB_TOKEN", "dummy")
+            .stdin(Stdio::null())
+            .output()
+    }
+
+    fn daemon_log(&self) -> io::Result<String> {
+        fs::read_to_string(self.0.join("state/egregore/daemon.log"))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+fn git(dir: &Path, args: &[&str]) -> io::Result<()> {
+    let identity = ["-c", "user.name=egregore", "-c", "user.email=test@egregore.invalid", "-c", "commit.gpgsign=false"];
+    let status = Command::new("git").args(identity).args(args).current_dir(dir).status()?;
+    if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {args:?} failed"))) }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn run_inside_an_unlisted_project_polls_only_that_project() {
+    let scratch = Scratch::new().expect("scratch");
+    let listed = scratch.project("listed", "https://gitlab.example.com/acme/listed.git").expect("listed");
+    let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
+    let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
+
+    let _output = scratch.egregore(&widgets, &["run", "--once"], &config).expect("run egregore");
+
+    let log = scratch.daemon_log().expect("daemon.log");
+    assert!(log.contains("Pass started, polling acme/widgets."), "{log}");
+    assert!(!log.contains("acme/listed"), "{log}");
+}
+
+#[test]
+fn run_with_all_inside_a_project_polls_the_machine_config_projects() {
+    let scratch = Scratch::new().expect("scratch");
+    let listed = scratch.project("listed", "https://gitlab.example.com/acme/listed.git").expect("listed");
+    let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
+    let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
+
+    let _output = scratch.egregore(&widgets, &["run", "--once", "--all"], &config).expect("run egregore");
+
+    let log = scratch.daemon_log().expect("daemon.log");
+    assert!(log.contains("Pass started, polling acme/listed."), "{log}");
+    assert!(!log.contains("acme/widgets"), "{log}");
+}
+
+#[test]
+fn run_outside_any_project_polls_the_machine_config_projects() {
+    let scratch = Scratch::new().expect("scratch");
+    let plain = scratch.0.join("plain");
+    fs::create_dir_all(&plain).expect("plain dir");
+    let config = scratch.machine_config(&[]).expect("config");
+
+    let _output = scratch.egregore(&plain, &["run", "--once"], &config).expect("run egregore");
+
+    let log = scratch.daemon_log().expect("daemon.log");
+    assert!(log.contains("Pass started with no projects to poll."), "{log}");
+}
+
+#[test]
+fn status_inside_an_unlisted_project_with_an_unreadable_remote_fails_naming_the_remote() {
+    let scratch = Scratch::new().expect("scratch");
+    let widgets = scratch.project("widgets", "/srv/git/widgets").expect("widgets");
+    let config = scratch.machine_config(&[]).expect("config");
+
+    let output = scratch.egregore(&widgets, &["status"], &config).expect("run egregore");
+
+    assert!(!output.status.success());
+    let stderr = stderr(&output);
+    assert!(stderr.contains("remote `origin` (/srv/git/widgets)"), "{stderr}");
+}
+
+#[test]
+fn status_with_all_skips_the_project_it_starts_in() {
+    let scratch = Scratch::new().expect("scratch");
+    let widgets = scratch.project("widgets", "/srv/git/widgets").expect("widgets");
+    let config = scratch.machine_config(&[]).expect("config");
+
+    let output = scratch.egregore(&widgets, &["status", "--all"], &config).expect("run egregore");
+
+    let stderr = stderr(&output);
+    assert!(!stderr.contains("/srv/git/widgets"), "{stderr}");
+    assert!(stderr.contains("hc daemon not running"), "{stderr}");
+}

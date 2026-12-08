@@ -58,6 +58,7 @@ fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
         .arg(&ledger_path)
         .env("PATH", path_env)
         .env("XDG_STATE_HOME", &state_dir)
+        .current_dir(&dir.0)
         .stdin(Stdio::null())
         .output()
         .expect("run egregore");
