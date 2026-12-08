@@ -17,7 +17,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, PullRequestDraft, RepoId,
-    SleepInhibitor, TerminalInfo, WorktreeManager,
+    SleepInhibitor, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
@@ -224,6 +224,7 @@ esac
         ),
         ("DELETE", "/repos/xarillian/green/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
         ("POST", "/repos/xarillian/green/issues/11/labels") => (200, "[]".to_owned()),
+        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -328,7 +329,7 @@ default_effort = "high"
     let lines = stamped_lines(&stdout);
     assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{stdout}");
     let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 7, "{stdout}");
+    assert_eq!(messages.len(), 8, "{stdout}");
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
     assert_eq!(
         messages[1],
@@ -353,7 +354,8 @@ default_effort = "high"
         messages[5],
         "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
     );
-    let next_pass = messages[6]
+    assert_eq!(messages[6], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
+    let next_pass = messages[7]
         .strip_prefix(
             "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
              active. Next pass by ",
@@ -577,6 +579,7 @@ fn active_terminal() -> TerminalInfo {
         cwd: PathBuf::from("/tmp/wt"),
         status_state: "working".into(),
         labels,
+        activity: TerminalActivity::default(),
     }
 }
 

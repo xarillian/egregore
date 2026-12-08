@@ -1,0 +1,213 @@
+mod support;
+
+use std::time::Duration;
+
+use egregore_adapters::daemon_log::DaemonLogWriter;
+use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::ports::{LedgerStore, ProjectMirrorState, RepoId, WorktreeManager};
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle};
+use egregore_engine::status::collect_status;
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+
+const NOW: u64 = 1_796_601_600;
+
+fn issue_node(number: u64, title: &str, stage: &str, blockers: &[(u64, &str)]) -> serde_json::Value {
+    let blockers: Vec<_> = blockers
+        .iter()
+        .map(|(num, repo)| serde_json::json!({ "number": num, "state": "OPEN", "repository": { "nameWithOwner": repo } }))
+        .collect();
+    serde_json::json!({
+        "number": number,
+        "title": title,
+        "createdAt": format!("2026-12-0{}T00:00:00Z", number % 9 + 1),
+        "issueType": null,
+        "labels": { "nodes": [{ "name": stage }] },
+        "blockedBy": { "nodes": blockers }
+    })
+}
+
+#[test]
+fn collect_status_reports_agents_stalled_unpushed_queue_and_factory_prs_without_writing_mirrors() {
+    let bare = TempRepo::new("status-bare").expect("bare");
+    bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
+
+    let work = TempRepo::new("status-work").expect("work");
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
+    work.write("README.md", "ok\n").expect("readme");
+    work.init_git_with_base("main").expect("init base");
+    work.git(&["remote", "add", "origin", &bare.path.display().to_string()]).expect("remote");
+    work.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
+
+    let worktrees = LocalWorktreeManager;
+    let _wt_active = worktrees.open_or_reuse(&work.path, "main", "issue-5", "egregore/issue-5").expect("wt 5");
+    let wt_stalled = worktrees.open_or_reuse(&work.path, "main", "issue-7", "egregore/issue-7").expect("wt 7");
+
+    std::fs::write(wt_stalled.join("one.txt"), "1\n").expect("write one");
+    let git_in_wt7 = |args: &[&str]| {
+        std::process::Command::new("git").args(args).current_dir(&wt_stalled).output().expect("git output")
+    };
+    assert!(git_in_wt7(&["add", "-A"]).status.success());
+    assert!(git_in_wt7(&["commit", "--quiet", "-m", "feat: first half"]).status.success());
+    std::fs::write(wt_stalled.join("two.txt"), "2\n").expect("write two");
+    assert!(git_in_wt7(&["add", "-A"]).status.success());
+    assert!(git_in_wt7(&["commit", "--quiet", "-m", "feat: second half"]).status.success());
+    let log_raw = git_in_wt7(&["log", "--format=%h", "origin/main..HEAD"]);
+    assert!(log_raw.status.success());
+    let log_out = String::from_utf8_lossy(&log_raw.stdout);
+    let shas: Vec<&str> = log_out.lines().collect();
+    assert_eq!(shas.len(), 2);
+
+    let hc_bin = work.path.join("fake_hc.sh");
+    let started_ms = (NOW - 3_720) * 1_000;
+    let status_ms = (NOW - 300) * 1_000;
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        &format!(
+            r##"#!/usr/bin/env sh
+set -eu
+case "$1" in
+  ls) echo '{{"terminals":[{{"address":"t1","name":"sig","cwd":"{}","status":"working"}}]}}' ;;
+  get) echo '{{"address":"t1","parent":null,"created_ms":{started_ms},"status_ms":{status_ms},"status":{{"state":"working","msg":"Running tests"}},"labels":{{"egregore.repo":"xarillian/app","egregore.issue":"#5","egregore.harness":"claude","egregore.model":"claude-opus"}}}}' ;;
+esac
+"##,
+            work.path.join(".agents/worktrees/issue-5").display()
+        ),
+    )
+    .expect("fake hc");
+
+    let github = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/0", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] })
+                .to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [
+                                {
+                                    "number": 20,
+                                    "title": "Add five",
+                                    "headRefOid": "sha-20",
+                                    "headRefName": "egregore/issue-5",
+                                    "baseRefName": "main",
+                                    "labels": { "nodes": [] },
+                                    "commits": {
+                                        "nodes": [{
+                                            "commit": {
+                                                "status": {
+                                                    "contexts": [{
+                                                        "context": "Review triage",
+                                                        "state": "FAILURE",
+                                                        "description": "Classifier held scope"
+                                                    }]
+                                                },
+                                                "checkSuites": {
+                                                    "nodes": [{
+                                                        "status": "COMPLETED",
+                                                        "conclusion": "SUCCESS",
+                                                        "createdAt": "2026-12-04T00:00:00Z",
+                                                        "updatedAt": "2026-12-04T00:01:00Z",
+                                                        "workflowRun": { "url": "https://ci.example/1", "workflow": { "name": "CI" } }
+                                                    }]
+                                                }
+                                            }
+                                        }]
+                                    }
+                                },
+                                {
+                                    "number": 21,
+                                    "title": "External PR",
+                                    "headRefOid": "sha-21",
+                                    "headRefName": "someone/branch",
+                                    "baseRefName": "main",
+                                    "labels": { "nodes": [] },
+                                    "commits": { "nodes": [{ "commit": { "status": null, "checkSuites": { "nodes": [] } } }] }
+                                }
+                            ]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        ("POST", "/graphql") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "nodes": [
+                                issue_node(5, "Add five", "egregore:in-progress", &[]),
+                                issue_node(7, "Half done", "egregore:in-progress", &[]),
+                                issue_node(8, "Never started", "egregore:in-progress", &[]),
+                                issue_node(10, "Blocked work", "egregore:implementation", &[(99, "xarillian/app"), (4, "xarillian/lib")]),
+                                issue_node(11, "Ready work", "egregore:implementation", &[]),
+                            ]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+
+    let config = DaemonConfig::parse(&format!(
+        "[[projects]]\nrepo = \"xarillian/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+        work.path.display()
+    ))
+    .expect("daemon cfg");
+    let repo = RepoId::parse("xarillian/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo: repo.clone(),
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let launcher =
+        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = DaemonLogWriter::console_only(Vec::new());
+    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
+
+    assert_eq!(
+        status.lines(),
+        vec![
+            "xarillian/app (default branch green)".to_owned(),
+            "  Agents".to_owned(),
+            "    #5 in t1: claude, claude-opus, running 1h2m, working for 5m: Running tests".to_owned(),
+            "  Stalled".to_owned(),
+            "    #7 Half done: claimed, but no agent runs it, 2 unpushed on egregore/issue-7:".to_owned(),
+            format!("      {} feat: second half", shas[0]),
+            format!("      {} feat: first half", shas[1]),
+            "    #8 Never started: claimed, but no agent runs it, no worktree".to_owned(),
+            "  Queue".to_owned(),
+            "    #10 Blocked work: blocked by #99, xarillian/lib#4".to_owned(),
+            "    #11 Ready work: no free harness slot".to_owned(),
+            "  Pull requests".to_owned(),
+            "    #20 (egregore/issue-5): CI passed, review triage failure: Classifier held scope".to_owned(),
+        ]
+    );
+    assert_eq!(ledger.load_project_mirror(&repo).expect("mirror"), ProjectMirrorState::default());
+    let paths: Vec<_> = github.requests().into_iter().map(|r| r.path).collect();
+    assert!(!paths.iter().any(|p| p.contains("/issues?state=closed")), "status skips closed issues: {paths:?}");
+    assert!(!paths.iter().any(|p| p.contains("/issues/comments")), "status skips comments: {paths:?}");
+    assert!(!paths.iter().any(|p| p.contains("/pulls?state=closed")), "status skips closed PRs: {paths:?}");
+}
