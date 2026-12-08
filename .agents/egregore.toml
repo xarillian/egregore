@@ -4,6 +4,9 @@ verify_cmd = ["cargo", "test", "--workspace", "--all-targets"]
 [tracker]
 kind = "github"
 
+[spec]
+enabled = true
+
 [classifier]
 backend = "jev"
 model = "jev-1.14.0"
