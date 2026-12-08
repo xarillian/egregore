@@ -54,6 +54,17 @@ pub enum DaemonEvent<'a> {
         call: &'a str,
         error: &'a Error,
     },
+    WatcherSkipped {
+        watcher: &'a str,
+        repo: Option<&'a RepoId>,
+        call: &'a str,
+        error: &'a Error,
+    },
+    SourceFailed {
+        repo: &'a RepoId,
+        call: &'a str,
+        error: &'a str,
+    },
 }
 
 /// Counts of what one pass did, closing the pass in the log.
@@ -118,6 +129,13 @@ impl DaemonEvent<'_> {
                 Some(repo) => format!("Stopping: {call} failed for {repo}: {error}"),
                 None => format!("Stopping: {call} failed: {error}"),
             },
+            Self::WatcherSkipped { watcher, repo, call, error } => match repo {
+                Some(repo) => format!("Skipping {watcher} for {repo} this pass: {call} failed: {error}"),
+                None => format!("Skipping {watcher} this pass: {call} failed: {error}"),
+            },
+            Self::SourceFailed { repo, call, error } => {
+                format!("Skipping {repo} ({call}) this pass: {error}")
+            }
         };
         one_line(&text)
     }
@@ -334,5 +352,33 @@ mod tests {
 
         assert_eq!(for_project, "Stopping: list ready issues failed for acme/green: Code forge error: 502 Bad Gateway");
         assert_eq!(for_daemon, "Stopping: list terminals failed: Code forge error: 502 Bad Gateway");
+    }
+
+    #[test]
+    fn a_skipped_watcher_or_source_failure_names_its_target_call_and_error() {
+        let green = repo("acme/green");
+        let error = Error::Forge("502 Bad Gateway".to_owned());
+
+        let with_repo = describe(&DaemonEvent::WatcherSkipped {
+            watcher: "dispatch",
+            repo: Some(&green),
+            call: "claim issue",
+            error: &error,
+        });
+        let without_repo = describe(&DaemonEvent::WatcherSkipped {
+            watcher: "dispatch",
+            repo: None,
+            call: "reconcile",
+            error: &error,
+        });
+        let source =
+            describe(&DaemonEvent::SourceFailed { repo: &green, call: "list open pull requests", error: "502" });
+
+        assert_eq!(
+            with_repo,
+            "Skipping dispatch for acme/green this pass: claim issue failed: Code forge error: 502 Bad Gateway"
+        );
+        assert_eq!(without_repo, "Skipping dispatch this pass: reconcile failed: Code forge error: 502 Bad Gateway");
+        assert_eq!(source, "Skipping acme/green (list open pull requests) this pass: 502");
     }
 }
