@@ -67,6 +67,7 @@ impl fmt::Debug for LinearAdapter {
         f.debug_struct("LinearAdapter")
             .field("auth", &self.auth)
             .field("graphql_url", &self.graphql_url)
+            .field("team_key", &self.team_key)
             .field("project", &self.project)
             .field("states", &self.states)
             .finish()
@@ -596,21 +597,16 @@ struct OpenLinearIssueNode {
 
 #[derive(Debug, Deserialize)]
 struct TeamLookupData {
-    teams: Nodes<TeamNode>,
-}
-
-#[derive(Debug, Deserialize)]
-struct TeamNode {
-    id: String,
+    teams: Nodes<IdNode>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProjectLookupData {
-    projects: Nodes<ProjectNode>,
+    projects: Nodes<IdNode>,
 }
 
 #[derive(Debug, Deserialize)]
-struct ProjectNode {
+struct IdNode {
     id: String,
 }
 

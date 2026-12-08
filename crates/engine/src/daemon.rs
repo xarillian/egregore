@@ -159,7 +159,7 @@ pub fn run_pass_with(
     Ok(summary)
 }
 
-/// Writes the line that closes a pass: what it did, how long it took, and the latest time the next pass starts.
+/// Writes the line that closes a pass, reporting its counts, duration, and the latest time the next pass starts.
 ///
 /// # Errors
 ///
@@ -323,7 +323,10 @@ mod tests {
 
         let prompt = format_kickoff_prompt(&issue, Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
 
-        assert!(prompt.contains("once the project's verification passes; the lints do not gate it"), "{prompt}");
+        assert!(
+            prompt.contains("once the project's verification passes. Lints do not block pull request creation."),
+            "{prompt}"
+        );
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
         assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");

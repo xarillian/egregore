@@ -12,7 +12,7 @@ use egregore_domain::ports::{ClassificationRequest, ClassificationResponse, Clas
 const DEFAULT_JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Jev request body: the shared classification request plus the Jev model to ask.
+/// Jev request body pairing the shared classification request with the target Jev model.
 #[derive(Serialize)]
 struct JevRequest<'a> {
     model: &'a str,

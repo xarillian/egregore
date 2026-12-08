@@ -1,4 +1,4 @@
-//! Daemon log adapter implementing [`DaemonLog`]: each line goes to the console and is appended to a log file.
+//! Daemon log adapter implementing [`DaemonLog`], writing each line to the console and appending it to a log file.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -96,20 +96,15 @@ impl<W: Write> DaemonLog for DaemonLogWriter<W> {
 ///
 /// Returns [`Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
 pub fn default_path() -> Result<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_STATE_HOME")
-        && !xdg.is_empty()
-    {
-        return Ok(PathBuf::from(xdg).join("egregore").join("daemon.log"));
-    }
-    let home = std::env::var("HOME")
-        .map_err(|err| Error::Config(format!("neither XDG_STATE_HOME nor HOME is set for the daemon log: {err}")))?;
-    Ok(PathBuf::from(home).join(".local").join("state").join("egregore").join("daemon.log"))
+    crate::xdg_path("XDG_STATE_HOME", &[".local", "state"], "daemon.log", "the daemon log")
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use jiff::tz::{self, TimeZone};
 
@@ -117,6 +112,28 @@ mod tests {
     use egregore_domain::ports::{DaemonLog, RepoId};
 
     use super::DaemonLogWriter;
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "egregore-daemon-log-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).expect("dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
 
     #[test]
     fn times_are_local_rfc_3339_with_the_utc_offset() {
@@ -131,11 +148,10 @@ mod tests {
 
     #[test]
     fn each_event_goes_to_the_console_and_is_appended_to_the_log_file() {
-        let dir = std::env::temp_dir().join(format!("egregore-daemon-log-{}", std::process::id()));
-        let path = dir.join("state/daemon.log");
-        fs::create_dir_all(&dir).expect("dir");
-        fs::write(dir.join("console"), "").expect("console");
-        let console = fs::OpenOptions::new().append(true).open(dir.join("console")).expect("console");
+        let dir = ScratchDir::new();
+        let path = dir.0.join("state/daemon.log");
+        fs::write(dir.0.join("console"), "").expect("console");
+        let console = fs::OpenOptions::new().append(true).open(dir.0.join("console")).expect("console");
         let log = DaemonLogWriter::new(console, path.clone()).expect("log");
         let projects = [RepoId::parse("acme/green").expect("slug")];
 
@@ -143,8 +159,7 @@ mod tests {
         log.record(&DaemonEvent::PassStarted { projects: &[] }).expect("second");
 
         let written = fs::read_to_string(&path).expect("log file");
-        let console = fs::read_to_string(dir.join("console")).expect("console");
-        drop(fs::remove_dir_all(&dir));
+        let console = fs::read_to_string(dir.0.join("console")).expect("console");
         assert_eq!(written, console);
         let messages: Vec<&str> = written.lines().filter_map(|line| line.split_once(' ').map(|(_, m)| m)).collect();
         assert_eq!(messages, ["Pass started, polling acme/green.", "Pass started with no projects to poll."]);

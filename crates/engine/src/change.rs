@@ -1,4 +1,4 @@
-//! The change a working tree makes: everything since its merge base with a base ref, uncommitted edits included.
+//! The change a working tree makes since its merge base with a base ref, uncommitted edits included.
 
 use std::path::Path;
 

@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -65,7 +64,7 @@ impl GitLabAdapter {
     }
 
     fn encoded_project(&self) -> String {
-        percent_encode_component(&self.repo.to_string())
+        crate::encode_path_segment(&self.repo.to_string())
     }
 
     fn require_gitlab_iid(id: &IssueId) -> Result<u64> {
@@ -99,7 +98,7 @@ impl GitLabAdapter {
     }
 
     fn issues_labelled<T: DeserializeOwned>(&self, state: &str, label: &str) -> Result<Vec<T>> {
-        let (project, label) = (self.encoded_project(), percent_encode_component(label));
+        let (project, label) = (self.encoded_project(), crate::encode_path_segment(label));
         self.rest_get(&format!("/projects/{project}/issues?state={state}&labels={label}&per_page=100"))
     }
 
@@ -420,7 +419,7 @@ impl CodeForge for GitLabAdapter {
 
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let project = self.encoded_project();
-        let enc_branch = percent_encode_component(branch);
+        let enc_branch = crate::encode_path_segment(branch);
         let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
         let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"));
@@ -429,7 +428,7 @@ impl CodeForge for GitLabAdapter {
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
         let project = self.encoded_project();
-        let enc_branch = percent_encode_component(branch);
+        let enc_branch = crate::encode_path_segment(branch);
         let path = format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20");
         let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
         if mrs.iter().any(|mr| mr.state == "opened") {
@@ -471,7 +470,7 @@ impl CodeForge for GitLabAdapter {
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
         let project = self.encoded_project();
-        let after = percent_encode_component(&crate::format_rfc3339_utc(since)?);
+        let after = crate::encode_path_segment(&crate::format_rfc3339_utc(since)?);
         let path = format!("/projects/{project}/merge_requests?state=all&updated_after={after}&per_page=50");
         let mrs: Vec<GitLabUpdatedMr> = self.rest_get(&path)?;
         let ended_at = |at: Option<&str>| at.and_then(crate::parse_rfc3339_epoch_secs).filter(|at| *at >= since);
@@ -591,7 +590,7 @@ impl CodeForge for GitLabAdapter {
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
         let project = self.encoded_project();
-        let encoded_name = percent_encode_component(spec.name);
+        let encoded_name = crate::encode_path_segment(spec.name);
         let path = format!("/projects/{project}/labels/{encoded_name}");
         let payload = serde_json::json!({
             "color": format!("#{}", spec.color),
@@ -632,7 +631,7 @@ impl GitLabAdapter {
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
         let project = self.encoded_project();
-        let name = percent_encode_component(REVIEW_TRIAGE);
+        let name = crate::encode_path_segment(REVIEW_TRIAGE);
         let path = format!("/projects/{project}/repository/statuses/{sha}?name={name}&per_page=20");
         let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
         Ok(statuses
@@ -680,18 +679,6 @@ fn infer_issue_type(labels: &[String], api_type: Option<&str>) -> Option<IssueTy
         }
     }
     api_type.filter(|t| !t.eq_ignore_ascii_case("issue")).map(IssueType::from_name)
-}
-
-fn percent_encode_component(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            let _res = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 #[derive(Debug, Deserialize)]

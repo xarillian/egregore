@@ -118,8 +118,8 @@ pub(crate) fn parse_commit_log(log: &str) -> Vec<CommitMessage> {
         .collect()
 }
 
-/// Pathspecs matching every file `.gitattributes` marks generated, as GitLab and GitHub's Linguist read the attributes:
-/// set bare or to `true`.
+/// Pathspecs matching every file `.gitattributes` marks generated, set bare or to `true` as GitLab and GitHub's
+/// Linguist read the attributes.
 const GENERATED: [&str; 4] = [
     ":(top,attr:gitlab-generated)",
     ":(top,attr:gitlab-generated=true)",
@@ -136,7 +136,6 @@ const AUTHORED: [&str; 5] = [
     ":(top,exclude,attr:linguist-generated=true)",
 ];
 
-/// Diffs `revisions` into the authored diff and the generated files, reading attributes from `attr_source`.
 fn split_generated(repo_path: &Path, attr_source: &str, revisions: &[&str]) -> Result<ChangeDiff> {
     let attr_source = format!("--attr-source={attr_source}");
     let diff = [attr_source.as_str(), "diff"];

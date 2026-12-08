@@ -165,14 +165,7 @@ impl SqliteLedger {
     ///
     /// Returns [`Error::Config`] if `XDG_DATA_HOME` and `HOME` are both unset.
     pub fn default_path() -> Result<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
-            && !xdg.is_empty()
-        {
-            return Ok(PathBuf::from(xdg).join("egregore").join("egregore.db"));
-        }
-        let home = std::env::var("HOME")
-            .map_err(|err| Error::Config(format!("neither XDG_DATA_HOME nor HOME is set for ledger path: {err}")))?;
-        Ok(PathBuf::from(home).join(".local").join("share").join("egregore").join("egregore.db"))
+        crate::xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "ledger path")
     }
 }
 

@@ -42,15 +42,8 @@ impl DecisionQueue {
     ///
     /// Returns [`Error::Config`] if `XDG_STATE_HOME` and `HOME` are both unset.
     pub fn for_machine() -> Result<Self> {
-        if let Ok(xdg) = std::env::var("XDG_STATE_HOME")
-            && !xdg.is_empty()
-        {
-            return Ok(Self::at(PathBuf::from(xdg).join("egregore").join("decision-queue")));
-        }
-        let home = std::env::var("HOME").map_err(|err| {
-            Error::Config(format!("neither XDG_STATE_HOME nor HOME is set for the decision model queue: {err}"))
-        })?;
-        Ok(Self::at(PathBuf::from(home).join(".local").join("state").join("egregore").join("decision-queue")))
+        crate::xdg_path("XDG_STATE_HOME", &[".local", "state"], "decision-queue", "the decision model queue")
+            .map(Self::at)
     }
 
     /// Waits until every caller that asked before this one is done, then returns this caller's turn.
@@ -100,7 +93,7 @@ impl DecisionQueue {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        // A ticket left behind is harmless: its lock goes with this turn, so the next caller clears it.
+        // A ticket left behind is harmless because its lock drops with this turn, so the next caller clears it.
         drop(fs::remove_file(&self.ticket));
     }
 }

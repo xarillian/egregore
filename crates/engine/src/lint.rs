@@ -1,4 +1,4 @@
-//! Decision-model lints (`egregore lint`): rubrics in `.agents/lints/` judged against the diff a change makes.
+//! Decision-model lints (`egregore lint`), rubrics in `.agents/lints/` judged against the diff a change makes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -130,8 +130,8 @@ pub(crate) fn lints_need_a_model() -> Error {
 }
 
 /// Runs the lints against `base` before a pull request opens and shows the agent what they found, without ever refusing
-/// the pull request: lints are advisory locally, and review triage holds a pull request while a lint fails. Lints that
-/// cannot run point to review triage rather than to another local run. Nothing to judge allows without a notice.
+/// the pull request because lints are advisory locally and review triage holds a pull request while a lint fails. Lints
+/// that cannot run point to review triage rather than to another local run. Nothing to judge allows without a notice.
 #[must_use]
 pub fn advise_on_lints(deps: &LintDeps<'_>, config: &ProjectConfig, repo_path: &Path, base: &str) -> HookVerdict {
     let advisory = format!(
@@ -285,8 +285,8 @@ mod tests {
     /// Names a lint, the model's top choice for it, and the probability of each choice.
     type Answer<'a> = (&'a str, &'a str, &'a [(&'a str, f64)]);
 
-    /// Answers every request with fixed probabilities per lint, or fails when it has none; clones share one record
-    /// of the requests they were sent.
+    /// Answers every request with fixed probabilities per lint, or fails when it has none, sharing one request record
+    /// across clones.
     #[derive(Clone)]
     struct FakeModel {
         name: &'static str,
