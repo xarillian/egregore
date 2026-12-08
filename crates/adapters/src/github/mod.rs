@@ -31,8 +31,6 @@ const GITHUB_ACTIONS_APP_ID: u64 = 15_368;
 /// The `RepositoryRole` actor ID GitHub gives the repository admin role in a ruleset's bypass list.
 const REPOSITORY_ADMIN_ROLE_ID: u64 = 5;
 const REQUIRED_STATUS_CHECKS: &str = "required_status_checks";
-/// Largest page GitHub's REST API serves. A shorter page is the last one.
-const PAGE_SIZE: usize = 100;
 
 /// Blocking GitHub client serving both as a [`CodeForge`] and an [`IssueTracker`].
 pub struct GitHubAdapter {
@@ -628,17 +626,9 @@ impl CodeForge for GitHubAdapter {
         for &number in &watched.pull_requests {
             comments.extend(self.review_bodies(since, number)?);
         }
-        let mut access: BTreeMap<String, bool> = BTreeMap::new();
+        let mut access = BTreeMap::new();
         for comment in &mut comments {
-            let can_write = match access.get(&comment.author) {
-                Some(&known) => known,
-                None => {
-                    let resolved = self.can_write(&comment.author)?;
-                    access.insert(comment.author.clone(), resolved);
-                    resolved
-                }
-            };
-            comment.author_can_write = can_write;
+            comment.author_can_write = crate::cached(&mut access, &comment.author, |login| self.can_write(login))?;
         }
         Ok(comments)
     }
@@ -763,22 +753,8 @@ impl CodeForge for GitHubAdapter {
     fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>> {
         let encoded = crate::encode_path_segment(environment);
         let path = format!("/repos/{}/{}/environments/{encoded}/secrets?per_page=100", self.repo.owner, self.repo.name);
-        let url = format!("{}{path}", self.rest_base_url);
-        let mut response =
-            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 404 {
-            return Ok(None);
-        }
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
-        }
-        let listing: RestEnvironmentSecrets = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Forge(format!("invalid environment secrets JSON from GET {path}: {err}")))?;
-        Ok(Some(listing.secrets.into_iter().map(|secret| secret.name).collect()))
+        let listing: Option<RestEnvironmentSecrets> = self.rest_get_optional(&path)?;
+        Ok(listing.map(|listing| listing.secrets.into_iter().map(|secret| secret.name).collect()))
     }
 
     fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()> {
@@ -858,18 +834,10 @@ impl GitHubAdapter {
     /// Reads every page of a REST list, asking for the largest page GitHub serves.
     fn rest_pages<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Vec<T>> {
         let separator = if path.contains('?') { '&' } else { '?' };
-        let mut all = Vec::new();
-        let mut page = 1_u32;
-        loop {
-            let paged = format!("{path}{separator}per_page={PAGE_SIZE}&page={page}");
-            let items: Vec<T> = self.rest_json("GET", &paged, Option::<&()>::None)?;
-            let full = items.len() == PAGE_SIZE;
-            all.extend(items);
-            if !full {
-                return Ok(all);
-            }
-            page = page.saturating_add(1);
-        }
+        crate::read_all_pages(|page| {
+            let paged = format!("{path}{separator}per_page={}&page={page}", crate::PAGE_SIZE);
+            self.rest_json("GET", &paged, Option::<&()>::None)
+        })
     }
 
     /// Lists conversation comments on watched pull requests and issues created at or after `since`.
@@ -935,22 +903,28 @@ impl GitHubAdapter {
     /// answers 404 for a login that is no collaborator, such as a bot.
     fn can_write(&self, login: &str) -> Result<bool> {
         let path = format!("{}/collaborators/{}/permission", self.repo_path(), crate::encode_path_segment(login));
+        let permission: Option<RestPermission> = self.rest_get_optional(&path)?;
+        Ok(permission.is_some_and(|permission| matches!(permission.permission.as_str(), "admin" | "write")))
+    }
+
+    /// Reads `path` as JSON, or `None` when GitHub answers 404.
+    fn rest_get_optional<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Option<T>> {
         let url = format!("{}{path}", self.rest_base_url);
         let mut response =
             self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
         let status = response.status().as_u16();
         if status == 404 {
-            return Ok(false);
+            return Ok(None);
         }
         if !(200..300).contains(&status) {
             let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
             return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
         }
-        let permission: RestPermission = response
+        let parsed = response
             .body_mut()
             .read_json()
             .map_err(|err| Error::Forge(format!("GET {path} returned invalid JSON: {err}")))?;
-        Ok(matches!(permission.permission.as_str(), "admin" | "write"))
+        Ok(Some(parsed))
     }
 
     fn repo_path(&self) -> String {
@@ -993,7 +967,10 @@ impl Posted {
     ) -> Result<Option<ForgeComment>> {
         let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(created_at)
             .ok_or_else(|| Error::Forge(format!("comment {} has an unreadable time {created_at}", self.url)))?;
-        let Some(user) = self.user.filter(|_| created_at_epoch_secs >= since) else {
+        if created_at_epoch_secs < since {
+            return Ok(None);
+        }
+        let Some(user) = self.user else {
             return Ok(None);
         };
         Ok(Some(ForgeComment {

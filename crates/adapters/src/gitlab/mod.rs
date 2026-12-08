@@ -25,8 +25,6 @@ use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
 const RULESETS_UNSUPPORTED: &str = "GitLab has no branch rulesets that require a commit status";
-/// Largest page GitLab's REST API serves. A shorter page is the last one.
-const PAGE_SIZE: usize = 100;
 /// GitLab's Developer role, the lowest that may push to a repository.
 const DEVELOPER_ACCESS: u64 = 30;
 
@@ -506,17 +504,10 @@ impl CodeForge for GitLabAdapter {
         for &iid in &watched.issues {
             notes.extend(self.discussion_notes(since, Noteable::Issue(iid))?);
         }
-        let mut access: BTreeMap<u64, bool> = BTreeMap::new();
+        let mut access = BTreeMap::new();
         let mut comments = Vec::with_capacity(notes.len());
         for (author_id, mut comment) in notes {
-            comment.author_can_write = match access.get(&author_id) {
-                Some(&known) => known,
-                None => {
-                    let resolved = self.can_write(author_id)?;
-                    access.insert(author_id, resolved);
-                    resolved
-                }
-            };
+            comment.author_can_write = crate::cached(&mut access, &author_id, |&id| self.can_write(id))?;
             comments.push(comment);
         }
         Ok(comments)
@@ -753,19 +744,9 @@ impl GitLabAdapter {
         Ok(member.access_level >= DEVELOPER_ACCESS)
     }
 
-    /// Reads every page of a REST list, asking for the largest page GitLab serves.
+    /// Reads every page of a REST list.
     fn rest_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
-        let mut all = Vec::new();
-        let mut page = 1_u32;
-        loop {
-            let items: Vec<T> = self.rest_get(&format!("{path}?per_page={PAGE_SIZE}&page={page}"))?;
-            let full = items.len() == PAGE_SIZE;
-            all.extend(items);
-            if !full {
-                return Ok(all);
-            }
-            page = page.saturating_add(1);
-        }
+        crate::read_all_pages(|page| self.rest_get(&format!("{path}?per_page={}&page={page}", crate::PAGE_SIZE)))
     }
 
     /// Returns the web address GitLab serves its pages from: the API base without `/api/v4`.
