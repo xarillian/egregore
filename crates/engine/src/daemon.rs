@@ -657,6 +657,23 @@ mod tests {
     }
 
     #[test]
+    fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
+
+        assert!(
+            prompt.contains(
+                "Leave the pull request open once you open it, whatever review triage decides. Never merge it."
+            ),
+            "{prompt}"
+        );
+        let prompt_lowercase = prompt.to_lowercase();
+        assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
+        assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
+    }
+
+    #[test]
     fn the_implementing_agent_reads_the_issue_description_spec_section_included() {
         let issue = issue();
         let description =
