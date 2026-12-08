@@ -231,7 +231,7 @@ pub struct PrReview {
     pub commit_id: String,
 }
 
-/// Issue/PR timeline event used to verify post-push label timing.
+/// Issue/PR timeline event used to check who added a label and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueEvent {
     pub event: String,
@@ -373,6 +373,7 @@ pub struct ManagedWorktree {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalInfo {
     pub address: String,
+    pub name: Option<String>,
     pub cwd: PathBuf,
     pub status_state: String,
     pub labels: BTreeMap<String, String>,
@@ -382,6 +383,7 @@ pub struct TerminalInfo {
 #[derive(Debug, Clone)]
 pub struct AgentLaunchSpec {
     pub name: String,
+    pub title: String,
     pub repo: RepoId,
     pub harness: String,
     pub model: String,
@@ -404,6 +406,7 @@ pub enum LaunchOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPrCiStatus {
     pub pr_number: u64,
+    pub title: String,
     pub head_sha: String,
     pub head_ref: String,
     pub workflow_name: String,

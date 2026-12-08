@@ -17,6 +17,7 @@ use egregore_domain::ports::{
     AgentLaunchSpec, CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LaunchOutcome, LedgerStore,
     OpenPrCiStatus, PullRequestBranchState, RepoId, RunRecord, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
+use egregore_domain::servitor::Servitor;
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("ci_repair_prompt.md");
 
@@ -144,10 +145,11 @@ struct Pass<'p> {
     now_epoch_secs: u64,
 }
 
-/// Busy harness slots and per-repository run counts, updated as the pass launches agents.
+/// Busy harness slots, per-repository run counts and taken terminal names, updated as the pass launches agents.
 struct Slots {
     harnesses: Vec<ActiveHarnessState>,
     repo_counts: BTreeMap<RepoId, usize>,
+    names: BTreeSet<String>,
 }
 
 impl Slots {
@@ -242,7 +244,8 @@ impl Pass<'_> {
             let cooldown_active = self.deps.check(None, "read harness cooldown", cooldown)?;
             harnesses.push(ActiveHarnessState { name: pool.name.clone(), busy_slots, cooldown_active });
         }
-        Ok(Slots { harnesses, repo_counts: count_active_by_repo(terminals) })
+        let names = terminals.iter().filter_map(|t| t.name.clone()).collect();
+        Ok(Slots { harnesses, repo_counts: count_active_by_repo(terminals), names })
     }
 
     fn dispatch_ci_repairs(
@@ -276,8 +279,10 @@ impl Pass<'_> {
 
             let slug = format!("pr-{}", candidate.pr_number);
             let worktree = self.open_worktree(project, &slug, &candidate.head_ref)?;
+            let servitor = Servitor::for_pull_request(candidate.pr_number, &candidate.title, &slots.names);
             let spec = AgentLaunchSpec {
-                name: slug,
+                name: servitor.name,
+                title: servitor.title,
                 repo: candidate.repo.clone(),
                 harness,
                 model,
@@ -289,7 +294,7 @@ impl Pass<'_> {
                 cargo_target_dir: self.cargo_target_dir(project),
             };
 
-            match self.launch(project, &spec)? {
+            match self.launch(project, &spec, slots)? {
                 LaunchOutcome::Launched { terminal_address } => {
                     self.record_repair_attempt(&candidate)?;
                     slots.occupy(&spec.harness, &candidate.repo);
@@ -374,8 +379,10 @@ impl Pass<'_> {
             let slug = plan.issue.issue_id.worktree_slug();
             let branch = plan.issue.branch_hint.clone().unwrap_or_else(|| format!("egregore/{slug}"));
             let worktree = self.open_worktree(project, &slug, &branch)?;
+            let servitor = Servitor::for_issue(&plan.issue.issue_id, &plan.issue.title, &slots.names);
             let spec = AgentLaunchSpec {
-                name: slug,
+                name: servitor.name,
+                title: servitor.title,
                 repo: plan.issue.repo.clone(),
                 harness: plan.harness.clone(),
                 model: plan.model.clone(),
@@ -387,7 +394,7 @@ impl Pass<'_> {
                 cargo_target_dir: self.cargo_target_dir(project),
             };
 
-            match self.launch(project, &spec)? {
+            match self.launch(project, &spec, slots)? {
                 LaunchOutcome::Launched { terminal_address } => {
                     let run = run_record(&spec, self.now_epoch_secs);
                     self.deps.log.record(&DaemonEvent::AgentLaunched {
@@ -432,7 +439,9 @@ impl Pass<'_> {
         project.config.worktree.shared_target_dir.then(|| self.deps.worktrees.shared_target_dir(&project.path))
     }
 
-    fn launch(&self, project: &ProjectHandle<'_>, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+    fn launch(&self, project: &ProjectHandle<'_>, spec: &AgentLaunchSpec, slots: &mut Slots) -> Result<LaunchOutcome> {
+        // Take the name even when the launch comes back rate-limited: the terminal may have started before it hit the limit.
+        slots.names.insert(spec.name.clone());
         self.deps.check(Some(&project.repo), "launch agent", self.deps.launcher.launch(spec))
     }
 
