@@ -234,13 +234,14 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
 3. **`egregore run [--once]`**
    Local multi-project daemon configured by `~/.config/egregore/config.toml`. Each pass reads central resource mirrors concurrently across projects into an immutable `WorldSnapshot`, computes typed `WorldDiff` transitions against the prior persisted mirror state, runs pure reconcilers over `WorldView`, and executes primitive idempotent effects:
-   - **Mirrors:** refresh live agent terminals, harness cooldowns, and each project's default-branch CI, open staged issues, closed unreleased issues, open pull requests (head CI, `Review triage` status, labels, and new comments), pull requests closed since the prior pass cursor, branch checkouts, and managed worktrees (reusing PR state already read for matching branches). Loop mode runs with `ReadPolicy::BestEffort`, so a failing project slice logs its failure and remaining projects continue. `--once` runs with `ReadPolicy::Strict`, so a source read failure stops the pass and exits non-zero. Persisted mirror cursors advance per project only when that project finishes cleanly.
-   - **Reconcilers:** pure functions returning idempotent `Intent` values without calling any forge, tracker, launcher, or SQLite store directly. Five default reconcilers run in order:
+   - **Mirrors:** refresh live agent terminals, harness cooldowns, and each project's default-branch CI, open staged issues, closed unreleased issues, open pull requests (head CI, `Review triage` status, labels, and new comments), pull requests closed since the prior pass cursor, branch checkouts, managed worktrees (reusing PR state already read for matching branches), and the pull request under each open [stacked pull request](#stacked-pull-requests) the ledger recorded. Loop mode runs with `ReadPolicy::BestEffort`, so a failing project slice logs its failure and remaining projects continue. `--once` runs with `ReadPolicy::Strict`, so a source read failure stops the pass and exits non-zero. Persisted mirror cursors advance per project only when that project finishes cleanly.
+   - **Reconcilers:** pure functions returning idempotent `Intent` values without calling any forge, tracker, launcher, or SQLite store directly. Six default reconcilers run in order:
      1. Claim release removes `egregore:implementation` and `egregore:in-progress` from closed issues, once per close event. Linear issues track stages via workflow state replaced on close, so none need release.
      2. Worktree cleanup removes clean, non-occupied worktrees whose pull requests merged or closed.
-     3. CI repair resumes agents on open pull requests whose CI failure has settled. See [Closed-loop CI repair](#closed-loop-ci-repair).
-     4. Spec handover starts an implementing agent for each issue whose spec was submitted in its current claim episode. See [Spec stage](#spec-stage).
-     5. Dispatch records red-branch pauses and routes ready, unblocked issues in green projects to `(harness, model, effort)`, launching agents and claiming issues (`egregore:in-progress` or the Linear `claimed_state`). In a project with `[spec] enabled = true`, the agent it launches is a spec agent.
+     3. Stacked pull requests records factory pull requests built on another pull request's branch, moves each onto the merged base's own base, and tells its agent when the pull request underneath merges or closes. See [Stacked pull requests](#stacked-pull-requests).
+     4. CI repair resumes agents on open pull requests whose CI failure has settled. See [Closed-loop CI repair](#closed-loop-ci-repair).
+     5. Spec handover starts an implementing agent for each issue whose spec was submitted in its current claim episode. See [Spec stage](#spec-stage).
+     6. Dispatch records red-branch pauses and routes ready, unblocked issues in green projects to `(harness, model, effort)`, launching agents and claiming issues (`egregore:in-progress` or the Linear `claimed_state`). In a project with `[spec] enabled = true`, the agent it launches is a spec agent.
 
         On Linear, the daemon picks up issues from the manifest's `team_key`. A `[tracker] project` narrows that to one Linear project, and `assignee = "viewer_or_null"` to issues assigned to the viewer or to nobody. Both filters apply to every stage the daemon lists, so an issue someone else takes after an agent claimed it drops out of the daemon's view and `egregore status`. A project that matches no Linear project, or more than one, fails the listing instead of leaving the queue empty. Issues egregore files on this tracker, such as snags with `target = "tracker"`, join the configured project.
    - **Executor:** applies primitive effects in order, updating an in-pass `PassOverlay` rather than mutating `WorldSnapshot`. Recorded effect keys in SQLite prevent duplicate execution for the same event, including after a daemon restart. A rate-limited launch records a harness cooldown for `default_cooldown_minutes` (default `30`) and re-evaluates only the active reconciler. When an effect call fails for one project, the executor logs the failure, skips that reconciler's remaining intents for that project, and leaves other projects and reconcilers running.
@@ -250,7 +251,7 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
    Startup validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, digest, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, skips the digest for that pass, and waits for the next pass. A failed digest leaves the cursor unchanged so the next pass in `[digest].hour` retries it. A failed wait still sleeps out the remaining poll interval. With `--once`, any pass, sleep inhibitor, digest, or log error exits non-zero.
 
-   The daemon writes each action as one line to stdout and appends the line to `$XDG_STATE_HOME/egregore/daemon.log`, or `~/.local/state/egregore/daemon.log` when `XDG_STATE_HOME` is unset. Each line starts with the local time in RFC 3339 form with its UTC offset. A pass opens with a line naming the projects it polls and closes with `Pass complete` (counts, duration, and next pass time) or `Pass failed` (`Next pass by <time>.` in loop mode, `Stopping.` with `--once`). Between them, each agent launch, spec submission or block, spec handover, CI repair, verdict handed to an agent, worktree removal, issue claim, issue release, red-branch pause, rate limit, skipped reconciler or verdict handover, waiting issue, and best-effort source failure gets a line naming what it acted on and why. Egregore never rotates the log.
+   The daemon writes each action as one line to stdout and appends the line to `$XDG_STATE_HOME/egregore/daemon.log`, or `~/.local/state/egregore/daemon.log` when `XDG_STATE_HOME` is unset. Each line starts with the local time in RFC 3339 form with its UTC offset. A pass opens with a line naming the projects it polls and closes with `Pass complete` (counts, duration, and next pass time) or `Pass failed` (`Next pass by <time>.` in loop mode, `Stopping.` with `--once`). Between them, each agent launch, spec submission or block, spec handover, CI repair, verdict handed to an agent, pull request base change, stacked hand-over, worktree removal, issue claim, issue release, red-branch pause, rate limit, skipped reconciler or verdict handover, waiting issue, and best-effort source failure gets a line naming what it acted on and why. Egregore never rotates the log.
 
    **`egregore status [--config <path>] [--ledger <path>]`** refreshes the central mirrors with `ResourceSet::STATUS` (skipping closed issues, comments, and closed pull requests) without advancing mirror cursors or touching `daemon.log`. It prints each project's default branch CI status, live agent terminals with model and elapsed activity, stalled claims with unpushed local commits, queued issues with dispatch outlooks or wait reasons, and open factory pull requests with CI and `Review triage` verdicts. An issue whose spec agent runs shows as being specced, and a CI repair agent shows the pull request it works on. Failed calls print to stderr.
 
@@ -313,6 +314,22 @@ When an idle or done agent terminal sits in that checkout, the daemon sends it a
 
 Both messages and launches count toward `max_ci_repair_attempts` for that head SHA in SQLite. Once attempts run out, the daemon stops repairing that head.
 
+## Stacked pull requests
+
+A factory pull request can build on another that has not merged yet. Its base is the other pull request's head branch instead of the project's default branch. The pull request is stacked, and the one whose head is its base sits underneath it.
+
+Each pass records every open factory pull request whose base is not the default branch in the ledger, with that base. The ledger keeps it because GitHub moves a stacked pull request onto the default branch only when someone deletes the merged branch, and after that nothing on the pull request says it was ever stacked. The daemon does not rely on that deletion, so the result does not depend on forge settings.
+
+For each recorded pull request that is still open, the daemon asks the forge for the pull request underneath:
+
+- **It merged.** The daemon changes the stacked pull request's base to the merged pull request's own base, as GitHub does when it deletes a merged branch. A stack of three settles one level at a time. When the forge has already made the change, the daemon skips it. It then tells the implementing agent, with `hc send`, which pull request merged, its merge commit SHA, and the new base, that work held for it can go on, and that egregore will bring the new base into its branch or ask it to resolve conflicts.
+- **It closed without merging.** The base stays, and the daemon tells the agent that the pull request underneath closed unmerged.
+- **Someone restacked it by hand** onto a third branch. The daemon leaves it alone, and the next pass records the new base.
+
+Each merge or close hands over once per stacked pull request, across daemon restarts too, because its effect key names the recorded base, the pull request underneath, and how it ended. A busy agent hears on a later pass. With no live agent, the base still changes and the daemon sends nothing, so an agent started later never gets a stale message. Each base change and each message writes a daemon log line naming the project, both pull requests, and the reason. `egregore status` makes none of these forge calls.
+
+A stacked pull request opened and settled between two passes is never recorded. Bringing the new base into the stacked branch is a separate step.
+
 ## Spec stage
 
 A project opts in with `[spec] enabled = true` in its manifest. Without the table, or with `enabled = false`, dispatch launches implementing agents as before.
@@ -341,6 +358,7 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 - `ci_failures`: failing PR head SHAs, workflow names, timestamps, and repair attempt counts.
 - `harness_state`: active slots, recent rate-limit hits, and cooldown expiration timestamps.
 - `snags`: fingerprinted repair and improvement events and linked issue numbers.
+- `stacked_pull_requests`: open factory pull requests stacked on another pull request's branch, one row per repository and pull request, with the base last recorded for it.
 - `spec_submissions`: specs submitted with `egregore spec submit`, one row per repository, issue, and claim episode, with the default-branch commit the spec was written against.
 - `digests`: timestamp and cursor of sent morning digests.
 
