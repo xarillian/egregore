@@ -59,8 +59,8 @@ impl CheckConclusion {
 #[must_use]
 pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> Option<IssueId> {
     match tracker.kind {
-        TrackerKind::GitHub => extract_github_issue_id(body, head_ref).map(IssueId::GitHub),
-        TrackerKind::GitLab => extract_github_issue_id(body, head_ref).map(IssueId::GitLab),
+        TrackerKind::GitHub => linked_issue_number(body, head_ref).map(IssueId::GitHub),
+        TrackerKind::GitLab => linked_issue_number(body, head_ref).map(IssueId::GitLab),
         TrackerKind::Linear => {
             let team_key = tracker.team_key.as_deref()?;
             extract_linear_issue_id(body, head_ref, team_key).map(IssueId::Linear)
@@ -68,7 +68,10 @@ pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> 
     }
 }
 
-fn extract_github_issue_id(body: &str, head_ref: &str) -> Option<u64> {
+/// Returns the GitHub or GitLab issue number a pull request closes, from a `Closes #N` keyword in `body` or else from
+/// `head_ref`, such as `egregore/issue-N`.
+#[must_use]
+pub fn linked_issue_number(body: &str, head_ref: &str) -> Option<u64> {
     let keywords = ["closes", "fixes", "resolves", "close", "fix", "resolve"];
     let mut tokens = body.split_whitespace().peekable();
     while let Some(token) = tokens.next() {
