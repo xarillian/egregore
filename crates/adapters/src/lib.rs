@@ -53,6 +53,12 @@ pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, 
     Ok(path.join("egregore").join(leaf))
 }
 
+/// Returns the first open pull request in `newest_first`, or else the newest one.
+pub(crate) fn open_or_newest<T>(newest_first: Vec<T>, is_open: impl Fn(&T) -> bool) -> Option<T> {
+    let index = newest_first.iter().position(is_open).unwrap_or(0);
+    newest_first.into_iter().nth(index)
+}
+
 /// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
 pub(crate) fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
@@ -100,7 +106,16 @@ pub(crate) fn cached<K: Ord + Clone, V: Copy>(
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_path_segment, format_rfc3339_utc, parse_rfc3339_epoch_secs};
+    use super::{encode_path_segment, format_rfc3339_utc, open_or_newest, parse_rfc3339_epoch_secs};
+
+    #[test]
+    fn an_open_pull_request_wins_over_newer_closed_ones_and_the_newest_wins_otherwise() {
+        let is_open = |state: &&str| *state == "open";
+
+        assert_eq!(open_or_newest(vec!["closed", "open", "merged"], is_open), Some("open"));
+        assert_eq!(open_or_newest(vec!["merged", "closed"], is_open), Some("merged"));
+        assert_eq!(open_or_newest(Vec::<&str>::new(), is_open), None);
+    }
 
     #[test]
     fn parses_and_formats_rfc3339_timestamps() {

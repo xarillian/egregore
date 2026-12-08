@@ -15,8 +15,8 @@ use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
     ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
-    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecSubmission, StatusVerdict,
-    TriageVerdictRecord,
+    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecSubmission, StackedBase,
+    StatusVerdict, TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
@@ -1095,6 +1095,14 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn save_project_mirror(&self, _repo: &RepoId, _state: &ProjectMirrorState) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_stacked_base(&self, _repo: &RepoId, _pr: u64, _base: &str, _at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn stacked_bases(&self, _repo: &RepoId) -> Result<Vec<StackedBase>, Error> {
         Err(unused_ledger_method())
     }
 }
