@@ -53,7 +53,7 @@ fn closed_loop_ci_repair_ignores_review_triage_waits_grace_period_and_caps_attem
 set -eu
 case "$1" in
   ls) echo '{"terminals":[]}' ;;
-  run) exit 0 ;;
+  run) printf '%s\n' "$@" >> "$(dirname "$0")/hc_runs" ;;
   get) echo '{"address":"t7r","parent":null,"status":{"state":"working","msg":"repairing"},"labels":{}}' ;;
   kill|rm) exit 0 ;;
 esac
@@ -78,10 +78,10 @@ esac
         ("GET", "/repos/xarillian/app/pulls?state=open&per_page=50") => (
             200,
             serde_json::json!([
-                { "number": 21, "state": "open", "head": { "sha": "sha-review", "ref": "fix/review-only" } },
-                { "number": 22, "state": "open", "head": { "sha": "sha-stale", "ref": "fix/stale-ci" } },
-                { "number": 23, "state": "open", "head": { "sha": "sha-recent", "ref": "fix/recent-ci" } },
-                { "number": 24, "state": "open", "head": { "sha": "sha-rerunning", "ref": "fix/rerunning" } }
+                { "number": 21, "title": "Hold for review", "state": "open", "head": { "sha": "sha-review", "ref": "fix/review-only" } },
+                { "number": 22, "title": "Fix the stale suite", "state": "open", "head": { "sha": "sha-stale", "ref": "fix/stale-ci" } },
+                { "number": 23, "title": "Fix a fresh failure", "state": "open", "head": { "sha": "sha-recent", "ref": "fix/recent-ci" } },
+                { "number": 24, "title": "Rerun the suite", "state": "open", "head": { "sha": "sha-rerunning", "ref": "fix/rerunning" } }
             ])
             .to_string(),
         ),
@@ -184,10 +184,14 @@ default_effort = "high"
     assert!(
         messages.iter().any(|m| m
             == "Repairing xarillian/app pull request #22, whose CI failed in \
-                https://github.com/xarillian/app/actions/runs/22, in terminal t7r (pr-22) with claude, model \
+                https://github.com/xarillian/app/actions/runs/22, in terminal t7r (fxthsl) with claude, model \
                 claude-sonnet, effort high, on branch fix/stale-ci."),
         "{stdout}"
     );
+
+    let runs = std::fs::read_to_string(work_repo.path.join("hc_runs")).expect("hc runs");
+    assert!(runs.contains("--name\nfxthsl\n"), "{runs}");
+    assert!(runs.contains("--label\negregore.title=PR #22: Fix the stale suite\n"), "{runs}");
 
     // Pass 2 (+60s): PR #22 is capped at max_ci_repair_attempts=1, and PR #23 is still inside the 10m grace window.
     let second = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 60).expect("pass 2");

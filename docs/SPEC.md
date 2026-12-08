@@ -81,7 +81,7 @@ verify_cmd = ["cargo", "xtask"]
 
 # Optional deterministic diff rules run from the trusted default branch during review triage.
 # Expected stdout: one JSON object per line, {"reason": "...", "findings": ["..."]}.
-review_rules_cmd = ["cargo", "xtask", "review-rules"]
+review_rules_cmd = ["cargo", "xtask", "holds"]
 
 # Optional fast check the `guard` hook runs before each agent edit.
 guard_cmd = ["cargo", "xtask", "guard"]
