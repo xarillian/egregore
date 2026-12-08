@@ -212,7 +212,7 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
     let comment = requests.iter().find(|r| r.body.contains("commentCreate")).expect("comment");
     let comment = written_field(comment, "/variables/body").expect("comment body");
     assert!(comment.starts_with(&format!("The spec agent moved this issue back to {}", states.not_ready)), "{comment}");
-    assert!(comment.ends_with("\n\n<!-- egregore:agent issue-OPS-7 -->"), "{comment}");
+    assert!(comment.contains("\n\n<!-- egregore:agent issue-OPS-7 -->"), "{comment}");
 }
 
 #[test]

@@ -7,7 +7,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use egregore_domain::config::AutoMergeMode;
-use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
@@ -337,9 +336,6 @@ impl IssueTracker for GitHubAdapter {
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
-        }
-        if by == SentBackBy::SpecAgent {
-            body.push_str(&format!("\n\n{}", AgentMarker::for_issue(id)));
         }
         self.upsert_feedback_comment(number, &body)
     }
