@@ -142,6 +142,9 @@ impl Executor<'_> {
             }
             Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
+            Effect::RemoveIssueLabels { issue_id, labels } => {
+                self.release_issue(&intent.repo, issue_id, labels, summary)?
+            }
         };
         if applied == Applied::Done
             && let Some(key) = &intent.key
@@ -277,6 +280,20 @@ impl Executor<'_> {
         let transition = attempt("claim issue", project.tracker.claim_issue(issue_id))?;
         self.log(&DaemonEvent::IssueClaimed { repo, issue_id, transition: &transition })?;
         overlay.claim_issue(repo, issue_id);
+        Ok(Applied::Done)
+    }
+
+    fn release_issue(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        labels: &[String],
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        attempt("release issue", project.tracker.release_issue(issue_id, labels))?;
+        self.log(&DaemonEvent::IssueReleased { repo, issue_id, removed: labels })?;
+        summary.released_issues.push((repo.clone(), issue_id.clone()));
         Ok(Applied::Done)
     }
 

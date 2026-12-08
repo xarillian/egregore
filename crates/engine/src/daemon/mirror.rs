@@ -86,6 +86,7 @@ pub fn observe_world(
                         repo: project.repo.clone(),
                         default_branch_failure: Observed::Skipped,
                         issues: Observed::Skipped,
+                        closed_issues: Observed::Skipped,
                         open_prs: Observed::Skipped,
                         closed_prs: Observed::Skipped,
                         worktrees: Observed::Skipped,
@@ -152,6 +153,12 @@ fn read_project(
         Observed::Skipped
     };
 
+    let closed_issues = if resources.includes(Resource::ClosedIssues) {
+        record_slice("list closed issues", project.tracker.list_closed_unreleased_issues(), &mut errors)
+    } else {
+        Observed::Skipped
+    };
+
     let open_prs = if resources.includes(Resource::OpenPrs) {
         let comments_since =
             previous.and_then(|state| state.comments_cursor).filter(|_| resources.includes(Resource::Comments));
@@ -182,6 +189,7 @@ fn read_project(
             repo: project.repo.clone(),
             default_branch_failure,
             issues,
+            closed_issues,
             open_prs,
             closed_prs,
             worktrees,
