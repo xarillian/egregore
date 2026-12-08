@@ -117,11 +117,10 @@ impl SnagProject {
 
     fn tracker_filing(&self, config: &ProjectConfig) -> SnagFiling {
         if config.tracker.kind == TrackerKind::Linear {
-            let destination = config
-                .tracker
-                .team_key
-                .as_ref()
-                .map_or_else(|| "Linear".to_owned(), |team| format!("Linear team {team}"));
+            let destination = config.tracker.team_key.as_deref().map_or_else(
+                || "Linear".to_owned(),
+                |team| linear_destination(team, config.tracker.project.as_deref()),
+            );
             return SnagFiling::reach(destination, build_linear_tracker(&config.tracker));
         }
         match &self.origin {
@@ -135,15 +134,19 @@ impl SnagProject {
 }
 
 fn linear_filing(team_key: &str, project: Option<&str>) -> SnagFiling {
-    let destination = match project {
-        Some(name) => format!("Linear project \"{name}\" in team {team_key}"),
-        None => format!("Linear team {team_key}"),
-    };
+    let destination = linear_destination(team_key, project);
     let tracker =
         TrackerConfig { kind: TrackerKind::Linear, team_key: Some(team_key.to_owned()), ..TrackerConfig::default() };
     let adapter = linear_adapter(&tracker)
         .map(|adapter| -> Box<dyn IssueTracker> { Box::new(adapter.with_project(project.map(str::to_owned))) });
     SnagFiling::reach(destination, adapter)
+}
+
+fn linear_destination(team_key: &str, project: Option<&str>) -> String {
+    match project {
+        Some(name) => format!("Linear project \"{name}\" in team {team_key}"),
+        None => format!("Linear team {team_key}"),
+    }
 }
 
 /// Where a snag's issue goes, or why it goes nowhere.
