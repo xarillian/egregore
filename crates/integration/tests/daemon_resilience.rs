@@ -1,5 +1,6 @@
 mod support;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,7 +23,7 @@ use egregore_domain::ports::{
     SnagRecord, StatusVerdict, TerminalActivity, TerminalInfo, TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
-use egregore_engine::digest::DigestDelivery;
+use egregore_engine::digest::{DigestDelivery, send_due_digest};
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
     write_standard_classifiers,
@@ -64,6 +65,40 @@ fn active_terminal() -> TerminalInfo {
         labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
         activity: TerminalActivity::default(),
     }
+}
+
+fn run_passes(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    inhibitor: &mut dyn SleepInhibitor,
+    passes: usize,
+    sleep_fn: impl FnMut(Duration),
+    connect_digest: impl FnMut() -> Option<DigestDelivery>,
+) -> Vec<u8> {
+    let mut remaining = passes.saturating_sub(1);
+    let mut stderr = Vec::new();
+    run_loop(
+        config,
+        projects,
+        deps,
+        inhibitor,
+        LoopOptions {
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            // 1_796_652_000 is 2026-12-07T14:00:00Z (08:00 America/Regina).
+            now_epoch_secs: || 1_796_652_000,
+            sleep_fn,
+            connect_digest,
+            keep_running: || {
+                let keep = remaining > 0;
+                remaining = remaining.saturating_sub(1);
+                keep
+            },
+            stderr: &mut stderr,
+        },
+    );
+    stderr
 }
 
 enum InhibitorMode {
@@ -381,7 +416,11 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
         ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
         ("DELETE", "/repos/acme/good/issues/5/labels/egregore%3Aimplementation") => (204, String::new()),
         ("POST", "/repos/acme/good/issues/5/labels") => (200, "[]".to_owned()),
-        ("GET", p) if p.contains("/pulls?state=closed") || p.contains("/issues?state=closed") || p.contains("/issues/comments") => {
+        ("GET", p)
+            if p.contains("/pulls?state=closed")
+                || p.contains("/issues?state=closed")
+                || p.contains("/issues/comments") =>
+        {
             (200, "[]".to_owned())
         }
         _ => (404, "{}".to_owned()),
@@ -429,23 +468,8 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     let log = daemon_log_in(&work_good.path).expect("log");
     let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
     let mut inhibitor = FakeInhibitor::idle();
-    let mut stderr = Vec::new();
 
-    run_loop(
-        &cfg,
-        &projects,
-        &deps,
-        &mut inhibitor,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || 1_796_601_600,
-            sleep_fn: |_| {},
-            connect_digest: || None,
-            keep_running: || false,
-            stderr: &mut stderr,
-        },
-    );
+    let stderr = run_passes(&cfg, &projects, &deps, &mut inhibitor, 1, |_| {}, || None);
 
     assert!(stderr.is_empty());
     let stdout = std::fs::read_to_string(work_good.path.join("stdout")).expect("stdout");
@@ -504,35 +528,14 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     }];
     let wt_mgr = LocalWorktreeManager;
 
-    // 1. Ledger fails on pass 1 with 0 active terminals -> releases inhibitor, sleeps interval, pass 2 succeeds.
     let ledger_release = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 1, None);
     let launcher_idle = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let log_release = RecordingLog::new();
     let deps_release =
         DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_idle, ledger: &ledger_release, log: &log_release };
     let mut inhibitor_release = FakeInhibitor::held();
-    let mut passes_left = 1_usize;
     let mut sleeps = Vec::new();
-    let mut stderr = Vec::new();
-    run_loop(
-        &cfg,
-        &projects,
-        &deps_release,
-        &mut inhibitor_release,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || 1_796_601_600,
-            sleep_fn: |d| sleeps.push(d),
-            connect_digest: || None,
-            keep_running: || {
-                let keep = passes_left > 0;
-                passes_left = passes_left.saturating_sub(1);
-                keep
-            },
-            stderr: &mut stderr,
-        },
-    );
+    run_passes(&cfg, &projects, &deps_release, &mut inhibitor_release, 2, |d| sleeps.push(d), || None);
     assert!(!inhibitor_release.is_active(), "released on 0 active terminals after pass 1 failure");
     assert_eq!(sleeps, vec![Duration::from_secs(300)]);
     let msgs = log_release.messages();
@@ -540,62 +543,22 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     assert!(msgs.iter().any(|m| m.contains("Pass failed in ") && m.contains("Next pass by <")), "{msgs:?}");
     assert!(msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{msgs:?}");
 
-    // 2. Ledger fails on pass 1 with 1 active terminal -> acquires inhibitor.
     let ledger_hold = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 1, None);
     let launcher_busy = FaultyLauncher::new(vec![Ok(vec![active_terminal()])]);
     let log_hold = RecordingLog::new();
     let deps_hold = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_busy, ledger: &ledger_hold, log: &log_hold };
     let mut inhibitor_hold = FakeInhibitor::idle();
-    let mut one_pass = false;
-    run_loop(
-        &cfg,
-        &projects,
-        &deps_hold,
-        &mut inhibitor_hold,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || 1_796_601_600,
-            sleep_fn: |_| {},
-            connect_digest: || None,
-            keep_running: || {
-                let keep = !one_pass;
-                one_pass = true;
-                keep
-            },
-            stderr: &mut stderr,
-        },
-    );
+    run_passes(&cfg, &projects, &deps_hold, &mut inhibitor_hold, 1, |_| {}, || None);
     assert!(inhibitor_hold.is_active(), "holds inhibitor when active terminals remain");
 
-    // 3. `list_terminals` fails on pass 1 -> does not re-query terminals in pass 1, leaves inhibitor unchanged, pass 2 recovers.
     let ledger_ok = SqliteLedger::open_in_memory().expect("ledger");
     let launcher_flaky = FaultyLauncher::new(vec![Err(Error::Io(std::io::Error::other("hc down"))), Ok(Vec::new())]);
     let log_flaky = RecordingLog::new();
     let deps_flaky = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_flaky, ledger: &ledger_ok, log: &log_flaky };
     let mut inhibitor_unchanged = FakeInhibitor::held();
-    let mut passes_left = 1_usize;
-    run_loop(
-        &cfg,
-        &[],
-        &deps_flaky,
-        &mut inhibitor_unchanged,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || 1_796_601_600,
-            sleep_fn: |_| {},
-            connect_digest: || None,
-            keep_running: || {
-                let keep = passes_left > 0;
-                passes_left = passes_left.saturating_sub(1);
-                keep
-            },
-            stderr: &mut stderr,
-        },
-    );
+    run_passes(&cfg, &[], &deps_flaky, &mut inhibitor_unchanged, 2, |_| {}, || None);
     assert!(!inhibitor_unchanged.is_active(), "pass 2 released inhibitor once hc recovered");
-    // Pass 1 called list_terminals once (failed, skipped recovery re-query); pass 2 called it once (succeeded).
+    // Pass 1 fails list_terminals once and skips recovery re-query; pass 2 calls it once and recovers.
     assert_eq!(launcher_flaky.list_calls.load(Ordering::Relaxed), 2);
     let flaky_msgs = log_flaky.messages();
     assert_eq!(flaky_msgs.iter().filter(|m| m.starts_with("list terminals failed:")).count(), 1, "{flaky_msgs:?}");
@@ -615,37 +578,21 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
     let mut inhibitor = FakeInhibitor::failing();
     let fail_send = Arc::new(AtomicBool::new(true));
     let sent = Arc::new(Mutex::new(Vec::new()));
-    let mut passes_left = 1_usize;
-    let mut stderr = Vec::new();
-    // 1_796_652_000 is 2026-12-07T14:00:00Z, which is 08:00 America/Regina.
-    let morning = 1_796_652_000;
-    assert_eq!(regina_hour(morning), 8);
+    assert_eq!(regina_hour(1_796_652_000), 8);
 
-    run_loop(
+    let stderr = run_passes(
         &cfg,
         &[],
         &deps,
         &mut inhibitor,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || morning,
-            sleep_fn: |_| {
-                fail_send.store(false, Ordering::Relaxed);
-            },
-            connect_digest: || {
-                Some(DigestDelivery {
-                    sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail_send), sent: Arc::clone(&sent) }),
-                    to: "dev@example.com".to_owned(),
-                    from: "egregore@resend.dev".to_owned(),
-                })
-            },
-            keep_running: || {
-                let keep = passes_left > 0;
-                passes_left = passes_left.saturating_sub(1);
-                keep
-            },
-            stderr: &mut stderr,
+        2,
+        |_| fail_send.store(false, Ordering::Relaxed),
+        || {
+            Some(DigestDelivery {
+                sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail_send), sent: Arc::clone(&sent) }),
+                to: "dev@example.com".to_owned(),
+                from: "egregore@resend.dev".to_owned(),
+            })
         },
     );
 
@@ -659,79 +606,100 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
 }
 
 #[test]
+fn send_due_digest_skips_connect_when_not_due_and_retries_after_send_failure() {
+    let disabled = DaemonConfig::parse("[digest]\nenabled = false\nhour = 8\n").expect("cfg");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let connect_called = Cell::new(false);
+    let res = send_due_digest(&disabled, &ledger, 8, 1_796_601_600, || {
+        connect_called.set(true);
+        None
+    })
+    .expect("disabled");
+    assert!(res.is_none());
+    assert!(!connect_called.get());
+
+    let enabled = DaemonConfig::parse("[digest]\nenabled = true\nhour = 8\n").expect("cfg");
+    assert!(
+        send_due_digest(&enabled, &ledger, 9, 1_796_601_600, || {
+            connect_called.set(true);
+            None
+        })
+        .expect("wrong hour")
+        .is_none()
+    );
+    assert!(!connect_called.get());
+
+    assert!(
+        send_due_digest(&enabled, &ledger, 8, 1_796_601_600, || {
+            connect_called.set(true);
+            None
+        })
+        .expect("no creds")
+        .is_none()
+    );
+    assert!(connect_called.get());
+
+    let fail = Arc::new(AtomicBool::new(true));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let make_delivery = || {
+        Some(DigestDelivery {
+            sender: Box::new(ToggleEmailSender { fail: Arc::clone(&fail), sent: Arc::clone(&sent) }),
+            to: "dev@example.com".to_owned(),
+            from: "egregore@resend.dev".to_owned(),
+        })
+    };
+
+    let err = send_due_digest(&enabled, &ledger, 8, 1_796_601_600, make_delivery).expect_err("send fails");
+    assert!(err.to_string().contains("resend 503"), "{err}");
+    assert_eq!(ledger.last_digest_cursor().expect("cursor"), None);
+
+    fail.store(false, Ordering::Relaxed);
+    let delivered =
+        send_due_digest(&enabled, &ledger, 8, 1_796_601_660, make_delivery).expect("retry succeeds").expect("email");
+    assert_eq!(delivered.to, "dev@example.com");
+    assert_eq!(ledger.last_digest_cursor().expect("cursor").as_deref(), Some("2026-12-07T00:01:00Z"));
+
+    let reconnect = Cell::new(false);
+    assert!(
+        send_due_digest(&enabled, &ledger, 8, 1_796_601_720, || {
+            reconnect.set(true);
+            None
+        })
+        .expect("already sent today")
+        .is_none()
+    );
+    assert!(!reconnect.get());
+}
+
+#[test]
 fn loop_survives_failed_wait_and_sleeps_remaining_interval() {
     let wt_mgr = LocalWorktreeManager;
 
-    // 1. Fails inside `wait_for_next_pass` before sleeping (2nd cooldown query fails; 1st is observe_world) -> sleeps full 300s.
     let cfg_harness =
         DaemonConfig::parse("[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
+    // Call 1 runs during observe_world; call 2 fails inside wait_for_next_pass before any sleep.
     let ledger_bad_wait = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 0, Some(2));
     let launcher_idle = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let log_1 = RecordingLog::new();
     let deps_1 = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_idle, ledger: &ledger_bad_wait, log: &log_1 };
     let mut inhibitor_1 = FakeInhibitor::idle();
     let mut sleeps_1 = Vec::new();
-    let mut passes_left = 1_usize;
-    let mut stderr = Vec::new();
-
-    run_loop(
-        &cfg_harness,
-        &[],
-        &deps_1,
-        &mut inhibitor_1,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || 1_796_601_600,
-            sleep_fn: |d| sleeps_1.push(d),
-            connect_digest: || None,
-            keep_running: || {
-                let keep = passes_left > 0;
-                passes_left = passes_left.saturating_sub(1);
-                keep
-            },
-            stderr: &mut stderr,
-        },
-    );
+    run_passes(&cfg_harness, &[], &deps_1, &mut inhibitor_1, 2, |d| sleeps_1.push(d), || None);
     assert_eq!(sleeps_1, vec![Duration::from_secs(300)]);
     assert!(log_1.messages().iter().any(|m| m.starts_with("wait for next pass failed:")));
 
-    // 2. Fails after 1 poll_step (30s) inside `wait_for_next_pass` -> sleeps remaining 270s.
     let cfg_plain = DaemonConfig::parse("").expect("cfg");
     let ledger_ok = SqliteLedger::open_in_memory().expect("ledger");
     let launcher_wait_fail = FaultyLauncher::new(vec![
-        // Pass 1 observe_world -> 1 active terminal so wait_for_next_pass enters poll loop.
         Ok(vec![active_terminal()]),
-        // First wait poll step -> list_terminals fails!
         Err(Error::Io(std::io::Error::other("hc vanished during wait"))),
-        // Pass 2 observe_world -> 0 active terminals.
         Ok(Vec::new()),
     ]);
     let log_2 = RecordingLog::new();
     let deps_2 = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_wait_fail, ledger: &ledger_ok, log: &log_2 };
     let mut inhibitor_2 = FakeInhibitor::idle();
     let mut sleeps_2 = Vec::new();
-    let mut passes_left = 1_usize;
-
-    run_loop(
-        &cfg_plain,
-        &[],
-        &deps_2,
-        &mut inhibitor_2,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || 1_796_601_600,
-            sleep_fn: |d| sleeps_2.push(d),
-            connect_digest: || None,
-            keep_running: || {
-                let keep = passes_left > 0;
-                passes_left = passes_left.saturating_sub(1);
-                keep
-            },
-            stderr: &mut stderr,
-        },
-    );
+    run_passes(&cfg_plain, &[], &deps_2, &mut inhibitor_2, 2, |d| sleeps_2.push(d), || None);
     assert_eq!(sleeps_2, vec![Duration::from_secs(30), Duration::from_secs(270)]);
     assert!(log_2.messages().iter().any(|m| m.starts_with("wait for next pass failed:")));
 }
@@ -742,32 +710,11 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
     let wt_mgr = LocalWorktreeManager;
     let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    // Pass 1 fails on PassStarted and PassFailed (2 writes), pass 2 succeeds.
     let log = RecordingLog::failing_first_pass(2);
     let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
     let mut inhibitor = FakeInhibitor::idle();
-    let mut passes_left = 1_usize;
-    let mut stderr = Vec::new();
 
-    run_loop(
-        &cfg,
-        &[],
-        &deps,
-        &mut inhibitor,
-        LoopOptions {
-            interval: Duration::from_secs(300),
-            poll_step: Duration::from_secs(30),
-            now_epoch_secs: || 1_796_601_600,
-            sleep_fn: |_| {},
-            connect_digest: || None,
-            keep_running: || {
-                let keep = passes_left > 0;
-                passes_left = passes_left.saturating_sub(1);
-                keep
-            },
-            stderr: &mut stderr,
-        },
-    );
+    let stderr = run_passes(&cfg, &[], &deps, &mut inhibitor, 2, |_| {}, || None);
 
     let stderr_text = String::from_utf8_lossy(&stderr);
     assert!(stderr_text.contains("Daemon log write failed:"), "{stderr_text}");
