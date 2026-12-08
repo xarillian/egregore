@@ -141,74 +141,105 @@ fn recorded(path: &Path, separator: &str) -> std::io::Result<Vec<String>> {
     Ok(text.split(separator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
 }
 
-/// GitHub serving issue #21 at the stage label `stage` holds (none once it is removed), no pull requests, and a
-/// green default branch. A description write replaces `body`.
-fn github(stage: &Arc<Mutex<Option<&'static str>>>, body: &Arc<Mutex<String>>) -> std::io::Result<MockServer> {
-    let (stage, body) = (Arc::clone(stage), Arc::clone(body));
-    let held = |value: &Arc<Mutex<String>>| value.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    MockServer::start(move |req| {
-        match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
-            200,
-            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
-        ),
-        ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/issues/comments?") => {
-            (200, "[]".to_owned())
-        }
-        ("DELETE", "/repos/acme/app/issues/21/labels/egregore%3Ain-progress") => {
-            *stage.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            (200, "[]".to_owned())
-        }
-        ("POST", "/repos/acme/app/issues/21/comments" | "/repos/acme/app/issues/21/labels") => (201, "{}".to_owned()),
-        ("GET", "/repos/acme/app/issues/21") => (200, serde_json::json!({ "body": held(&body) }).to_string()),
-        ("PATCH", "/repos/acme/app/issues/21") => {
-            let Some(written) = written_field(req, "/body") else {
-                return (422, "{}".to_owned());
-            };
-            *body.lock().unwrap_or_else(PoisonError::into_inner) = written;
-            (200, "{}".to_owned())
-        }
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
-        ),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issue": {
-                "number": 21,
-                "title": "Add a flag",
-                "body": held(&body),
-                "labels": { "nodes": [] },
-                "blockedBy": { "nodes": [] },
-                "comments": { "nodes": [] }
-            } } } })
-            .to_string(),
-        ),
-        ("POST", "/graphql") => {
-            let mut labels = vec![serde_json::json!({ "name": "p1" })];
-            labels.extend(stage.lock().unwrap_or_else(PoisonError::into_inner).map(|name| serde_json::json!({ "name": name })));
-            let node = serde_json::json!({
-                "number": 21,
-                "title": "Add a flag",
-                "createdAt": "2026-12-02T00:00:00Z",
-                "issueType": { "name": "Feature" },
-                "labels": { "nodes": labels },
-                "blockedBy": { "nodes": [] }
-            });
-            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [node] } } } }).to_string())
-        }
-        _ => (404, "{}".to_owned()),
+/// Issue #21 as the GitHub mock holds it.
+struct Issue {
+    /// The stage label, `None` once the daemon removes it.
+    stage: Option<&'static str>,
+    body: String,
+    /// Bodies of the comments posted on the issue, listed back as the maintainer's.
+    comments: Vec<String>,
+}
+
+impl Issue {
+    fn claimed(body: &str) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self { stage: Some("egregore:in-progress"), body: body.to_owned(), comments: Vec::new() }))
     }
+}
+
+/// GitHub serving `issue`, no pull requests, and a green default branch. It records description writes and comments.
+fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
+    let issue = Arc::clone(issue);
+    MockServer::start(move |req| {
+        let mut issue = issue.lock().unwrap_or_else(PoisonError::into_inner);
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+                200,
+                serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+            ),
+            ("GET", p) if p.starts_with("/repos/acme/app/issues/comments?") => {
+                let listed: Vec<_> = issue.comments.iter().zip(1_u64..).map(|(body, id)| serde_json::json!({
+                    "id": id,
+                    "issue_url": "https://api.github.example/repos/acme/app/issues/21",
+                    "html_url": format!("https://github.example/acme/app/issues/21#issuecomment-{id}"),
+                    "user": { "login": "maintainer" },
+                    "body": body,
+                    "created_at": "2023-11-14T23:16:20Z"
+                })).collect();
+                (200, serde_json::Value::Array(listed).to_string())
+            }
+            ("GET", "/repos/acme/app/collaborators/maintainer/permission") => {
+                (200, serde_json::json!({ "permission": "admin" }).to_string())
+            }
+            ("GET", p) if p.contains("/pulls?") || p.contains("/pulls/comments?") || p.contains("/issues?state=closed") => {
+                (200, "[]".to_owned())
+            }
+            ("DELETE", "/repos/acme/app/issues/21/labels/egregore%3Ain-progress") => {
+                issue.stage = None;
+                (200, "[]".to_owned())
+            }
+            ("POST", "/repos/acme/app/issues/21/comments") => {
+                let Some(body) = written_field(req, "/body") else {
+                    return (422, "{}".to_owned());
+                };
+                issue.comments.push(body);
+                (201, "{}".to_owned())
+            }
+            ("POST", "/repos/acme/app/issues/21/labels") => (201, "{}".to_owned()),
+            ("GET", "/repos/acme/app/issues/21") => (200, serde_json::json!({ "body": issue.body }).to_string()),
+            ("PATCH", "/repos/acme/app/issues/21") => {
+                let Some(body) = written_field(req, "/body") else {
+                    return (422, "{}".to_owned());
+                };
+                issue.body = body;
+                (200, "{}".to_owned())
+            }
+            ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+                200,
+                serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+            ),
+            ("POST", "/graphql") if req.body.contains("issue(number:") => (
+                200,
+                serde_json::json!({ "data": { "repository": { "issue": {
+                    "number": 21,
+                    "title": "Add a flag",
+                    "body": issue.body,
+                    "labels": { "nodes": [] },
+                    "blockedBy": { "nodes": [] },
+                    "comments": { "nodes": [] }
+                } } } })
+                .to_string(),
+            ),
+            ("POST", "/graphql") => {
+                let mut labels = vec![serde_json::json!({ "name": "p1" })];
+                labels.extend(issue.stage.map(|name| serde_json::json!({ "name": name })));
+                let node = serde_json::json!({
+                    "number": 21,
+                    "title": "Add a flag",
+                    "createdAt": "2026-12-02T00:00:00Z",
+                    "issueType": { "name": "Feature" },
+                    "labels": { "nodes": labels },
+                    "blockedBy": { "nodes": [] }
+                });
+                (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [node] } } } }).to_string())
+            }
+            _ => (404, "{}".to_owned()),
+        }
     })
 }
 
 fn written_field(req: &RecordedRequest, pointer: &str) -> Option<String> {
     let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
     body.pointer(pointer)?.as_str().map(str::to_owned)
-}
-
-fn in_progress() -> Arc<Mutex<Option<&'static str>>> {
-    Arc::new(Mutex::new(Some("egregore:in-progress")))
 }
 
 #[derive(Default)]
@@ -235,9 +266,8 @@ impl SleepInhibitor for RecordingInhibitor {
 #[test]
 fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() {
     let factory = Factory::new("stall-spec", "default_branch = \"main\"\n\n[spec]\nenabled = true\n").expect("factory");
-    let stage = in_progress();
-    let body = Arc::new(Mutex::new("# Description\n\nAdd a flag.".to_owned()));
-    let server = github(&stage, &body).expect("github mock");
+    let issue = Issue::claimed("# Description\n\nAdd a flag.");
+    let server = github(&issue).expect("github mock");
     let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
@@ -304,8 +334,8 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
 fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported() {
     let factory = Factory::new("stall-stop", "default_branch = \"main\"\n").expect("factory");
     let head = factory.work.git(&["rev-parse", "egregore/issue-21"]).expect("head");
-    let stage = in_progress();
-    let server = github(&stage, &Arc::new(Mutex::new(String::new()))).expect("github mock");
+    let issue = Issue::claimed("");
+    let server = github(&issue).expect("github mock");
     let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
@@ -377,12 +407,9 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     assert!(
         requests.iter().any(|r| r.method == "DELETE" && r.path.ends_with("/issues/21/labels/egregore%3Ain-progress"))
     );
-    let comments: Vec<String> = requests
-        .iter()
-        .filter(|r| r.method == "POST" && r.path == "/repos/acme/app/issues/21/comments")
-        .filter_map(|r| written_field(r, "/body"))
-        .collect();
+    let comments = issue.lock().unwrap_or_else(PoisonError::into_inner).comments.clone();
     let [comment] = comments.as_slice() else { panic!("one comment: {comments:?}") };
+    assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "comment handover skips it: {comment}");
     for part in [
         "Egregore stopped the implementing agent on this issue",
         "- **Stage:** implement\n",
@@ -398,7 +425,8 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     let stop_line = "Stopped implementing agent t-impl on acme/app#21 and released the issue: working 1h2m";
     assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
 
-    // The released issue carries no stage label, so nothing picks it up until the maintainer marks it ready.
+    // The released issue carries no stage label, and comment handover reads the report as the stopped agent's own, so
+    // nothing picks the issue up until the maintainer marks it ready.
     let after = pass(&ledger, T0 + 70 * MINUTE);
 
     assert!(after.launched.is_empty(), "{after:?}");

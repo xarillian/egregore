@@ -410,7 +410,9 @@ impl Executor<'_> {
         attempt("stop stalled agent", self.deps.launcher.kill_and_remove(terminal))?;
         overlay.close_terminals(std::slice::from_ref(terminal));
         if let Some(issue) = report.observation.claimed_issue() {
-            attempt("release stalled issue", project.tracker.drop_claim(issue, &report.issue_comment()))?;
+            // Sign the report so comment handover takes it for the stopped agent's own comment, not work for a new one.
+            let signed = format!("{}\n\n{}", report.issue_comment(), AgentMarker::for_issue(issue));
+            attempt("release stalled issue", project.tracker.drop_claim(issue, &signed))?;
         }
         self.log(&DaemonEvent::AgentStopped { report })?;
         summary.stopped.push(terminal.clone());
