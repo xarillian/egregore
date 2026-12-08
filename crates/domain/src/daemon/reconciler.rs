@@ -2,15 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::daemon::effect::{Intent, LaunchIntent};
+use crate::daemon::effect::{Intent, LaunchIntent, StackOutcome, StackSettlement};
 use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::world::{HARNESS_LABEL, Observed, REPO_LABEL, WorktreeState, WorldView};
+use crate::daemon::world::{
+    HARNESS_LABEL, Observed, ProjectWorld, REPO_LABEL, StackedPullRequest, WorktreeState, WorldView,
+};
 use crate::daemon::{
     ActiveHarnessState, DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs,
     select_issue_harness, select_next_dispatch, select_repair_harness, waiting_issues,
 };
 use crate::daemon_log::CleanupReason;
-use crate::ports::{AgentStage, HeadCi, OpenPrCiStatus, PullRequestBranchState, RepoId, TerminalInfo};
+use crate::ports::{
+    AgentStage, BranchPullRequestState, HeadCi, OpenPrCiStatus, OpenPullRequest, PullRequestBranchState, RepoId,
+    TerminalInfo,
+};
 
 /// Pure policy component deciding which effects a pass should apply given the current [`WorldView`].
 pub trait Reconciler {
@@ -23,8 +28,8 @@ pub trait Reconciler {
 
 /// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch,
 /// and specced issues take free slots before new issues do.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 5] =
-    [&ClaimRelease, &WorktreeCleanup, &CiRepair, &SpecHandover, &Dispatch];
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 6] =
+    [&ClaimRelease, &WorktreeCleanup, &StackedPullRequests, &CiRepair, &SpecHandover, &Dispatch];
 
 /// Releases factory stage labels from closed issues.
 #[derive(Debug, Clone, Copy, Default)]
@@ -33,6 +38,11 @@ pub struct ClaimRelease;
 /// Reconciles finished managed worktrees whose pull requests merged or closed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorktreeCleanup;
+
+/// Records factory pull requests stacked on another pull request's branch, and settles them once that pull request
+/// merges or closes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StackedPullRequests;
 
 /// Reconciles open pull requests whose head CI failure has outlived the grace period.
 #[derive(Debug, Clone, Copy, Default)]
@@ -106,6 +116,86 @@ const fn cleanup_reason(state: PullRequestBranchState) -> Option<CleanupReason> 
         PullRequestBranchState::Merged => Some(CleanupReason::PullRequestMerged),
         PullRequestBranchState::Closed => Some(CleanupReason::PullRequestClosed),
         PullRequestBranchState::Open | PullRequestBranchState::None => None,
+    }
+}
+
+impl Reconciler for StackedPullRequests {
+    fn name(&self) -> &'static str {
+        "stacked pull requests"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut intents = Vec::new();
+        for project in &world.snapshot.projects {
+            intents.extend(record_intents(project));
+            intents.extend(settle_intents(world, project));
+        }
+        intents
+    }
+}
+
+fn record_intents(project: &ProjectWorld) -> impl Iterator<Item = Intent> + '_ {
+    project
+        .factory_pull_requests()
+        .into_iter()
+        .filter(|pr| pr.base_ref != project.default_branch)
+        .map(|pr| Intent::record_stacked_base(project.repo.clone(), pr.number, pr.base_ref.clone()))
+}
+
+fn settle_intents(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<Intent> {
+    let (Some(stacked), Some(open_prs)) = (project.stacked_prs.as_ref(), project.open_prs.as_ref()) else {
+        return Vec::new();
+    };
+    let mut intents = Vec::new();
+    for entry in stacked {
+        let Some(pr) = open_prs.iter().find(|pr| pr.number == entry.pr_number) else {
+            continue;
+        };
+        let Some(settlement) = settlement(&project.repo, pr, entry) else {
+            continue;
+        };
+        if let StackOutcome::Merged { new_base, .. } = &settlement.outcome
+            && pr.base_ref == settlement.recorded_base
+        {
+            intents.push(Intent::change_stacked_base(&settlement, new_base));
+        }
+        intents.extend(hand_over(world, settlement));
+    }
+    intents
+}
+
+/// Returns how the pull request under `pr` ended, or `None` while it is open or when someone restacked `pr` by
+/// hand onto a third branch.
+fn settlement(repo: &RepoId, pr: &OpenPullRequest, entry: &StackedPullRequest) -> Option<StackSettlement> {
+    let underneath = entry.underneath.as_ref()?;
+    let outcome = match &underneath.state {
+        BranchPullRequestState::Open => return None,
+        BranchPullRequestState::Merged { merge_commit_sha } => {
+            StackOutcome::Merged { merge_commit_sha: merge_commit_sha.clone(), new_base: underneath.base_ref.clone() }
+        }
+        BranchPullRequestState::Closed => StackOutcome::Closed,
+    };
+    let moved_already = matches!(&outcome, StackOutcome::Merged { new_base, .. } if pr.base_ref == *new_base);
+    if pr.base_ref != entry.recorded_base && !moved_already {
+        return None;
+    }
+    Some(StackSettlement {
+        repo: repo.clone(),
+        pr_number: pr.number,
+        head_ref: pr.head_ref.clone(),
+        recorded_base: entry.recorded_base.clone(),
+        underneath: underneath.number,
+        outcome,
+    })
+}
+
+/// Tells a ready agent, or settles the hand-over silently when no agent works on the branch. A busy agent hears of
+/// it on a later pass.
+fn hand_over(world: &WorldView<'_>, settlement: StackSettlement) -> Option<Intent> {
+    match world.implementing_agent(&settlement.repo, &settlement.head_ref)? {
+        ImplementingAgent::Ready(terminal) => Some(Intent::message_stack_settled(settlement, terminal.address.clone())),
+        ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
+        ImplementingAgent::Busy => None,
     }
 }
 
@@ -363,20 +453,23 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+    use crate::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
-        SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+        SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
     use crate::daemon_log::CleanupReason;
     use crate::labels::Priority;
     use crate::ports::{
-        Checkout, CiFailure, ClosedIssue, HeadCi, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState,
-        RepoId, TerminalActivity, TerminalInfo,
+        BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, HeadCi, IssueId, ManagedWorktree,
+        OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
     };
 
-    use super::{CiRepair, ClaimRelease, Dispatch, Reconciler, SpecHandover, WorktreeCleanup, forecast_dispatch};
+    use super::{
+        CiRepair, ClaimRelease, Dispatch, Reconciler, SpecHandover, StackedPullRequests, WorktreeCleanup,
+        forecast_dispatch,
+    };
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
@@ -431,6 +524,8 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -496,6 +591,8 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -553,6 +650,8 @@ default_effort = "high"
                 ProjectWorld {
                     repo: red.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red.clone(),
@@ -576,6 +675,8 @@ default_effort = "high"
                 ProjectWorld {
                     repo: green.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -641,6 +742,8 @@ default_effort = "high"
         ProjectWorld {
             repo: repo.clone(),
             spec_enabled: false,
+            default_branch: "main".to_owned(),
+            stacked_prs: Observed::Skipped,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(issues),
             closed_issues: Observed::Fresh(Vec::new()),
@@ -785,6 +888,8 @@ default_effort = "high"
                 ProjectWorld {
                     repo: red.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red,
@@ -808,6 +913,8 @@ default_effort = "high"
                 ProjectWorld {
                     repo: green.clone(),
                     spec_enabled: false,
+                    default_branch: "main".to_owned(),
+                    stacked_prs: Observed::Skipped,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -893,6 +1000,8 @@ default_effort = "high"
         ProjectWorld {
             repo,
             spec_enabled: false,
+            default_branch: "main".to_owned(),
+            stacked_prs: Observed::Skipped,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),
@@ -1070,5 +1179,235 @@ default_effort = "high"
             Effect::LaunchAgent(launch)
                 if matches!(launch.as_ref(), LaunchIntent::CiRepair { candidate, checkout: None, .. } if candidate.pr_number == 20)
         ));
+    }
+
+    const STACKED_BRANCH: &str = "egregore/issue-105";
+    const STACKED_WORKTREE: &str = "/repo/.agents/worktrees/issue-105";
+    const RECORDED_BASE: &str = "egregore/issue-87";
+
+    fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
+        OpenPullRequest {
+            number,
+            title: format!("PR {number}"),
+            head_sha: format!("sha-{number}"),
+            head_ref: head_ref.to_owned(),
+            base_ref: base_ref.to_owned(),
+            labels: Vec::new(),
+            ci: HeadCi::Passed,
+            review_triage: None,
+            new_comments: Vec::new(),
+        }
+    }
+
+    fn managed(path: &str, branch: &str) -> WorktreeState {
+        WorktreeState {
+            worktree: ManagedWorktree { path: PathBuf::from(path), branch: branch.to_owned(), head: "h".to_owned() },
+            pull_request: PullRequestBranchState::Open,
+            dirty: false,
+        }
+    }
+
+    fn merged_into_main() -> Option<BranchPullRequest> {
+        let state = BranchPullRequestState::Merged { merge_commit_sha: "abc123".to_owned() };
+        Some(BranchPullRequest { number: 87, base_ref: "main".to_owned(), state })
+    }
+
+    fn closed_unmerged() -> Option<BranchPullRequest> {
+        Some(BranchPullRequest { number: 87, base_ref: "main".to_owned(), state: BranchPullRequestState::Closed })
+    }
+
+    /// Pull request #105 on `egregore/issue-105`, recorded as stacked on `egregore/issue-87`, now targeting
+    /// `current_base`, with its agent in `agent_status` or no agent at all.
+    fn stacked_world(current_base: &str, underneath: Option<BranchPullRequest>, agent: Option<&str>) -> WorldSnapshot {
+        let green = repo("acme/green");
+        let terminals = agent
+            .map(|status| term("t7", STACKED_WORKTREE, status, Some("claude"), Some(&green)))
+            .into_iter()
+            .collect();
+        WorldSnapshot {
+            projects: vec![ProjectWorld {
+                open_prs: Observed::Fresh(vec![open_pr(105, STACKED_BRANCH, current_base)]),
+                worktrees: Observed::Fresh(vec![managed(STACKED_WORKTREE, STACKED_BRANCH)]),
+                checkouts: Observed::Fresh(vec![Checkout {
+                    path: PathBuf::from(STACKED_WORKTREE),
+                    branch: STACKED_BRANCH.to_owned(),
+                    head: "h".to_owned(),
+                }]),
+                stacked_prs: Observed::Fresh(vec![StackedPullRequest {
+                    pr_number: 105,
+                    recorded_base: RECORDED_BASE.to_owned(),
+                    underneath,
+                }]),
+                ..plain_project(&green, Vec::new())
+            }],
+            terminals,
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        }
+    }
+
+    fn reconcile_stacks(snapshot: &WorldSnapshot) -> Vec<Intent> {
+        let cfg = base_config();
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        StackedPullRequests.reconcile(&view)
+    }
+
+    /// Returns the intents that settle a stack, leaving out the bookkeeping that records stacked bases.
+    fn settle_stacks(snapshot: &WorldSnapshot) -> Vec<Intent> {
+        reconcile_stacks(snapshot)
+            .into_iter()
+            .filter(|intent| !matches!(intent.effect, Effect::RecordStackedBase { .. }))
+            .collect()
+    }
+
+    fn handover_key(ended: &str) -> Option<EffectKey> {
+        Some(EffectKey {
+            kind: "stack",
+            subject: "acme/green pull request 105".to_owned(),
+            event: format!("base egregore/issue-87: pull request 87 {ended}"),
+        })
+    }
+
+    fn move_onto_main() -> Effect {
+        Effect::ChangePullRequestBase {
+            pr_number: 105,
+            underneath: 87,
+            from: RECORDED_BASE.to_owned(),
+            to: "main".to_owned(),
+        }
+    }
+
+    fn message_text(intent: &Intent) -> &str {
+        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::StackSettled(_) } = &intent.effect
+        else {
+            panic!("expected a stack message, got {:?}", intent.effect);
+        };
+        assert_eq!(terminal, "t7");
+        message
+    }
+
+    #[test]
+    fn a_merged_base_moves_the_stacked_pull_request_onto_main_and_tells_its_ready_agent() {
+        let world = stacked_world(RECORDED_BASE, merged_into_main(), Some("idle"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 2, "{intents:?}");
+        assert_eq!(intents[0].effect, move_onto_main());
+        assert_eq!(intents[0].key, None);
+        assert_eq!(intents[1].key, handover_key("merged"));
+        let message = message_text(&intents[1]);
+        for fact in ["pull request #105", "pull request #87", "abc123", "`main`"] {
+            assert!(message.contains(fact), "{fact} missing from {message}");
+        }
+    }
+
+    #[test]
+    fn a_base_the_forge_already_moved_gets_no_second_change_but_still_a_message() {
+        let world = stacked_world("main", merged_into_main(), Some("done"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 1, "{intents:?}");
+        assert_eq!(intents[0].key, handover_key("merged"));
+        assert!(message_text(&intents[0]).contains("abc123"));
+    }
+
+    #[test]
+    fn a_base_closed_unmerged_leaves_the_base_alone_and_tells_the_agent() {
+        let world = stacked_world(RECORDED_BASE, closed_unmerged(), Some("idle"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 1, "{intents:?}");
+        assert_eq!(intents[0].key, handover_key("closed"));
+        let message = message_text(&intents[0]);
+        assert!(message.contains("closed without merging"), "{message}");
+        assert!(message.contains("still targets `egregore/issue-87`"), "{message}");
+    }
+
+    #[test]
+    fn a_busy_agent_lets_the_base_move_and_hears_of_it_on_a_later_pass() {
+        let busy = stacked_world(RECORDED_BASE, merged_into_main(), Some("working"));
+        let idle_after_the_move = stacked_world("main", merged_into_main(), Some("idle"));
+
+        let while_busy = settle_stacks(&busy);
+        let once_idle = settle_stacks(&idle_after_the_move);
+
+        assert_eq!(while_busy.iter().map(|i| &i.effect).collect::<Vec<_>>(), vec![&move_onto_main()]);
+        assert!(while_busy.iter().all(|intent| intent.key.is_none()));
+        assert_eq!(once_idle.len(), 1, "{once_idle:?}");
+        assert_eq!(once_idle[0].key, handover_key("merged"));
+    }
+
+    #[test]
+    fn with_no_live_agent_the_base_still_moves_and_the_hand_over_settles_silently() {
+        let world = stacked_world(RECORDED_BASE, merged_into_main(), Some("error"));
+
+        let intents = settle_stacks(&world);
+
+        assert_eq!(intents.len(), 2, "{intents:?}");
+        assert_eq!(intents[0].effect, move_onto_main());
+        assert_eq!(intents[1].effect, Effect::ConcludeStackHandover);
+        assert_eq!(intents[1].key, handover_key("merged"));
+    }
+
+    #[test]
+    fn the_pass_after_the_base_moved_repeats_only_the_hand_over_key_the_first_pass_used() {
+        let first_pass = settle_stacks(&stacked_world(RECORDED_BASE, merged_into_main(), Some("idle")));
+        let second_pass = settle_stacks(&stacked_world("main", merged_into_main(), Some("idle")));
+
+        let keyed = |intents: &[Intent]| intents.iter().filter_map(|i| i.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keyed(&second_pass), keyed(&first_pass));
+        assert!(second_pass.iter().all(|i| !matches!(i.effect, Effect::ChangePullRequestBase { .. })));
+    }
+
+    #[test]
+    fn a_pull_request_restacked_by_hand_onto_a_third_branch_is_left_alone() {
+        let world = stacked_world("egregore/issue-99", merged_into_main(), Some("idle"));
+
+        assert_eq!(settle_stacks(&world), Vec::new());
+    }
+
+    #[test]
+    fn nothing_settles_while_the_base_is_open_or_has_no_pull_request() {
+        let open =
+            Some(BranchPullRequest { number: 87, base_ref: "main".to_owned(), state: BranchPullRequestState::Open });
+
+        assert_eq!(settle_stacks(&stacked_world(RECORDED_BASE, open, Some("idle"))), Vec::new());
+        assert_eq!(settle_stacks(&stacked_world(RECORDED_BASE, None, Some("idle"))), Vec::new());
+    }
+
+    #[test]
+    fn only_factory_pull_requests_off_the_default_branch_are_recorded_as_stacked() {
+        let green = repo("acme/green");
+        let snapshot = WorldSnapshot {
+            projects: vec![ProjectWorld {
+                open_prs: Observed::Fresh(vec![
+                    open_pr(105, STACKED_BRANCH, RECORDED_BASE),
+                    open_pr(106, "egregore/issue-106", "main"),
+                    open_pr(107, "hand/no-worktree", RECORDED_BASE),
+                ]),
+                worktrees: Observed::Fresh(vec![
+                    managed(STACKED_WORKTREE, STACKED_BRANCH),
+                    managed("/repo/.agents/worktrees/issue-106", "egregore/issue-106"),
+                ]),
+                ..plain_project(&green, Vec::new())
+            }],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+
+        let intents = reconcile_stacks(&snapshot);
+
+        assert_eq!(
+            intents.iter().map(|i| &i.effect).collect::<Vec<_>>(),
+            vec![&Effect::RecordStackedBase { pr_number: 105, base_ref: RECORDED_BASE.to_owned() }]
+        );
+        assert_eq!(intents[0].key, None);
     }
 }

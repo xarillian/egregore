@@ -7,8 +7,8 @@ pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, AgentStage, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment, IssueId,
-    ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
+    AgentLaunchSpec, AgentStage, BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest, HeadCi, IssueComment,
+    IssueId, ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
     TerminalActivity, TerminalInfo,
 };
 
@@ -35,6 +35,7 @@ pub enum Resource {
     Comments,
     ClosedPrs,
     Worktrees,
+    StackedPrs,
 }
 
 impl Resource {
@@ -47,6 +48,7 @@ impl Resource {
             Self::Comments => 1 << 4,
             Self::ClosedPrs => 1 << 5,
             Self::Worktrees => 1 << 6,
+            Self::StackedPrs => 1 << 7,
         }
     }
 }
@@ -64,7 +66,8 @@ impl ResourceSet {
             | Resource::OpenPrs.bit()
             | Resource::Comments.bit()
             | Resource::ClosedPrs.bit()
-            | Resource::Worktrees.bit(),
+            | Resource::Worktrees.bit()
+            | Resource::StackedPrs.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -122,12 +125,22 @@ pub struct WorktreeState {
     pub dirty: bool,
 }
 
+/// Open pull request the ledger recorded as stacked, with the pull request whose head is its recorded base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedPullRequest {
+    pub pr_number: u64,
+    pub recorded_base: String,
+    /// `None` when no pull request has the recorded base as its head.
+    pub underneath: Option<BranchPullRequest>,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    pub default_branch: String,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
@@ -135,6 +148,19 @@ pub struct ProjectWorld {
     pub closed_prs: Observed<Vec<ClosedPullRequest>>,
     pub worktrees: Observed<Vec<WorktreeState>>,
     pub checkouts: Observed<Vec<Checkout>>,
+    pub stacked_prs: Observed<Vec<StackedPullRequest>>,
+}
+
+impl ProjectWorld {
+    /// Returns the open pull requests whose head branch has a managed worktree.
+    #[must_use]
+    pub fn factory_pull_requests(&self) -> Vec<&OpenPullRequest> {
+        let Some(open_prs) = self.open_prs.as_ref() else {
+            return Vec::new();
+        };
+        let worktrees = self.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
+        open_prs.iter().filter(|pr| worktrees.iter().any(|state| state.worktree.branch == pr.head_ref)).collect()
+    }
 }
 
 /// Immutable point-in-time snapshot across all managed projects and live terminals.
@@ -537,6 +563,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -597,6 +625,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -703,6 +733,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
@@ -788,6 +820,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),

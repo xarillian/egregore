@@ -66,6 +66,21 @@ pub enum DaemonEvent<'a> {
         terminal: &'a str,
         verdict: &'a StatusVerdict,
     },
+    PullRequestBaseChanged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        underneath: u64,
+        from: &'a str,
+        to: &'a str,
+    },
+    StackedBaseMessaged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        underneath: u64,
+        terminal: &'a str,
+        /// Merge commit SHA of the pull request underneath, or `None` when it closed without merging.
+        merged: Option<&'a str>,
+    },
     WorktreeRemoved {
         worktree: &'a Path,
         branch: &'a str,
@@ -203,6 +218,17 @@ impl DaemonEvent<'_> {
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
                 verdict.state, verdict.description
             ),
+            Self::PullRequestBaseChanged { repo, pr_number, underneath, from, to } => format!(
+                "Moved {repo} pull request #{pr_number} from {from} onto {to} because pull request #{underneath} under \
+                 it merged."
+            ),
+            Self::StackedBaseMessaged { repo, pr_number, underneath, terminal, merged } => {
+                let ended =
+                    merged.map_or_else(|| "closed without merging".to_owned(), |sha| format!("merged as {sha}"));
+                format!(
+                    "Told terminal {terminal} that {repo} pull request #{underneath} under pull request #{pr_number} {ended}."
+                )
+            }
             Self::WorktreeRemoved { worktree, branch, reason } => {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }
@@ -491,6 +517,48 @@ mod tests {
             "Told terminal t42 that CI failed on acme/green pull request #9 in https://ci.example/runs/3."
         );
         assert_eq!(without_url, "Told terminal t42 that CI failed on acme/green pull request #9.");
+    }
+
+    #[test]
+    fn a_base_change_names_the_project_both_pull_requests_and_why() {
+        let green = repo("acme/green");
+
+        let line = describe(&DaemonEvent::PullRequestBaseChanged {
+            repo: &green,
+            pr_number: 105,
+            underneath: 87,
+            from: "egregore/issue-87",
+            to: "main",
+        });
+
+        assert_eq!(
+            line,
+            "Moved acme/green pull request #105 from egregore/issue-87 onto main because pull request #87 under it merged."
+        );
+    }
+
+    #[test]
+    fn a_stacked_hand_over_names_the_terminal_both_pull_requests_and_how_the_one_underneath_ended() {
+        let green = repo("acme/green");
+        let event = |merged| DaemonEvent::StackedBaseMessaged {
+            repo: &green,
+            pr_number: 105,
+            underneath: 87,
+            terminal: "t7",
+            merged,
+        };
+
+        let merged = describe(&event(Some("abc123")));
+        let closed = describe(&event(None));
+
+        assert_eq!(
+            merged,
+            "Told terminal t7 that acme/green pull request #87 under pull request #105 merged as abc123."
+        );
+        assert_eq!(
+            closed,
+            "Told terminal t7 that acme/green pull request #87 under pull request #105 closed without merging."
+        );
     }
 
     #[test]

@@ -209,6 +209,29 @@ pub enum PullRequestBranchState {
     None,
 }
 
+/// Newest pull request whose head is a branch, preferring an open one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchPullRequest {
+    pub number: u64,
+    pub base_ref: String,
+    pub state: BranchPullRequestState,
+}
+
+/// Whether a [`BranchPullRequest`] is open, merged, or closed without merging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchPullRequestState {
+    Open,
+    Merged { merge_commit_sha: String },
+    Closed,
+}
+
+/// Pull request the ledger recorded as stacked on another pull request's head branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedBase {
+    pub pr_number: u64,
+    pub base_ref: String,
+}
+
 /// Pull request metadata retrieved from a [`CodeForge`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequest {
@@ -842,6 +865,21 @@ pub trait CodeForge: Sync {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
 
+    /// Returns the open pull request whose head is `branch`, or else the newest one, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure, or [`Error::Forge`] when a merged pull request carries
+    /// no commit SHA.
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>>;
+
+    /// Changes the base branch of pull request `number` to `base`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()>;
+
     /// Lists open pull/merge requests with head CI, `Review triage` verdict, labels, and comments since
     /// `comments_since` (Unix epoch seconds).
     ///
@@ -1279,6 +1317,20 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on write failure.
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()>;
+
+    /// Records that pull request `pr_number` in `repo` is stacked on `base_ref`, replacing its earlier base.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()>;
+
+    /// Returns every pull request in `repo` recorded as stacked, with the base it was last recorded on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>>;
 
     /// Inserts or increments a deduplicated snag by `fingerprint`.
     ///

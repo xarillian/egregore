@@ -4,15 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
 use egregore_domain::daemon::world::{
-    LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState, WorldDiff,
-    WorldSnapshot,
+    LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest, WorktreeState,
+    WorldDiff, WorldSnapshot,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClosedPullRequest, HeadCi, IssueId, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
-    RepoId, WorktreeManager,
+    RepoId, StackedBase, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -61,6 +61,7 @@ pub fn observe_world(
             deps.check(Some(&project.repo), "load mirror state", deps.ledger.load_project_mirror(&project.repo))?;
         previous.insert(project.repo.clone(), state);
     }
+    let stacked_bases = load_stacked_bases(projects, deps, resources)?;
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
@@ -70,7 +71,8 @@ pub fn observe_world(
             .iter()
             .map(|project| {
                 let prior = previous.get(&project.repo);
-                scope.spawn(move || read_project(project, worktrees, prior, resources))
+                let stacked = stacked_bases.get(&project.repo).map_or(&[][..], Vec::as_slice);
+                scope.spawn(move || read_project(project, worktrees, prior, stacked, resources))
             })
             .collect();
 
@@ -85,6 +87,7 @@ pub fn observe_world(
                     world: ProjectWorld {
                         repo: project.repo.clone(),
                         spec_enabled: project.config.spec.enabled,
+                        default_branch: project.config.default_branch.clone(),
                         default_branch_failure: Observed::Skipped,
                         issues: Observed::Skipped,
                         closed_issues: Observed::Skipped,
@@ -92,6 +95,7 @@ pub fn observe_world(
                         closed_prs: Observed::Skipped,
                         worktrees: Observed::Skipped,
                         checkouts: Observed::Skipped,
+                        stacked_prs: Observed::Skipped,
                     },
                     errors: vec![("refresh project mirror", err)],
                 }
@@ -132,10 +136,29 @@ pub fn observe_world(
     Ok(ObservedPass { snapshot, diff, ledger, previous })
 }
 
+/// Reads each project's recorded stacked pull requests before the mirror threads start, since the ledger is not
+/// shared into them.
+fn load_stacked_bases(
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    resources: ResourceSet,
+) -> Result<BTreeMap<RepoId, Vec<StackedBase>>> {
+    let mut stacked = BTreeMap::new();
+    if !resources.includes(Resource::StackedPrs) {
+        return Ok(stacked);
+    }
+    for project in projects {
+        let bases = deps.ledger.stacked_bases(&project.repo);
+        stacked.insert(project.repo.clone(), deps.check(Some(&project.repo), "read stacked pull requests", bases)?);
+    }
+    Ok(stacked)
+}
+
 fn read_project(
     project: &ProjectHandle<'_>,
     worktrees: &dyn WorktreeManager,
     previous: Option<&ProjectMirrorState>,
+    stacked_bases: &[StackedBase],
     resources: ResourceSet,
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
@@ -193,10 +216,18 @@ fn read_project(
         (Observed::Skipped, Observed::Skipped)
     };
 
+    let stacked_prs = match open_prs.as_ref() {
+        Some(open) if resources.includes(Resource::StackedPrs) => {
+            record_slice("read stacked base pull request", read_stacked_prs(project, stacked_bases, open), &mut errors)
+        }
+        Some(_) | None => Observed::Skipped,
+    };
+
     ProjectReadResult {
         world: ProjectWorld {
             repo: project.repo.clone(),
             spec_enabled: project.config.spec.enabled,
+            default_branch: project.config.default_branch.clone(),
             default_branch_failure,
             issues,
             closed_issues,
@@ -204,9 +235,29 @@ fn read_project(
             closed_prs,
             worktrees,
             checkouts,
+            stacked_prs,
         },
         errors,
     }
+}
+
+/// Looks up the pull request whose head is the recorded base of each stacked pull request that is still open.
+fn read_stacked_prs(
+    project: &ProjectHandle<'_>,
+    stacked_bases: &[StackedBase],
+    open_prs: &[OpenPullRequest],
+) -> Result<Vec<StackedPullRequest>> {
+    stacked_bases
+        .iter()
+        .filter(|base| open_prs.iter().any(|pr| pr.number == base.pr_number))
+        .map(|base| {
+            Ok(StackedPullRequest {
+                pr_number: base.pr_number,
+                recorded_base: base.base_ref.clone(),
+                underneath: project.forge.pull_request_for_branch(&base.base_ref)?,
+            })
+        })
+        .collect()
 }
 
 fn record_slice<T>(call: &'static str, result: Result<T>, errors: &mut Vec<(&'static str, Error)>) -> Observed<T> {
