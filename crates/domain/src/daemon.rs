@@ -230,6 +230,7 @@ pub struct DispatchPlan {
 pub struct CiRepairCandidate {
     pub repo: RepoId,
     pub pr_number: u64,
+    pub title: String,
     pub head_sha: String,
     pub head_ref: String,
     pub workflow_name: String,
@@ -263,6 +264,7 @@ pub fn select_ci_repairs(
         selected.push(CiRepairCandidate {
             repo: repo.clone(),
             pr_number: status.pr_number,
+            title: status.title.clone(),
             head_sha: status.head_sha.clone(),
             head_ref: status.head_ref.clone(),
             workflow_name: status.workflow_name.clone(),
@@ -544,6 +546,7 @@ effort = "low"
 
         let status = |pr: u64, wf: &str, branch: &str, failed_at: u64, newer: bool| OpenPrCiStatus {
             pr_number: pr,
+            title: format!("Pull request {pr}"),
             head_sha: format!("sha-{pr}"),
             head_ref: branch.to_owned(),
             workflow_name: wf.to_owned(),

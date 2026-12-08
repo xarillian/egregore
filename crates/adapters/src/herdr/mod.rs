@@ -118,7 +118,7 @@ impl HarnessLauncher for HerdrAdapter {
                         status_state = detail.status.as_ref().map(|s| s.state().to_owned()).unwrap_or_default();
                     }
                 }
-                TerminalInfo { address: t.address, cwd: PathBuf::from(t.cwd), status_state, labels }
+                TerminalInfo { address: t.address, name: t.name, cwd: PathBuf::from(t.cwd), status_state, labels }
             })
             .collect())
     }
@@ -140,6 +140,8 @@ impl HarnessLauncher for HerdrAdapter {
             &format!("egregore.harness={}", spec.harness),
             "--label",
             &format!("egregore.issue={}", spec.issue_id),
+            "--label",
+            &format!("egregore.title={}", spec.title),
         ]);
         if let Some(space) = self.resolve_herdr_space() {
             cmd.args(["--label", &format!("herdr.space={space}")]);
@@ -204,6 +206,8 @@ struct HcListResponse {
 #[derive(Debug, Deserialize)]
 struct HcTerminalEntry {
     address: String,
+    #[serde(default)]
+    name: Option<String>,
     cwd: String,
     #[serde(default)]
     status: Option<HcStatusField>,

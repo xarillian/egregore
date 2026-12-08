@@ -431,6 +431,7 @@ impl CodeForge for GitLabAdapter {
             };
             out.push(OpenPrCiStatus {
                 pr_number: mr.iid,
+                title: mr.title,
                 head_sha: mr.sha,
                 head_ref: mr.source_branch,
                 workflow_name: "CI".to_owned(),
@@ -648,6 +649,7 @@ struct GitLabMrSummary {
 #[derive(Debug, Deserialize)]
 struct GitLabOpenMr {
     iid: u64,
+    title: String,
     sha: String,
     source_branch: String,
 }

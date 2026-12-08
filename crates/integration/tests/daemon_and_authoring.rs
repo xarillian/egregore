@@ -146,6 +146,7 @@ case "$cmd" in
     echo '{"terminals":[]}'
     ;;
   run)
+    printf '%s\n' "$@" end-of-run >> "$(dirname "$0")/hc_runs"
     if printf '%s\n' "$*" | grep -q 'egregore.harness=claude'; then
       echo "429 rate limit exceeded" >&2
       exit 1
@@ -301,6 +302,14 @@ default_effort = "high"
     assert_eq!(summary.launched[0].issue.issue_id, IssueId::GitHub(11));
     assert_eq!(summary.launched[0].harness, "antigravity");
 
+    // The rate-limited claude terminal may still hold `lgbp`, so the antigravity retry takes the next name.
+    let runs = std::fs::read_to_string(work_green.path.join("hc_runs")).expect("hc runs");
+    let launches: Vec<&str> = runs.split("end-of-run\n").filter(|run| !run.is_empty()).collect();
+    assert_eq!(launches.len(), 2, "{runs}");
+    assert!(launches[0].contains("--name\nlgbp\n"), "{runs}");
+    assert!(launches[1].contains("--name\nlgbp-2\n"), "{runs}");
+    assert!(launches[1].contains("--label\negregore.title=#11: Eligible p1\n"), "{runs}");
+
     // Cooldown persisted in SQLite for claude
     use egregore_domain::ports::LedgerStore;
     assert!(ledger.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
@@ -329,7 +338,7 @@ default_effort = "high"
     assert_eq!(reason, "429 rate limit exceeded");
     assert_eq!(
         messages[4],
-        "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (issue-11) with antigravity, model \
+        "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (lgbp-2) with antigravity, model \
          gemini-4-neon, effort high, on branch egregore/issue-11."
     );
     assert_eq!(
@@ -363,7 +372,7 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
     create_executable_script(
         &work.path,
         "fake_hc.sh",
-        "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[]}' ;;\n  get) echo '{\"address\":\"t5q\",\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
+        "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[{\"address\":\"t3\",\"name\":\"rdywk\",\"cwd\":\"/tmp/elsewhere\",\"state\":\"live\"}]}' ;;\n  get) echo '{\"address\":\"t5q\",\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
     )
     .expect("fake hc");
 
@@ -451,7 +460,8 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
     assert!(claim.body.contains("st-in-progress"), "claims into the claimed state: {}", claim.body);
     let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("stdout");
     let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
-    assert!(messages.iter().any(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")), "{stdout}");
+    let launch = messages.iter().find(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")).expect("launch");
+    assert!(launch.contains("in terminal t5q (rdywk-2)"), "a live terminal already holds rdywk: {launch}");
     assert!(messages.iter().any(|m| m == "Moved acme/billing OPS-7 to In Progress."), "{stdout}");
 }
 
@@ -548,7 +558,13 @@ impl HarnessLauncher for MockWaitLauncher {
 fn active_terminal() -> TerminalInfo {
     let mut labels = BTreeMap::new();
     labels.insert("egregore.harness".into(), "claude".into());
-    TerminalInfo { address: "t1".into(), cwd: PathBuf::from("/tmp/wt"), status_state: "working".into(), labels }
+    TerminalInfo {
+        address: "t1".into(),
+        name: None,
+        cwd: PathBuf::from("/tmp/wt"),
+        status_state: "working".into(),
+        labels,
+    }
 }
 
 #[test]
