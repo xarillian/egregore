@@ -19,6 +19,8 @@ pub mod effect;
 pub mod reconciler;
 pub mod world;
 
+pub mod implementing_agent;
+
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct ScheduleConfig {

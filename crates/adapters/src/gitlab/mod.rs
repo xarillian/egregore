@@ -12,10 +12,10 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatusRequest,
-    CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel,
-    RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
+    BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatus,
+    CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
+    IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
@@ -477,6 +477,20 @@ impl CodeForge for GitLabAdapter {
         Ok(out)
     }
 
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
+        let path = format!(
+            "/projects/{}/repository/commits/{sha}/statuses?name={}",
+            self.encoded_project(),
+            crate::encode_path_segment(context)
+        );
+        // GitLab sorts statuses oldest first, so the last match is the latest.
+        let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
+        Ok(statuses.into_iter().rfind(|status| status.name == context).map(|status| CommitStatus {
+            verdict: StatusVerdict { state: status.status, description: status.description.unwrap_or_default() },
+            target_url: status.target_url.unwrap_or_default(),
+        }))
+    }
+
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
         let project = self.encoded_project();
         let after = crate::encode_path_segment(&crate::format_rfc3339_utc(since)?);
@@ -502,7 +516,6 @@ impl CodeForge for GitLabAdapter {
             })
             .collect())
     }
-
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests");
@@ -790,8 +803,11 @@ struct GitLabUpdatedMr {
 #[derive(Debug, Deserialize)]
 struct GitLabCommitStatus {
     id: u64,
+    #[serde(default)]
+    name: String,
     status: String,
     description: Option<String>,
+    target_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::daemon::WaitReason;
 use crate::error::Error;
 use crate::labels::Priority;
-use crate::ports::{IssueId, IssueTransition, RepoId};
+use crate::ports::{IssueId, IssueTransition, RepoId, StatusVerdict};
 
 /// One action or outcome of a daemon pass, written as one line of the daemon log.
 #[derive(Debug)]
@@ -30,6 +30,12 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         failed_run_url: &'a str,
         agent: &'a AgentTerminal,
+    },
+    VerdictHandedOver {
+        repo: &'a RepoId,
+        pr_number: u64,
+        terminal: &'a str,
+        verdict: &'a StatusVerdict,
     },
     WorktreeRemoved {
         worktree: &'a Path,
@@ -132,6 +138,10 @@ impl DaemonEvent<'_> {
                 "Repairing {repo} pull request #{pr_number}, whose CI failed in {failed_run_url}, {}.",
                 describe_agent(agent)
             ),
+            Self::VerdictHandedOver { repo, pr_number, terminal, verdict } => format!(
+                "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
+                verdict.state, verdict.description
+            ),
             Self::WorktreeRemoved { worktree, branch, reason } => {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }
@@ -229,7 +239,7 @@ mod tests {
     use crate::daemon::WaitReason;
     use crate::error::Error;
     use crate::labels::Priority;
-    use crate::ports::{IssueId, IssueTransition, RepoId};
+    use crate::ports::{IssueId, IssueTransition, RepoId, StatusVerdict};
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("slug")
@@ -315,6 +325,27 @@ mod tests {
             line,
             "Repairing acme/green pull request #9, whose CI failed in https://ci.example/runs/3, in terminal t42 \
              (issue-11) with claude, model opus, effort high, on branch egregore/issue-11."
+        );
+    }
+
+    #[test]
+    fn a_verdict_handover_names_the_pull_request_the_terminal_and_the_new_verdict() {
+        let (green, verdict) = (
+            repo("acme/green"),
+            StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() },
+        );
+
+        let line = describe(&DaemonEvent::VerdictHandedOver {
+            repo: &green,
+            pr_number: 106,
+            terminal: "t10p",
+            verdict: &verdict,
+        });
+
+        assert_eq!(
+            line,
+            "Told terminal t10p that review triage on acme/green pull request #106 is now success: Bypassed by the \
+             maintainer"
         );
     }
 

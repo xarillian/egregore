@@ -197,6 +197,15 @@ impl HarnessLauncher for HerdrAdapter {
         })
     }
 
+    fn send(&self, address: &str, text: &str) -> Result<()> {
+        let output = Command::new(&self.hc_bin).args(["send", address, text]).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Config(format!("`hc send {address}` failed: {}", stderr.trim())));
+        }
+        Ok(())
+    }
+
     fn kill_and_remove(&self, address: &str) -> Result<()> {
         let _kill = Command::new(&self.hc_bin).args(["kill", address]).output()?;
         let rm_out = Command::new(&self.hc_bin).args(["rm", address]).output()?;

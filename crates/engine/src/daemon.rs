@@ -19,6 +19,7 @@ use egregore_domain::ports::{
 
 mod executor;
 pub mod mirror;
+mod verdict_handover;
 
 pub use mirror::{ReadPolicy, observe_world};
 
@@ -124,6 +125,11 @@ pub fn run_pass_with(
     for project in &observed.snapshot.projects {
         if matches!(project.default_branch_failure, Observed::Fresh(Some(_))) {
             summary.paused_repos.push(project.repo.clone());
+        }
+    }
+    for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
+        if let Observed::Fresh(open_prs) = &world.open_prs {
+            verdict_handover::hand_over_review_verdicts(deps, project, open_prs, &observed.snapshot.terminals)?;
         }
     }
 

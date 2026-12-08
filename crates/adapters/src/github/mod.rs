@@ -12,7 +12,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CommentAuthorKind,
-    CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
     IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
     PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
 };
@@ -604,6 +604,15 @@ impl CodeForge for GitHubAdapter {
         Ok(out)
     }
 
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
+        let path = format!("/repos/{}/{}/commits/{sha}/status?per_page=100", self.repo.owner, self.repo.name);
+        let combined: RestCombinedStatus = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(combined.statuses.into_iter().find(|status| status.context == context).map(|status| CommitStatus {
+            verdict: StatusVerdict { state: status.state, description: status.description.unwrap_or_default() },
+            target_url: status.target_url.unwrap_or_default(),
+        }))
+    }
+
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
         let path = format!(
             "/repos/{}/{}/pulls?state=closed&sort=updated&direction=desc&per_page=50",
@@ -625,7 +634,6 @@ impl CodeForge for GitHubAdapter {
             })
             .collect())
     }
-
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
         let path = format!("/repos/{}/{}/pulls", self.repo.owner, self.repo.name);
         let payload = serde_json::json!({
@@ -1051,6 +1059,20 @@ struct RestCommentUser {
     login: String,
     #[serde(rename = "type", default)]
     kind: String,
+}
+
+/// Latest status per context on a commit; GitHub drops older statuses under the same context.
+#[derive(Debug, Deserialize)]
+struct RestCombinedStatus {
+    statuses: Vec<RestCommitStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestCommitStatus {
+    context: String,
+    state: String,
+    description: Option<String>,
+    target_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

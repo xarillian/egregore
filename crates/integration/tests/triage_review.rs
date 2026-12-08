@@ -15,7 +15,7 @@ use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
     ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId,
-    RunRecord, SnagInput, SnagRecord, TriageVerdictRecord,
+    RunRecord, SnagInput, SnagRecord, StatusVerdict, TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
@@ -1015,6 +1015,20 @@ impl LedgerStore for VerdictLedger {
         _workflow: &str,
         _failed_at: &str,
     ) -> Result<u32, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn handed_over_verdict(&self, _repo: &str, _pr: u64, _sha: &str) -> Result<Option<StatusVerdict>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_handed_over_verdict(
+        &self,
+        _repo: &str,
+        _pr: u64,
+        _sha: &str,
+        _verdict: &StatusVerdict,
+    ) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 

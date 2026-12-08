@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{CommitMessage, ManagedWorktree, WorktreeManager};
+use egregore_domain::ports::{Checkout, CommitMessage, WorktreeManager};
 
 use crate::git::{COMMIT_LOG_FORMAT, parse_commit_log};
 
@@ -24,34 +24,15 @@ impl LocalWorktreeManager {
 }
 
 impl WorktreeManager for LocalWorktreeManager {
-    fn list_managed(&self, repo_path: &Path) -> Result<Vec<ManagedWorktree>> {
-        let root = Self::common_root(repo_path)?;
-        let worktree_root = root.join(".agents").join("worktrees");
+    fn list_managed(&self, repo_path: &Path) -> Result<Vec<Checkout>> {
+        let worktree_root = Self::common_root(repo_path)?.join(".agents").join("worktrees");
+        let checkouts = self.list_checkouts(repo_path)?;
+        Ok(checkouts.into_iter().filter(|c| c.path.starts_with(&worktree_root)).collect())
+    }
+
+    fn list_checkouts(&self, repo_path: &Path) -> Result<Vec<Checkout>> {
         let output = run_git(repo_path, &["worktree", "list", "--porcelain"])?;
-
-        let mut managed = Vec::new();
-        let mut current_path: Option<PathBuf> = None;
-        let mut current_head: Option<String> = None;
-
-        for line in output.lines() {
-            if let Some(path_str) = line.strip_prefix("worktree ") {
-                current_path = Some(PathBuf::from(path_str));
-                current_head = None;
-            } else if let Some(head_sha) = line.strip_prefix("HEAD ") {
-                current_head = Some(head_sha.trim().to_owned());
-            } else if let Some(branch_ref) = line.strip_prefix("branch ")
-                && let Some(wt_path) = current_path.take()
-                && wt_path.starts_with(&worktree_root)
-            {
-                let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref).to_owned();
-                let head = current_head.take().unwrap_or_default();
-                managed.push(ManagedWorktree { path: wt_path, branch, head });
-            } else if line.is_empty() {
-                current_path = None;
-                current_head = None;
-            }
-        }
-        Ok(managed)
+        Ok(parse_worktree_list(&output))
     }
 
     fn open_or_reuse(&self, repo_path: &Path, default_branch: &str, slug: &str, branch: &str) -> Result<PathBuf> {
@@ -103,6 +84,31 @@ impl WorktreeManager for LocalWorktreeManager {
     }
 }
 
+/// Reads `git worktree list --porcelain`, skipping bare and detached entries since they have no branch.
+fn parse_worktree_list(porcelain: &str) -> Vec<Checkout> {
+    let mut checkouts = Vec::new();
+    let mut current_path: Option<PathBuf> = None;
+    let mut current_head: Option<String> = None;
+    for line in porcelain.lines() {
+        if let Some(path_str) = line.strip_prefix("worktree ") {
+            current_path = Some(PathBuf::from(path_str));
+            current_head = None;
+        } else if let Some(head_sha) = line.strip_prefix("HEAD ") {
+            current_head = Some(head_sha.trim().to_owned());
+        } else if let Some(branch_ref) = line.strip_prefix("branch ")
+            && let Some(path) = current_path.take()
+        {
+            let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref).to_owned();
+            let head = current_head.take().unwrap_or_default();
+            checkouts.push(Checkout { path, branch, head });
+        } else if line.is_empty() {
+            current_path = None;
+            current_head = None;
+        }
+    }
+    checkouts
+}
+
 fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)
@@ -114,4 +120,36 @@ fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
         return Err(Error::Git(format!("git {} failed: {}", args.join(" "), stderr.trim())));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_domain::ports::Checkout;
+
+    use super::parse_worktree_list;
+
+    #[test]
+    fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
+        let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
+                         worktree /repo/.agents/worktrees/issue-7\nHEAD bbb\nbranch refs/heads/egregore/issue-7\n\n\
+                         worktree /scratch/bisect\nHEAD ccc\ndetached\n\n\
+                         worktree /mirror.git\nbare\n\n\
+                         worktree /side\nHEAD ddd\nbranch refs/heads/fix/red-ci\n";
+
+        let checkouts = parse_worktree_list(porcelain);
+
+        let expected = [
+            ("/repo", "main", "aaa"),
+            ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),
+            ("/side", "fix/red-ci", "ddd"),
+        ]
+        .map(|(path, branch, head)| Checkout {
+            path: PathBuf::from(path),
+            branch: branch.to_owned(),
+            head: head.to_owned(),
+        });
+        assert_eq!(checkouts, expected);
+    }
 }

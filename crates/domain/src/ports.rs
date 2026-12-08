@@ -363,13 +363,16 @@ pub struct ClassifierOverrideStat {
     pub overrides: u64,
 }
 
-/// Worktree tracked under `.agents/worktrees/`.
+/// Git checkout of a branch: the main checkout or a linked worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManagedWorktree {
+pub struct Checkout {
     pub path: PathBuf,
     pub branch: String,
     pub head: String,
 }
+
+/// Alias kept for mirror and reconciler call sites that refer to a branch checkout as a managed worktree.
+pub type ManagedWorktree = Checkout;
 
 /// Activity timing and status message reported for a live terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -468,8 +471,17 @@ pub struct CiFailure {
 /// Commit status posted for `Review triage` on a pull request's head commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusVerdict {
+    /// The forge's own word for the state, such as `success` or `failure`.
     pub state: String,
     pub description: String,
+}
+
+/// Commit status read back from the forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStatus {
+    pub verdict: StatusVerdict,
+    /// Where the status links for details, or empty when it links nowhere.
+    pub target_url: String,
 }
 
 /// Open pull or merge request observed by a pass's pull request mirror.
@@ -754,6 +766,13 @@ pub trait CodeForge: Sync {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>>;
 
+    /// Reads the latest commit status named `context` on commit `sha`, or `None` when the commit has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>>;
+
     /// Opens a pull request and returns its number and URL.
     ///
     /// # Errors
@@ -917,7 +936,14 @@ pub trait WorktreeManager: Sync {
     /// # Errors
     ///
     /// Returns [`Error::Git`] on git worktree inspection failure.
-    fn list_managed(&self, repo_path: &Path) -> Result<Vec<ManagedWorktree>>;
+    fn list_managed(&self, repo_path: &Path) -> Result<Vec<Checkout>>;
+
+    /// Lists every checkout of `repo_path` that has a branch, the main checkout included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] on git worktree inspection failure.
+    fn list_checkouts(&self, repo_path: &Path) -> Result<Vec<Checkout>>;
 
     /// Opens or reuses a worktree at `<repo_path>/.agents/worktrees/<slug>` off `origin/<default_branch>`.
     ///
@@ -966,6 +992,13 @@ pub trait HarnessLauncher: Sync {
     ///
     /// Returns [`Error::Io`] or [`Error::Validation`] if launching fails unexpectedly.
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome>;
+
+    /// Submits `text` to the terminal at `address` as if typed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] or [`Error::Config`] if the terminal does not take the text.
+    fn send(&self, address: &str, text: &str) -> Result<()>;
 
     /// Terminates and removes terminal `address`.
     ///
@@ -1086,6 +1119,26 @@ pub trait LedgerStore {
         workflow_name: &str,
         failed_at: &str,
     ) -> Result<u32>;
+
+    /// Returns the commit status verdict last handed to the implementing agent for `(repo, pr_number, head_sha)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn handed_over_verdict(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>>;
+
+    /// Records `verdict` as handed to the implementing agent for `(repo, pr_number, head_sha)`, replacing the last one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_handed_over_verdict(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        head_sha: &str,
+        verdict: &StatusVerdict,
+    ) -> Result<()>;
 
     /// Returns whether the daemon has applied the effect named by `key`.
     ///
