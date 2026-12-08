@@ -1,4 +1,4 @@
-//! `egregore report`: records a snag in the ledger and files it where the reporting project sends snags.
+//! `egregore report` records a snag in the ledger and files it where the reporting project sends snags.
 
 use std::fs;
 use std::io::{self, Write as _};
@@ -9,13 +9,12 @@ use clap::{Args, ValueEnum};
 
 use egregore_adapters::git::{checkout_root, origin_url};
 use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::config::{ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_engine::snags::{SnagReportOutcome, report_snag};
 
-use crate::{build_linear_tracker, build_tracker, linear_adapter, require_github_token};
+use crate::{build_linear_tracker, build_tracker, linear_adapter, open_ledger, require_github_token};
 
 #[derive(Args)]
 pub(crate) struct ReportArgs {
@@ -55,16 +54,11 @@ impl From<CliSnagKind> for SnagKind {
     }
 }
 
-/// Records the snag, then files it on the reporting project's snag target when this machine can reach it.
 pub(crate) fn handle_report(args: ReportArgs) -> Result<ExitCode> {
     let ReportArgs { kind, model, hypothesis, repo, project, no_issue, ledger, summary } = args;
     let project = SnagProject::locate(&project);
     let filing = if no_issue { SnagFiling::NotRequested } else { project.filing()? };
-    let ledger_path = match ledger {
-        Some(path) => path,
-        None => SqliteLedger::default_path()?,
-    };
-    let ledger = SqliteLedger::open(&ledger_path)?;
+    let ledger = open_ledger(ledger.as_deref())?;
     let input =
         SnagInput { kind: kind.into(), repo: repo.unwrap_or_else(|| project.name()), model, summary, hypothesis };
     let outcome = report_snag(&ledger, filing.tracker(), &input)?;
