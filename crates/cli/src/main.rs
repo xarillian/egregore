@@ -40,7 +40,7 @@ use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
-use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
+use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, check_github_token, run_doctor};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
@@ -48,12 +48,14 @@ use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
+mod github_token;
 mod issue_label;
 mod review;
 mod snag;
 mod spec;
 mod update;
 
+use github_token::{NO_GITHUB_TOKEN, github_token_source, require_github_token};
 use issue_label::{IssueLabelArgs, handle_issue_label};
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
@@ -497,6 +499,8 @@ fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<
         Ok(forge) => run_doctor(repo_path, Ok(forge.as_ref())),
         Err(reason) => run_doctor(repo_path, Err(reason)),
     };
+    let token_source = github_token_source().map(|source| source.to_string());
+    findings.push(check_github_token(token_source.as_deref().ok_or(NO_GITHUB_TOKEN)));
     findings.extend(diagnose_decision_models(machine_config, project_config.as_ref()));
     let mut out = io::stdout().lock();
     let mut all_passed = true;
@@ -1064,17 +1068,6 @@ pub(crate) fn open_ledger(path: Option<&Path>) -> Result<SqliteLedger> {
 
 fn open_optional_ledger(path: Option<&Path>) -> Result<Option<SqliteLedger>> {
     path.map(|p| open_ledger(Some(p))).transpose()
-}
-
-fn require_github_token() -> Result<String> {
-    for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = env::var(var)
-            && !token.trim().is_empty()
-        {
-            return Ok(token);
-        }
-    }
-    Err(Error::Config("GH_TOKEN or GITHUB_TOKEN must be set".to_owned()))
 }
 
 fn require_gitlab_token() -> Result<String> {

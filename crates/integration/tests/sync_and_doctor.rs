@@ -9,7 +9,7 @@ use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::DecisionConfig;
 use egregore_domain::ports::RepoId;
-use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, run_doctor};
+use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, check_github_token, run_doctor};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use support::{
     COMMENTS_LINT, ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers,
@@ -317,6 +317,16 @@ fn doctor_needs_no_triage_secrets_without_a_classifier() {
     let finding = triage_secrets_finding("[classifier]\nbackend = \"none\"\n", Err("offline")).expect("finding");
 
     assert_eq!(finding.status, CheckStatus::Pass);
+}
+
+#[test]
+fn github_token_check_names_its_source_and_skips_without_one() {
+    let found = check_github_token(Ok("gh auth token"));
+    let missing = check_github_token(Err("log in with `gh auth login`"));
+
+    assert_eq!((found.status, found.detail.as_str()), (CheckStatus::Pass, "read from gh auth token"));
+    assert_eq!((missing.status, missing.detail.as_str()), (CheckStatus::Skip, "log in with `gh auth login`"));
+    assert_eq!((found.check.as_str(), missing.check.as_str()), ("github-token", "github-token"));
 }
 
 fn decision_config(toml: &str) -> Option<DecisionConfig> {
