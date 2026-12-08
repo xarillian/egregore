@@ -14,7 +14,7 @@ use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
-    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
+    BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, OverrideRecord,
     ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecSubmission, StackedBase,
     StatusVerdict, TriageVerdictRecord,
 };
@@ -53,7 +53,7 @@ fn pr_payload(pr: &PrFixture<'_>) -> String {
 }
 
 #[test]
-fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge() {
+fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the_daemon() {
     let repo = TempRepo::new("review-pass").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write(
@@ -183,7 +183,10 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
         reqs.iter()
             .any(|r| r.path.starts_with("/repos/xarillian/egregore/statuses/") && r.body.contains("\"success\""))
     );
-    assert!(reqs.iter().any(|r| r.path == "/graphql" && r.body.contains("SQUASH")));
+    assert!(
+        !reqs.iter().any(|r| r.body.contains("enablePullRequestAutoMerge")),
+        "review triage must not turn on the forge's auto-merge"
+    );
 }
 
 #[test]
@@ -1105,6 +1108,22 @@ impl LedgerStore for VerdictLedger {
     fn stacked_bases(&self, _repo: &RepoId) -> Result<Vec<StackedBase>, Error> {
         Err(unused_ledger_method())
     }
+
+    fn conflict_repair_attempts(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<u32, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_conflict_repair_attempt(&self, _repo: &RepoId, _pr: u64, _sha: &str) -> Result<u32, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_branch_update(&self, _repo: &RepoId, _update: &BranchUpdate) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn latest_branch_updates(&self, _repo: &RepoId) -> Result<Vec<BranchUpdate>, Error> {
+        Err(unused_ledger_method())
+    }
 }
 
 #[test]
@@ -1206,7 +1225,7 @@ fn dry_run_holds_a_pull_request_without_turning_off_auto_merge_or_publishing_a_s
 }
 
 #[test]
-fn dry_run_passes_a_classified_pull_request_without_enabling_auto_merge_or_publishing_a_status() {
+fn dry_run_passes_a_classified_pull_request_without_publishing_a_status() {
     let (repo, _head_sha, server) = pr_ready_for_classifier("review-dry-run-pass").expect("fixture");
     repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[review]\nauto_merge = \"squash\"\n")
         .expect("auto-merge config");

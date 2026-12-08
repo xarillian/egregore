@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AutoMergeMode, TrackerKind};
+use crate::config::{MergeMethod, TrackerKind};
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::EffectKey;
 use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
@@ -572,6 +572,37 @@ pub struct OpenPullRequest {
     pub labels: Vec<String>,
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
+    pub mergeable: Mergeability,
+    /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
+    /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
+    pub unresolved_threads: bool,
+}
+
+/// Whether the forge can merge a pull request into its base without conflicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeability {
+    Clean,
+    Conflicting,
+    /// The forge has not finished computing it, as GitHub often reports on the first read after a push.
+    Unknown,
+}
+
+/// Outcome of a forge write that names the head SHA it expects, so it applies only to the branch the daemon saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadGuarded {
+    Applied,
+    /// The branch moved after the daemon read it, and the forge refused the write.
+    HeadMoved,
+}
+
+/// Default branch the daemon brought into a pull request's branch, recorded so its agent hears of it once the new
+/// head shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchUpdate {
+    pub pr_number: u64,
+    pub old_head_sha: String,
+    pub default_tip_sha: String,
+    pub updated_at: u64,
 }
 
 /// Pull or merge request closed or merged since the previous mirror cursor.
@@ -918,7 +949,7 @@ pub trait IssueTracker: Sync {
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId>;
 }
 
-/// Code forge port for pull requests, CI runs, commit statuses, branch rulesets, auto-merge, and labels.
+/// Code forge port for pull requests and their merges, CI runs, commit statuses, branch rulesets, auto-merge, and labels.
 pub trait CodeForge: Sync {
     /// Returns the `owner/repo` target of this forge adapter.
     fn repo_id(&self) -> &RepoId;
@@ -980,6 +1011,36 @@ pub trait CodeForge: Sync {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure, or [`Error::Forge`] when a merged pull request carries
     /// no commit SHA.
     fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>>;
+
+    /// Returns the SHA of the commit at the tip of `branch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn branch_head_sha(&self, branch: &str) -> Result<String>;
+
+    /// Returns whether `ancestor` is `descendant` or one of its ancestors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool>;
+
+    /// Merges pull request `number` by `method` while its head is still `head_sha`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] when the forge refuses the merge for any reason but a moved head.
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded>;
+
+    /// Asks the forge to bring the base branch into pull request `number`'s branch, which it does asynchronously.
+    /// GitHub merges the base in while the head is still `expected_head_sha`. GitLab rebases the branch and takes no
+    /// expected SHA.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] when the forge refuses the update for any reason but a moved head.
+    fn update_pull_request_branch(&self, number: u64, expected_head_sha: &str) -> Result<HeadGuarded>;
 
     /// Changes the base branch of pull request `number` to `base`.
     ///
@@ -1053,13 +1114,6 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()>;
-
-    /// Enables auto-merge on a pull request node ID.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()>;
 
     /// Lists the secret names in deployment environment `environment`, or `None` when the environment does not exist.
     /// Never returns secret values.
@@ -1453,6 +1507,34 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on write failure.
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()>;
+
+    /// Returns prior conflict hand-overs recorded for `(repo, pr_number, head_sha)`, counted apart from CI repairs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32>;
+
+    /// Records a conflict hand-over and returns the updated attempt count for `(repo, pr_number, head_sha)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_conflict_repair_attempt(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32>;
+
+    /// Records that the daemon asked the forge to bring the default branch into a pull request in `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()>;
+
+    /// Returns the latest branch update recorded for each pull request in `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn latest_branch_updates(&self, repo: &RepoId) -> Result<Vec<BranchUpdate>>;
 
     /// Records that pull request `pr_number` in `repo` is stacked on `base_ref`, keeping the bases it was recorded on
     /// before.

@@ -11,9 +11,9 @@ use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
-    RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
-    TriageVerdictRecord,
+    BranchUpdate, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord,
+    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase,
+    StatusVerdict, TriageVerdictRecord,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -147,6 +147,23 @@ CREATE TABLE IF NOT EXISTS observed_prs (
     review_triage_state TEXT,
     review_triage_description TEXT,
     PRIMARY KEY (repo, pr_number)
+);
+
+CREATE TABLE IF NOT EXISTS conflict_repairs (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    repair_attempts INTEGER NOT NULL,
+    PRIMARY KEY (repo, pr_number, head_sha)
+);
+
+CREATE TABLE IF NOT EXISTS branch_updates (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    old_head_sha TEXT NOT NULL,
+    default_tip_sha TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, pr_number, old_head_sha)
 );
 
 CREATE TABLE IF NOT EXISTS stacked_pull_requests (
@@ -609,6 +626,81 @@ impl LedgerStore for SqliteLedger {
         tx.commit().map_err(|err| Error::Database(err.to_string()))
     }
 
+    fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
+        let count: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT repair_attempts FROM conflict_repairs WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        count.map_or(Ok(0), attempt_count)
+    }
+
+    fn record_conflict_repair_attempt(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Result<u32> {
+        let updated: i64 = self
+            .conn
+            .query_row(
+                "INSERT INTO conflict_repairs (repo, pr_number, head_sha, repair_attempts) VALUES (?1, ?2, ?3, 1)
+                 ON CONFLICT(repo, pr_number, head_sha) DO UPDATE SET
+                     repair_attempts = conflict_repairs.repair_attempts + 1
+                 RETURNING repair_attempts",
+                params![repo.to_string(), pr_number_param(pr_number)?, head_sha],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        attempt_count(updated)
+    }
+
+    fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO branch_updates (repo, pr_number, old_head_sha, default_tip_sha, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(repo, pr_number, old_head_sha) DO UPDATE SET
+                     default_tip_sha = excluded.default_tip_sha,
+                     updated_at = excluded.updated_at",
+                params![
+                    repo.to_string(),
+                    pr_number_param(update.pr_number)?,
+                    update.old_head_sha,
+                    update.default_tip_sha,
+                    epoch_to_sql(update.updated_at)?
+                ],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn latest_branch_updates(&self, repo: &RepoId) -> Result<Vec<BranchUpdate>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT pr_number, old_head_sha, default_tip_sha, updated_at FROM branch_updates AS b
+                 WHERE repo = ?1 AND rowid = (
+                     SELECT rowid FROM branch_updates
+                     WHERE repo = b.repo AND pr_number = b.pr_number
+                     ORDER BY updated_at DESC, rowid DESC LIMIT 1
+                 )
+                 ORDER BY pr_number",
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![repo.to_string()], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+            })
+            .map_err(|err| Error::Database(err.to_string()))?;
+        rows.map(|row| {
+            let (number, old_head_sha, default_tip_sha, at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
+            let updated_at = u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))?;
+            Ok(BranchUpdate { pr_number, old_head_sha, default_tip_sha, updated_at })
+        })
+        .collect()
+    }
+
     fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
         self.conn
             .execute(
@@ -780,6 +872,10 @@ fn pr_number_param(pr_number: u64) -> Result<i64> {
     i64::try_from(pr_number).map_err(|err| Error::Validation(format!("PR number out of range: {err}")))
 }
 
+fn attempt_count(stored: i64) -> Result<u32> {
+    u32::try_from(stored).map_err(|err| Error::Database(format!("repair attempt count out of range: {err}")))
+}
+
 fn parse_snag_kind(raw: &str) -> SnagKind {
     if raw.eq_ignore_ascii_case("improvement") { SnagKind::Improvement } else { SnagKind::Repair }
 }
@@ -797,8 +893,8 @@ mod tests {
     use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
-        ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-        Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord,
+        BranchUpdate, ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
+        RepoId, Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord,
     };
 
     use super::SqliteLedger;
@@ -902,6 +998,45 @@ mod tests {
             ]
         );
         assert_eq!(ledger.stacked_bases(&other).expect("bases").len(), 1);
+    }
+
+    #[test]
+    fn conflict_attempts_count_per_head_apart_from_ci_repair_attempts() {
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let app = RepoId::parse("acme/app").expect("repo");
+
+        assert_eq!(ledger.record_conflict_repair_attempt(&app, 7, "sha-1").expect("first"), 1);
+        assert_eq!(ledger.record_conflict_repair_attempt(&app, 7, "sha-1").expect("second"), 2);
+        ledger.record_ci_repair_attempt("acme/app", 7, "sha-1", "CI", "100").expect("CI repair");
+
+        assert_eq!(ledger.conflict_repair_attempts(&app, 7, "sha-1").expect("read"), 2);
+        assert_eq!(ledger.ci_repair_attempts("acme/app", 7, "sha-1").expect("read"), 1);
+        assert_eq!(ledger.conflict_repair_attempts(&app, 7, "sha-2").expect("new head"), 0);
+        assert_eq!(ledger.conflict_repair_attempts(&app, 8, "sha-1").expect("other pull request"), 0);
+    }
+
+    #[test]
+    fn each_pull_request_reports_only_its_latest_branch_update_within_its_own_project() {
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let (app, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+        let update = |pr_number, old: &str, tip: &str, updated_at| BranchUpdate {
+            pr_number,
+            old_head_sha: old.to_owned(),
+            default_tip_sha: tip.to_owned(),
+            updated_at,
+        };
+
+        ledger.record_branch_update(&app, &update(7, "a", "tip-1", 100)).expect("first update");
+        ledger.record_branch_update(&app, &update(7, "b", "tip-2", 200)).expect("second update");
+        ledger.record_branch_update(&app, &update(5, "c", "tip-1", 150)).expect("other pull request");
+        ledger.record_branch_update(&app, &update(5, "c", "tip-3", 300)).expect("same head, newer tip");
+        ledger.record_branch_update(&other, &update(7, "z", "tip-9", 400)).expect("other project");
+
+        assert_eq!(
+            ledger.latest_branch_updates(&app).expect("updates"),
+            vec![update(5, "c", "tip-3", 300), update(7, "b", "tip-2", 200)]
+        );
+        assert_eq!(ledger.latest_branch_updates(&other).expect("updates"), vec![update(7, "z", "tip-9", 400)]);
     }
 
     #[test]

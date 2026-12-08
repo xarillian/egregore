@@ -6,16 +6,17 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::AutoMergeMode;
+use egregore_domain::config::MergeMethod;
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue,
     ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
-    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
-    IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent,
+    IssueId, IssueReadinessState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest, PrReview, PullRequest,
+    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict,
+    TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -214,6 +215,18 @@ impl GitHubAdapter {
             .body_mut()
             .read_json::<Resp>()
             .map_err(|err| Error::Forge(format!("{method} {path} returned invalid JSON: {err}")))
+    }
+
+    /// Sends a JSON `PUT` and hands back the status and body whatever the status, for a caller that reads a refusal.
+    fn put_for_status(&self, path: &str, payload: &serde_json::Value) -> Result<(u16, String)> {
+        let url = format!("{}{path}", self.rest_base_url);
+        let mut response = self
+            .apply_headers(self.agent.put(&url))
+            .header("Content-Type", "application/json")
+            .send_json(payload)
+            .map_err(|err| Error::Http(err.to_string()))?;
+        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+        Ok((response.status().as_u16(), body))
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
@@ -604,6 +617,32 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
+    fn branch_head_sha(&self, branch: &str) -> Result<String> {
+        let path = format!("{}/branches/{}", self.repo_path(), crate::encode_path_segment(branch));
+        let branch: RestBranchHead = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(branch.commit.sha)
+    }
+
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool> {
+        let path = format!("{}/compare/{ancestor}...{descendant}", self.repo_path());
+        let comparison: RestComparison = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(comparison.behind_by == 0)
+    }
+
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/merge", self.repo_path());
+        let payload = serde_json::json!({ "sha": head_sha, "merge_method": method.as_str() });
+        let (status, body) = self.put_for_status(&path, &payload)?;
+        crate::head_guarded(&format!("PUT {path}"), status, &body, Some(409))
+    }
+
+    fn update_pull_request_branch(&self, number: u64, expected_head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/update-branch", self.repo_path());
+        let payload = serde_json::json!({ "expected_head_sha": expected_head_sha });
+        let (status, body) = self.put_for_status(&path, &payload)?;
+        crate::head_guarded(&format!("PUT {path}"), status, &body, Some(422))
+    }
+
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let query = r"
             query($owner: String!, $name: String!) {
@@ -615,6 +654,8 @@ impl CodeForge for GitHubAdapter {
                     headRefOid
                     headRefName
                     baseRefName
+                    mergeable
+                    reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
                     commits(last: 1) {
                       nodes {
@@ -646,6 +687,7 @@ impl CodeForge for GitHubAdapter {
             let head_commit = pr.commits.nodes.into_iter().next().map(|n| n.commit);
             let ci = parse_graphql_head_ci(head_commit.as_ref())?;
             let review_triage = head_commit.as_ref().and_then(parse_graphql_review_triage);
+            let unresolved_threads = pr.review_threads.has_unresolved();
             out.push(OpenPullRequest {
                 number: pr.number,
                 title: pr.title,
@@ -655,6 +697,8 @@ impl CodeForge for GitHubAdapter {
                 labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
                 ci,
                 review_triage,
+                mergeable: parse_mergeable(pr.mergeable.as_deref()),
+                unresolved_threads,
             });
         }
         Ok(out)
@@ -773,22 +817,6 @@ impl CodeForge for GitHubAdapter {
             "bypass_actors": [RestBypassActor::repository_admin()],
         });
         let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
-        Ok(())
-    }
-
-    fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {
-        let Some(method) = mode.graphql_method() else {
-            return Ok(());
-        };
-        let query = r"
-            mutation($id: ID!, $method: PullRequestMergeMethod!) {
-              enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) {
-                pullRequest { number }
-              }
-            }
-        ";
-        let variables = serde_json::json!({ "id": pr_node_id, "method": method });
-        let _: serde_json::Value = self.graphql(query, &variables)?;
         Ok(())
     }
 
@@ -1077,6 +1105,14 @@ fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Result<HeadCi>
             }))
         }
         _ => Ok(HeadCi::Other(conclusion)),
+    }
+}
+
+fn parse_mergeable(mergeable: Option<&str>) -> Mergeability {
+    match mergeable {
+        Some("MERGEABLE") => Mergeability::Clean,
+        Some("CONFLICTING") => Mergeability::Conflicting,
+        Some(_) | None => Mergeability::Unknown,
     }
 }
 
@@ -1525,8 +1561,48 @@ struct GraphQlOpenPr {
     head_ref_oid: String,
     head_ref_name: String,
     base_ref_name: String,
+    /// `MERGEABLE`, `CONFLICTING`, or `UNKNOWN`. Optional so that a response without it reads as unknown.
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    review_threads: GraphQlReviewThreads,
     labels: Nodes<NamedNode>,
     commits: Nodes<GraphQlCommitNode>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlReviewThreads {
+    total_count: usize,
+    nodes: Vec<GraphQlReviewThread>,
+}
+
+impl GraphQlReviewThreads {
+    /// Counts a thread beyond the first page as unresolved, since nothing read says otherwise.
+    fn has_unresolved(&self) -> bool {
+        self.total_count > self.nodes.len() || self.nodes.iter().any(|thread| !thread.is_resolved)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlReviewThread {
+    is_resolved: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestBranchHead {
+    commit: RestCommitSha,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestCommitSha {
+    sha: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestComparison {
+    behind_by: u64,
 }
 
 #[derive(Debug, Deserialize)]

@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::HeadGuarded;
 
 pub mod chorus;
 pub mod daemon_log;
@@ -70,6 +71,18 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
         }
     }
     encoded
+}
+
+/// Reads the forge's answer to `call`, a write that may name the head SHA it expects. `moved_status` is the status
+/// the forge answers when the branch moved first, or `None` when the write names no head.
+pub(crate) fn head_guarded(call: &str, status: u16, body: &str, moved_status: Option<u16>) -> Result<HeadGuarded> {
+    if (200..300).contains(&status) {
+        Ok(HeadGuarded::Applied)
+    } else if moved_status == Some(status) {
+        Ok(HeadGuarded::HeadMoved)
+    } else {
+        Err(Error::Forge(format!("{call} failed with HTTP {status}: {body}")))
+    }
 }
 
 /// Number of items a forge list asks for per page, the largest GitHub and GitLab both serve.

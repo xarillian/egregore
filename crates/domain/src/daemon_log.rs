@@ -2,8 +2,11 @@
 
 use std::path::Path;
 
+use crate::config::MergeMethod;
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
+use crate::daemon::conflict_handover::ConflictRepair;
+use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{AgentStage, ForgeComment, IssueId, IssueTransition, RepoId, StatusVerdict};
@@ -100,6 +103,42 @@ pub enum DaemonEvent<'a> {
         comment: &'a ForgeComment,
         reason: SkipReason,
     },
+    PullRequestMerged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        head_sha: &'a str,
+        method: MergeMethod,
+        default_branch: &'a str,
+    },
+    BranchUpdated {
+        repo: &'a RepoId,
+        pr_number: u64,
+        head_sha: &'a str,
+        default_branch: &'a str,
+        default_tip: &'a str,
+    },
+    MergeDeferred {
+        repo: &'a RepoId,
+        pr_number: u64,
+        head_sha: &'a str,
+        step: QueueStep,
+    },
+    MergesPaused {
+        repo: &'a RepoId,
+        failed_run_url: &'a str,
+    },
+    BranchUpdateMessaged {
+        notice: &'a BranchUpdateNotice,
+        terminal: &'a str,
+    },
+    ConflictMessaged {
+        conflict: &'a ConflictRepair,
+        terminal: &'a str,
+    },
+    ConflictLaunched {
+        conflict: &'a ConflictRepair,
+        agent: &'a AgentTerminal,
+    },
     WorktreeRemoved {
         worktree: &'a Path,
         branch: &'a str,
@@ -173,6 +212,13 @@ pub struct AgentTerminal {
     pub model: String,
     pub effort: String,
     pub branch: String,
+}
+
+/// Forge write of the merge queue that a moved branch put off to a later pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueStep {
+    Merge,
+    BranchUpdate,
 }
 
 /// Why the daemon removed a worktree.
@@ -263,6 +309,33 @@ impl DaemonEvent<'_> {
                 batch_links(batch)
             ),
             Self::CommentSkipped { repo, comment, reason } => describe_skipped_comment(repo, comment, *reason),
+            Self::PullRequestMerged { repo, pr_number, head_sha, method, default_branch } => format!(
+                "Merged {repo} pull request #{pr_number} at {head_sha} by {} because review triage passed on a head \
+                 built on the tip of {default_branch}.",
+                method.as_str()
+            ),
+            Self::BranchUpdated { repo, pr_number, head_sha, default_branch, default_tip } => format!(
+                "Brought {default_branch} at {default_tip} into {repo} pull request #{pr_number} at {head_sha} because \
+                 the pull request fell behind it. It merges once CI and review triage pass on its new head."
+            ),
+            Self::MergeDeferred { repo, pr_number, head_sha, step } => format!(
+                "Left {repo} pull request #{pr_number} for the next pass because its branch moved past {head_sha} \
+                 before the {}.",
+                step.describe()
+            ),
+            Self::MergesPaused { repo, failed_run_url } => format!(
+                "Paused merges and branch updates in {repo} because its default branch CI failed in {failed_run_url}."
+            ),
+            Self::BranchUpdateMessaged { notice, terminal } => format!(
+                "Told terminal {terminal} that {} came into {} pull request #{}, moving its head from {} to {}.",
+                notice.default_branch, notice.repo, notice.pr_number, notice.old_head_sha, notice.new_head_sha
+            ),
+            Self::ConflictMessaged { conflict, terminal } => {
+                format!("Told terminal {terminal} that {}.", describe_conflict(conflict))
+            }
+            Self::ConflictLaunched { conflict, agent } => {
+                format!("Launched an agent {} because {}.", describe_agent(agent), describe_conflict(conflict))
+            }
             Self::WorktreeRemoved { worktree, branch, reason } => {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }
@@ -296,6 +369,15 @@ impl DaemonEvent<'_> {
             }
         };
         one_line(&text)
+    }
+}
+
+impl QueueStep {
+    const fn describe(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::BranchUpdate => "branch update",
+        }
     }
 }
 
@@ -356,6 +438,11 @@ fn batch_links(batch: &CommentBatch) -> String {
     links.join(", ")
 }
 
+fn describe_conflict(conflict: &ConflictRepair) -> String {
+    let ConflictRepair { repo, pr_number, default_branch, default_tip, attempt, .. } = conflict;
+    format!("{repo} pull request #{pr_number} conflicts with {default_branch} at {default_tip} (attempt {attempt})")
+}
+
 fn describe_skipped_comment(repo: &RepoId, comment: &ForgeComment, reason: SkipReason) -> String {
     let skipped = format!("Skipped comment {} on {repo} {}", comment.url, comment.target);
     match reason {
@@ -390,9 +477,12 @@ fn one_line(text: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally};
+    use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally, QueueStep};
+    use crate::config::MergeMethod;
     use crate::daemon::WaitReason;
     use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
+    use crate::daemon::conflict_handover::ConflictRepair;
+    use crate::daemon::merge_queue::BranchUpdateNotice;
     use crate::error::Error;
     use crate::labels::Priority;
     use crate::ports::{
@@ -864,5 +954,118 @@ mod tests {
 
         assert_eq!(released, "Released closed acme/green#5: removed egregore:in-progress.");
         assert_eq!(waiting, "Waiting: acme/green#6 \"Add a flag\": blocked by #3, acme/other#4.");
+    }
+
+    fn conflict() -> ConflictRepair {
+        ConflictRepair {
+            repo: repo("acme/app"),
+            pr_number: 7,
+            title: "Fix 7".to_owned(),
+            head_sha: "sha-7".to_owned(),
+            head_ref: "egregore/issue-11".to_owned(),
+            default_branch: "main".to_owned(),
+            default_tip: "tip-sha".to_owned(),
+            attempt: 2,
+        }
+    }
+
+    #[test]
+    fn a_merge_names_the_pull_request_its_head_the_method_and_why() {
+        let app = repo("acme/app");
+
+        let line = describe(&DaemonEvent::PullRequestMerged {
+            repo: &app,
+            pr_number: 7,
+            head_sha: "abc123",
+            method: MergeMethod::Squash,
+            default_branch: "main",
+        });
+
+        assert_eq!(
+            line,
+            "Merged acme/app pull request #7 at abc123 by squash because review triage passed on a head built on the \
+             tip of main."
+        );
+    }
+
+    #[test]
+    fn a_branch_update_names_the_tip_it_brought_in_and_why() {
+        let app = repo("acme/app");
+
+        let line = describe(&DaemonEvent::BranchUpdated {
+            repo: &app,
+            pr_number: 7,
+            head_sha: "abc123",
+            default_branch: "main",
+            default_tip: "def456",
+        });
+
+        assert_eq!(
+            line,
+            "Brought main at def456 into acme/app pull request #7 at abc123 because the pull request fell behind it. \
+             It merges once CI and review triage pass on its new head."
+        );
+    }
+
+    #[test]
+    fn a_deferred_step_names_the_head_the_branch_moved_past_and_the_step() {
+        let app = repo("acme/app");
+        let deferred =
+            |step| describe(&DaemonEvent::MergeDeferred { repo: &app, pr_number: 7, head_sha: "abc123", step });
+
+        assert_eq!(
+            deferred(QueueStep::Merge),
+            "Left acme/app pull request #7 for the next pass because its branch moved past abc123 before the merge."
+        );
+        assert!(deferred(QueueStep::BranchUpdate).ends_with("before the branch update."));
+    }
+
+    #[test]
+    fn a_merge_pause_names_the_failed_run() {
+        let app = repo("acme/app");
+
+        let line = describe(&DaemonEvent::MergesPaused { repo: &app, failed_run_url: "https://ci.example/9" });
+
+        assert_eq!(
+            line,
+            "Paused merges and branch updates in acme/app because its default branch CI failed in https://ci.example/9."
+        );
+    }
+
+    #[test]
+    fn an_update_notice_names_the_terminal_the_pull_request_and_both_heads() {
+        let notice = BranchUpdateNotice {
+            repo: repo("acme/app"),
+            pr_number: 7,
+            head_ref: "egregore/issue-7".to_owned(),
+            default_branch: "main".to_owned(),
+            old_head_sha: "old".to_owned(),
+            new_head_sha: "new".to_owned(),
+        };
+
+        let line = describe(&DaemonEvent::BranchUpdateMessaged { notice: &notice, terminal: "t7" });
+
+        assert_eq!(
+            line,
+            "Told terminal t7 that main came into acme/app pull request #7, moving its head from old to new."
+        );
+    }
+
+    #[test]
+    fn a_conflict_hand_over_names_the_pull_request_the_tip_and_the_attempt() {
+        let (conflict, agent) = (conflict(), agent());
+
+        let messaged = describe(&DaemonEvent::ConflictMessaged { conflict: &conflict, terminal: "t7" });
+        let launched = describe(&DaemonEvent::ConflictLaunched { conflict: &conflict, agent: &agent });
+
+        assert_eq!(
+            messaged,
+            "Told terminal t7 that acme/app pull request #7 conflicts with main at tip-sha (attempt 2)."
+        );
+        assert_eq!(
+            launched,
+            "Launched an agent in terminal t42 (issue-11) with claude, model opus, effort high, on branch \
+             egregore/issue-11 because acme/app pull request #7 conflicts with main at tip-sha (attempt 2)."
+        );
     }
 }

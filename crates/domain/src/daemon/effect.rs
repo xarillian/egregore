@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
+use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
+use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
+use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
 use crate::ports::{ClosedIssue, ForgeComment, IssueId, ManagedWorktree, RepoId};
@@ -37,6 +40,9 @@ pub enum LaunchIntent {
     },
     /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
     Comments { batch: CommentBatch, checkout: PathBuf, harness: String, model: String, effort: String },
+    /// Agent resolving a pull request's conflicts with the default branch, started in the existing checkout of its
+    /// branch.
+    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, harness: String, model: String, effort: String },
 }
 
 /// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
@@ -45,6 +51,8 @@ pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
     Comments(Box<CommentBatch>),
     StackSettled(Box<StackSettlement>),
+    BranchUpdated(Box<BranchUpdateNotice>),
+    Conflict(Box<ConflictRepair>),
 }
 
 /// The pull request under a stacked pull request merged or closed, and the stacked one's agent has yet to hear of it.
@@ -70,16 +78,56 @@ pub enum StackOutcome {
 /// Primitive port mutation executed by the daemon pass executor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    RemoveWorktree { worktree: ManagedWorktree, reason: CleanupReason, terminals: Vec<String> },
+    RemoveWorktree {
+        worktree: ManagedWorktree,
+        reason: CleanupReason,
+        terminals: Vec<String>,
+    },
     LaunchAgent(Box<LaunchIntent>),
-    MessageAgent { terminal: String, message: String, purpose: MessagePurpose },
-    ClaimIssue { issue_id: IssueId },
-    RemoveIssueLabels { issue_id: IssueId, labels: Vec<String> },
-    RecordPause { failed_run_url: String },
-    RecordStackedBase { pr_number: u64, base_ref: String },
-    ChangePullRequestBase { pr_number: u64, underneath: u64, from: String, to: String },
-    ConcludeStackHandover,
-    SkipComment { comment: ForgeComment, reason: SkipReason },
+    MessageAgent {
+        terminal: String,
+        message: String,
+        purpose: MessagePurpose,
+    },
+    ClaimIssue {
+        issue_id: IssueId,
+    },
+    RemoveIssueLabels {
+        issue_id: IssueId,
+        labels: Vec<String>,
+    },
+    RecordPause {
+        failed_run_url: String,
+    },
+    RecordStackedBase {
+        pr_number: u64,
+        base_ref: String,
+    },
+    ChangePullRequestBase {
+        pr_number: u64,
+        underneath: u64,
+        from: String,
+        to: String,
+    },
+    /// Records a hand-over's key without telling any agent, because none works on the branch.
+    ConcludeHandover,
+    SkipComment {
+        comment: ForgeComment,
+        reason: SkipReason,
+    },
+    MergePullRequest {
+        pr_number: u64,
+        head_sha: String,
+        method: MergeMethod,
+    },
+    UpdatePullRequestBranch {
+        pr_number: u64,
+        head_sha: String,
+        default_tip: String,
+    },
+    PauseMerges {
+        failed_run_url: String,
+    },
 }
 
 /// Effect targeted at one repository with an optional idempotency key.
@@ -227,7 +275,78 @@ impl Intent {
     #[must_use]
     pub fn conclude_stack_handover(settlement: &StackSettlement) -> Self {
         let key = stack_handover_key(settlement);
-        Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeStackHandover }
+        Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
+    }
+
+    /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
+    /// lists the merged pull request as open on the next pass is not asked twice.
+    #[must_use]
+    pub fn merge_pull_request(repo: RepoId, pr_number: u64, head_sha: String, method: MergeMethod) -> Self {
+        let key = EffectKey { kind: "merge", subject: pull_request_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::MergePullRequest { pr_number, head_sha, method } }
+    }
+
+    /// Constructs the intent bringing the default branch at `default_tip` into `pr_number` at `head_sha`, keyed by
+    /// both so the same update is asked for once.
+    #[must_use]
+    pub fn update_branch(repo: RepoId, pr_number: u64, head_sha: String, default_tip: String) -> Self {
+        let key = EffectKey {
+            kind: "update-branch",
+            subject: pull_request_subject(&repo, pr_number),
+            event: format!("{head_sha} onto {default_tip}"),
+        };
+        Self { repo, key: Some(key), effect: Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } }
+    }
+
+    /// Constructs the intent logging that `repo` merges nothing while its default branch CI is red, keyed by the
+    /// failing run so it logs once per failure.
+    #[must_use]
+    pub fn pause_merges(repo: RepoId, failed_run_url: String) -> Self {
+        let key = EffectKey { kind: "merge-pause", subject: repo.to_string(), event: failed_run_url.clone() };
+        Self { repo, key: Some(key), effect: Effect::PauseMerges { failed_run_url } }
+    }
+
+    /// Constructs the message telling the agent in `terminal` that the default branch came into its branch.
+    #[must_use]
+    pub fn message_branch_updated(notice: BranchUpdateNotice, terminal: String) -> Self {
+        let key = notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha);
+        let message = format_branch_update_message(&notice);
+        let repo = notice.repo.clone();
+        let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
+        Self { repo, key: Some(key), effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent settling a branch update with no agent to tell, keyed as
+    /// [`Intent::message_branch_updated`] is.
+    #[must_use]
+    pub fn conclude_branch_update(notice: &BranchUpdateNotice) -> Self {
+        let key = notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha);
+        Self { repo: notice.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
+    }
+
+    /// Constructs the message handing `conflict` to the agent in `terminal`, keyed by head SHA and attempt.
+    #[must_use]
+    pub fn message_conflict(conflict: ConflictRepair, terminal: String) -> Self {
+        let key = conflict_key(&conflict);
+        let message = format_conflict_message(&conflict);
+        let repo = conflict.repo.clone();
+        let purpose = MessagePurpose::Conflict(Box::new(conflict));
+        Self { repo, key: Some(key), effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent launching an agent for `conflict` in the existing `checkout` of its branch, keyed as
+    /// [`Intent::message_conflict`] is.
+    #[must_use]
+    pub fn repair_conflict(
+        conflict: ConflictRepair,
+        checkout: PathBuf,
+        harness: String,
+        model: String,
+        effort: String,
+    ) -> Self {
+        let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
+        let launch = LaunchIntent::ConflictRepair { conflict, checkout, harness, model, effort };
+        Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
     /// Constructs the intent messaging `batch` to the agent in `terminal`.
@@ -281,6 +400,12 @@ pub fn handover_key(repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKe
     EffectKey { kind: "handover", subject: issue_subject(repo, issue_id), event: format!("episode {episode}") }
 }
 
+/// Formats `repo` and `pr_number` as the ledger subject string for pull-request-scoped effects.
+#[must_use]
+pub fn pull_request_subject(repo: &RepoId, pr_number: u64) -> String {
+    format!("{repo} pull request {pr_number}")
+}
+
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.
 #[must_use]
 pub fn issue_subject(repo: &RepoId, issue_id: &IssueId) -> String {
@@ -323,7 +448,7 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
     };
     EffectKey {
         kind: "stack",
-        subject: format!("{} pull request {}", settlement.repo, settlement.pr_number),
+        subject: pull_request_subject(&settlement.repo, settlement.pr_number),
         event: format!("base {}: pull request {} {ended}", settlement.recorded_base, settlement.underneath),
     }
 }
@@ -331,8 +456,16 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
 fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
     EffectKey {
         kind: "repair",
-        subject: format!("{} pull request {}", candidate.repo, candidate.pr_number),
+        subject: pull_request_subject(&candidate.repo, candidate.pr_number),
         event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
+    }
+}
+
+fn conflict_key(conflict: &ConflictRepair) -> EffectKey {
+    EffectKey {
+        kind: "conflict",
+        subject: pull_request_subject(&conflict.repo, conflict.pr_number),
+        event: format!("{} attempt {}", conflict.head_sha, conflict.attempt),
     }
 }
 

@@ -7,16 +7,17 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::{AutoMergeMode, ForgeConfig};
+use egregore_domain::config::{ForgeConfig, MergeMethod};
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest,
     CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
-    CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState,
-    IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
-    RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent, IssueId,
+    IssueReadinessState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest, PrReview, PullRequest,
+    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict,
+    TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -178,6 +179,15 @@ impl GitLabAdapter {
         let response =
             self.apply_headers(self.agent.post(&url)).send_json(body).map_err(|err| Error::Http(err.to_string()))?;
         read_json_response("POST", path, response)
+    }
+
+    /// Sends a JSON `PUT` and hands back the status and body whatever the status, for a caller that reads a refusal.
+    fn put_for_status(&self, path: &str, payload: &serde_json::Value) -> Result<(u16, String)> {
+        let url = format!("{}{path}", self.api_base_url);
+        let mut response =
+            self.apply_headers(self.agent.put(&url)).send_json(payload).map_err(|err| Error::Http(err.to_string()))?;
+        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+        Ok((response.status().as_u16(), body))
     }
 
     fn rest_put<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: Option<&B>) -> Result<T> {
@@ -517,12 +527,46 @@ impl CodeForge for GitLabAdapter {
         Ok(())
     }
 
+    fn branch_head_sha(&self, branch: &str) -> Result<String> {
+        let path =
+            format!("/projects/{}/repository/branches/{}", self.encoded_project(), crate::encode_path_segment(branch));
+        let branch: GitLabBranch = self.rest_get(&path)?;
+        Ok(branch.commit.id)
+    }
+
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/repository/merge_base?refs%5B%5D={descendant}&refs%5B%5D={ancestor}");
+        let merge_base: GitLabCommitId = self.rest_get(&path)?;
+        Ok(merge_base.id == ancestor)
+    }
+
+    /// Leaves `Merge` and `Rebase` to the project's own merge method, since GitLab's merge call chooses only whether
+    /// to squash.
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
+        let path = format!("/projects/{}/merge_requests/{number}/merge", self.encoded_project());
+        let payload = serde_json::json!({ "sha": head_sha, "squash": method == MergeMethod::Squash });
+        let (status, body) = self.put_for_status(&path, &payload)?;
+        crate::head_guarded(&format!("PUT {path}"), status, &body, Some(409))
+    }
+
+    fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("/projects/{}/merge_requests/{number}/rebase", self.encoded_project());
+        let (status, body) = self.put_for_status(&path, &serde_json::json!({}))?;
+        crate::head_guarded(&format!("PUT {path}"), status, &body, None)
+    }
+
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let project = self.encoded_project();
-        let path = format!("/projects/{project}/merge_requests?state=opened&per_page=50");
+        // Without the recheck, GitLab may leave `merge_status` unchecked until someone opens the merge request.
+        let path =
+            format!("/projects/{project}/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true");
         let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
         let mut out = Vec::with_capacity(open_mrs.len());
         for mr in open_mrs {
+            let review_triage = self.review_triage_verdict(&mr.sha)?;
+            let passed = review_triage.as_ref().is_some_and(|verdict| verdict.state == "success");
+            let mergeable = mr.mergeability();
             out.push(OpenPullRequest {
                 number: mr.iid,
                 title: mr.title,
@@ -531,7 +575,9 @@ impl CodeForge for GitLabAdapter {
                 base_ref: mr.target_branch,
                 labels: mr.labels,
                 ci: self.head_ci(&mr.sha)?,
-                review_triage: self.review_triage_verdict(&mr.sha)?,
+                review_triage,
+                mergeable,
+                unresolved_threads: passed && self.has_unresolved_threads(mr.iid)?,
             });
         }
         Ok(out)
@@ -636,20 +682,6 @@ impl CodeForge for GitLabAdapter {
         Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
     }
 
-    fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {
-        if mode == AutoMergeMode::Off {
-            return Ok(());
-        }
-        let project = self.encoded_project();
-        let path = format!("/projects/{project}/merge_requests/{pr_node_id}/merge");
-        let payload = serde_json::json!({
-            "merge_when_pipeline_succeeds": true,
-            "squash": mode == AutoMergeMode::Squash,
-        });
-        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
-        Ok(())
-    }
-
     fn environment_secret_names(&self, _environment: &str) -> Result<Option<Vec<String>>> {
         Err(Error::Forge("listing GitLab environment variables is not supported".to_owned()))
     }
@@ -737,6 +769,13 @@ impl GitLabAdapter {
             .into_iter()
             .max_by_key(|status| status.id)
             .map(|status| StatusVerdict { state: status.status, description: status.description.unwrap_or_default() }))
+    }
+
+    /// Returns whether a resolvable thread on merge request `iid` is unresolved.
+    fn has_unresolved_threads(&self, iid: u64) -> Result<bool> {
+        let path = format!("/projects/{}/merge_requests/{iid}/discussions", self.encoded_project());
+        let threads: Vec<GitLabThread> = self.rest_pages(&path)?;
+        Ok(threads.iter().flat_map(|thread| &thread.notes).any(|note| note.resolvable && note.resolved != Some(true)))
     }
 
     /// Lists the notes created at or after `since` on `noteable`, each paired with its author's user ID. System notes,
@@ -982,6 +1021,43 @@ struct GitLabOpenMr {
     target_branch: String,
     #[serde(default)]
     labels: Vec<String>,
+    #[serde(default)]
+    has_conflicts: bool,
+    #[serde(default)]
+    merge_status: Option<String>,
+}
+
+impl GitLabOpenMr {
+    fn mergeability(&self) -> Mergeability {
+        match self.merge_status.as_deref() {
+            None | Some("unchecked" | "checking" | "cannot_be_merged_recheck") => Mergeability::Unknown,
+            Some(_) if self.has_conflicts => Mergeability::Conflicting,
+            Some(_) => Mergeability::Clean,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabThread {
+    notes: Vec<GitLabThreadNote>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabThreadNote {
+    #[serde(default)]
+    resolvable: bool,
+    /// GitLab sends this only on a resolvable note.
+    resolved: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabBranch {
+    commit: GitLabCommitId,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabCommitId {
+    id: String,
 }
 
 #[derive(Debug, Deserialize)]

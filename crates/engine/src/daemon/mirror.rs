@@ -5,16 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
+use egregore_domain::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_domain::daemon::world::{
-    LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest, WorktreeState,
-    WorldDiff, WorldSnapshot, WorldView,
+    LedgerSnapshot, MergeState, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    Checkout, ClosedPullRequest, ForgeComment, HeadCi, IssueId, ObservedPr, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RepoId, StackedBase, WorktreeManager,
+    BranchUpdate, Checkout, ClosedPullRequest, CodeForge, ForgeComment, HeadCi, IssueId, Mergeability, ObservedPr,
+    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
@@ -90,6 +91,7 @@ pub fn observe_world(
                     world: ProjectWorld {
                         repo: project.repo.clone(),
                         spec_enabled: project.config.spec.enabled,
+                        auto_merge: project.config.review.auto_merge,
                         default_branch: project.config.default_branch.clone(),
                         tracker: project.config.tracker.kind,
                         default_branch_failure: Observed::Skipped,
@@ -101,6 +103,7 @@ pub fn observe_world(
                         checkouts: Observed::Skipped,
                         stacked_prs: Observed::Skipped,
                         comments: Observed::Skipped,
+                        merge_state: Observed::Skipped,
                     },
                     errors: vec![("refresh project mirror", err)],
                 }
@@ -230,11 +233,16 @@ fn read_project(
     } else {
         Observed::Skipped
     };
+    let merge_state = match open_prs.as_ref() {
+        Some(open) if resources.includes(Resource::MergeState) => read_merge_state(project, open, &mut errors),
+        Some(_) | None => Observed::Skipped,
+    };
 
     ProjectReadResult {
         world: ProjectWorld {
             repo: project.repo.clone(),
             spec_enabled: project.config.spec.enabled,
+            auto_merge: project.config.review.auto_merge,
             default_branch: project.config.default_branch.clone(),
             tracker: project.config.tracker.kind,
             default_branch_failure,
@@ -246,6 +254,7 @@ fn read_project(
             checkouts,
             stacked_prs,
             comments,
+            merge_state,
         },
         errors,
     }
@@ -294,6 +303,38 @@ fn read_comments(
         return Observed::Fresh(Vec::new());
     }
     record_slice("list comments", project.forge.list_comments_since(since, &watched), errors)
+}
+
+/// Reads the default branch tip, and which clean merge candidates are built on it, when a candidate could merge or a
+/// pull request conflicts with the default branch. Otherwise nothing needs them, and the forge is not asked.
+fn read_merge_state(
+    project: &ProjectHandle<'_>,
+    open_prs: &[OpenPullRequest],
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<MergeState> {
+    let default_branch = &project.config.default_branch;
+    let merging = project.config.review.auto_merge.merge_method().is_some();
+    let candidates: Vec<&OpenPullRequest> = open_prs
+        .iter()
+        .filter(|pr| merging && pr.mergeable == Mergeability::Clean && is_merge_candidate(pr, default_branch))
+        .collect();
+    let conflicting =
+        open_prs.iter().any(|pr| pr.mergeable == Mergeability::Conflicting && pr.base_ref == *default_branch);
+    if candidates.is_empty() && !conflicting {
+        return Observed::Skipped;
+    }
+    record_slice("read merge state", merge_state(project.forge, default_branch, &candidates), errors)
+}
+
+fn merge_state(forge: &dyn CodeForge, default_branch: &str, candidates: &[&OpenPullRequest]) -> Result<MergeState> {
+    let default_tip = forge.branch_head_sha(default_branch)?;
+    let mut current = BTreeSet::new();
+    for pr in candidates {
+        if forge.contains_commit(&pr.head_sha, &default_tip)? {
+            current.insert(pr.number);
+        }
+    }
+    Ok(MergeState { default_tip, current })
 }
 
 fn record_slice<T>(call: &'static str, result: Result<T>, errors: &mut Vec<(&'static str, Error)>) -> Observed<T> {
@@ -394,6 +435,8 @@ fn load_ledger_snapshot(
     let mut claim_episodes = BTreeMap::new();
     let mut awaiting_handover = BTreeMap::new();
     let mut handled_comments = BTreeSet::new();
+    let mut conflict_repair_attempts = BTreeMap::new();
+    let mut pending_branch_updates = BTreeMap::new();
     for project in &snapshot.projects {
         for comment in project.comments.as_ref().into_iter().flatten() {
             let key = comment_key(&project.repo, comment);
@@ -412,6 +455,18 @@ fn load_ledger_snapshot(
                     )?;
                     ci_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
                 }
+                if pr.mergeable == Mergeability::Conflicting {
+                    let attempts = deps.check(
+                        Some(&project.repo),
+                        "read conflict repair attempts",
+                        deps.ledger.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha),
+                    )?;
+                    conflict_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
+                }
+            }
+            let pending = unheard_branch_updates(deps, &project.repo, open_prs)?;
+            if !pending.is_empty() {
+                pending_branch_updates.insert(project.repo.clone(), pending);
             }
         }
         if let Some(issues) = project.issues.as_ref() {
@@ -441,7 +496,26 @@ fn load_ledger_snapshot(
         awaiting_handover,
         handled_comments,
         resolved_branches,
+        conflict_repair_attempts,
+        pending_branch_updates,
     })
+}
+
+/// Returns the latest branch update of each open pull request in `repo` whose agent has yet to hear of it.
+fn unheard_branch_updates(
+    deps: &DaemonDeps<'_>,
+    repo: &RepoId,
+    open_prs: &[OpenPullRequest],
+) -> Result<Vec<BranchUpdate>> {
+    let updates = deps.check(Some(repo), "read branch updates", deps.ledger.latest_branch_updates(repo))?;
+    let mut unheard = Vec::new();
+    for update in updates.into_iter().filter(|update| open_prs.iter().any(|pr| pr.number == update.pr_number)) {
+        let heard = deps.ledger.is_effect_applied(&notice_key(repo, update.pr_number, &update.old_head_sha));
+        if !deps.check(Some(repo), "read applied effects", heard)? {
+            unheard.push(update);
+        }
+    }
+    Ok(unheard)
 }
 
 /// Returns the branches of clean managed worktrees without a pull request whose issue an agent closed as already

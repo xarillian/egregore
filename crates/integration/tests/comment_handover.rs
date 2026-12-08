@@ -394,7 +394,7 @@ fn comments_from_a_reader_and_from_the_agent_itself_are_skipped_once() -> TestRe
 fn gitlab() -> std::io::Result<MockServer> {
     MockServer::start(|req| {
         match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v4/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => (
+        ("GET", "/api/v4/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
             200,
             serde_json::json!([{
                 "iid": 8,

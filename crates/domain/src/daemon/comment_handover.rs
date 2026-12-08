@@ -343,7 +343,7 @@ mod tests {
         AgentMarker, BranchWork, CommentBatch, CommentHandover, SkipReason, comment_key, format_comment_message,
         watched_targets,
     };
-    use crate::config::TrackerKind;
+    use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::{
@@ -352,6 +352,7 @@ mod tests {
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
     use crate::labels::Priority;
+    use crate::ports::Mergeability;
     use crate::ports::{
         Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, IssueId, OpenPullRequest, RepoId,
         StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
@@ -374,6 +375,8 @@ mod tests {
 
     fn passing_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
+            mergeable: Mergeability::Unknown,
+            unresolved_threads: false,
             number,
             title: format!("Fix {number}"),
             head_sha: format!("sha-{number}"),
@@ -419,6 +422,8 @@ mod tests {
 
     fn project(open_prs: Vec<OpenPullRequest>, checkouts: Vec<Checkout>, comments: Vec<ForgeComment>) -> ProjectWorld {
         ProjectWorld {
+            auto_merge: AutoMergeMode::Off,
+            merge_state: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
             tracker: TrackerKind::GitHub,
@@ -500,7 +505,10 @@ mod tests {
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
-            | Effect::ConcludeStackHandover => None,
+            | Effect::ConcludeHandover
+            | Effect::MergePullRequest { .. }
+            | Effect::UpdatePullRequestBranch { .. }
+            | Effect::PauseMerges { .. } => None,
         }
     }
 
