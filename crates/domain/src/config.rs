@@ -151,11 +151,25 @@ impl Default for LinearStates {
     }
 }
 
+/// Whose Linear issues egregore picks up, from `[tracker] assignee`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssigneeFilter {
+    /// Picks up every issue whoever it is assigned to.
+    #[default]
+    Any,
+    /// Picks up issues assigned to Linear's viewer, the user the credentials belong to, or to nobody.
+    ViewerOrNull,
+}
+
 /// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackerConfig {
     pub kind: TrackerKind,
     pub team_key: Option<String>,
+    /// Names the one Linear project whose issues egregore lists and files into.
+    pub project: Option<String>,
+    pub assignee: AssigneeFilter,
     pub states: LinearStates,
 }
 
@@ -354,6 +368,8 @@ struct RawTrackerConfig {
     ready_state: Option<String>,
     claimed_state: Option<String>,
     not_ready_state: Option<String>,
+    project: Option<String>,
+    assignee: Option<AssigneeFilter>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -514,6 +530,12 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
     if kind == TrackerKind::Linear && team_key.is_none() {
         return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
     }
+    if kind != TrackerKind::Linear && (t.project.is_some() || t.assignee.is_some()) {
+        return Err(Error::Config(
+            "tracker.project and tracker.assignee apply only when tracker.kind = \"linear\"".to_owned(),
+        ));
+    }
+    let project = trimmed_name(t.project, "tracker.project")?;
     let states = LinearStates {
         triage: non_empty_or(t.triage_state, DEFAULT_LINEAR_TRIAGE_STATE, "tracker.triage_state")?,
         ready: non_empty_or(t.ready_state, DEFAULT_LINEAR_READY_STATE, "tracker.ready_state")?,
@@ -528,7 +550,7 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         ));
     }
 
-    Ok(TrackerConfig { kind, team_key, states })
+    Ok(TrackerConfig { kind, team_key, project, assignee: t.assignee.unwrap_or_default(), states })
 }
 
 fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig> {
@@ -626,15 +648,18 @@ fn parse_snags(raw: Option<RawSnagsConfig>) -> Result<SnagTarget> {
                 .map(|key| key.trim().to_owned())
                 .filter(|key| !key.is_empty())
                 .ok_or_else(|| Error::Config("snags.team_key is required when snags.target = \"linear\"".to_owned()))?;
-            let project = match project {
-                Some(raw) if raw.trim().is_empty() => {
-                    return Err(Error::Config("snags.project must not be empty".to_owned()));
-                }
-                Some(raw) => Some(raw.trim().to_owned()),
-                None => None,
-            };
+            let project = trimmed_name(project, "snags.project")?;
             Ok(SnagTarget::Linear { team_key, project })
         }
+    }
+}
+
+/// Trims an optional name, refusing one that is present but blank.
+fn trimmed_name(value: Option<String>, field: &str) -> Result<Option<String>> {
+    match value {
+        Some(raw) if raw.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
+        Some(raw) => Ok(Some(raw.trim().to_owned())),
+        None => Ok(None),
     }
 }
 
@@ -658,8 +683,8 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AutoMergeMode, ClassifierBackendKind, ForgeKind, LintFallback, ProbabilityFloor, ProjectConfig, SnagTarget,
-        SpecConfig, TrackerKind,
+        AssigneeFilter, AutoMergeMode, ClassifierBackendKind, ForgeKind, LintFallback, ProbabilityFloor, ProjectConfig,
+        SnagTarget, SpecConfig, TrackerKind,
     };
     use crate::error::Error;
     use crate::ports::RepoId;
@@ -899,6 +924,52 @@ shared_target_dir = false
             [states.triage.as_str(), states.ready.as_str(), states.claimed.as_str(), states.not_ready.as_str()],
             ["Queued", "Agent Queue", "In Progress", "Todo"]
         );
+    }
+
+    #[test]
+    fn linear_tracker_without_project_or_assignee_lists_the_whole_team() {
+        let tracker = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker;
+
+        assert_eq!(tracker.project, None);
+        assert_eq!(tracker.assignee, AssigneeFilter::Any);
+    }
+
+    #[test]
+    fn linear_tracker_reads_a_trimmed_project_and_an_assignee_filter() {
+        let manifest =
+            "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nproject = \" Factory \"\nassignee = \"viewer_or_null\"";
+
+        let tracker = ProjectConfig::parse(manifest).expect("scoped linear").tracker;
+
+        assert_eq!(tracker.project.as_deref(), Some("Factory"));
+        assert_eq!(tracker.assignee, AssigneeFilter::ViewerOrNull);
+    }
+
+    #[test]
+    fn linear_tracker_accepts_any_as_an_explicit_assignee() {
+        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nassignee = \"any\"";
+
+        assert_eq!(ProjectConfig::parse(manifest).expect("any").tracker.assignee, AssigneeFilter::Any);
+    }
+
+    #[test]
+    fn linear_tracker_refuses_a_blank_project_or_an_unknown_assignee() {
+        let linear = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+
+        assert!(ProjectConfig::parse(&format!("{linear}project = \"\"")).is_err());
+        assert!(ProjectConfig::parse(&format!("{linear}project = \"  \"")).is_err());
+        assert!(ProjectConfig::parse(&format!("{linear}assignee = \"viewer\"")).is_err());
+        assert!(ProjectConfig::parse(&format!("{linear}assignee = \"nobody\"")).is_err());
+    }
+
+    #[test]
+    fn project_and_assignee_apply_only_to_a_linear_tracker() {
+        for kind in ["github", "gitlab"] {
+            let tracker = format!("[tracker]\nkind = \"{kind}\"\n");
+            assert!(ProjectConfig::parse(&format!("{tracker}project = \"Factory\"")).is_err(), "{kind} project");
+            assert!(ProjectConfig::parse(&format!("{tracker}assignee = \"any\"")).is_err(), "{kind} assignee");
+        }
+        assert!(ProjectConfig::parse("[tracker]\nassignee = \"viewer_or_null\"").is_err(), "default github kind");
     }
 
     #[test]

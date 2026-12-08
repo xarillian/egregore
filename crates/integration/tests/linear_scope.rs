@@ -1,0 +1,267 @@
+//! Checks which Linear issues egregore sees and assigns once `[tracker]` names a project or an assignee filter.
+
+mod support;
+
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::QueuedIssue;
+use egregore_domain::error::Result;
+use egregore_domain::ports::{IssueId, IssueTracker, SnagInput, SnagKind};
+use egregore_engine::snags::report_snag;
+use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use serde_json::{Value, json};
+use support::{ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
+
+const LINEAR_TEAM: &str = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+const VIEWER_ID: &str = "user-viewer";
+const OPEN_ISSUE: &str = "## Description\n\nBounded work.";
+const UNSETTLED_ISSUE: &str = "## Description\n\nStuff.\n\n## Open\n\n- Unsettled choice.";
+
+/// Answers the Linear GraphQL calls egregore makes, knowing `projects` by ID and one issue assigned to `assignee`.
+fn linear_server(
+    projects: &'static [&'static str],
+    description: &'static str,
+    assignee: Option<&'static str>,
+) -> std::io::Result<MockServer> {
+    MockServer::start(move |req| {
+        let data = if req.body.contains("projects(filter") {
+            json!({ "projects": { "nodes": projects.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() } })
+        } else if req.body.contains("issues(first") {
+            json!({ "issues": { "nodes": [{
+                "identifier": "OPS-7",
+                "title": "Factory work",
+                "priority": 2,
+                "createdAt": "2026-12-02T00:00:00Z",
+                "branchName": "ops-7-factory-work",
+                "state": { "name": "Agent Queue" },
+                "labels": { "nodes": [] },
+                "inverseRelations": { "nodes": [] }
+            }] } })
+        } else if req.body.contains("viewer {") {
+            json!({ "viewer": { "id": VIEWER_ID } })
+        } else if req.body.contains("issueUpdate") {
+            json!({ "issueUpdate": { "success": true } })
+        } else if req.body.contains("commentCreate") {
+            json!({ "commentCreate": { "success": true } })
+        } else if req.body.contains("teams(filter") {
+            json!({ "teams": { "nodes": [{ "id": "team-ops" }] } })
+        } else if req.body.contains("issueCreate") {
+            json!({ "issueCreate": { "success": true, "issue": { "identifier": "OPS-12" } } })
+        } else {
+            json!({ "issue": {
+                "id": "uuid-ops-7",
+                "identifier": "OPS-7",
+                "title": "Factory work",
+                "description": description,
+                "state": { "name": "Queued" },
+                "assignee": assignee.map(|id| json!({ "id": id })),
+                "labels": { "nodes": [] },
+                "comments": { "nodes": [] },
+                "inverseRelations": { "nodes": [] },
+                "team": { "states": { "nodes": [
+                    { "id": "st-todo", "name": "Todo" },
+                    { "id": "st-queued", "name": "Queued" },
+                    { "id": "st-agent-queue", "name": "Agent Queue" },
+                    { "id": "st-in-progress", "name": "In Progress" }
+                ] } }
+            } })
+        };
+        (200, json!({ "data": data }).to_string())
+    })
+}
+
+/// Builds the adapter the way the CLI does, from the `[tracker]` table of `manifest`.
+fn tracker_for(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
+    let tracker = ProjectConfig::parse(manifest)?.tracker;
+    Ok(LinearAdapter::with_graphql_url(
+        LinearAuth::ApiKey("lin_key".to_owned()),
+        &server.base_url,
+        tracker.states.clone(),
+    )
+    .with_tracker(&tracker))
+}
+
+fn list(manifest: &str, server: &MockServer) -> Result<Vec<QueuedIssue>> {
+    tracker_for(manifest, server)?.list_open_issues()
+}
+
+/// Returns the GraphQL variables a request sent, or its raw body when it is not JSON, so an assertion shows it.
+fn variables(request: &RecordedRequest) -> Value {
+    serde_json::from_str::<Value>(&request.body)
+        .map_or_else(|_| Value::String(request.body.clone()), |body| body["variables"].clone())
+}
+
+fn sent(server: &MockServer, operation: &str) -> Vec<Value> {
+    server.requests().iter().filter(|r| r.body.contains(operation)).map(variables).collect()
+}
+
+fn listing_filter(server: &MockServer) -> Value {
+    let listings = sent(server, "issues(first");
+    assert_eq!(listings.len(), 1, "one listing call");
+    listings[0]["filter"].clone()
+}
+
+fn viewer_or_nobody() -> Value {
+    json!([{ "assignee": { "null": true } }, { "assignee": { "isMe": { "eq": true } } }])
+}
+
+#[test]
+fn listing_without_project_or_assignee_asks_for_the_whole_team() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    let issues = list(LINEAR_TEAM, &linear).expect("listing");
+
+    assert_eq!(issues.len(), 1);
+    let filter = listing_filter(&linear);
+    assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
+    assert_eq!(filter["state"], json!({ "name": { "in": ["Queued", "Todo", "Agent Queue", "In Progress"] } }));
+    assert!(filter.get("project").is_none() && filter.get("or").is_none(), "{filter}");
+}
+
+#[test]
+fn listing_with_a_project_asks_linear_for_that_projects_issues_only() {
+    let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
+
+    let issues = list(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect("listing");
+
+    assert_eq!(issues.iter().map(|i| i.issue_id.clone()).collect::<Vec<_>>(), [IssueId::Linear("OPS-7".to_owned())]);
+    assert_eq!(sent(&linear, "projects(filter"), [json!({ "name": "Factory" })]);
+    let filter = listing_filter(&linear);
+    assert_eq!(filter["project"], json!({ "id": { "eq": "proj-factory" } }));
+    assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
+    assert!(filter.get("or").is_none(), "{filter}");
+}
+
+#[test]
+fn listing_a_project_linear_does_not_know_fails_naming_it() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    let err = list(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect_err("unknown");
+
+    assert!(err.to_string().contains("Linear project `Factory` was not found"), "{err}");
+    assert!(sent(&linear, "issues(first").is_empty(), "never lists the team instead");
+}
+
+#[test]
+fn listing_a_project_name_linear_holds_twice_fails_naming_it() {
+    let linear = linear_server(&["proj-a", "proj-b"], OPEN_ISSUE, None).expect("linear mock");
+
+    let err = list(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect_err("ambiguous");
+
+    assert!(err.to_string().contains("more than one project named `Factory`"), "{err}");
+    assert!(sent(&linear, "issues(first").is_empty(), "never lists the team instead");
+}
+
+#[test]
+fn listing_for_the_viewer_or_nobody_leaves_out_other_assignees() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    list(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("listing");
+
+    let filter = listing_filter(&linear);
+    assert_eq!(filter["or"], viewer_or_nobody());
+    assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
+    assert!(filter.get("project").is_none(), "{filter}");
+}
+
+#[test]
+fn listing_with_both_asks_for_the_projects_issues_held_by_the_viewer_or_nobody() {
+    let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
+    let manifest = format!("{LINEAR_TEAM}project = \"Factory\"\nassignee = \"viewer_or_null\"");
+
+    list(&manifest, &linear).expect("listing");
+
+    let filter = listing_filter(&linear);
+    assert_eq!(filter["project"], json!({ "id": { "eq": "proj-factory" } }));
+    assert_eq!(filter["or"], viewer_or_nobody());
+}
+
+/// Triages OPS-7 in a checkout whose manifest is `manifest`, with a model that finds every issue bounded.
+fn triage(manifest: &str, linear: &MockServer) -> std::result::Result<IssueTriageOutcome, Box<dyn std::error::Error>> {
+    let repo = TempRepo::new("linear-scope-triage")?;
+    write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
+    repo.write(".agents/egregore.toml", &format!("default_branch = \"main\"\n\n{manifest}"))?;
+    let model = FixedModel::answering("scope", "bounded", 0.92, "unbounded");
+    let issue = IssueId::Linear("OPS-7".to_owned());
+    Ok(run_issue_triage(&tracker_for(manifest, linear)?, Some(&model), "acme/billing", &issue, &repo.path, None)?)
+}
+
+#[test]
+fn passing_triage_assigns_an_unassigned_issue_to_the_viewer_in_the_ready_move() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("triage");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+    let updates = sent(&linear, "issueUpdate");
+    assert_eq!(
+        updates,
+        [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue", "assigneeId": VIEWER_ID } })]
+    );
+}
+
+#[test]
+fn passing_triage_leaves_an_assigned_issue_with_its_assignee() {
+    let linear = linear_server(&[], OPEN_ISSUE, Some("user-someone")).expect("linear mock");
+
+    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("triage");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+    assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
+    assert!(sent(&linear, "viewer {").is_empty());
+}
+
+#[test]
+fn failing_triage_assigns_nobody() {
+    let linear = linear_server(&[], UNSETTLED_ISSUE, None).expect("linear mock");
+
+    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("triage");
+
+    assert!(matches!(outcome, IssueTriageOutcome::NotReady(_)), "{outcome:?}");
+    assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-todo" } })]);
+    assert!(sent(&linear, "viewer {").is_empty());
+}
+
+#[test]
+fn passing_triage_assigns_nobody_when_any_assignee_is_fair_game() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"any\""), &linear).expect("triage");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+    assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
+    assert!(sent(&linear, "viewer {").is_empty());
+}
+
+#[test]
+fn triage_reads_a_named_issue_outside_the_configured_project() {
+    let linear = linear_server(&[], OPEN_ISSUE, Some("user-someone")).expect("linear mock");
+
+    let outcome =
+        triage(&format!("{LINEAR_TEAM}project = \"Factory\"\nassignee = \"viewer_or_null\""), &linear).expect("triage");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+    assert!(sent(&linear, "projects(filter").is_empty(), "triage never filters by project");
+}
+
+#[test]
+fn issues_filed_on_the_tracker_join_its_configured_project() {
+    let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
+    let tracker = tracker_for(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect("tracker");
+    let snag = SnagInput {
+        kind: SnagKind::Repair,
+        repo: "acme/billing".into(),
+        model: "claude-sonnet".into(),
+        summary: "node is missing from PATH in daemon-launched shells".into(),
+        hypothesis: None,
+    };
+
+    let outcome = report_snag(&SqliteLedger::open_in_memory().expect("ledger"), Some(&tracker), &snag).expect("snag");
+
+    assert_eq!(outcome.created_issue, Some(IssueId::Linear("OPS-12".to_owned())));
+    let creates = sent(&linear, "issueCreate");
+    assert_eq!(creates.len(), 1);
+    assert_eq!(creates[0]["projectId"], "proj-factory");
+    assert_eq!(creates[0]["teamId"], "team-ops");
+}

@@ -741,12 +741,13 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition>;
 
-    /// Moves `id` into the ready-for-implementation state after passing triage.
+    /// Moves `id` into the ready-for-implementation state after passing triage, and posts or updates `note` as its
+    /// triage feedback when there is one.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
-    fn mark_ready(&self, id: &IssueId) -> Result<()>;
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on transition or comment failure.
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()>;
 
     /// Moves `id` back to human refinement, dropping any claim, and posts or updates `reasons` in `by`'s name.
     ///

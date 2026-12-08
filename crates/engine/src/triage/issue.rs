@@ -7,6 +7,7 @@ use egregore_domain::error::Result;
 use egregore_domain::ports::{
     ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueTracker, LedgerStore, SentBackBy,
 };
+use egregore_domain::triage::blocker_note::blocker_note;
 use egregore_domain::triage::classifiers::{issue_choice_questions, load_issue_classifiers, score_issue_answers};
 use egregore_domain::triage::issue_rules::check_issue;
 
@@ -75,7 +76,7 @@ pub fn run_issue_triage(
 
     let target_number = issue_id.telemetry_number();
     if reasons.is_empty() {
-        tracker.mark_ready(issue_id)?;
+        tracker.mark_ready(issue_id, blocker_note(&issue.open_blockers).as_deref())?;
         record_verdict(
             ledger,
             &VerdictRecord {
