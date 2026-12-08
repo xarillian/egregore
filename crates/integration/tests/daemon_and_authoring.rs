@@ -364,7 +364,7 @@ default_effort = "high"
     );
     assert_eq!(
         messages[2],
-        "Paused dispatch to xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
+        "Paused dispatch, merges, and branch updates in xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
     );
     let (until, reason) = messages[3]
         .strip_prefix("Rate-limited claude until ")

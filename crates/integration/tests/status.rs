@@ -268,7 +268,7 @@ esac
             (200, serde_json::json!([gitlab_issue(47, "Fix the parser"), gitlab_issue(48, "Add a flag")]).to_string())
         }
         ("GET", p) if p.starts_with("/projects/acme%2Fapp/issues?state=opened") => (200, "[]".to_owned()),
-        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => (
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
             200,
             serde_json::json!([{ "iid": 47, "title": "Speed up CI", "sha": "sha-47", "source_branch": "ci/speed", "target_branch": "main", "labels": [] }])
                 .to_string(),

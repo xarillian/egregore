@@ -11,9 +11,9 @@ use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
-    RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
-    TriageVerdictRecord, WatchedState,
+    BranchUpdate, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord,
+    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase,
+    StatusVerdict, TriageVerdictRecord, WatchedState,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -147,6 +147,15 @@ CREATE TABLE IF NOT EXISTS observed_prs (
     review_triage_state TEXT,
     review_triage_description TEXT,
     PRIMARY KEY (repo, pr_number)
+);
+
+CREATE TABLE IF NOT EXISTS branch_updates (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    old_head_sha TEXT NOT NULL,
+    default_tip_sha TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, pr_number, old_head_sha)
 );
 
 CREATE TABLE IF NOT EXISTS observed_watch (
@@ -670,6 +679,53 @@ impl LedgerStore for SqliteLedger {
         tx.commit().map_err(|err| Error::Database(err.to_string()))
     }
 
+    fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO branch_updates (repo, pr_number, old_head_sha, default_tip_sha, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(repo, pr_number, old_head_sha) DO UPDATE SET
+                     default_tip_sha = excluded.default_tip_sha,
+                     updated_at = excluded.updated_at",
+                params![
+                    repo.to_string(),
+                    pr_number_param(update.pr_number)?,
+                    update.old_head_sha,
+                    update.default_tip_sha,
+                    epoch_to_sql(update.updated_at)?
+                ],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn latest_branch_updates(&self, repo: &RepoId) -> Result<Vec<BranchUpdate>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT pr_number, old_head_sha, default_tip_sha, updated_at FROM branch_updates AS b
+                 WHERE repo = ?1 AND rowid = (
+                     SELECT rowid FROM branch_updates
+                     WHERE repo = b.repo AND pr_number = b.pr_number
+                     ORDER BY updated_at DESC, rowid DESC LIMIT 1
+                 )
+                 ORDER BY pr_number",
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![repo.to_string()], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+            })
+            .map_err(|err| Error::Database(err.to_string()))?;
+        rows.map(|row| {
+            let (number, old_head_sha, default_tip_sha, at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
+            let updated_at = u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))?;
+            Ok(BranchUpdate { pr_number, old_head_sha, default_tip_sha, updated_at })
+        })
+        .collect()
+    }
+
     fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
         self.conn
             .execute(
@@ -860,8 +916,8 @@ mod tests {
     use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
-        ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-        Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
+        BranchUpdate, ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
+        RepoId, Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
     };
 
     use super::SqliteLedger;
@@ -965,6 +1021,30 @@ mod tests {
             ]
         );
         assert_eq!(ledger.stacked_bases(&other).expect("bases").len(), 1);
+    }
+
+    #[test]
+    fn each_pull_request_reports_only_its_latest_branch_update_within_its_own_project() {
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let (app, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+        let update = |pr_number, old: &str, tip: &str, updated_at| BranchUpdate {
+            pr_number,
+            old_head_sha: old.to_owned(),
+            default_tip_sha: tip.to_owned(),
+            updated_at,
+        };
+
+        ledger.record_branch_update(&app, &update(7, "a", "tip-1", 100)).expect("first update");
+        ledger.record_branch_update(&app, &update(7, "b", "tip-2", 200)).expect("second update");
+        ledger.record_branch_update(&app, &update(5, "c", "tip-1", 150)).expect("other pull request");
+        ledger.record_branch_update(&app, &update(5, "c", "tip-3", 300)).expect("same head, newer tip");
+        ledger.record_branch_update(&other, &update(7, "z", "tip-9", 400)).expect("other project");
+
+        assert_eq!(
+            ledger.latest_branch_updates(&app).expect("updates"),
+            vec![update(5, "c", "tip-3", 300), update(7, "b", "tip-2", 200)]
+        );
+        assert_eq!(ledger.latest_branch_updates(&other).expect("updates"), vec![update(7, "z", "tip-9", 400)]);
     }
 
     #[test]

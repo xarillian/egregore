@@ -333,7 +333,7 @@ fn duration(secs: u64) -> String {
 mod tests {
     use egregore_domain::daemon::{DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, WaitReason, WaitingIssue};
     use egregore_domain::labels::Priority;
-    use egregore_domain::ports::{HeadCi, IssueId, OpenPullRequest, RepoId, StatusVerdict};
+    use egregore_domain::ports::{HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
     use super::{ProjectOutlook, RunningAgent};
 
@@ -414,6 +414,8 @@ mod tests {
             review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Bypassed.".to_owned() }),
             body: String::new(),
             label_actors: Vec::new(),
+            mergeable: Mergeability::Clean,
+            unresolved_threads: false,
         }];
 
         assert_eq!(

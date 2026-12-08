@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::iter;
 use std::path::{Path, PathBuf};
 
-use egregore_domain::config::{AutoMergeMode, ProbabilityFloor, ProjectConfig};
+use egregore_domain::config::{ProbabilityFloor, ProjectConfig};
 use egregore_domain::diff::ChangeDiff;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
@@ -215,7 +215,7 @@ fn hold_line(reason: &HoldReason) -> String {
 
 /// Evaluates a pull request for maintainer sign-off, deterministic rules, review classifiers, and lints.
 ///
-/// Publishes the `Review triage` commit status on the head commit and enables auto-merge when configured.
+/// Publishes the `Review triage` commit status on the head commit, turning off auto-merge on a held pull request.
 /// When the classifiers or lints cannot run, the status concludes `action_required`, names the failure, and holds the
 /// merge.
 ///
@@ -228,7 +228,7 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
     let config = ProjectConfig::load_from_repo(&input.repo_path)?;
     match decide_review(deps, input, &config)? {
         ReviewDecision::NoPullRequest { head_sha } => publish_missing_pull_request(deps, input, &head_sha),
-        ReviewDecision::Decided { pr, verdict } => publish_verdict(deps, input, &config, &pr, &verdict),
+        ReviewDecision::Decided { pr, verdict } => publish_verdict(deps, input, &pr, &verdict),
         ReviewDecision::Unclassified { pr, failure } => Err(publish_classifier_failure(deps, &pr, input, failure)),
     }
 }
@@ -583,7 +583,6 @@ pub(crate) fn judge(
 fn publish_verdict(
     deps: &ReviewDeps<'_>,
     input: &ReviewTriageInput,
-    config: &ProjectConfig,
     pr: &PullRequest,
     verdict: &ReviewVerdict,
 ) -> Result<CheckConclusion> {
@@ -597,10 +596,7 @@ fn publish_verdict(
         conclude_review(deps.forge, input, &pr.head_sha, conclusion, verdict.headline(), &reasons, verdict.judgement())
     };
     match conclusion {
-        CheckConclusion::Success => {
-            publish()?;
-            maybe_enable_auto_merge(deps.forge, &pr.node_id, config.review.auto_merge)?;
-        }
+        CheckConclusion::Success => publish()?,
         CheckConclusion::ActionRequired => hold_pull_request(deps.forge, pr, publish).map_err(Error::Forge)?,
     }
     let reason_strings: Vec<String> = reasons.iter().map(|r| r.reason.clone()).collect();
@@ -790,13 +786,6 @@ fn hold_pull_request(
 fn withhold_auto_merge(forge: &dyn CodeForge, pr: &PullRequest) -> Result<()> {
     if pr.auto_merge_enabled {
         forge.disable_auto_merge(&pr.node_id)?;
-    }
-    Ok(())
-}
-
-fn maybe_enable_auto_merge(forge: &dyn CodeForge, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {
-    if mode != AutoMergeMode::Off {
-        forge.enable_auto_merge(pr_node_id, mode)?;
     }
     Ok(())
 }

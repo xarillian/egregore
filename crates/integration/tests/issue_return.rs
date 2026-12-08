@@ -289,7 +289,7 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             });
             (200, serde_json::Value::from(issue.into_iter().collect::<Vec<_>>()).to_string())
         }
-        ("GET", "/merge_requests?state=opened&per_page=50") => {
+        ("GET", "/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => {
             let open = (scene.pull_request == Listing::Open).then(|| {
                 serde_json::json!({
                     "iid": 74,
