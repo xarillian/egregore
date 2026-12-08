@@ -799,7 +799,7 @@ pub enum IssueTransition {
 }
 
 impl IssueTransition {
-    /// Returns the label change that removed `removed` and added `added`.
+    /// Names each label as the tracker shows it, the form the daemon log prints.
     #[must_use]
     pub fn moved(removed: &[EgregoreLabel], added: &[EgregoreLabel]) -> Self {
         let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name().to_owned()).collect();

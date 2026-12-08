@@ -472,7 +472,8 @@ impl<'a> WorldView<'a> {
         self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
-    /// Returns how many closes of pull request `pr_number` in `repo` returned its issue to implementation.
+    /// Counts the closes of pull request `pr_number` in `repo` that returned its issue, or 0 for a pull request the
+    /// mirror did not list as open.
     #[must_use]
     pub fn returns_of(&self, repo: &RepoId, pr_number: u64) -> u64 {
         self.ledger.returns.get(&(repo.clone(), pr_number)).copied().unwrap_or(0)
