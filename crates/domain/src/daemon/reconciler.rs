@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 
 use crate::daemon::comment_handover::CommentHandover;
+use crate::daemon::conflict_handover::ConflictHandover;
 use crate::daemon::effect::{Intent, LaunchIntent, MessagePurpose, StackOutcome, StackSettlement};
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{HARNESS_LABEL, Observed, ProjectWorld, StackedPullRequest, WorktreeState, WorldView};
 use crate::daemon::{
@@ -30,16 +32,20 @@ pub trait Reconciler {
 
 /// Default daemon reconcilers in execution order, which is also the order free harness slots go in: after verdict
 /// handover (run before any reconciler), agents with work on an open pull request take slots first (stacked pull
-/// request messages, CI repair, comment handover), then spec handovers, then new issues in queue order. Release and
-/// cleanup run first to free labels and slots. Comment handover holds back comments on an issue whose spec awaits
-/// handover, so they reach the implementing agent instead of waking the finished spec agent. Issue return precedes
-/// dispatch, so an issue it reclaims for a reopened pull request gets no new agent in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 8] = [
+/// request messages, branch-update notices, CI repair, conflict handover, comment handover), then spec handovers, then
+/// new issues in queue order. Release and cleanup run first to free labels and slots. The merge queue's merges and
+/// branch updates take no slot. Conflict handover follows CI repair, so an agent whose pull request is both red and
+/// conflicting hears of CI first and of the conflict on a later pass. Comment handover holds back comments on an issue
+/// whose spec awaits handover, so they reach the implementing agent instead of waking the finished spec agent. Issue
+/// return precedes dispatch, so an issue it reclaims for a reopened pull request gets no new agent in the same pass.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 10] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &StackedPullRequests,
     &IssueReturn,
+    &MergeQueue,
     &CiRepair,
+    &ConflictHandover,
     &CommentHandover,
     &SpecHandover,
     &Dispatch,
@@ -495,7 +501,7 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
         .snapshot
         .projects
         .iter()
-        .filter(|project| matches!(project.default_branch_failure, Observed::Fresh(None)))
+        .filter(|project| project.is_default_branch_green())
         .map(|project| project.repo.clone())
         .collect();
     let mut queued: Vec<QueuedIssue> = world
@@ -542,7 +548,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use crate::config::TrackerKind;
+    use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::effect::{Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent};
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
@@ -551,6 +557,7 @@ mod tests {
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
     use crate::daemon_log::CleanupReason;
     use crate::labels::{EgregoreLabel, Priority};
+    use crate::ports::Mergeability;
     use crate::ports::{
         BranchPullRequest, BranchPullRequestState, Checkout, CiFailure, ClosedIssue, ClosedPullRequest, HeadCi,
         HeldMessage, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity,
@@ -614,10 +621,13 @@ default_effort = "high"
         let green = repo("acme/green");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 repo: green.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -923,9 +933,12 @@ default_effort = "high"
         let green = repo("acme/green");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 repo: green.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -984,15 +997,20 @@ default_effort = "high"
         let green = repo("acme/green");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 repo: green.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
+                forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
                 closed_issues: Observed::Fresh(Vec::new()),
                 open_prs: Observed::Fresh(vec![OpenPullRequest {
+                    mergeable: Mergeability::Unknown,
+                    unresolved_threads: false,
                     number: 12,
                     title: "Fix bug".to_owned(),
                     head_sha: "sha-12".to_owned(),
@@ -1046,10 +1064,13 @@ default_effort = "high"
         let snapshot = WorldSnapshot {
             projects: vec![
                 ProjectWorld {
+                    auto_merge: AutoMergeMode::Off,
+                    merge_state: Observed::Skipped,
                     repo: red.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
+                    forge: crate::config::ForgeKind::GitHub,
                     tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
@@ -1074,10 +1095,13 @@ default_effort = "high"
                     checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
+                    auto_merge: AutoMergeMode::Off,
+                    merge_state: Observed::Skipped,
                     repo: green.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
+                    forge: crate::config::ForgeKind::GitHub,
                     tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
@@ -1145,10 +1169,13 @@ default_effort = "high"
 
     fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         ProjectWorld {
+            auto_merge: AutoMergeMode::Off,
+            merge_state: Observed::Skipped,
             repo: repo.clone(),
             spec_enabled: false,
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(issues),
@@ -1212,7 +1239,8 @@ default_effort = "high"
                 LaunchIntent::Implement(plan) => ("implement", &plan.issue.issue_id),
                 other @ (LaunchIntent::HandOver { .. }
                 | LaunchIntent::CiRepair { .. }
-                | LaunchIntent::Comments { .. }) => {
+                | LaunchIntent::Comments { .. }
+                | LaunchIntent::ConflictRepair { .. }) => {
                     panic!("dispatch launched {other:?}")
                 }
             })
@@ -1295,10 +1323,13 @@ default_effort = "high"
         let snapshot = WorldSnapshot {
             projects: vec![
                 ProjectWorld {
+                    auto_merge: AutoMergeMode::Off,
+                    merge_state: Observed::Skipped,
                     repo: red.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
+                    forge: crate::config::ForgeKind::GitHub,
                     tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
@@ -1323,10 +1354,13 @@ default_effort = "high"
                     checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
+                    auto_merge: AutoMergeMode::Off,
+                    merge_state: Observed::Skipped,
                     repo: green.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
+                    forge: crate::config::ForgeKind::GitHub,
                     tracker: TrackerKind::GitHub,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
@@ -1376,6 +1410,8 @@ default_effort = "high"
 
     fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
+            mergeable: Mergeability::Unknown,
+            unresolved_threads: false,
             number,
             title: format!("PR {number}"),
             head_sha: format!("sha-{number}"),
@@ -1414,10 +1450,13 @@ default_effort = "high"
 
     fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
         ProjectWorld {
+            auto_merge: AutoMergeMode::Off,
+            merge_state: Observed::Skipped,
             repo,
             spec_enabled: false,
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
@@ -1605,6 +1644,8 @@ default_effort = "high"
 
     fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
+            mergeable: Mergeability::Unknown,
+            unresolved_threads: false,
             number,
             title: format!("PR {number}"),
             head_sha: format!("sha-{number}"),
@@ -1645,6 +1686,8 @@ default_effort = "high"
             .collect();
         WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 open_prs: Observed::Fresh(vec![open_pr(105, STACKED_BRANCH, current_base)]),
                 worktrees: Observed::Fresh(vec![managed(STACKED_WORKTREE, STACKED_BRANCH)]),
                 checkouts: Observed::Fresh(vec![Checkout {
@@ -1770,7 +1813,7 @@ default_effort = "high"
 
         assert_eq!(intents.len(), 2, "{intents:?}");
         assert_eq!(intents[0].effect, move_onto_main());
-        assert_eq!(intents[1].effect, Effect::ConcludeStackHandover);
+        assert_eq!(intents[1].effect, Effect::ConcludeHandover);
         assert_eq!(intents[1].key, handover_key("merged"));
     }
 
@@ -1805,6 +1848,8 @@ default_effort = "high"
         let green = repo("acme/green");
         let snapshot = WorldSnapshot {
             projects: vec![ProjectWorld {
+                auto_merge: AutoMergeMode::Off,
+                merge_state: Observed::Skipped,
                 open_prs: Observed::Fresh(vec![
                     open_pr(87, RECORDED_BASE, "main"),
                     open_pr(105, STACKED_BRANCH, RECORDED_BASE),

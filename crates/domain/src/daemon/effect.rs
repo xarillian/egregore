@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
+use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
+use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
+use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::slots::HoldReason;
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
@@ -14,6 +17,9 @@ pub const CLAIM: &str = "claim";
 
 /// Effect kind used to count the closes of a pull request that returned its issue to implementation.
 pub const RETURN: &str = "return";
+
+/// Effect kind used to count the conflict hand-overs on a pull request's head, apart from its CI repairs.
+pub const CONFLICT: &str = "conflict";
 
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,6 +48,9 @@ pub enum LaunchIntent {
     },
     /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
     Comments { batch: CommentBatch, checkout: PathBuf, harness: String, model: String, effort: String },
+    /// Agent resolving a pull request's conflicts with the default branch, started in the existing checkout of its
+    /// branch.
+    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, harness: String, model: String, effort: String },
 }
 
 /// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
@@ -50,6 +59,8 @@ pub enum MessagePurpose {
     CiRepair(Box<CiRepairCandidate>),
     Comments(Box<CommentBatch>),
     StackSettled(Box<StackSettlement>),
+    BranchUpdated(Box<BranchUpdateNotice>),
+    Conflict(Box<ConflictRepair>),
 }
 
 impl MessagePurpose {
@@ -72,6 +83,12 @@ impl MessagePurpose {
                     "the {ended} of pull request #{} under pull request #{}",
                     settlement.underneath, settlement.pr_number
                 )
+            }
+            Self::BranchUpdated(notice) => {
+                format!("{} brought into pull request #{}", notice.default_branch, notice.pr_number)
+            }
+            Self::Conflict(conflict) => {
+                format!("the conflict of pull request #{} with {}", conflict.pr_number, conflict.default_branch)
             }
         }
     }
@@ -149,10 +166,21 @@ pub enum Effect {
         from: String,
         to: String,
     },
-    ConcludeStackHandover,
+    /// Records a hand-over's key without telling any agent, because none works on the branch.
+    ConcludeHandover,
     SkipComment {
         comment: ForgeComment,
         reason: SkipReason,
+    },
+    MergePullRequest {
+        pr_number: u64,
+        head_sha: String,
+        method: MergeMethod,
+    },
+    UpdatePullRequestBranch {
+        pr_number: u64,
+        head_sha: String,
+        default_tip: String,
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
@@ -303,7 +331,70 @@ impl Intent {
     #[must_use]
     pub fn conclude_stack_handover(settlement: &StackSettlement) -> Self {
         let key = stack_handover_key(settlement);
-        Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeStackHandover }
+        Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
+    }
+
+    /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
+    /// lists the merged pull request as open on the next pass is not asked twice.
+    #[must_use]
+    pub fn merge_pull_request(repo: RepoId, pr_number: u64, head_sha: String, method: MergeMethod) -> Self {
+        let key = EffectKey { kind: "merge", subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::MergePullRequest { pr_number, head_sha, method } }
+    }
+
+    /// Constructs the intent bringing the default branch at `default_tip` into `pr_number` at `head_sha`, keyed by
+    /// both so the same update is asked for once.
+    #[must_use]
+    pub fn update_branch(repo: RepoId, pr_number: u64, head_sha: String, default_tip: String) -> Self {
+        let key = EffectKey {
+            kind: "update-branch",
+            subject: pr_subject(&repo, pr_number),
+            event: format!("{head_sha} onto {default_tip}"),
+        };
+        Self { repo, key: Some(key), effect: Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } }
+    }
+
+    /// Constructs the message telling the agent in `terminal` that the default branch came into its branch.
+    #[must_use]
+    pub fn message_branch_updated(notice: BranchUpdateNotice, terminal: String) -> Self {
+        let key = notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha);
+        let message = format_branch_update_message(&notice);
+        let repo = notice.repo.clone();
+        let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
+        Self { repo, key: Some(key), effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent settling a branch update with no agent to tell, keyed as
+    /// [`Intent::message_branch_updated`] is.
+    #[must_use]
+    pub fn conclude_branch_update(notice: &BranchUpdateNotice) -> Self {
+        let key = notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha);
+        Self { repo: notice.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
+    }
+
+    /// Constructs the message handing `conflict` to the agent in `terminal`, keyed by head SHA and attempt.
+    #[must_use]
+    pub fn message_conflict(conflict: ConflictRepair, terminal: String) -> Self {
+        let key = conflict_key(&conflict);
+        let message = format_conflict_message(&conflict);
+        let repo = conflict.repo.clone();
+        let purpose = MessagePurpose::Conflict(Box::new(conflict));
+        Self { repo, key: Some(key), effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent launching an agent for `conflict` in the existing `checkout` of its branch, keyed as
+    /// [`Intent::message_conflict`] is.
+    #[must_use]
+    pub fn repair_conflict(
+        conflict: ConflictRepair,
+        checkout: PathBuf,
+        harness: String,
+        model: String,
+        effort: String,
+    ) -> Self {
+        let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
+        let launch = LaunchIntent::ConflictRepair { conflict, checkout, harness, model, effort };
+        Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
     /// Constructs the intent messaging `batch` to the agent in `terminal`.
@@ -455,7 +546,7 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
     };
     EffectKey {
         kind: "stack",
-        subject: format!("{} pull request {}", settlement.repo, settlement.pr_number),
+        subject: pr_subject(&settlement.repo, settlement.pr_number),
         event: format!("base {}: pull request {} {ended}", settlement.recorded_base, settlement.underneath),
     }
 }
@@ -468,13 +559,31 @@ fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
     }
 }
 
+fn conflict_key(conflict: &ConflictRepair) -> EffectKey {
+    EffectKey {
+        kind: CONFLICT,
+        subject: conflict_subject(&conflict.repo, conflict.pr_number, &conflict.head_sha),
+        event: format!("attempt {}", conflict.attempt),
+    }
+}
+
+/// Formats the ledger subject of the conflict hand-overs on pull request `pr_number` at `head_sha`, so counting
+/// effects of kind [`CONFLICT`] under it counts that head's attempts.
+#[must_use]
+pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String {
+    format!("{} at {head_sha}", pr_subject(repo, pr_number))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Intent, MessagePurpose, StackOutcome, StackSettlement, format_ci_repair_message, format_stack_message,
     };
+    use crate::config::ForgeKind;
     use crate::daemon::CiRepairCandidate;
     use crate::daemon::comment_handover::{BranchWork, CommentBatch};
+    use crate::daemon::conflict_handover::ConflictRepair;
+    use crate::daemon::merge_queue::BranchUpdateNotice;
     use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     fn settlement(outcome: StackOutcome) -> StackSettlement {
@@ -584,5 +693,27 @@ mod tests {
             about(MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed)))),
             "the close of pull request #87 under pull request #105"
         );
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let notice = BranchUpdateNotice {
+            repo: repo.clone(),
+            forge: ForgeKind::GitHub,
+            pr_number: 7,
+            head_ref: "egregore/issue-7".to_owned(),
+            default_branch: "main".to_owned(),
+            old_head_sha: "old".to_owned(),
+            new_head_sha: "new".to_owned(),
+        };
+        assert_eq!(about(MessagePurpose::BranchUpdated(Box::new(notice))), "main brought into pull request #7");
+        let conflict = ConflictRepair {
+            repo,
+            pr_number: 7,
+            title: "Fix 7".to_owned(),
+            head_sha: "sha-7".to_owned(),
+            head_ref: "egregore/issue-7".to_owned(),
+            default_branch: "main".to_owned(),
+            default_tip: "tip".to_owned(),
+            attempt: 1,
+        };
+        assert_eq!(about(MessagePurpose::Conflict(Box::new(conflict))), "the conflict of pull request #7 with main");
     }
 }

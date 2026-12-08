@@ -17,7 +17,9 @@ use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
 
 pub mod comment_handover;
+pub mod conflict_handover;
 pub mod effect;
+pub mod merge_queue;
 pub mod reconciler;
 pub mod slots;
 pub mod world;

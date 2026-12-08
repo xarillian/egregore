@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 
-use crate::daemon::implementing_agent::innermost_checkout;
+use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
 use crate::daemon::world::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, full_project_limit, harness_hold, select_repair_harness};
 use crate::ports::{AgentStage, HeadCi, OpenPullRequest, RepoId, TerminalInfo};
@@ -62,6 +63,29 @@ impl Slots {
         Ok(())
     }
 
+    /// Decides how work on `branch` reaches its implementing agent: a message to a ready agent granted a slot, a held
+    /// message when it gets none, a launch in the branch's checkout on a free repair harness when no agent is alive, or
+    /// nothing while the agent is busy.
+    pub(crate) fn hand_over_on_branch(
+        &mut self,
+        world: &WorldView<'_>,
+        repo: &RepoId,
+        branch: &str,
+    ) -> Option<BranchHandover> {
+        match world.implementing_agent(repo, branch)? {
+            ImplementingAgent::Ready(terminal) => Some(match self.grant(world, terminal) {
+                Ok(()) => BranchHandover::Message(terminal.address.clone()),
+                Err(reason) => BranchHandover::Hold(terminal.address.clone(), reason),
+            }),
+            ImplementingAgent::Absent => {
+                let checkout = world.checkout_for_branch(repo, branch)?.path.clone();
+                let (harness, model, effort) = self.take_repair_harness(world, repo)?;
+                Some(BranchHandover::Launch(checkout, harness, model, effort))
+            }
+            ImplementingAgent::Busy => None,
+        }
+    }
+
     /// Picks the harness a repair-style launch in `repo` runs on, and holds one of its slots.
     pub(crate) fn take_repair_harness(
         &mut self,
@@ -89,6 +113,16 @@ impl Slots {
     fn count_run(&mut self, repo: &RepoId) {
         *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
     }
+}
+
+/// How work on a branch reaches its implementing agent.
+pub(crate) enum BranchHandover {
+    /// Message the ready agent in this terminal, which now holds a slot.
+    Message(String),
+    /// Hold the message for the ready agent in this terminal, which got no slot.
+    Hold(String, HoldReason),
+    /// Launch an agent in this checkout on this harness, model, and effort.
+    Launch(PathBuf, String, String, String),
 }
 
 /// Why a message to an idle agent waits for a later pass.
@@ -204,12 +238,13 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{HarnessSlots, HoldReason, Slots, WaitingOn, harness_slots, waiting_on};
-    use crate::config::TrackerKind;
+    use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
     use crate::daemon::DaemonConfig;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldDiff,
         WorldSnapshot, WorldView,
     };
+    use crate::ports::Mergeability;
     use crate::ports::{
         Checkout, CiFailure, HeadCi, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
     };
@@ -265,6 +300,8 @@ mod tests {
             review_triage: triage.map(|state| StatusVerdict { state: state.to_owned(), description: String::new() }),
             body: String::new(),
             label_actors: Vec::new(),
+            mergeable: Mergeability::Clean,
+            unresolved_threads: false,
         }
     }
 
@@ -291,7 +328,9 @@ mod tests {
             let project = ProjectWorld {
                 repo: green(),
                 spec_enabled: false,
+                auto_merge: AutoMergeMode::Off,
                 default_branch: "main".to_owned(),
+                forge: ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -306,6 +345,7 @@ mod tests {
                 }]),
                 comments: Observed::Fresh(Vec::new()),
                 stacked_prs: Observed::Skipped,
+                merge_state: Observed::Skipped,
             };
             Self {
                 config,

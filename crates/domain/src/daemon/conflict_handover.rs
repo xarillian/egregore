@@ -1,0 +1,321 @@
+//! Hands each factory pull request that conflicts with the default branch to its implementing agent, the way CI repair
+//! hands over a red pull request: messages an idle or done agent, waits while the agent works, and launches one in the
+//! existing checkout when none is alive.
+//!
+//! Each hand-over counts toward `max_ci_repair_attempts` for the pull request's head, apart from its CI repairs.
+
+use crate::daemon::effect::{Intent, MessagePurpose};
+use crate::daemon::reconciler::Reconciler;
+use crate::daemon::slots::{BranchHandover, Slots};
+use crate::daemon::world::{ProjectWorld, WorldView};
+use crate::ports::{Mergeability, OpenPullRequest, RepoId};
+
+/// Factory pull request that conflicts with the default branch, with the hand-over attempt this would be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictRepair {
+    pub repo: RepoId,
+    pub pr_number: u64,
+    pub title: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub default_branch: String,
+    pub default_tip: String,
+    pub attempt: u64,
+}
+
+/// Formats the single-line message handing a conflict to the agent on the pull request's branch.
+#[must_use]
+pub fn format_conflict_message(conflict: &ConflictRepair) -> String {
+    let ConflictRepair { repo, pr_number, head_ref, default_branch, default_tip, .. } = conflict;
+    format!(
+        "{repo} pull request #{pr_number} on branch `{head_ref}` conflicts with `{default_branch}` at {default_tip}. \
+         Fetch `origin`, merge `origin/{default_branch}` into `{head_ref}`, resolve the conflicts, run the project's \
+         `verify_cmd`, and push. Do not rebase or force-push."
+    )
+}
+
+/// Hands each conflicting factory pull request to the agent on its branch until its head runs out of attempts.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConflictHandover;
+
+impl Reconciler for ConflictHandover {
+    fn name(&self) -> &'static str {
+        "conflict handover"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut slots = Slots::from_world(world);
+        let conflicts: Vec<ConflictRepair> =
+            world.snapshot.projects.iter().flat_map(|project| conflicts(world, project)).collect();
+        conflicts.into_iter().filter_map(|conflict| hand_over(world, &mut slots, conflict)).collect()
+    }
+}
+
+/// Returns whether the forge reports that `pr`, which targets `default_branch`, conflicts with it.
+#[must_use]
+pub fn conflicts_with_default_branch(pr: &OpenPullRequest, default_branch: &str) -> bool {
+    pr.base_ref == default_branch && pr.mergeable == Mergeability::Conflicting
+}
+
+/// Returns the factory pull requests on the default branch that the forge reports conflicting and whose head has
+/// attempts left. External and stacked pull requests never qualify.
+fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepair> {
+    let Some(merge_state) = project.merge_state.as_ref() else {
+        return Vec::new();
+    };
+    project
+        .factory_pull_requests()
+        .into_iter()
+        .filter(|pr| conflicts_with_default_branch(pr, &project.default_branch))
+        .filter_map(|pr| {
+            let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+            (attempts < u64::from(world.config.max_ci_repair_attempts)).then(|| ConflictRepair {
+                repo: project.repo.clone(),
+                pr_number: pr.number,
+                title: pr.title.clone(),
+                head_sha: pr.head_sha.clone(),
+                head_ref: pr.head_ref.clone(),
+                default_branch: project.default_branch.clone(),
+                default_tip: merge_state.default_tip.clone(),
+                attempt: attempts.saturating_add(1),
+            })
+        })
+        .collect()
+}
+
+fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair) -> Option<Intent> {
+    Some(match slots.hand_over_on_branch(world, &conflict.repo, &conflict.head_ref)? {
+        BranchHandover::Message(terminal) => Intent::message_conflict(conflict, terminal),
+        BranchHandover::Hold(terminal, reason) => {
+            let repo = conflict.repo.clone();
+            Intent::hold_message(repo, &terminal, &MessagePurpose::Conflict(Box::new(conflict)), &reason)
+        }
+        BranchHandover::Launch(checkout, harness, model, effort) => {
+            Intent::repair_conflict(conflict, checkout, harness, model, effort)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use super::{ConflictHandover, ConflictRepair, format_conflict_message};
+    use crate::config::{AutoMergeMode, TrackerKind};
+    use crate::daemon::DaemonConfig;
+    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+    use crate::daemon::reconciler::Reconciler;
+    use crate::daemon::slots::HoldReason;
+    use crate::daemon::world::{
+        HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorktreeState,
+        WorldDiff, WorldSnapshot, WorldView,
+    };
+    use crate::ports::{
+        Checkout, HeadCi, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId, TerminalActivity, TerminalInfo,
+    };
+
+    const WORKTREE: &str = "/repo/.agents/worktrees/issue-7";
+    const BRANCH: &str = "egregore/issue-7";
+
+    fn repo() -> RepoId {
+        RepoId::parse("acme/app").expect("repo")
+    }
+
+    fn conflicting() -> OpenPullRequest {
+        OpenPullRequest {
+            number: 7,
+            title: "Fix 7".to_owned(),
+            head_sha: "sha-7".to_owned(),
+            head_ref: BRANCH.to_owned(),
+            base_ref: "main".to_owned(),
+            labels: Vec::new(),
+            ci: HeadCi::Passed,
+            review_triage: None,
+            body: String::new(),
+            label_actors: Vec::new(),
+            mergeable: Mergeability::Conflicting,
+            unresolved_threads: false,
+        }
+    }
+
+    /// Project whose only worktree is pull request 7's, with `main` at `tip-sha`. Merging is off, which does not
+    /// stop conflict hand-over.
+    fn project(pr: OpenPullRequest) -> ProjectWorld {
+        let checkout = Checkout { path: PathBuf::from(WORKTREE), branch: BRANCH.to_owned(), head: "sha-7".to_owned() };
+        ProjectWorld {
+            repo: repo(),
+            spec_enabled: false,
+            auto_merge: AutoMergeMode::Off,
+            default_branch: "main".to_owned(),
+            forge: crate::config::ForgeKind::GitHub,
+            tracker: TrackerKind::GitHub,
+            default_branch_failure: Observed::Fresh(None),
+            issues: Observed::Fresh(Vec::new()),
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(vec![pr]),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(vec![WorktreeState {
+                worktree: checkout.clone(),
+                pull_request: PullRequestBranchState::Open,
+                dirty: false,
+            }]),
+            checkouts: Observed::Fresh(vec![checkout]),
+            comments: Observed::Fresh(Vec::new()),
+            stacked_prs: Observed::Skipped,
+            merge_state: Observed::Fresh(MergeState { default_tip: "tip-sha".to_owned(), current: Default::default() }),
+        }
+    }
+
+    fn agent(status: &str) -> TerminalInfo {
+        TerminalInfo {
+            address: "t7".to_owned(),
+            name: Some("issue-7".to_owned()),
+            cwd: PathBuf::from(WORKTREE),
+            status_state: status.to_owned(),
+            labels: BTreeMap::from([
+                (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                (REPO_LABEL.to_owned(), repo().to_string()),
+            ]),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    fn attempts(conflicts: u64, ci_repairs: u32) -> LedgerSnapshot {
+        let key = (repo(), 7, "sha-7".to_owned());
+        LedgerSnapshot {
+            conflict_repair_attempts: BTreeMap::from([(key.clone(), conflicts)]),
+            ci_repair_attempts: BTreeMap::from([(key, ci_repairs)]),
+            ..LedgerSnapshot::default()
+        }
+    }
+
+    fn hand_over(project: ProjectWorld, terminals: Vec<TerminalInfo>, ledger: &LedgerSnapshot) -> Vec<Intent> {
+        let config = DaemonConfig::parse(
+            "max_ci_repair_attempts = 2
+[[harnesses]]
+name = \"claude\"
+daytime_slots = 1
+nighttime_slots = 1
+\
+             default_model = \"sonnet\"
+default_effort = \"high\"
+",
+        )
+        .expect("config");
+        let snapshot = WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 };
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger, overlay: &overlay };
+        ConflictHandover.reconcile(&view)
+    }
+
+    fn repair(attempt: u64) -> ConflictRepair {
+        ConflictRepair {
+            repo: repo(),
+            pr_number: 7,
+            title: "Fix 7".to_owned(),
+            head_sha: "sha-7".to_owned(),
+            head_ref: BRANCH.to_owned(),
+            default_branch: "main".to_owned(),
+            default_tip: "tip-sha".to_owned(),
+            attempt,
+        }
+    }
+
+    #[test]
+    fn an_idle_agent_gets_one_message_naming_the_pull_request_branch_default_branch_and_tip() {
+        let intents = hand_over(project(conflicting()), vec![agent("idle")], &LedgerSnapshot::default());
+
+        assert_eq!(intents, [Intent::message_conflict(repair(1), "t7".to_owned())]);
+        let key = intents[0].key.as_ref().expect("a hand-over is keyed");
+        assert_eq!(
+            (key.kind, key.subject.as_str(), key.event.as_str()),
+            ("conflict", "acme/app pull request 7 at sha-7", "attempt 1")
+        );
+    }
+
+    #[test]
+    fn with_no_live_agent_one_agent_launches_in_the_existing_checkout() {
+        let intents = hand_over(project(conflicting()), Vec::new(), &LedgerSnapshot::default());
+
+        assert_eq!(intents.len(), 1, "{intents:?}");
+        let Effect::LaunchAgent(launch) = &intents[0].effect else {
+            panic!("expected a launch: {intents:?}");
+        };
+        let LaunchIntent::ConflictRepair { conflict, checkout, harness, .. } = launch.as_ref() else {
+            panic!("expected a conflict repair launch: {launch:?}");
+        };
+        assert_eq!(
+            (conflict, checkout.as_path(), harness.as_str()),
+            (&repair(1), PathBuf::from(WORKTREE).as_path(), "claude")
+        );
+        assert_eq!(intents[0].key, Intent::message_conflict(repair(1), "t7".to_owned()).key);
+    }
+
+    #[test]
+    fn an_idle_agent_whose_harness_has_no_free_slot_gets_the_conflict_on_a_later_pass() {
+        let elsewhere = TerminalInfo { address: "t9".to_owned(), cwd: PathBuf::from("/elsewhere"), ..agent("working") };
+
+        let intents = hand_over(project(conflicting()), vec![agent("idle"), elsewhere], &LedgerSnapshot::default());
+
+        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+        let purpose = MessagePurpose::Conflict(Box::new(repair(1)));
+        assert_eq!(intents, [Intent::hold_message(repo(), "t7", &purpose, &full)]);
+        assert_eq!(intents[0].key, None, "a held hand-over records nothing, so the next pass tries again");
+    }
+
+    #[test]
+    fn a_busy_agent_keeps_working_undisturbed() {
+        let intents = hand_over(project(conflicting()), vec![agent("working")], &LedgerSnapshot::default());
+
+        assert_eq!(intents, []);
+    }
+
+    #[test]
+    fn a_head_hands_over_again_until_its_attempts_reach_the_cap() {
+        let below_cap = hand_over(project(conflicting()), vec![agent("done")], &attempts(1, 0));
+        let at_cap = hand_over(project(conflicting()), vec![agent("done")], &attempts(2, 0));
+
+        assert_eq!(below_cap, [Intent::message_conflict(repair(2), "t7".to_owned())]);
+        assert_eq!(at_cap, []);
+    }
+
+    #[test]
+    fn spent_ci_repair_attempts_do_not_hold_back_a_conflict_hand_over() {
+        let intents = hand_over(project(conflicting()), vec![agent("idle")], &attempts(0, 2));
+
+        assert_eq!(intents, [Intent::message_conflict(repair(1), "t7".to_owned())]);
+    }
+
+    #[test]
+    fn external_stacked_clean_and_unchecked_pull_requests_are_never_handed_over() {
+        let external = ProjectWorld {
+            worktrees: Observed::Fresh(Vec::new()),
+            ..project(OpenPullRequest { head_ref: "contributor/fix".to_owned(), ..conflicting() })
+        };
+        let stacked = project(OpenPullRequest { base_ref: "egregore/issue-3".to_owned(), ..conflicting() });
+        let clean = project(OpenPullRequest { mergeable: Mergeability::Clean, ..conflicting() });
+        let unchecked = project(OpenPullRequest { mergeable: Mergeability::Unknown, ..conflicting() });
+
+        for project in [external, stacked, clean, unchecked] {
+            assert_eq!(hand_over(project, vec![agent("idle")], &LedgerSnapshot::default()), []);
+        }
+    }
+
+    #[test]
+    fn an_unread_default_branch_tip_holds_the_hand_over() {
+        let unread = ProjectWorld { merge_state: Observed::Skipped, ..project(conflicting()) };
+
+        assert_eq!(hand_over(unread, vec![agent("idle")], &LedgerSnapshot::default()), []);
+    }
+
+    #[test]
+    fn the_conflict_message_asks_for_a_merge_and_verification_on_one_line() {
+        assert_eq!(
+            format_conflict_message(&repair(1)),
+            "acme/app pull request #7 on branch `egregore/issue-7` conflicts with `main` at tip-sha. Fetch `origin`, \
+             merge `origin/main` into `egregore/issue-7`, resolve the conflicts, run the project's `verify_cmd`, and \
+             push. Do not rebase or force-push."
+        );
+    }
+}
