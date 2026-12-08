@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
-    RepoId, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StatusVerdict, TriageVerdictRecord,
+    RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
+    TriageVerdictRecord,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -120,6 +122,15 @@ CREATE TABLE IF NOT EXISTS spec_submissions (
     PRIMARY KEY (repo, issue, episode)
 );
 
+CREATE TABLE IF NOT EXISTS resolutions (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, issue, episode)
+);
+
 CREATE TABLE IF NOT EXISTS mirror_cursors (
     repo TEXT PRIMARY KEY,
     comments_cursor INTEGER,
@@ -136,6 +147,14 @@ CREATE TABLE IF NOT EXISTS observed_prs (
     review_triage_state TEXT,
     review_triage_description TEXT,
     PRIMARY KEY (repo, pr_number)
+);
+
+CREATE TABLE IF NOT EXISTS stacked_pull_requests (
+    repo TEXT NOT NULL,
+    pr_number INTEGER NOT NULL,
+    base_ref TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, pr_number, base_ref)
 );
 ";
 
@@ -441,6 +460,46 @@ impl LedgerStore for SqliteLedger {
             .map_err(|err| Error::Database(err.to_string()))
     }
 
+    fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
+        let Resolution { repo, issue, episode, branch } = resolution;
+        let episode =
+            i64::try_from(*episode).map_err(|err| Error::Database(format!("claim episode overflow: {err}")))?;
+        self.conn
+            .execute(
+                "INSERT INTO resolutions (repo, issue, episode, branch) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(repo, issue, episode) DO UPDATE SET
+                     branch = excluded.branch,
+                     resolved_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+                params![repo.to_string(), issue.to_string(), episode, branch],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str, tracker: TrackerKind) -> Result<Option<Resolution>> {
+        let row: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT issue, episode FROM resolutions WHERE repo = ?1 AND branch = ?2
+                 ORDER BY resolved_at DESC, episode DESC LIMIT 1",
+                params![repo.to_string(), branch],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let Some((issue, episode)) = row else {
+            return Ok(None);
+        };
+        let episode =
+            u64::try_from(episode).map_err(|err| Error::Database(format!("negative claim episode: {err}")))?;
+        Ok(Some(Resolution {
+            repo: repo.clone(),
+            issue: IssueId::parse_for_tracker(&issue, tracker)?,
+            episode,
+            branch: branch.to_owned(),
+        }))
+    }
+
     fn is_effect_applied(&self, key: &EffectKey) -> Result<bool> {
         self.conn
             .query_row(
@@ -549,6 +608,34 @@ impl LedgerStore for SqliteLedger {
         }
         tx.commit().map_err(|err| Error::Database(err.to_string()))
     }
+
+    fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO stacked_pull_requests (repo, pr_number, base_ref, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![repo.to_string(), pr_number_param(pr_number)?, base_ref, epoch_to_sql(recorded_at)?],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT pr_number, base_ref FROM stacked_pull_requests WHERE repo = ?1 ORDER BY pr_number, recorded_at, base_ref")
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![repo.to_string()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|err| Error::Database(err.to_string()))?;
+        rows.map(|row| {
+            let (number, base_ref) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
+            Ok(StackedBase { pr_number, base_ref })
+        })
+        .collect()
+    }
+
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         let row = self
             .conn
@@ -707,10 +794,11 @@ fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
 
 #[cfg(test)]
 mod tests {
+    use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::effect::EffectKey;
     use egregore_domain::ports::{
         ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId,
-        SpecSubmission, StatusVerdict, TriageVerdictRecord,
+        Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord,
     };
 
     use super::SqliteLedger;
@@ -757,6 +845,63 @@ mod tests {
             .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
             .expect("rows");
         assert_eq!(commits, ["bbb"]);
+    }
+
+    #[test]
+    fn a_branch_reports_its_latest_resolution_and_no_other_branch_or_repo_sees_it() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let resolution = |issue: IssueId, episode: u64, branch: &str| Resolution {
+            repo: repo.clone(),
+            issue,
+            episode,
+            branch: branch.to_owned(),
+        };
+        let reopened = resolution(IssueId::GitLab(7), 1, "egregore/issue-7");
+
+        ledger.record_resolution(&resolution(IssueId::GitLab(7), 0, "egregore/issue-7")).expect("first close");
+        ledger.record_resolution(&reopened).expect("close after a reopen");
+        ledger.record_resolution(&resolution(IssueId::Linear("OPS-3".to_owned()), 0, "ops-3")).expect("linear");
+
+        assert_eq!(
+            ledger.resolution_on_branch(&repo, "egregore/issue-7", TrackerKind::GitLab).expect("query"),
+            Some(reopened)
+        );
+        assert_eq!(
+            ledger.resolution_on_branch(&repo, "ops-3", TrackerKind::Linear).expect("query").map(|r| r.issue),
+            Some(IssueId::Linear("OPS-3".to_owned()))
+        );
+        assert_eq!(
+            ledger.resolution_on_branch(&repo, "egregore/issue-8", TrackerKind::GitLab).expect("other branch"),
+            None
+        );
+        let other_repo = RepoId::parse("acme/other").expect("repo");
+        assert_eq!(
+            ledger.resolution_on_branch(&other_repo, "egregore/issue-7", TrackerKind::GitLab).expect("other repo"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_stacked_pull_request_keeps_every_base_it_was_recorded_on_within_its_own_project() {
+        let ledger = SqliteLedger::open_in_memory().expect("ledger");
+        let (app, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+
+        ledger.record_stacked_base(&app, 105, "egregore/issue-87", 100).expect("record");
+        ledger.record_stacked_base(&app, 101, "egregore/issue-87", 100).expect("record");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-80", 200).expect("one level down");
+        ledger.record_stacked_base(&app, 105, "egregore/issue-87", 300).expect("again");
+        ledger.record_stacked_base(&other, 7, "feature/base", 100).expect("record");
+
+        assert_eq!(
+            ledger.stacked_bases(&app).expect("bases"),
+            vec![
+                StackedBase { pr_number: 101, base_ref: "egregore/issue-87".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-87".to_owned() },
+                StackedBase { pr_number: 105, base_ref: "egregore/issue-80".to_owned() },
+            ]
+        );
+        assert_eq!(ledger.stacked_bases(&other).expect("bases").len(), 1);
     }
 
     #[test]

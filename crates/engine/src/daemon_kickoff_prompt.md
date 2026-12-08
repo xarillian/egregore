@@ -3,9 +3,20 @@
 You are in `{{worktree}}` on branch `{{branch}}`.
 Title: {{title}}
 
+## Before you change anything
+
+Check whether the default branch already solves the issue. Run `git fetch origin {{default_branch}}` and read `origin/{{default_branch}}`. For each acceptance criterion, find the commit, pull request, file, or test that meets it. A criterion that holds only in part is not met.
+
+When every criterion already holds, write no code and open no pull request. Write a comment that lists each acceptance criterion with the commit, pull request, file, or test that meets it. Save the comment to a file outside the repository and run `egregore resolve {{issue_arg}} --file <path>`. The command posts the comment, labels the issue `egregore:duplicate`, and closes it. Stop once it succeeds.
+
+Otherwise, implement the issue as follows.
+
+## Implementation
+
 Follow `implementation-flow`, `commit-standards`, and `pr-authoring`.
 Open a single pull request closing {{issue_id}} once the project's verification passes. Lints do not block pull request creation. `egregore lint --base origin/{{default_branch}}` and `egregore open` show the lint results as advice. When `egregore lint` exits `2`, the lints cannot run locally. Do not retry it, because review triage in CI judges the lints and holds a pull request while one fails.
-If review triage approves the PR and CI is green, you may merge it yourself. Otherwise leave it open for the maintainer.
+Leave the pull request open once you open it, whatever review triage decides. Never merge it.
+End every comment you post on the forge with `{{agent_marker}}`.
 When the description ends in a Spec section, a spec agent wrote it as your pathway. The issue's acceptance criteria still decide what done means.
 
 ## Issue description

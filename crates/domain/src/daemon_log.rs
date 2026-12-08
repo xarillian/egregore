@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use crate::daemon::WaitReason;
+use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::error::Error;
 use crate::labels::Priority;
-use crate::ports::{AgentStage, IssueId, IssueTransition, RepoId, StatusVerdict};
+use crate::ports::{AgentStage, ForgeComment, IssueId, IssueTransition, RepoId, StatusVerdict};
 
 /// One action or outcome of a daemon pass, written as one line of the daemon log.
 #[derive(Debug)]
@@ -47,6 +48,11 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         reason: &'a str,
     },
+    IssueResolved {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        episode: u64,
+    },
     RepairLaunched {
         repo: &'a RepoId,
         pr_number: u64,
@@ -65,6 +71,34 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         terminal: &'a str,
         verdict: &'a StatusVerdict,
+    },
+    PullRequestBaseChanged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        underneath: u64,
+        from: &'a str,
+        to: &'a str,
+    },
+    StackedBaseMessaged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        underneath: u64,
+        terminal: &'a str,
+        /// Merge commit SHA of the pull request underneath, or `None` when it closed without merging.
+        merged: Option<&'a str>,
+    },
+    CommentsMessaged {
+        batch: &'a CommentBatch,
+        terminal: &'a str,
+    },
+    CommentsLaunched {
+        batch: &'a CommentBatch,
+        agent: &'a AgentTerminal,
+    },
+    CommentSkipped {
+        repo: &'a RepoId,
+        comment: &'a ForgeComment,
+        reason: SkipReason,
     },
     WorktreeRemoved {
         worktree: &'a Path,
@@ -146,6 +180,7 @@ pub struct AgentTerminal {
 pub enum CleanupReason {
     PullRequestMerged,
     PullRequestClosed,
+    IssueResolved,
 }
 
 impl DaemonEvent<'_> {
@@ -185,6 +220,10 @@ impl DaemonEvent<'_> {
             Self::SpecBlocked { repo, issue_id, reason } => {
                 format!("Spec agent sent {} back to under-specified: {reason}", issue_ref(repo, issue_id))
             }
+            Self::IssueResolved { repo, issue_id, episode } => format!(
+                "Closed {} as already solved (egregore:duplicate) in claim episode {episode}.",
+                issue_ref(repo, issue_id)
+            ),
             Self::RepairLaunched { repo, pr_number, failed_run_url, agent } => format!(
                 "Repairing {repo} pull request #{pr_number}, whose CI failed in {failed_run_url}, {}.",
                 describe_agent(agent)
@@ -203,6 +242,27 @@ impl DaemonEvent<'_> {
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
                 verdict.state, verdict.description
             ),
+            Self::PullRequestBaseChanged { repo, pr_number, underneath, from, to } => format!(
+                "Moved {repo} pull request #{pr_number} from {from} onto {to} because pull request #{underneath} under \
+                 it merged."
+            ),
+            Self::StackedBaseMessaged { repo, pr_number, underneath, terminal, merged } => {
+                let ended =
+                    merged.map_or_else(|| "closed without merging".to_owned(), |sha| format!("merged as {sha}"));
+                format!(
+                    "Told terminal {terminal} that {repo} pull request #{underneath} under pull request #{pr_number} {ended}."
+                )
+            }
+            Self::CommentsMessaged { batch, terminal } => {
+                format!("Handed {} to terminal {terminal}: {}.", describe_batch(batch), batch_links(batch))
+            }
+            Self::CommentsLaunched { batch, agent } => format!(
+                "Handed {} to a new agent {}: {}.",
+                describe_batch(batch),
+                describe_agent(agent),
+                batch_links(batch)
+            ),
+            Self::CommentSkipped { repo, comment, reason } => describe_skipped_comment(repo, comment, *reason),
             Self::WorktreeRemoved { worktree, branch, reason } => {
                 format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
             }
@@ -244,6 +304,7 @@ impl CleanupReason {
         match self {
             Self::PullRequestMerged => "its pull request merged",
             Self::PullRequestClosed => "its pull request was closed",
+            Self::IssueResolved => "its issue was closed as already solved",
         }
     }
 }
@@ -282,6 +343,27 @@ fn describe_agent(agent: &AgentTerminal) -> String {
     format!("in terminal {address} ({name}) with {harness}, model {model}, effort {effort}, on branch {branch}")
 }
 
+fn describe_batch(batch: &CommentBatch) -> String {
+    let count = match batch.comments.len() {
+        1 => "1 comment".to_owned(),
+        n => format!("{n} comments"),
+    };
+    format!("{count} on {} {}", batch.repo, batch.work.describe())
+}
+
+fn batch_links(batch: &CommentBatch) -> String {
+    let links: Vec<&str> = batch.comments.iter().map(|comment| comment.url.as_str()).collect();
+    links.join(", ")
+}
+
+fn describe_skipped_comment(repo: &RepoId, comment: &ForgeComment, reason: SkipReason) -> String {
+    let skipped = format!("Skipped comment {} on {repo} {}", comment.url, comment.target);
+    match reason {
+        SkipReason::NoWriteAccess => format!("{skipped} by {}, who lacks write access.", comment.author),
+        SkipReason::OwnComment => format!("{skipped} because it is the agent's own comment."),
+    }
+}
+
 fn describe_claim(issue: &str, transition: &IssueTransition) -> String {
     match transition {
         IssueTransition::Labels { removed, added } => {
@@ -310,9 +392,12 @@ mod tests {
 
     use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally};
     use crate::daemon::WaitReason;
+    use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
     use crate::error::Error;
     use crate::labels::Priority;
-    use crate::ports::{AgentStage, IssueId, IssueTransition, RepoId, StatusVerdict};
+    use crate::ports::{
+        AgentStage, CommentKind, CommentTarget, ForgeComment, IssueId, IssueTransition, RepoId, StatusVerdict,
+    };
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("slug")
@@ -450,6 +535,17 @@ mod tests {
     }
 
     #[test]
+    fn a_resolution_names_the_issue_its_label_and_its_episode() {
+        let resolved = describe(&DaemonEvent::IssueResolved {
+            repo: &repo("acme/app"),
+            issue_id: &IssueId::GitHub(12),
+            episode: 0,
+        });
+
+        assert_eq!(resolved, "Closed acme/app#12 as already solved (egregore:duplicate) in claim episode 0.");
+    }
+
+    #[test]
     fn a_repair_names_the_pull_request_its_failed_run_and_the_agent_terminal() {
         let (green, agent) = (repo("acme/green"), agent());
 
@@ -494,6 +590,48 @@ mod tests {
     }
 
     #[test]
+    fn a_base_change_names_the_project_both_pull_requests_and_why() {
+        let green = repo("acme/green");
+
+        let line = describe(&DaemonEvent::PullRequestBaseChanged {
+            repo: &green,
+            pr_number: 105,
+            underneath: 87,
+            from: "egregore/issue-87",
+            to: "main",
+        });
+
+        assert_eq!(
+            line,
+            "Moved acme/green pull request #105 from egregore/issue-87 onto main because pull request #87 under it merged."
+        );
+    }
+
+    #[test]
+    fn a_stacked_hand_over_names_the_terminal_both_pull_requests_and_how_the_one_underneath_ended() {
+        let green = repo("acme/green");
+        let event = |merged| DaemonEvent::StackedBaseMessaged {
+            repo: &green,
+            pr_number: 105,
+            underneath: 87,
+            terminal: "t7",
+            merged,
+        };
+
+        let merged = describe(&event(Some("abc123")));
+        let closed = describe(&event(None));
+
+        assert_eq!(
+            merged,
+            "Told terminal t7 that acme/green pull request #87 under pull request #105 merged as abc123."
+        );
+        assert_eq!(
+            closed,
+            "Told terminal t7 that acme/green pull request #87 under pull request #105 closed without merging."
+        );
+    }
+
+    #[test]
     fn a_verdict_handover_names_the_pull_request_the_terminal_and_the_new_verdict() {
         let (green, verdict) = (
             repo("acme/green"),
@@ -514,6 +652,94 @@ mod tests {
         );
     }
 
+    fn forge_comment(id: u64, author: &str, target: CommentTarget) -> ForgeComment {
+        ForgeComment {
+            id,
+            kind: CommentKind::Comment,
+            target,
+            author: author.to_owned(),
+            author_can_write: true,
+            body: "Please rebase.".to_owned(),
+            url: format!("https://github.com/acme/green/pull/12#c{id}"),
+            created_at_epoch_secs: 100,
+            location: None,
+        }
+    }
+
+    fn batch(work: BranchWork, comments: Vec<ForgeComment>) -> CommentBatch {
+        CommentBatch {
+            repo: repo("acme/green"),
+            branch: "egregore/issue-11".to_owned(),
+            work,
+            title: String::new(),
+            comments,
+        }
+    }
+
+    #[test]
+    fn a_comment_message_names_the_pull_request_and_issue_the_comment_links_and_the_terminal() {
+        let both = batch(
+            BranchWork::Issue { issue: IssueId::GitHub(11), pull_request: Some(12) },
+            vec![
+                forge_comment(1, "xarillian", CommentTarget::PullRequest(12)),
+                forge_comment(2, "xarillian", CommentTarget::Issue(11)),
+            ],
+        );
+
+        let line = describe(&DaemonEvent::CommentsMessaged { batch: &both, terminal: "t42" });
+
+        assert_eq!(
+            line,
+            "Handed 2 comments on acme/green pull request #12 and issue #11 to terminal t42: \
+             https://github.com/acme/green/pull/12#c1, https://github.com/acme/green/pull/12#c2."
+        );
+    }
+
+    #[test]
+    fn a_comment_launch_names_the_issue_the_new_agent_and_the_comment_link() {
+        let (agent, one) = (
+            agent(),
+            batch(
+                BranchWork::Issue { issue: IssueId::GitHub(11), pull_request: None },
+                vec![forge_comment(3, "xarillian", CommentTarget::Issue(11))],
+            ),
+        );
+
+        let line = describe(&DaemonEvent::CommentsLaunched { batch: &one, agent: &agent });
+
+        assert_eq!(
+            line,
+            "Handed 1 comment on acme/green issue #11 to a new agent in terminal t42 (issue-11) with claude, model \
+             opus, effort high, on branch egregore/issue-11: https://github.com/acme/green/pull/12#c3."
+        );
+    }
+
+    #[test]
+    fn a_skipped_comment_names_its_link_target_and_why() {
+        let green = repo("acme/green");
+        let reader = forge_comment(4, "mallory", CommentTarget::PullRequest(12));
+        let own = forge_comment(5, "xarillian", CommentTarget::Issue(11));
+
+        let unwritable = describe(&DaemonEvent::CommentSkipped {
+            repo: &green,
+            comment: &reader,
+            reason: SkipReason::NoWriteAccess,
+        });
+        let echoed =
+            describe(&DaemonEvent::CommentSkipped { repo: &green, comment: &own, reason: SkipReason::OwnComment });
+
+        assert_eq!(
+            unwritable,
+            "Skipped comment https://github.com/acme/green/pull/12#c4 on acme/green pull request #12 by mallory, who \
+             lacks write access."
+        );
+        assert_eq!(
+            echoed,
+            "Skipped comment https://github.com/acme/green/pull/12#c5 on acme/green issue #11 because it is the agent's \
+             own comment."
+        );
+    }
+
     #[test]
     fn a_cleanup_names_the_worktree_its_branch_and_why() {
         let removed = |reason| {
@@ -529,6 +755,7 @@ mod tests {
             "Removed worktree /wt/issue-1 (branch egregore/issue-1) because its pull request merged."
         );
         assert!(removed(CleanupReason::PullRequestClosed).ends_with("because its pull request was closed."));
+        assert!(removed(CleanupReason::IssueResolved).ends_with("because its issue was closed as already solved."));
     }
 
     #[test]

@@ -17,12 +17,20 @@ pub enum EgregoreLabel {
     InProgress,
     Review,
     Bypass,
+    Duplicate,
 }
 
 impl EgregoreLabel {
     /// All standardized `egregore:*` labels in canonical order.
-    pub const ALL: [Self; 6] =
-        [Self::Triage, Self::UnderSpecified, Self::Implementation, Self::InProgress, Self::Review, Self::Bypass];
+    pub const ALL: [Self; 7] = [
+        Self::Triage,
+        Self::UnderSpecified,
+        Self::Implementation,
+        Self::InProgress,
+        Self::Review,
+        Self::Bypass,
+        Self::Duplicate,
+    ];
 
     /// Returns the GitHub label name.
     #[must_use]
@@ -34,6 +42,7 @@ impl EgregoreLabel {
             Self::InProgress => "egregore:in-progress",
             Self::Review => "egregore:review",
             Self::Bypass => "egregore:bypass",
+            Self::Duplicate => "egregore:duplicate",
         }
     }
 
@@ -44,6 +53,7 @@ impl EgregoreLabel {
             Self::Triage | Self::Implementation | Self::UnderSpecified | Self::Bypass => "ffffff",
             Self::InProgress => "1d76db",
             Self::Review => "5319e7",
+            Self::Duplicate => "cfd3d7",
         }
     }
 
@@ -59,6 +69,7 @@ impl EgregoreLabel {
             Self::Bypass => {
                 "On an issue, the maintainer skips issue triage. On a pull request, the maintainer bypasses review."
             }
+            Self::Duplicate => "Issue was already solved on the default branch and closed without new work.",
         }
     }
 
@@ -191,7 +202,7 @@ mod tests {
     #[test]
     fn canonical_labels_have_unique_names_and_valid_colors() {
         let specs = canonical_labels();
-        assert_eq!(specs.len(), 10);
+        assert_eq!(specs.len(), 11);
 
         let names: HashSet<&str> = specs.iter().map(|spec| spec.name).collect();
         assert_eq!(names.len(), specs.len());

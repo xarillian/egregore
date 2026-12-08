@@ -109,7 +109,7 @@ fn project_status(
             dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
             waiting: forecast.waiting.iter().filter(|waiting| in_repo(&waiting.issue)).cloned().collect(),
         },
-        pull_requests: factory_pull_requests(project),
+        pull_requests: project.factory_pull_requests().into_iter().cloned().collect(),
     })
 }
 
@@ -150,8 +150,7 @@ fn stalled_issues(
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {
             continue;
         }
-        let default_branch = format!("egregore/{}", issue.issue_id.worktree_slug());
-        let expected_branch = issue.branch_hint.as_deref().unwrap_or(&default_branch);
+        let expected_branch = issue.branch();
         let unpushed = match worktrees.iter().find(|state| state.worktree.branch == expected_branch) {
             Some(state) => {
                 let commits = deps.check(
@@ -166,14 +165,6 @@ fn stalled_issues(
         stalled.push(StalledIssue { issue: issue.clone(), unpushed });
     }
     Ok(stalled)
-}
-
-fn factory_pull_requests(project: &ProjectWorld) -> Vec<OpenPullRequest> {
-    let Some(open_prs) = project.open_prs.as_ref() else {
-        return Vec::new();
-    };
-    let worktrees = project.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
-    open_prs.iter().filter(|pr| worktrees.iter().any(|state| state.worktree.branch == pr.head_ref)).cloned().collect()
 }
 
 impl FactoryStatus {

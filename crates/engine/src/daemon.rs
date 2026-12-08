@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, PassOverlay, ResourceSet, WorldView, is_busy_status};
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
@@ -164,8 +165,6 @@ pub fn run_pass_with(
         &mut summary,
     )?;
     skipped_repos.extend(handover_skipped);
-    mirror::commit_mirror_state(deps, &observed.snapshot, &observed.previous, &skipped_repos)?;
-
     let view = WorldView {
         config,
         snapshot: &observed.snapshot,
@@ -173,6 +172,7 @@ pub fn run_pass_with(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
+    mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     for project in &observed.snapshot.projects {
         if let Observed::Fresh(issues) = &project.issues {
             for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
@@ -593,6 +593,7 @@ impl IssueKickoff<'_> {
     fn fill(&self, template: &str) -> String {
         let issue_id = self.issue.issue_id.to_string();
         template
+            .replace("{{agent_marker}}", &AgentMarker::for_issue(&self.issue.issue_id).to_string())
             .replace("{{issue_id}}", &issue_id)
             .replace("{{issue_arg}}", issue_id.trim_start_matches('#'))
             .replace("{{repo}}", &self.issue.repo.to_string())
@@ -653,7 +654,48 @@ mod tests {
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
         assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
+        assert!(
+            prompt.contains("End every comment you post on the forge with `<!-- egregore:agent issue-12 -->`."),
+            "{prompt}"
+        );
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_checks_the_default_branch_first_and_resolves_an_already_solved_issue() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        let check = prompt.find("## Before you change anything").expect("check section");
+        let implement = prompt.find("Follow `implementation-flow`").expect("implementation steps");
+        assert!(check < implement, "the check comes before implementing: {prompt}");
+        assert!(prompt.contains("Run `git fetch origin trunk` and read `origin/trunk`."), "{prompt}");
+        assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
+        assert!(
+            prompt
+                .contains("lists each acceptance criterion with the commit, pull request, file, or test that meets it"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("`egregore resolve 12 --file <path>`"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
+
+        assert!(
+            prompt.contains(
+                "Leave the pull request open once you open it, whatever review triage decides. Never merge it."
+            ),
+            "{prompt}"
+        );
+        let prompt_lowercase = prompt.to_lowercase();
+        assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
+        assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
     }
 
     #[test]

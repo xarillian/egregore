@@ -60,6 +60,13 @@ impl WorktreeManager for LocalWorktreeManager {
         Ok(parse_commit_log(&log))
     }
 
+    fn has_commits_beyond(&self, worktree: &Path, base: &str) -> Result<bool> {
+        let count = run_git(worktree, &["rev-list", "--count", &format!("{base}..HEAD")])?;
+        let count: u64 =
+            count.trim().parse().map_err(|err| Error::Git(format!("git rev-list --count printed `{count}`: {err}")))?;
+        Ok(count > 0)
+    }
+
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {
         let root = main_checkout_root(repo_path)?;
         let wt_str = worktree.to_string_lossy().into_owned();

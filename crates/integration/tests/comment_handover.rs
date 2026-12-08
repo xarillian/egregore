@@ -1,0 +1,460 @@
+//! The daemon hands each new comment on a pull request or issue to the agent working on it: it messages an idle agent,
+//! launches one in the checkout when none runs, skips readers and the agent's own comments, and hands each comment
+//! over once, even after a restart.
+
+mod support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::ports::{CodeForge, IssueTracker, LedgerStore, ProjectMirrorState, RepoId};
+use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines};
+
+/// 2026-12-04T12:00:00Z.
+const NOW: u64 = 1_796_385_600;
+/// 2026-12-04T11:00:00Z, the cursor a previous pass left.
+const CURSOR: u64 = NOW - 3_600;
+const POSTED_AT: &str = "2026-12-04T11:30:00Z";
+const BRANCH: &str = "egregore/issue-30";
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Copy)]
+enum Forge {
+    GitHub,
+    GitLab,
+}
+
+struct Factory {
+    repo: TempRepo,
+    worktree: PathBuf,
+    server: MockServer,
+    forge: Forge,
+}
+
+impl Factory {
+    /// Builds a project with an `egregore/issue-30` worktree whose forge answers with `server`.
+    fn new(prefix: &str, forge: Forge, server: MockServer) -> TestResult<Self> {
+        let repo = TempRepo::new(prefix)?;
+        support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
+        if matches!(forge, Forge::GitLab) {
+            repo.write(
+                ".agents/egregore.toml",
+                "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+            )?;
+        }
+        repo.write("README.md", "ok\n")?;
+        repo.init_git_with_base("main")?;
+        let worktree = fs::canonicalize(&repo.path)?.join(".agents/worktrees/issue-30");
+        repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &worktree.display().to_string()])?;
+        write_fake_hc(&repo.path)?;
+        let factory = Self { repo, worktree, server, forge };
+        factory.set_agent(None)?;
+        factory.rewind_cursor()?;
+        Ok(factory)
+    }
+
+    /// Lists one agent terminal in the worktree with `status`, or none.
+    fn set_agent(&self, status: Option<&str>) -> TestResult {
+        let terminals: Vec<_> = status
+            .into_iter()
+            .map(|status| serde_json::json!({ "address": "t30", "cwd": self.worktree, "status": status }))
+            .collect();
+        fs::write(self.repo.path.join("terminals.json"), serde_json::json!({ "terminals": terminals }).to_string())?;
+        Ok(())
+    }
+
+    /// Sets the comment cursor before the test's comments, as a pass that ran an hour ago leaves it. Rewinding after a
+    /// pass lists the same comments again, as a restarted daemon whose cursor another comment held back would.
+    fn rewind_cursor(&self) -> TestResult {
+        let state = ProjectMirrorState {
+            comments_cursor: Some(CURSOR),
+            closed_prs_cursor: Some(CURSOR),
+            observed_prs: Vec::new(),
+        };
+        self.ledger()?.save_project_mirror(&RepoId::parse("acme/app")?, &state)?;
+        Ok(())
+    }
+
+    fn comments_cursor(&self) -> TestResult<Option<u64>> {
+        Ok(self.ledger()?.load_project_mirror(&RepoId::parse("acme/app")?)?.comments_cursor)
+    }
+
+    /// Runs one daemon pass against a ledger opened afresh, as a restarted daemon would.
+    fn pass(&self) -> TestResult {
+        let config = DaemonConfig::parse(&format!(
+            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
+             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n\
+             default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
+            self.repo.path.display()
+        ))?;
+        let repo = RepoId::parse("acme/app")?;
+        let github = GitHubAdapter::with_urls(
+            repo.clone(),
+            &self.server.base_url,
+            format!("{}/graphql", self.server.base_url),
+            "tok",
+        );
+        let gitlab = GitLabAdapter::with_api_base(repo.clone(), format!("{}/api/v4", self.server.base_url), "glpat");
+        let (tracker, forge): (&dyn IssueTracker, &dyn CodeForge) = match self.forge {
+            Forge::GitHub => (&github, &github),
+            Forge::GitLab => (&gitlab, &gitlab),
+        };
+        let projects = [ProjectHandle {
+            repo,
+            path: self.repo.path.clone(),
+            config: ProjectConfig::load_from_repo(&self.repo.path)?,
+            tracker,
+            forge,
+        }];
+        let launcher = HerdrAdapter::with_bin(
+            self.repo.path.join("fake_hc.sh").display().to_string(),
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+        );
+        let ledger = self.ledger()?;
+        let log = daemon_log_in(&self.repo.path)?;
+        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        run_pass(&config, &projects, &deps, 14, NOW)?;
+        Ok(())
+    }
+
+    fn ledger(&self) -> TestResult<SqliteLedger> {
+        Ok(SqliteLedger::open(&self.repo.path.join("egregore.db"))?)
+    }
+
+    fn sends(&self) -> TestResult<Vec<String>> {
+        entries(&self.repo.path.join("sends.log"), "end-of-send\n")
+    }
+
+    fn launches(&self) -> TestResult<Vec<String>> {
+        entries(&self.repo.path.join("runs.log"), "end-of-run\n")
+    }
+
+    fn log_messages(&self) -> TestResult<Vec<String>> {
+        let stdout = fs::read_to_string(self.repo.path.join("stdout"))?;
+        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+    }
+}
+
+fn entries(path: &Path, separator: &str) -> TestResult<Vec<String>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    Ok(fs::read_to_string(path)?.split(separator).filter(|entry| !entry.is_empty()).map(str::to_owned).collect())
+}
+
+fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
+    let at = dir.display();
+    let script = format!(
+        r#"#!/usr/bin/env sh
+set -eu
+cmd=$1
+shift
+case "$cmd" in
+  ls) cat '{at}/terminals.json' ;;
+  get) echo '{{"address":"t31","parent":null,"status":{{"state":"working","msg":"reading comments"}},"labels":{{}}}}' ;;
+  send) printf '%s\n' "$*" end-of-send >> '{at}/sends.log' ;;
+  run) printf '%s\n' "$*" end-of-run >> '{at}/runs.log' ;;
+esac
+"#
+    );
+    create_executable_script(dir, "fake_hc.sh", &script)
+}
+
+/// Whether the issue branch has an open pull request yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Branch {
+    WithPullRequest,
+    IssueOnly,
+}
+
+/// Comments a GitHub fake serves, by the list each one belongs to.
+#[derive(Clone, Default)]
+struct GitHubComments {
+    conversation: Vec<serde_json::Value>,
+    inline: Vec<serde_json::Value>,
+}
+
+/// Serves a GitHub project where pull request 31 is open from `egregore/issue-30` with green CI, `maintainer` may
+/// write, and `reader` may only read.
+fn github(comments: GitHubComments, branch: Branch) -> std::io::Result<MockServer> {
+    MockServer::start(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+        ),
+        ("GET", p) if p.contains("/pulls?head=") => {
+            let prs = if branch == Branch::WithPullRequest { serde_json::json!([{ "state": "open", "merged_at": null }]) } else { serde_json::json!([]) };
+            (200, prs.to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/acme/app/issues/comments?since=") => {
+            (200, serde_json::Value::from(comments.conversation.clone()).to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/acme/app/pulls/comments?since=") => {
+            (200, serde_json::Value::from(comments.inline.clone()).to_string())
+        }
+        ("GET", "/repos/acme/app/collaborators/maintainer/permission") => (200, r#"{"permission":"write"}"#.to_owned()),
+        ("GET", "/repos/acme/app/collaborators/reader/permission") => (200, r#"{"permission":"read"}"#.to_owned()),
+        ("GET", p)
+            if p.contains("/pulls?state=closed")
+                || p.contains("/issues?state=closed")
+                || p.contains("/comments?since=")
+                || p.contains("/reviews?") =>
+        {
+            (200, "[]".to_owned())
+        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+            let nodes = if branch == Branch::WithPullRequest { vec![open_pull_request()] } else { Vec::new() };
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
+        }
+        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+        ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        _ => (404, "{}".to_owned()),
+    }
+    })
+}
+
+fn open_pull_request() -> serde_json::Value {
+    serde_json::json!({
+        "number": 31,
+        "title": "Add the flag",
+        "headRefOid": "sha-31",
+        "headRefName": BRANCH,
+        "baseRefName": "main",
+        "labels": { "nodes": [] },
+        "commits": { "nodes": [{ "commit": {
+            "status": null,
+            "checkSuites": { "nodes": [{
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "createdAt": "2026-12-04T10:00:00Z",
+                "updatedAt": "2026-12-04T10:05:00Z",
+                "workflowRun": { "url": "https://ci.example/31", "workflow": { "name": "CI" } }
+            }] }
+        } }] }
+    })
+}
+
+fn inline_comment(id: u64, author: &str, body: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "pull_request_url": "https://api.github.com/repos/acme/app/pulls/31",
+        "html_url": format!("https://github.com/acme/app/pull/31#discussion_r{id}"),
+        "body": body,
+        "created_at": POSTED_AT,
+        "user": { "login": author },
+        "path": "src/flag.rs",
+        "line": 12,
+        "original_line": 12
+    })
+}
+
+fn issue_comment(id: u64, author: &str, body: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "issue_url": "https://api.github.com/repos/acme/app/issues/30",
+        "html_url": format!("https://github.com/acme/app/issues/30#issuecomment-{id}"),
+        "body": body,
+        "created_at": POSTED_AT,
+        "user": { "login": author }
+    })
+}
+
+#[test]
+fn an_inline_review_comment_reaches_the_idle_agent_once_even_after_a_restart() -> TestResult {
+    let comments = GitHubComments {
+        inline: vec![inline_comment(501, "maintainer", "Name this flag --dry-run.")],
+        ..Default::default()
+    };
+    let factory = Factory::new("comment-idle", Forge::GitHub, github(comments, Branch::WithPullRequest)?)?;
+    factory.set_agent(Some("idle"))?;
+
+    factory.pass()?;
+
+    let sends = factory.sends()?;
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0].starts_with("t30 New comments on acme/app pull request #31 and issue #30"), "{}", sends[0]);
+    assert!(sends[0].contains("1. maintainer, inline review comment, https://github.com/acme/app/pull/31#discussion_r501, src/flag.rs line 12"), "{}", sends[0]);
+    assert!(sends[0].contains("   > Name this flag --dry-run."), "{}", sends[0]);
+    assert!(sends[0].contains("<!-- egregore:agent issue-30 -->"), "{}", sends[0]);
+    assert!(factory.launches()?.is_empty());
+    let messages = factory.log_messages()?;
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.starts_with("Handed 1 comment on acme/app pull request #31 and issue #30 to terminal t30")),
+        "{messages:?}"
+    );
+    assert_eq!(factory.comments_cursor()?, Some(NOW));
+
+    factory.rewind_cursor()?;
+    factory.pass()?;
+
+    assert_eq!(factory.sends()?.len(), 1, "a restarted daemon must not hand the comment over again");
+    Ok(())
+}
+
+#[test]
+fn a_comment_waits_for_a_busy_agent_and_holds_the_cursor_until_it_lands() -> TestResult {
+    let comments =
+        GitHubComments { inline: vec![inline_comment(502, "maintainer", "Add a test.")], ..Default::default() };
+    let factory = Factory::new("comment-busy", Forge::GitHub, github(comments, Branch::WithPullRequest)?)?;
+    factory.set_agent(Some("working"))?;
+
+    factory.pass()?;
+
+    assert!(factory.sends()?.is_empty());
+    assert!(factory.launches()?.is_empty());
+    assert_eq!(factory.comments_cursor()?, Some(1_796_383_800), "the cursor stops at the waiting comment");
+
+    factory.set_agent(Some("done"))?;
+    factory.pass()?;
+
+    assert_eq!(factory.sends()?.len(), 1);
+    assert_eq!(factory.comments_cursor()?, Some(NOW));
+    Ok(())
+}
+
+#[test]
+fn an_issue_comment_with_no_live_agent_launches_one_in_the_issue_worktree_once() -> TestResult {
+    let comments = GitHubComments {
+        conversation: vec![issue_comment(601, "maintainer", "Also cover the config file.")],
+        ..Default::default()
+    };
+    let factory = Factory::new("comment-launch", Forge::GitHub, github(comments, Branch::IssueOnly)?)?;
+
+    factory.pass()?;
+
+    let launches = factory.launches()?;
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains(&format!("--cwd {}", factory.worktree.display())), "{}", launches[0]);
+    assert!(launches[0].contains("Answer comments on issue #30 (acme/app)"), "{}", launches[0]);
+    assert!(launches[0].contains("   > Also cover the config file."), "{}", launches[0]);
+    assert!(launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", launches[0]);
+    assert!(!launches[0].contains("{{"), "{}", launches[0]);
+    assert!(factory.sends()?.is_empty());
+    let messages = factory.log_messages()?;
+    assert!(
+        messages.iter().any(|m| m.starts_with("Handed 1 comment on acme/app issue #30 to a new agent")),
+        "{messages:?}"
+    );
+
+    factory.rewind_cursor()?;
+    factory.pass()?;
+
+    assert_eq!(factory.launches()?.len(), 1, "the same comment must not launch a second agent");
+    Ok(())
+}
+
+#[test]
+fn comments_from_a_reader_and_from_the_agent_itself_are_skipped_once() -> TestResult {
+    let comments = GitHubComments {
+        conversation: vec![
+            issue_comment(701, "reader", "Please add dark mode."),
+            issue_comment(702, "maintainer", "Done.\n\n<!-- egregore:agent issue-30 -->"),
+        ],
+        ..Default::default()
+    };
+    let factory = Factory::new("comment-skip", Forge::GitHub, github(comments, Branch::WithPullRequest)?)?;
+    factory.set_agent(Some("idle"))?;
+
+    factory.pass()?;
+
+    let messages = factory.log_messages()?;
+    let skipped = |url: &str| messages.iter().filter(|m| m.starts_with(&format!("Skipped comment {url} "))).count();
+    assert_eq!(skipped("https://github.com/acme/app/issues/30#issuecomment-701"), 1, "{messages:?}");
+    assert_eq!(skipped("https://github.com/acme/app/issues/30#issuecomment-702"), 1, "{messages:?}");
+    assert!(messages.iter().any(|m| m.ends_with("by reader, who lacks write access.")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.ends_with("because it is the agent's own comment.")), "{messages:?}");
+    assert!(factory.sends()?.is_empty());
+    assert!(factory.launches()?.is_empty());
+
+    factory.rewind_cursor()?;
+    factory.pass()?;
+
+    let messages = factory.log_messages()?;
+    assert!(!messages.iter().any(|m| m.starts_with("Skipped comment")), "a skip is logged once: {messages:?}");
+    assert!(factory.sends()?.is_empty());
+    Ok(())
+}
+
+/// Serves a GitLab project where merge request 8 is open from `egregore/issue-30` with a passing pipeline, and its one
+/// discussion is a `DiffNote` by a Developer.
+fn gitlab() -> std::io::Result<MockServer> {
+    MockServer::start(|req| {
+        match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v4/projects/acme%2Fapp/merge_requests?state=opened&per_page=50") => (
+            200,
+            serde_json::json!([{
+                "iid": 8,
+                "title": "Add the flag",
+                "sha": "sha-8",
+                "source_branch": BRANCH,
+                "target_branch": "main",
+                "labels": []
+            }])
+            .to_string(),
+        ),
+        ("GET", p) if p.starts_with("/api/v4/projects/acme%2Fapp/merge_requests?source_branch=") => {
+            (200, r#"[{"iid":8,"state":"opened"}]"#.to_owned())
+        }
+        ("GET", p) if p.contains("/pipelines?") => (
+            200,
+            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T10:00:00Z" }]).to_string(),
+        ),
+        ("GET", "/api/v4/projects/acme%2Fapp/merge_requests/8/discussions?per_page=100&page=1") => (
+            200,
+            serde_json::json!([{
+                "individual_note": false,
+                "notes": [{
+                    "id": 901,
+                    "type": "DiffNote",
+                    "body": "Rename this.",
+                    "created_at": POSTED_AT,
+                    "system": false,
+                    "author": { "id": 44, "username": "developer" },
+                    "position": { "new_path": "src/flag.rs", "new_line": 7, "old_path": "src/flag.rs", "old_line": null }
+                }]
+            }])
+            .to_string(),
+        ),
+        ("GET", "/api/v4/projects/acme%2Fapp/members/all/44") => (200, r#"{"access_level":30}"#.to_owned()),
+        ("GET", p) if p.contains("/statuses") || p.contains("/discussions?") || p.contains("/issues?") || p.contains("/merge_requests?state=all") => {
+            (200, "[]".to_owned())
+        }
+        _ => (404, "{}".to_owned()),
+    }
+    })
+}
+
+#[test]
+fn a_gitlab_diff_note_by_a_developer_reaches_the_idle_agent_with_its_file_and_line() -> TestResult {
+    let factory = Factory::new("comment-gitlab", Forge::GitLab, gitlab()?)?;
+    factory.set_agent(Some("idle"))?;
+
+    factory.pass()?;
+
+    let sends = factory.sends()?;
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    let base = &factory.server.base_url;
+    assert!(
+        sends[0].contains(&format!(
+            "1. developer, inline review comment, {base}/acme/app/-/merge_requests/8#note_901, src/flag.rs line 7"
+        )),
+        "{}",
+        sends[0]
+    );
+    assert!(sends[0].contains("   > Rename this."), "{}", sends[0]);
+    Ok(())
+}
