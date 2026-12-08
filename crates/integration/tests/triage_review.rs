@@ -1,5 +1,6 @@
 mod support;
 
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -10,12 +11,11 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::daemon::effect::EffectKey;
 use egregore_domain::error::Error;
-use std::cell::RefCell;
-
 use egregore_domain::ports::{
-    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RepoId, RunRecord,
-    SnagInput, SnagRecord, TriageVerdictRecord,
+    ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId,
+    RunRecord, SnagInput, SnagRecord, TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
@@ -1039,6 +1039,26 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn digest_snapshot(&self, _since: Option<&str>) -> Result<DigestSnapshot, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn is_effect_applied(&self, _key: &EffectKey) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_effect(&self, _key: &EffectKey, _applied_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn count_effects(&self, _kind: &str, _subject: &str) -> Result<u64, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn load_project_mirror(&self, _repo: &RepoId) -> Result<ProjectMirrorState, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn save_project_mirror(&self, _repo: &RepoId, _state: &ProjectMirrorState) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

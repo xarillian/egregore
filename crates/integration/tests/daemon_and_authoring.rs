@@ -183,7 +183,15 @@ esac
             serde_json::json!([{ "state": "closed", "merged_at": null }]).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
-        // Ready issues on green repo: #10 is blocked, #11 is ready P1
+        // Open issues and open PRs on green/red repos
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+        ),
+        ("POST", "/graphql") if req.body.contains("\"red\"") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
+        ),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
@@ -196,7 +204,7 @@ esac
                                     "title": "Blocked p0",
                                     "createdAt": "2026-12-01T00:00:00Z",
                                     "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p0" }] },
+                                    "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] }
                                 },
                                 {
@@ -204,7 +212,7 @@ esac
                                     "title": "Eligible p1",
                                     "createdAt": "2026-12-02T00:00:00Z",
                                     "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p1" }] },
+                                    "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [] }
                                 }
                             ]
@@ -382,6 +390,10 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+        ),
         _ => (404, "{}".to_owned()),
     })
     .expect("github mock");
@@ -395,6 +407,7 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
                 "priority": 2,
                 "createdAt": "2026-12-02T00:00:00Z",
                 "branchName": "ops-7-ready-work",
+                "state": { "name": "Agent Queue" },
                 "labels": { "nodes": [] },
                 "inverseRelations": { "nodes": [] }
             }] } })
