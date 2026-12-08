@@ -49,7 +49,21 @@ fn collect_status_reports_agents_stalled_unpushed_queue_and_factory_prs_without_
 
     std::fs::write(wt_stalled.join("one.txt"), "1\n").expect("write one");
     let git_in_wt7 = |args: &[&str]| {
-        std::process::Command::new("git").args(args).current_dir(&wt_stalled).output().expect("git output")
+        std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Egregore Test",
+                "-c",
+                "user.email=test@egregore.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&wt_stalled)
+            .output()
+            .expect("git output")
     };
     assert!(git_in_wt7(&["add", "-A"]).status.success());
     assert!(git_in_wt7(&["commit", "--quiet", "-m", "feat: first half"]).status.success());
