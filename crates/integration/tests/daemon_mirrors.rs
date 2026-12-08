@@ -587,7 +587,10 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ),
         ("GET", p) if p.contains("/issues?state=opened") => (200, "[]".to_owned()),
         ("GET", p) if p.ends_with("/links") => (200, "[]".to_owned()),
-        ("GET", "/api/v4/projects/group%2Fapp/merge_requests?state=opened&per_page=50") => (
+        (
+            "GET",
+            "/api/v4/projects/group%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true",
+        ) => (
             200,
             serde_json::json!([{
                 "iid": 8,
@@ -610,6 +613,9 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
         ),
         ("GET", "/api/v4/projects/group%2Fapp/repository/statuses/sha-8?name=Review%20triage&per_page=20") => {
             (200, serde_json::json!([{ "id": 1, "status": "success", "description": "Pass" }]).to_string())
+        }
+        ("GET", "/api/v4/projects/group%2Fapp/merge_requests/8/discussions?per_page=100&page=1") => {
+            (200, serde_json::json!([{ "notes": [{ "resolvable": true, "resolved": true }] }]).to_string())
         }
         ("GET", p) if p.contains("/merge_requests?state=all") => (
             200,

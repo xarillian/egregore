@@ -127,7 +127,7 @@ fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus) -
 
 #[cfg(test)]
 mod tests {
-    use egregore_domain::ports::{CommitStatus, HeadCi, OpenPullRequest, RepoId, StatusVerdict};
+    use egregore_domain::ports::{CommitStatus, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
     use super::verdict_message;
 
@@ -145,6 +145,8 @@ mod tests {
     fn the_message_names_the_pull_request_its_head_the_verdict_and_the_triage_run() {
         let repo = RepoId::parse("acme/app").expect("slug");
         let pr = OpenPullRequest {
+            mergeable: Mergeability::Unknown,
+            unresolved_threads: false,
             number: 106,
             title: "Fix 106".to_owned(),
             head_sha: "abc123".to_owned(),

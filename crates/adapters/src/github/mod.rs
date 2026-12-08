@@ -6,17 +6,17 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::AutoMergeMode;
+use egregore_domain::config::MergeMethod;
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue,
     ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
-    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
-    IssueReadinessState, IssueTracker, IssueTransition, LabelActor, LabelChangeKind, OpenPullRequest, PrReview,
-    PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy,
-    StatusVerdict, TrackerIssue, WatchedTargets,
+    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent,
+    IssueId, IssueReadinessState, IssueTracker, IssueTransition, LabelActor, LabelChangeKind, Mergeability,
+    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
+    RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -215,6 +215,10 @@ impl GitHubAdapter {
             .body_mut()
             .read_json::<Resp>()
             .map_err(|err| Error::Forge(format!("{method} {path} returned invalid JSON: {err}")))
+    }
+
+    fn rest_put_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        self.apply_headers(self.agent.put(&format!("{}{path}", self.rest_base_url)))
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
@@ -627,6 +631,30 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
+    fn branch_head_sha(&self, branch: &str) -> Result<String> {
+        let path = format!("{}/branches/{}", self.repo_path(), crate::encode_path_segment(branch));
+        let branch: RestBranchHead = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(branch.commit.sha)
+    }
+
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool> {
+        let path = format!("{}/compare/{ancestor}...{descendant}", self.repo_path());
+        let comparison: RestComparison = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(comparison.behind_by == 0)
+    }
+
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/merge", self.repo_path());
+        let payload = serde_json::json!({ "sha": head_sha, "merge_method": rest_merge_method(method) });
+        crate::put_head_guarded(self.rest_put_request(&path), &path, &payload, Some(409))
+    }
+
+    fn update_pull_request_branch(&self, number: u64, expected_head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("{}/pulls/{number}/update-branch", self.repo_path());
+        let payload = serde_json::json!({ "expected_head_sha": expected_head_sha });
+        crate::put_head_guarded(self.rest_put_request(&path), &path, &payload, Some(422))
+    }
+
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let query = r"
             query($owner: String!, $name: String!) {
@@ -639,6 +667,9 @@ impl CodeForge for GitHubAdapter {
                     headRefOid
                     headRefName
                     baseRefName
+                    isDraft
+                    mergeable
+                    reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
                     labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 25) {
                       nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
@@ -676,6 +707,7 @@ impl CodeForge for GitHubAdapter {
             let head_commit = pr.commits.nodes.into_iter().next().map(|n| n.commit);
             let ci = parse_graphql_head_ci(head_commit.as_ref())?;
             let review_triage = head_commit.as_ref().and_then(parse_graphql_review_triage);
+            let unresolved_threads = pr.review_threads.has_unresolved();
             out.push(OpenPullRequest {
                 number: pr.number,
                 title: pr.title,
@@ -687,6 +719,8 @@ impl CodeForge for GitHubAdapter {
                 review_triage,
                 body: pr.body,
                 label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes),
+                mergeable: if pr.is_draft { Mergeability::Blocked } else { parse_mergeable(pr.mergeable.as_deref()) },
+                unresolved_threads,
             });
         }
         Ok(out)
@@ -806,22 +840,6 @@ impl CodeForge for GitHubAdapter {
             "bypass_actors": [RestBypassActor::repository_admin()],
         });
         let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
-        Ok(())
-    }
-
-    fn enable_auto_merge(&self, pr_node_id: &str, mode: AutoMergeMode) -> Result<()> {
-        let Some(method) = mode.graphql_method() else {
-            return Ok(());
-        };
-        let query = r"
-            mutation($id: ID!, $method: PullRequestMergeMethod!) {
-              enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) {
-                pullRequest { number }
-              }
-            }
-        ";
-        let variables = serde_json::json!({ "id": pr_node_id, "method": method });
-        let _: serde_json::Value = self.graphql(query, &variables)?;
         Ok(())
     }
 
@@ -1066,50 +1084,94 @@ fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Result<HeadCi>
     let Some(commit) = commit else {
         return Ok(HeadCi::Unfinished);
     };
-    let suites: Vec<(&GraphQlCheckSuite, String, &str)> = commit
+    let suites = workflow_suites(commit);
+    let has_newer_run = suites.iter().any(|run| !run.is_completed());
+    let latest = latest_completed_per_workflow(&suites);
+    if let Some(failed) = latest.iter().filter(|run| run.concluded("failure")).max_by_key(|run| run.finished_at) {
+        let failed_at_epoch_secs = failed
+            .finished_at
+            .ok_or_else(|| Error::Forge(format!("workflow run {} has an unreadable time", failed.url)))?;
+        return Ok(HeadCi::Failed(CiFailure {
+            workflow_name: failed.workflow_name.to_owned(),
+            run_url: failed.url.to_owned(),
+            failed_at_epoch_secs,
+            has_newer_run,
+        }));
+    }
+    if has_newer_run || latest.is_empty() {
+        return Ok(HeadCi::Unfinished);
+    }
+    let unsuccessful = latest.iter().filter(|run| !run.concluded("success")).max_by_key(|run| run.finished_at);
+    match unsuccessful.and_then(|run| run.suite.conclusion.as_deref()) {
+        Some(conclusion) => Ok(HeadCi::Other(conclusion.to_ascii_lowercase())),
+        None => Ok(HeadCi::Passed),
+    }
+}
+
+/// Workflow run on a pull request's head, read from its check suite.
+struct WorkflowSuite<'a> {
+    suite: &'a GraphQlCheckSuite,
+    workflow_name: &'a str,
+    url: &'a str,
+    /// When the suite last changed, or `None` when the forge wrote an unreadable time.
+    finished_at: Option<u64>,
+}
+
+impl WorkflowSuite<'_> {
+    fn is_completed(&self) -> bool {
+        self.suite.conclusion.is_some() && self.suite.status.eq_ignore_ascii_case("COMPLETED")
+    }
+
+    fn concluded(&self, conclusion: &str) -> bool {
+        self.suite.conclusion.as_deref().is_some_and(|seen| seen.eq_ignore_ascii_case(conclusion))
+    }
+}
+
+/// Returns the head's workflow runs, leaving out `Review triage`, which judges the pull request rather than building it.
+fn workflow_suites(commit: &GraphQlPrHeadCommit) -> Vec<WorkflowSuite<'_>> {
+    commit
         .check_suites
         .nodes
         .iter()
         .filter_map(|suite| {
             let run = suite.workflow_run.as_ref()?;
             let workflow_name = run.workflow.as_ref().map_or("CI", |wf| wf.name.as_str());
-            if workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE) {
-                return None;
-            }
-            Some((suite, workflow_name.to_owned(), run.url.as_str()))
-        })
-        .collect();
-
-    let has_newer_run =
-        suites.iter().any(|(s, _, _)| s.conclusion.is_none() || !s.status.eq_ignore_ascii_case("COMPLETED"));
-    let latest = suites
-        .into_iter()
-        .enumerate()
-        .filter(|(_, (s, _, _))| s.conclusion.is_some())
-        .max_by_key(|(idx, (s, _, _))| {
-            let ts = s.updated_at.as_deref().unwrap_or(&s.created_at);
-            (crate::parse_rfc3339_epoch_secs(ts).unwrap_or(0), *idx)
-        })
-        .map(|(_, entry)| entry);
-
-    let Some((suite, workflow_name, run_url)) = latest else {
-        return Ok(HeadCi::Unfinished);
-    };
-    let conclusion = suite.conclusion.as_deref().unwrap_or_default().to_ascii_lowercase();
-    match conclusion.as_str() {
-        "success" => Ok(HeadCi::Passed),
-        "failure" => {
-            let failed_at = suite.updated_at.as_deref().unwrap_or(&suite.created_at);
-            let failed_at_epoch_secs = crate::parse_rfc3339_epoch_secs(failed_at)
-                .ok_or_else(|| Error::Forge(format!("workflow run {run_url} has an unreadable time")))?;
-            Ok(HeadCi::Failed(CiFailure {
+            let finished_at = crate::parse_rfc3339_epoch_secs(suite.updated_at.as_deref().unwrap_or(&suite.created_at));
+            (!workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE)).then_some(WorkflowSuite {
+                suite,
                 workflow_name,
-                run_url: run_url.to_owned(),
-                failed_at_epoch_secs,
-                has_newer_run,
-            }))
+                url: run.url.as_str(),
+                finished_at,
+            })
+        })
+        .collect()
+}
+
+/// Returns each workflow's latest completed run, so a workflow that passed later cannot hide another that failed.
+fn latest_completed_per_workflow<'a>(suites: &'a [WorkflowSuite<'a>]) -> Vec<&'a WorkflowSuite<'a>> {
+    let mut latest: BTreeMap<&str, &WorkflowSuite<'_>> = BTreeMap::new();
+    for run in suites.iter().filter(|run| run.is_completed()) {
+        let newer = latest.get(run.workflow_name).is_none_or(|seen| run.finished_at >= seen.finished_at);
+        if newer {
+            latest.insert(run.workflow_name, run);
         }
-        _ => Ok(HeadCi::Other(conclusion)),
+    }
+    latest.into_values().collect()
+}
+
+const fn rest_merge_method(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "merge",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
+    }
+}
+
+fn parse_mergeable(mergeable: Option<&str>) -> Mergeability {
+    match mergeable {
+        Some("MERGEABLE") => Mergeability::Clean,
+        Some("CONFLICTING") => Mergeability::Conflicting,
+        Some(_) | None => Mergeability::Unknown,
     }
 }
 
@@ -1586,12 +1648,54 @@ struct GraphQlOpenPr {
     head_ref_oid: String,
     head_ref_name: String,
     base_ref_name: String,
+    #[serde(default)]
+    is_draft: bool,
+    /// `MERGEABLE`, `CONFLICTING`, or `UNKNOWN`. Optional so that a response without it reads as unknown.
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    review_threads: GraphQlReviewThreads,
     labels: Nodes<NamedNode>,
     #[serde(default)]
     labeled: Nodes<GraphQlLabelEvent>,
     #[serde(default)]
     unlabeled: Nodes<GraphQlLabelEvent>,
     commits: Nodes<GraphQlCommitNode>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlReviewThreads {
+    total_count: usize,
+    nodes: Vec<GraphQlReviewThread>,
+}
+
+impl GraphQlReviewThreads {
+    /// Counts a thread beyond the first page as unresolved, since nothing read says otherwise.
+    fn has_unresolved(&self) -> bool {
+        self.total_count > self.nodes.len() || self.nodes.iter().any(|thread| !thread.is_resolved)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphQlReviewThread {
+    is_resolved: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestBranchHead {
+    commit: RestCommitSha,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestCommitSha {
+    sha: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestComparison {
+    behind_by: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1640,7 +1744,79 @@ struct GraphQlWorkflowRun {
 mod tests {
     use egregore_domain::ports::{LabelActor, LabelChangeKind};
 
-    use super::{GraphQlLabelEvent, last_ready_marker, latest_label_actors};
+    use egregore_domain::ports::HeadCi;
+
+    use super::{
+        GraphQlLabelEvent, GraphQlPrHeadCommit, last_ready_marker, latest_label_actors, parse_graphql_head_ci,
+    };
+
+    /// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
+    fn head(suites: &[(&str, &str, Option<&str>, &str)]) -> GraphQlPrHeadCommit {
+        let nodes: Vec<serde_json::Value> = suites
+            .iter()
+            .map(|(workflow, status, conclusion, at)| {
+                serde_json::json!({
+                    "status": status,
+                    "conclusion": conclusion,
+                    "createdAt": "2026-12-08T10:00:00Z",
+                    "updatedAt": at,
+                    "workflowRun": { "url": format!("https://ci.example/{workflow}"), "workflow": { "name": workflow } },
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "checkSuites": { "nodes": nodes } })).expect("head commit")
+    }
+
+    fn ci(suites: &[(&str, &str, Option<&str>, &str)]) -> HeadCi {
+        parse_graphql_head_ci(Some(&head(suites))).expect("head CI")
+    }
+
+    #[test]
+    fn a_head_passes_only_when_every_workflow_passed_and_none_still_runs() {
+        let passed = ci(&[
+            ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:00:00Z"),
+            ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+        ]);
+        let running = ci(&[
+            ("CI", "IN_PROGRESS", None, "2026-12-08T11:00:00Z"),
+            ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+        ]);
+
+        assert_eq!(passed, HeadCi::Passed);
+        assert_eq!(running, HeadCi::Unfinished);
+    }
+
+    #[test]
+    fn a_failed_workflow_is_not_hidden_by_another_that_passed_later() {
+        let head_ci = ci(&[
+            ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+            ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+        ]);
+
+        let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
+        assert_eq!((failure.workflow_name.as_str(), failure.has_newer_run), ("CI", false));
+    }
+
+    #[test]
+    fn a_workflow_that_passed_on_a_later_run_no_longer_fails_the_head() {
+        let head_ci = ci(&[
+            ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+            ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:10:00Z"),
+        ]);
+
+        assert_eq!(head_ci, HeadCi::Passed);
+    }
+
+    #[test]
+    fn a_failure_with_a_run_still_going_reports_the_newer_run() {
+        let head_ci = ci(&[
+            ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+            ("CI", "QUEUED", None, "2026-12-08T11:10:00Z"),
+        ]);
+
+        let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
+        assert!(failure.has_newer_run);
+    }
 
     fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
         let nodes = changes

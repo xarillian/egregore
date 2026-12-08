@@ -10,8 +10,7 @@ use std::fmt;
 use crate::config::TrackerKind;
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{EffectKey, Intent};
-use crate::daemon::implementing_agent::ImplementingAgent;
-use crate::daemon::reconciler::{Reconciler, Slots};
+use crate::daemon::reconciler::{BranchHandover, Reconciler, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 
@@ -262,18 +261,12 @@ fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReaso
 }
 
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> Option<Intent> {
-    match world.implementing_agent(&batch.repo, &batch.branch)? {
-        ImplementingAgent::Ready(terminal) => {
-            slots.occupy_terminal(terminal);
-            Some(Intent::message_comments(batch, terminal.address.clone()))
+    Some(match slots.hand_over_on_branch(world, &batch.repo, &batch.branch)? {
+        BranchHandover::Message(terminal) => Intent::message_comments(batch, terminal),
+        BranchHandover::Launch(checkout, harness, model, effort) => {
+            Intent::launch_for_comments(batch, checkout, harness, model, effort)
         }
-        ImplementingAgent::Absent => {
-            let checkout = world.checkout_for_branch(&batch.repo, &batch.branch)?.path.clone();
-            let (harness, model, effort) = slots.take_repair_harness(world, &batch.repo)?;
-            Some(Intent::launch_for_comments(batch, checkout, harness, model, effort))
-        }
-        ImplementingAgent::Busy => None,
-    }
+    })
 }
 
 /// Branch a comment goes to, what the agent there works for, and the title of that work.
@@ -343,7 +336,7 @@ mod tests {
         AgentMarker, BranchWork, CommentBatch, CommentHandover, SkipReason, comment_key, format_comment_message,
         watched_targets,
     };
-    use crate::config::TrackerKind;
+    use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::{
@@ -352,6 +345,7 @@ mod tests {
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
     use crate::labels::Priority;
+    use crate::ports::Mergeability;
     use crate::ports::{
         Checkout, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadCi, IssueId, OpenPullRequest, RepoId,
         StatusVerdict, TerminalActivity, TerminalInfo, WatchedTargets,
@@ -374,6 +368,8 @@ mod tests {
 
     fn passing_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         OpenPullRequest {
+            mergeable: Mergeability::Unknown,
+            unresolved_threads: false,
             number,
             title: format!("Fix {number}"),
             head_sha: format!("sha-{number}"),
@@ -421,8 +417,11 @@ mod tests {
 
     fn project(open_prs: Vec<OpenPullRequest>, checkouts: Vec<Checkout>, comments: Vec<ForgeComment>) -> ProjectWorld {
         ProjectWorld {
+            auto_merge: AutoMergeMode::Off,
+            merge_state: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
+            forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch: "main".to_owned(),
             default_branch_failure: Observed::Fresh(None),
@@ -504,7 +503,9 @@ mod tests {
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }
-            | Effect::ConcludeStackHandover
+            | Effect::ConcludeHandover
+            | Effect::MergePullRequest { .. }
+            | Effect::UpdatePullRequestBranch { .. }
             | Effect::StopAgent(_) => None,
         }
     }

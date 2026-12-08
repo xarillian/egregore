@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::{Stall, StallNotice, StallReport, StallWatch, Verdict, assess};
-use crate::config::TrackerKind;
+use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
 use crate::daemon::effect::{Effect, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{
@@ -12,8 +12,8 @@ use crate::daemon::world::{
 use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use crate::labels::Priority;
 use crate::ports::{
-    ActivityMark, Checkout, CiFailure, HeadCi, IssueId, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity,
-    TerminalInfo,
+    ActivityMark, Checkout, CiFailure, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
+    TerminalActivity, TerminalInfo,
 };
 
 const NOW: u64 = 1_000_000;
@@ -55,7 +55,9 @@ impl Scene {
         let project = ProjectWorld {
             repo: repo(),
             spec_enabled: true,
+            auto_merge: AutoMergeMode::Off,
             default_branch: "main".to_owned(),
+            forge: ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
@@ -69,6 +71,7 @@ impl Scene {
             ]),
             comments: Observed::Fresh(Vec::new()),
             stacked_prs: Observed::Fresh(Vec::new()),
+            merge_state: Observed::Skipped,
         };
         let terminal = TerminalInfo {
             address: "t-agent".to_owned(),
@@ -185,6 +188,8 @@ fn pull_request(ci: HeadCi) -> OpenPullRequest {
         review_triage: None,
         body: String::new(),
         label_actors: Vec::new(),
+        mergeable: Mergeability::Unknown,
+        unresolved_threads: false,
     }
 }
 
