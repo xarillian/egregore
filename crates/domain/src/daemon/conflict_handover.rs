@@ -127,6 +127,8 @@ mod tests {
             labels: Vec::new(),
             ci: HeadCi::Passed,
             review_triage: None,
+            body: String::new(),
+            label_actors: Vec::new(),
             mergeable: Mergeability::Conflicting,
             unresolved_threads: false,
         }

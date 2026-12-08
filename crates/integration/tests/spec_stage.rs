@@ -16,7 +16,7 @@ use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_engine::spec::SpecDesk;
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers, written_field,
 };
 
@@ -57,10 +57,9 @@ fn submit_twice_then_block(
     assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222")?, 0);
     desk.block(repo, issue, "The flag's default contradicts the config schema.")?;
 
-    let stdout = std::fs::read_to_string(logs.path.join("stdout"))?;
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
-    assert!(messages.iter().any(|m| m.ends_with("in claim episode 0, written against bbb222.")), "{stdout}");
-    assert!(messages.iter().any(|m| m.contains("back to under-specified: The flag's default")), "{stdout}");
+    let messages = logged_messages(&logs.path)?;
+    assert!(messages.iter().any(|m| m.ends_with("in claim episode 0, written against bbb222.")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("back to under-specified: The flag's default")), "{messages:?}");
     Ok(ledger)
 }
 
@@ -259,8 +258,7 @@ fn hc_runs(work: &TempRepo) -> std::io::Result<Vec<String>> {
 }
 
 fn daemon_messages(work: &TempRepo) -> std::io::Result<Vec<String>> {
-    let stdout = std::fs::read_to_string(work.path.join("stdout"))?;
-    Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+    logged_messages(&work.path)
 }
 
 #[test]
@@ -355,6 +353,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let [spec_run] = runs.as_slice() else { panic!("one launch: {runs:?}") };
     assert!(spec_run.contains("egregore.stage=spec\n") && spec_run.contains("egregore.issue=#21\n"), "{spec_run}");
     assert!(spec_run.contains("egregore spec submit 21 --file <path>"), "{spec_run}");
+    assert!(spec_run.contains("--name\n(#21) Add a flag\n"), "spec agent heading: {spec_run}");
     let cwd = |run: &str| run.lines().skip_while(|line| *line != "--cwd").nth(1).map(str::to_owned);
     let worktree = cwd(spec_run).expect("spec agent cwd");
     assert!(worktree.ends_with(".agents/worktrees/issue-21"), "{spec_run}");
@@ -398,6 +397,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let runs = hc_runs(&work).expect("hc runs");
     let [_, implement_run] = runs.as_slice() else { panic!("two launches: {runs:?}") };
     assert!(implement_run.contains("egregore.stage=implement\n"), "{implement_run}");
+    assert!(implement_run.contains("--name\n(#21) Add a flag\n"), "implementing agent heading: {implement_run}");
     assert_eq!(cwd(implement_run), Some(worktree.clone()), "same worktree: {implement_run}");
     assert!(implement_run.contains("<summary>Spec</summary>"), "{implement_run}");
     assert!(implement_run.contains("1. Add `--flag`."), "{implement_run}");

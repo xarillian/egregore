@@ -19,7 +19,7 @@ use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_engine::resolve::ResolveDesk;
 use egregore_engine::status::collect_status;
 use support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
 
@@ -54,8 +54,7 @@ fn resolve_claimed(
 
     assert_eq!(desk.resolve(repo, issue, "egregore/issue-21", COMMENT)?, 0);
 
-    let stdout = std::fs::read_to_string(logs.path.join("stdout"))?;
-    Ok((ledger, stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect()))
+    Ok((ledger, logged_messages(&logs.path)?))
 }
 
 fn position(requests: &[RecordedRequest], method: &str, path: &str) -> Option<usize> {
@@ -456,8 +455,8 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
 
     assert_eq!(summary.cleaned_worktrees, std::slice::from_ref(&merged));
     assert!(resolved.exists(), "an unknown comparison keeps the resolved worktree");
-    let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("daemon stdout");
-    assert!(stdout.contains("compare worktree with the default branch"), "{stdout}");
+    let logged = logged_messages(&work.path).expect("daemon log").join("\n");
+    assert!(logged.contains("compare worktree with the default branch"), "{logged}");
 }
 
 #[test]
@@ -541,8 +540,8 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
     assert!(reclaimed.exists(), "a resolution from an earlier claim episode removes nothing");
     let hc_closed = std::fs::read_to_string(work.path.join("hc_closed")).expect("closed terminals");
     assert_eq!(hc_closed, "kill t-impl\nrm t-impl\n");
-    let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("daemon stdout");
-    assert!(stdout.contains("(branch egregore/issue-21) because its issue was closed as already solved."), "{stdout}");
+    let logged = logged_messages(&work.path).expect("daemon log").join("\n");
+    assert!(logged.contains("(branch egregore/issue-21) because its issue was closed as already solved."), "{logged}");
     let deleted: Vec<String> = github.requests().into_iter().filter(|r| r.method == "DELETE").map(|r| r.path).collect();
     assert_eq!(deleted, ["/repos/acme/app/issues/21/labels/egregore%3Ain-progress"]);
     assert_eq!(status_mentions_21(), Vec::<String>::new());

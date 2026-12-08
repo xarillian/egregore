@@ -319,6 +319,8 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             labels: Vec::new(),
             ci: egregore_domain::ports::HeadCi::Unfinished,
             review_triage: Some(expected.clone()),
+            body: String::new(),
+            label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
             unresolved_threads: true,
         }]

@@ -19,14 +19,14 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender,
-    HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, Resolution,
-    RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict, TerminalActivity,
-    TerminalInfo, TriageVerdictRecord,
+    HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord, ProjectMirrorState, RepoId,
+    Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
+    TabNaming, TerminalActivity, TerminalInfo, TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
 
@@ -197,11 +197,16 @@ impl DaemonLog for RecordingLog {
 struct FaultyLauncher {
     terminals_sequence: Vec<Result<Vec<TerminalInfo>>>,
     list_calls: AtomicUsize,
+    fail_tab_naming: bool,
 }
 
 impl FaultyLauncher {
     fn new(terminals_sequence: Vec<Result<Vec<TerminalInfo>>>) -> Self {
-        Self { terminals_sequence, list_calls: AtomicUsize::new(0) }
+        Self { terminals_sequence, list_calls: AtomicUsize::new(0), fail_tab_naming: false }
+    }
+
+    fn failing_tab_naming(self) -> Self {
+        Self { fail_tab_naming: true, ..self }
     }
 }
 
@@ -216,7 +221,7 @@ impl HarnessLauncher for FaultyLauncher {
     }
 
     fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
-        Ok(LaunchOutcome::Launched { terminal_address: "t1".to_owned() })
+        Ok(LaunchOutcome::Launched { terminal_address: "t1".to_owned(), tab: TabNaming::Named })
     }
 
     fn send(&self, _address: &str, _text: &str) -> Result<()> {
@@ -225,6 +230,13 @@ impl HarnessLauncher for FaultyLauncher {
 
     fn kill_and_remove(&self, _address: &str) -> Result<()> {
         Ok(())
+    }
+
+    fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+        if self.fail_tab_naming {
+            return Err(Error::Config("invalid `herdr-app ls` output".to_owned()));
+        }
+        Ok(Vec::new())
     }
 }
 
@@ -517,27 +529,26 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     let stderr = run_passes(&cfg, &projects, &deps, &mut inhibitor, 1, |_| {}, || None);
 
     assert!(stderr.is_empty());
-    let stdout = std::fs::read_to_string(work_good.path.join("stdout")).expect("stdout");
-    let sends = std::fs::read_to_string(work_good.path.join("sends.log")).expect(&stdout);
+    let messages = logged_messages(&work_good.path).expect("daemon log");
+    let sends = std::fs::read_to_string(work_good.path.join("sends.log")).expect("sends log");
     assert!(sends.contains("t-good Review triage on acme/good pull request #200"), "{sends}");
-    let runs = std::fs::read_to_string(work_good.path.join("runs.log")).expect(&stdout);
+    let runs = std::fs::read_to_string(work_good.path.join("runs.log")).expect("runs log");
     assert!(runs.contains("egregore.issue=#5"), "{runs}");
     assert_eq!(ledger.load_project_mirror(&bad_repo).expect("bad mirror").comments_cursor, None);
     assert!(ledger.load_project_mirror(&good_repo).expect("good mirror").comments_cursor.is_some());
 
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, m)| m).collect();
     assert!(
         messages.iter().any(|m| m.starts_with("Skipping acme/bad (read default branch CI) this pass:")),
-        "{stdout}"
+        "{messages:?}"
     );
     assert!(
         messages
             .iter()
             .any(|m| m
                 .starts_with("Skipping verdict handover for acme/bad this pass: read review triage status failed:")),
-        "{stdout}"
+        "{messages:?}"
     );
-    assert!(messages.iter().any(|m| m.starts_with("Pass complete in ")), "{stdout}");
+    assert!(messages.iter().any(|m| m.starts_with("Pass complete in ")), "{messages:?}");
 }
 
 #[test]
@@ -767,6 +778,45 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
     let msgs = log.messages();
     assert!(msgs.iter().any(|m| m.starts_with("Pass started")), "{msgs:?}");
     assert!(msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{msgs:?}");
+}
+
+#[test]
+fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest() {
+    let cfg = DaemonConfig::parse("[digest]\nenabled = true\nhour = 8\nto = \"dev@example.com\"\n").expect("cfg");
+    let wt_mgr = LocalWorktreeManager;
+    let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]).failing_tab_naming();
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let mut inhibitor = FakeInhibitor::idle();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let digest = || {
+        Some(DigestDelivery {
+            sender: Box::new(ToggleEmailSender { fail: Arc::new(AtomicBool::new(false)), sent: Arc::clone(&sent) }),
+            to: "dev@example.com".to_owned(),
+            from: "egregore@resend.dev".to_owned(),
+        })
+    };
+    let once_log = RecordingLog::new();
+    let once_deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &once_log };
+
+    run_once(&cfg, &[], &once_deps, &mut inhibitor, || 1_796_652_000, digest).expect("once pass succeeds");
+
+    let once_msgs = once_log.messages();
+    assert!(
+        once_msgs.contains(&"name Herdr tabs failed: Configuration error: invalid `herdr-app ls` output".to_owned()),
+        "{once_msgs:?}"
+    );
+    assert!(once_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{once_msgs:?}");
+    assert_eq!(sent.lock().expect("lock").len(), 1, "the digest still goes out");
+
+    let loop_log = RecordingLog::new();
+    let loop_deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &loop_log };
+
+    let stderr = run_passes(&cfg, &[], &loop_deps, &mut inhibitor, 1, |_| {}, || None);
+
+    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+    let loop_msgs = loop_log.messages();
+    assert!(loop_msgs.iter().any(|m| m.starts_with("name Herdr tabs failed: ")), "{loop_msgs:?}");
+    assert!(loop_msgs.iter().any(|m| m.starts_with("Pass complete in ")), "{loop_msgs:?}");
 }
 
 #[test]

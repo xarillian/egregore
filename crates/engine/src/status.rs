@@ -2,12 +2,15 @@
 
 use egregore_domain::daemon::reconciler::forecast_dispatch;
 use egregore_domain::daemon::world::{
-    HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
-    ResourceSet, STAGE_LABEL, WorldSnapshot, WorldView,
+    HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
+    STAGE_LABEL, WorldSnapshot, WorldView, is_agent_of, work_label,
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
 use egregore_domain::error::Result;
-use egregore_domain::ports::{CommitMessage, HeadCi, OpenPullRequest, RepoId, StatusVerdict, TerminalInfo};
+use egregore_domain::ports::{AgentStage, CommitMessage, OpenPullRequest, RepoId, StatusVerdict, TerminalInfo};
+
+/// Order of agents in the pass summary; agents without a stage come after these.
+const STAGE_ORDER: [AgentStage; 3] = [AgentStage::Spec, AgentStage::Implement, AgentStage::Repair];
 
 use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, observe_world};
 
@@ -17,13 +20,19 @@ pub struct FactoryStatus {
     pub projects: Vec<ProjectStatus>,
 }
 
-/// One repository's running agents, stalled claims, ready queue, and factory pull requests.
+/// One repository's default branch state and stalled claims, beside its outlook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStatus {
-    pub repo: RepoId,
     pub default_branch_green: bool,
-    pub agents: Vec<RunningAgent>,
     pub stalled: Vec<StalledIssue>,
+    pub outlook: ProjectOutlook,
+}
+
+/// One repository's running agents, ready queue, and factory pull requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectOutlook {
+    pub repo: RepoId,
+    pub agents: Vec<RunningAgent>,
     pub queue: DispatchForecast,
     pub pull_requests: Vec<OpenPullRequest>,
 }
@@ -98,24 +107,81 @@ fn project_status(
     forecast: &DispatchForecast,
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
-    let agents: Vec<&TerminalInfo> = snapshot.terminals.iter().filter(|t| is_agent_for(t, &project.repo)).collect();
-    let in_repo = |issue: &QueuedIssue| issue.repo == project.repo;
+    let agents: Vec<&TerminalInfo> = snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
     Ok(ProjectStatus {
-        repo: project.repo.clone(),
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
-        agents: agents.iter().map(|t| running_agent(t, snapshot.now_epoch_secs)).collect(),
         stalled: stalled_issues(project, &agents, deps)?,
-        queue: DispatchForecast {
-            dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
-            waiting: forecast.waiting.iter().filter(|waiting| in_repo(&waiting.issue)).cloned().collect(),
-        },
-        pull_requests: project.factory_pull_requests().into_iter().cloned().collect(),
+        outlook: ProjectOutlook::new(project, agents.into_iter(), snapshot.now_epoch_secs, forecast),
     })
 }
 
-fn is_agent_for(terminal: &TerminalInfo, repo: &RepoId) -> bool {
-    terminal.labels.contains_key(HARNESS_LABEL)
-        && terminal.labels.get(REPO_LABEL).is_some_and(|r| *r == repo.to_string())
+impl ProjectOutlook {
+    /// Builds `project`'s outlook from the live `terminals` and the dispatch `forecast` across all projects.
+    #[must_use]
+    pub fn new<'a>(
+        project: &ProjectWorld,
+        terminals: impl Iterator<Item = &'a TerminalInfo>,
+        now_epoch_secs: u64,
+        forecast: &DispatchForecast,
+    ) -> Self {
+        let in_repo = |issue: &QueuedIssue| issue.repo == project.repo;
+        Self {
+            repo: project.repo.clone(),
+            agents: terminals
+                .filter(|t| is_agent_of(t, &project.repo))
+                .map(|t| running_agent(t, now_epoch_secs))
+                .collect(),
+            queue: DispatchForecast {
+                dispatched: forecast.dispatched.iter().filter(|plan| in_repo(&plan.issue)).cloned().collect(),
+                waiting: forecast.waiting.iter().filter(|waiting| in_repo(&waiting.issue)).cloned().collect(),
+            },
+            pull_requests: project.factory_pull_requests().into_iter().cloned().collect(),
+        }
+    }
+
+    /// Returns up to three sentences for the pass summary: the queue in dispatch order, the agents by stage, and the
+    /// factory pull requests. Each is left out when empty, and one sentence says so when all three are.
+    #[must_use]
+    pub fn summary(&self) -> Vec<String> {
+        let repo = &self.repo;
+        let mut agents: Vec<&RunningAgent> = self.agents.iter().collect();
+        agents.sort_by_key(|agent| agent.stage_order());
+        let sentences: Vec<String> = [
+            list_sentence(&format!("Queue for {repo}"), &self.queue_lines()),
+            list_sentence(
+                &format!("Agents for {repo}"),
+                &agents.iter().map(|agent| agent.summary_entry()).collect::<Vec<_>>(),
+            ),
+            list_sentence(
+                &format!("Pull requests for {repo}"),
+                &self.pull_requests.iter().map(pull_request_line).collect::<Vec<_>>(),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if sentences.is_empty() { vec![format!("Nothing queued or in flight for {repo}.")] } else { sentences }
+    }
+
+    fn queue_lines(&self) -> Vec<String> {
+        let dispatched = self
+            .queue
+            .dispatched
+            .iter()
+            .map(|plan| queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.harness)));
+        let waiting = self.queue.waiting.iter().map(|w| queue_line(&w.issue, &w.reason.to_string()));
+        dispatched.chain(waiting).collect()
+    }
+}
+
+/// Returns `"<heading>: <entry>; <entry>."`, or `None` when there are no entries.
+fn list_sentence(heading: &str, entries: &[String]) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+    let list = entries.join("; ");
+    let end = if list.ends_with('.') { "" } else { "." };
+    Some(format!("{heading}: {list}{end}"))
 }
 
 fn running_agent(terminal: &TerminalInfo, now_epoch_secs: u64) -> RunningAgent {
@@ -177,18 +243,13 @@ impl FactoryStatus {
 
 impl ProjectStatus {
     fn lines(&self) -> Vec<String> {
+        let ProjectOutlook { repo, agents, pull_requests, .. } = &self.outlook;
         let branch = if self.default_branch_green { "green" } else { "red" };
-        let mut lines = vec![format!("{} (default branch {branch})", self.repo)];
-        section(&mut lines, "Agents", self.agents.iter().map(|agent| vec![agent.line()]));
+        let mut lines = vec![format!("{repo} (default branch {branch})")];
+        section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
         section(&mut lines, "Stalled", self.stalled.iter().map(StalledIssue::lines));
-        let dispatched = self
-            .queue
-            .dispatched
-            .iter()
-            .map(|plan| vec![queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.harness))]);
-        let waiting = self.queue.waiting.iter().map(|w| vec![queue_line(&w.issue, &w.reason.to_string())]);
-        section(&mut lines, "Queue", dispatched.chain(waiting));
-        section(&mut lines, "Pull requests", self.pull_requests.iter().map(|pr| vec![pull_request_line(pr)]));
+        section(&mut lines, "Queue", self.outlook.queue_lines().into_iter().map(|line| vec![line]));
+        section(&mut lines, "Pull requests", pull_requests.iter().map(|pr| vec![pull_request_line(pr)]));
         lines
     }
 }
@@ -207,6 +268,17 @@ fn queue_line(issue: &QueuedIssue, outlook: &str) -> String {
 }
 
 impl RunningAgent {
+    fn stage_order(&self) -> usize {
+        STAGE_ORDER.iter().position(|stage| self.stage.as_deref() == Some(stage.as_str())).unwrap_or(STAGE_ORDER.len())
+    }
+
+    fn summary_entry(&self) -> String {
+        let stage = self.stage.as_deref().unwrap_or("agent");
+        let work =
+            work_label(self.pull_request.as_ref(), self.issue.as_ref()).unwrap_or_else(|| "unlabelled work".to_owned());
+        format!("{stage} {work} in {} ({})", self.terminal, self.state)
+    }
+
     fn line(&self) -> String {
         let work = match (&self.pull_request, &self.issue, self.stage.as_deref()) {
             (Some(pr), _, _) => format!("pull request #{pr}"),
@@ -243,18 +315,8 @@ impl StalledIssue {
 }
 
 fn pull_request_line(pr: &OpenPullRequest) -> String {
-    let ci = match &pr.ci {
-        HeadCi::Unfinished => "CI unfinished".to_owned(),
-        HeadCi::Passed => "CI passed".to_owned(),
-        HeadCi::Failed(failure) => format!("CI failed in {}", failure.run_url),
-        HeadCi::Other(conclusion) => format!("CI {conclusion}"),
-    };
-    let triage = match &pr.review_triage {
-        None => "review triage not posted".to_owned(),
-        Some(StatusVerdict { state, description }) if description.is_empty() => format!("review triage {state}"),
-        Some(StatusVerdict { state, description }) => format!("review triage {state}: {description}"),
-    };
-    format!("#{} ({}): {ci}, {triage}", pr.number, pr.head_ref)
+    let triage = pr.review_triage.as_ref().map_or_else(|| "not posted".to_owned(), StatusVerdict::describe);
+    format!("#{} ({}): CI {}, review triage {triage}", pr.number, pr.head_ref, pr.ci.describe())
 }
 
 fn duration(secs: u64) -> String {
@@ -264,5 +326,115 @@ fn duration(secs: u64) -> String {
         (0, 0, m) => format!("{m}m"),
         (0, h, m) => format!("{h}h{m}m"),
         (d, h, _) => format!("{d}d{h}h"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::daemon::{DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, WaitReason, WaitingIssue};
+    use egregore_domain::labels::Priority;
+    use egregore_domain::ports::{HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+
+    use super::{ProjectOutlook, RunningAgent};
+
+    fn green() -> RepoId {
+        RepoId::parse("acme/green").expect("repo")
+    }
+
+    fn agent(terminal: &str, stage: Option<&str>, issue: Option<&str>, pull_request: Option<&str>) -> RunningAgent {
+        RunningAgent {
+            issue: issue.map(str::to_owned),
+            pull_request: pull_request.map(str::to_owned),
+            stage: stage.map(str::to_owned),
+            terminal: terminal.to_owned(),
+            harness: "claude".to_owned(),
+            model: None,
+            state: "working".to_owned(),
+            running_secs: None,
+            state_secs: None,
+            message: None,
+        }
+    }
+
+    fn issue(number: u64, title: &str) -> QueuedIssue {
+        QueuedIssue {
+            repo: green(),
+            issue_id: IssueId::GitHub(number),
+            stage: IssueStage::Ready,
+            title: title.to_owned(),
+            priority: Priority::Unset,
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            marked_ready_by: None,
+            label_actors: Vec::new(),
+        }
+    }
+
+    fn outlook() -> ProjectOutlook {
+        ProjectOutlook {
+            repo: green(),
+            agents: Vec::new(),
+            queue: DispatchForecast::default(),
+            pull_requests: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_summary_lists_the_queue_in_dispatch_order_agents_by_stage_and_pull_requests() {
+        let mut full = outlook();
+        full.queue = DispatchForecast {
+            dispatched: vec![DispatchPlan {
+                issue: issue(4, "Add a flag"),
+                harness: "claude".to_owned(),
+                model: "opus".to_owned(),
+                effort: "high".to_owned(),
+            }],
+            waiting: vec![WaitingIssue {
+                issue: issue(5, "Use it"),
+                reason: WaitReason::OpenBlockers(vec!["#4".to_owned()]),
+            }],
+        };
+        full.agents = vec![
+            agent("t1", None, Some("#1"), None),
+            agent("t2", Some("repair"), None, Some("9")),
+            agent("t3", Some("implement"), Some("#3"), None),
+            agent("t4", Some("spec"), Some("#2"), None),
+        ];
+        full.pull_requests = vec![OpenPullRequest {
+            number: 9,
+            title: "Fix".to_owned(),
+            head_sha: "sha".to_owned(),
+            head_ref: "egregore/issue-8".to_owned(),
+            base_ref: "main".to_owned(),
+            labels: Vec::new(),
+            ci: HeadCi::Passed,
+            review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Bypassed.".to_owned() }),
+            body: String::new(),
+            label_actors: Vec::new(),
+            mergeable: Mergeability::Clean,
+            unresolved_threads: false,
+        }];
+
+        assert_eq!(
+            full.summary(),
+            [
+                "Queue for acme/green: #4 Add a flag: dispatches next pass on claude; #5 Use it: blocked by #4.",
+                "Agents for acme/green: spec #2 in t4 (working); implement #3 in t3 (working); repair pull request #9 \
+                 in t2 (working); agent #1 in t1 (working).",
+                "Pull requests for acme/green: #9 (egregore/issue-8): CI passed, review triage success: Bypassed.",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_summary_leaves_out_empty_sections_and_says_so_when_nothing_is_in_flight() {
+        let mut agents_only = outlook();
+        agents_only.agents = vec![agent("t1", Some("implement"), Some("#3"), None)];
+
+        assert_eq!(agents_only.summary(), ["Agents for acme/green: implement #3 in t1 (working)."]);
+        assert_eq!(outlook().summary(), ["Nothing queued or in flight for acme/green."]);
     }
 }

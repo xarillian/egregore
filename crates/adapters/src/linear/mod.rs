@@ -533,6 +533,7 @@ impl IssueTracker for LinearAdapter {
                     branch_hint: Some(node.branch_name),
                     open_blockers,
                     marked_ready_by: None,
+                    label_actors: Vec::new(),
                 })
             })
             .collect())
@@ -543,6 +544,15 @@ impl IssueTracker for LinearAdapter {
         let raw = self.fetch_raw_issue(identifier)?;
         self.move_to_state(&raw, &self.states.claimed)?;
         Ok(IssueTransition::State { to: self.states.claimed.clone() })
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        _removed: &[EgregoreLabel],
+        _added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
+        Err(Error::Tracker(format!("Linear issue {id} moves by workflow state, not by stage labels")))
     }
 
     fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {

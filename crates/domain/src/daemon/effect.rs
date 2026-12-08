@@ -8,10 +8,14 @@ use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
-use crate::ports::{ClosedIssue, ForgeComment, IssueId, ManagedWorktree, RepoId};
+use crate::labels::EgregoreLabel;
+use crate::ports::{ClosedIssue, ClosedPullRequest, ForgeComment, IssueId, ManagedWorktree, RepoId};
 
 /// Effect kind used to count launch/claim episodes per issue.
 pub const CLAIM: &str = "claim";
+
+/// Effect kind used to count the closes of a pull request that returned its issue to implementation.
+pub const RETURN: &str = "return";
 
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +79,23 @@ pub enum StackOutcome {
     Closed,
 }
 
+/// Pull request event that moves the stage labels of the issue it closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestEvent {
+    ClosedUnmerged,
+    Reopened,
+}
+
+/// Stage labels to move on an issue because of an event on the pull request that closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelMove {
+    pub issue_id: IssueId,
+    pub pr_number: u64,
+    pub cause: PullRequestEvent,
+    pub removed: Vec<EgregoreLabel>,
+    pub added: Vec<EgregoreLabel>,
+}
+
 /// Primitive port mutation executed by the daemon pass executor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -96,6 +117,7 @@ pub enum Effect {
         issue_id: IssueId,
         labels: Vec<String>,
     },
+    MoveIssueLabels(LabelMove),
     RecordPause {
         failed_run_url: String,
     },
@@ -282,7 +304,7 @@ impl Intent {
     /// lists the merged pull request as open on the next pass is not asked twice.
     #[must_use]
     pub fn merge_pull_request(repo: RepoId, pr_number: u64, head_sha: String, method: MergeMethod) -> Self {
-        let key = EffectKey { kind: "merge", subject: pull_request_subject(&repo, pr_number), event: head_sha.clone() };
+        let key = EffectKey { kind: "merge", subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
         Self { repo, key: Some(key), effect: Effect::MergePullRequest { pr_number, head_sha, method } }
     }
 
@@ -292,7 +314,7 @@ impl Intent {
     pub fn update_branch(repo: RepoId, pr_number: u64, head_sha: String, default_tip: String) -> Self {
         let key = EffectKey {
             kind: "update-branch",
-            subject: pull_request_subject(&repo, pr_number),
+            subject: pr_subject(&repo, pr_number),
             event: format!("{head_sha} onto {default_tip}"),
         };
         Self { repo, key: Some(key), effect: Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } }
@@ -392,6 +414,47 @@ impl Intent {
         };
         Self { repo, key: Some(key), effect: Effect::RemoveIssueLabels { issue_id: issue.id, labels: issue.labels } }
     }
+
+    /// Constructs the intent moving `issue_id`'s labels after `pr` closed unmerged, keyed by pull request and close
+    /// timestamp.
+    #[must_use]
+    pub fn return_issue(
+        repo: RepoId,
+        issue_id: IssueId,
+        pr: &ClosedPullRequest,
+        removed: Vec<EgregoreLabel>,
+        added: Vec<EgregoreLabel>,
+    ) -> Self {
+        let key = EffectKey {
+            kind: RETURN,
+            subject: pr_subject(&repo, pr.number),
+            event: format!("closed at {}", pr.closed_at_epoch_secs),
+        };
+        let cause = PullRequestEvent::ClosedUnmerged;
+        let effect = Effect::MoveIssueLabels(LabelMove { issue_id, pr_number: pr.number, cause, removed, added });
+        Self { repo, key: Some(key), effect }
+    }
+
+    /// Constructs the intent moving `issue_id` back to `egregore:in-progress` after pull request `pr_number`
+    /// reopened, keyed by the count of `returns` the reopen undoes.
+    ///
+    /// Neither forge timestamps a reopen in its open pull request list, so the key names the latest return instead.
+    #[must_use]
+    pub fn reclaim_issue(repo: RepoId, issue_id: IssueId, pr_number: u64, returns: u64) -> Self {
+        let key = EffectKey {
+            kind: "reopen",
+            subject: pr_subject(&repo, pr_number),
+            event: format!("after return {returns}"),
+        };
+        let effect = Effect::MoveIssueLabels(LabelMove {
+            issue_id,
+            pr_number,
+            cause: PullRequestEvent::Reopened,
+            removed: vec![EgregoreLabel::Implementation],
+            added: vec![EgregoreLabel::InProgress],
+        });
+        Self { repo, key: Some(key), effect }
+    }
 }
 
 /// Returns the key recording that `issue_id`'s spec from claim `episode` reached an implementing agent.
@@ -400,16 +463,16 @@ pub fn handover_key(repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKe
     EffectKey { kind: "handover", subject: issue_subject(repo, issue_id), event: format!("episode {episode}") }
 }
 
-/// Formats `repo` and `pr_number` as the ledger subject string for pull-request-scoped effects.
-#[must_use]
-pub fn pull_request_subject(repo: &RepoId, pr_number: u64) -> String {
-    format!("{repo} pull request {pr_number}")
-}
-
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.
 #[must_use]
 pub fn issue_subject(repo: &RepoId, issue_id: &IssueId) -> String {
     format!("{repo} {issue_id}")
+}
+
+/// Formats `repo` and pull request `number` as the ledger subject string for pull-request-scoped effects.
+#[must_use]
+pub fn pr_subject(repo: &RepoId, number: u64) -> String {
+    format!("{repo} pull request {number}")
 }
 
 /// Formats the single-line prompt sent to an implementing agent when its pull request's CI fails.
@@ -448,7 +511,7 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
     };
     EffectKey {
         kind: "stack",
-        subject: pull_request_subject(&settlement.repo, settlement.pr_number),
+        subject: pr_subject(&settlement.repo, settlement.pr_number),
         event: format!("base {}: pull request {} {ended}", settlement.recorded_base, settlement.underneath),
     }
 }
@@ -456,7 +519,7 @@ fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
 fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
     EffectKey {
         kind: "repair",
-        subject: pull_request_subject(&candidate.repo, candidate.pr_number),
+        subject: pr_subject(&candidate.repo, candidate.pr_number),
         event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
     }
 }
@@ -464,7 +527,7 @@ fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
 fn conflict_key(conflict: &ConflictRepair) -> EffectKey {
     EffectKey {
         kind: "conflict",
-        subject: pull_request_subject(&conflict.repo, conflict.pr_number),
+        subject: pr_subject(&conflict.repo, conflict.pr_number),
         event: format!("{} attempt {}", conflict.head_sha, conflict.attempt),
     }
 }

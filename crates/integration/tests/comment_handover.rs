@@ -17,7 +17,7 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::{CodeForge, IssueTracker, LedgerStore, ProjectMirrorState, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 /// 2026-12-04T12:00:00Z.
 const NOW: u64 = 1_796_385_600;
@@ -80,6 +80,7 @@ impl Factory {
             comments_cursor: Some(CURSOR),
             closed_prs_cursor: Some(CURSOR),
             observed_prs: Vec::new(),
+            watched: None,
         };
         self.ledger()?.save_project_mirror(&RepoId::parse("acme/app")?, &state)?;
         Ok(())
@@ -141,8 +142,7 @@ impl Factory {
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let stdout = fs::read_to_string(self.repo.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        Ok(logged_messages(&self.repo.path)?)
     }
 }
 
@@ -384,7 +384,9 @@ fn comments_from_a_reader_and_from_the_agent_itself_are_skipped_once() -> TestRe
     factory.pass()?;
 
     let messages = factory.log_messages()?;
-    assert!(!messages.iter().any(|m| m.starts_with("Skipped comment")), "a skip is logged once: {messages:?}");
+    let second_pass =
+        messages.iter().rposition(|m| m.starts_with("Pass started")).map_or(&messages[..], |at| &messages[at..]);
+    assert!(!second_pass.iter().any(|m| m.starts_with("Skipped comment")), "a skip is logged once: {messages:?}");
     assert!(factory.sends()?.is_empty());
     Ok(())
 }

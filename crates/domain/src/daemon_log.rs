@@ -6,12 +6,16 @@ use crate::config::MergeMethod;
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
+use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
 use crate::error::Error;
 use crate::labels::Priority;
-use crate::ports::{AgentStage, ForgeComment, IssueId, IssueTransition, RepoId, StatusVerdict};
+use crate::ports::{
+    AgentStage, ForgeComment, HeadCi, IssueId, IssueTransition, LabelChangeKind, RepoId, StatusVerdict,
+};
 
-/// One action or outcome of a daemon pass, written as one line of the daemon log.
+/// One action, outcome, or observed change of a daemon pass, written as one line of `daemon.log`.
 #[derive(Debug)]
 pub enum DaemonEvent<'a> {
     PassStarted {
@@ -21,6 +25,8 @@ pub enum DaemonEvent<'a> {
         tally: PassTally,
         took_secs: u64,
         next_pass_at: Option<u64>,
+        /// Sentences naming what is queued and in flight once the pass ends.
+        outlook: &'a [String],
     },
     PassFailed {
         took_secs: u64,
@@ -74,6 +80,14 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         terminal: &'a str,
         verdict: &'a StatusVerdict,
+    },
+    TabNotNamed {
+        agent: &'a AgentTerminal,
+        reason: &'a str,
+    },
+    TabNamed {
+        address: &'a str,
+        name: &'a str,
     },
     PullRequestBaseChanged {
         repo: &'a RepoId,
@@ -154,6 +168,13 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         removed: &'a [String],
     },
+    IssueRelabelled {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        pr_number: u64,
+        cause: PullRequestEvent,
+        transition: &'a IssueTransition,
+    },
     IssueWaiting {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
@@ -189,6 +210,28 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         call: &'a str,
         error: &'a str,
+    },
+    LabelChanged {
+        repo: &'a RepoId,
+        change: &'a LabelChange,
+    },
+    IssueUnlisted {
+        repo: &'a RepoId,
+        /// The issue's display form, such as `#12` or `OPS-7`.
+        issue: &'a str,
+    },
+    CiChanged {
+        repo: &'a RepoId,
+        change: &'a PrCiChange,
+        previous: &'a str,
+    },
+    TriageChanged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        verdict: &'a StatusVerdict,
+    },
+    AgentStateChanged {
+        change: &'a AgentStatusChange,
     },
 }
 
@@ -233,10 +276,16 @@ impl DaemonEvent<'_> {
     /// Returns the event as one line of text, writing each time in it with `local_time` from Unix epoch seconds.
     #[must_use]
     pub fn describe(&self, local_time: &dyn Fn(u64) -> String) -> String {
+        self.sentences(local_time).join(" ")
+    }
+
+    /// Returns the event's sentences, each on one line. Only a pass end has more than one.
+    #[must_use]
+    pub fn sentences(&self, local_time: &dyn Fn(u64) -> String) -> Vec<String> {
         let text = match self {
             Self::PassStarted { projects } => describe_pass_start(projects),
-            Self::PassFinished { tally, took_secs, next_pass_at } => {
-                describe_pass_end(*tally, *took_secs, next_pass_at.map(local_time))
+            Self::PassFinished { tally, took_secs, next_pass_at, outlook } => {
+                return pass_end_sentences(*tally, *took_secs, next_pass_at.map(local_time), outlook);
             }
             Self::PassFailed { took_secs, next_pass_at } => {
                 describe_pass_failure(*took_secs, next_pass_at.map(local_time))
@@ -285,9 +334,13 @@ impl DaemonEvent<'_> {
                 }
             }
             Self::VerdictHandedOver { repo, pr_number, terminal, verdict } => format!(
-                "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
-                verdict.state, verdict.description
+                "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}",
+                verdict.describe()
             ),
+            Self::TabNotNamed { agent, reason } => {
+                format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
+            }
+            Self::TabNamed { address, name } => format!("Named the Herdr tab of terminal {address} {name}."),
             Self::PullRequestBaseChanged { repo, pr_number, underneath, from, to } => format!(
                 "Moved {repo} pull request #{pr_number} from {from} onto {to} because pull request #{underneath} under \
                  it merged."
@@ -343,6 +396,9 @@ impl DaemonEvent<'_> {
             Self::IssueReleased { repo, issue_id, removed } => {
                 format!("Released closed {}: removed {}.", issue_ref(repo, issue_id), removed.join(", "))
             }
+            Self::IssueRelabelled { repo, issue_id, pr_number, cause, transition } => {
+                describe_relabel(&issue_ref(repo, issue_id), *pr_number, *cause, transition)
+            }
             Self::IssueWaiting { repo, issue_id, title, reason } => {
                 format!("Waiting: {} \"{title}\": {reason}.", issue_ref(repo, issue_id))
             }
@@ -367,8 +423,23 @@ impl DaemonEvent<'_> {
             Self::SourceFailed { repo, call, error } => {
                 format!("Skipping {repo} ({call}) this pass: {error}")
             }
+            Self::LabelChanged { repo, change } => describe_label_change(repo, change),
+            Self::IssueUnlisted { repo, issue } => {
+                format!("{} is no longer listed among open egregore issues.", issue_key_ref(repo, issue))
+            }
+            Self::CiChanged { repo, change, previous } => format!(
+                "CI on {repo} pull request #{} at {} is now {} (was {}).",
+                change.pr_number,
+                short_sha(&change.head_sha),
+                change.current.describe(),
+                HeadCi::describe_key(previous)
+            ),
+            Self::TriageChanged { repo, pr_number, verdict } => {
+                format!("Review triage on {repo} pull request #{pr_number} is now {}", verdict.describe())
+            }
+            Self::AgentStateChanged { change } => describe_agent_change(change),
         };
-        one_line(&text)
+        vec![one_line(&text)]
     }
 }
 
@@ -399,13 +470,19 @@ fn describe_pass_start(projects: &[RepoId]) -> String {
     format!("Pass started, polling {}.", names.join(", "))
 }
 
-fn describe_pass_end(tally: PassTally, took_secs: u64, next_pass_at: Option<String>) -> String {
+fn pass_end_sentences(
+    tally: PassTally,
+    took_secs: u64,
+    next_pass_at: Option<String>,
+    outlook: &[String],
+) -> Vec<String> {
     let PassTally { launched, repaired, cleaned, paused, rate_limited, active } = tally;
-    let next = next_pass_at.map_or_else(|| "No next pass.".to_owned(), |at| format!("Next pass by {at}."));
-    format!(
+    let counts = format!(
         "Pass complete in {took_secs}s: {launched} launched, {repaired} repaired, {cleaned} cleaned, {paused} paused \
-         (default branch red), {rate_limited} rate-limited, {active} active. {next}"
-    )
+         (default branch red), {rate_limited} rate-limited, {active} active."
+    );
+    let next = next_pass_at.map_or_else(|| "No next pass.".to_owned(), |at| format!("Next pass by {at}."));
+    std::iter::once(counts).chain(outlook.iter().cloned()).chain([next]).map(|sentence| one_line(&sentence)).collect()
 }
 
 fn describe_pass_failure(took_secs: u64, next_pass_at: Option<String>) -> String {
@@ -454,18 +531,70 @@ fn describe_skipped_comment(repo: &RepoId, comment: &ForgeComment, reason: SkipR
 fn describe_claim(issue: &str, transition: &IssueTransition) -> String {
     match transition {
         IssueTransition::Labels { removed, added } => {
-            format!("Relabelled {issue}: removed {}, added {}.", removed.join(", "), added.join(", "))
+            format!("Relabelled {issue}: {}.", describe_labels(removed, added))
         }
         IssueTransition::State { to } => format!("Moved {issue} to {to}."),
     }
 }
 
+fn describe_relabel(issue: &str, pr_number: u64, cause: PullRequestEvent, transition: &IssueTransition) -> String {
+    let event = match cause {
+        PullRequestEvent::ClosedUnmerged => "closed without merging",
+        PullRequestEvent::Reopened => "reopened",
+    };
+    let because = format!("because pull request #{pr_number} {event}");
+    match transition {
+        IssueTransition::Labels { removed, added } => {
+            format!("Relabelled {issue} {because}: {}.", describe_labels(removed, added))
+        }
+        IssueTransition::State { to } => format!("Moved {issue} to {to} {because}."),
+    }
+}
+
+fn describe_labels(removed: &[String], added: &[String]) -> String {
+    let removed = format!("removed {}", removed.join(", "));
+    if added.is_empty() { removed } else { format!("{removed}, added {}", added.join(", ")) }
+}
+
 /// Joins a GitHub or GitLab number to its repository as `owner/repo#12`, and a Linear identifier as `owner/repo OPS-7`.
 fn issue_ref(repo: &RepoId, issue_id: &IssueId) -> String {
-    match issue_id {
-        IssueId::GitHub(_) | IssueId::GitLab(_) => format!("{repo}{issue_id}"),
-        IssueId::Linear(_) => format!("{repo} {issue_id}"),
+    issue_key_ref(repo, &issue_id.to_string())
+}
+
+/// Joins an issue's display form to its repository the way [`issue_ref`] does: only GitHub and GitLab forms start with
+/// `#`.
+fn issue_key_ref(repo: &RepoId, issue: &str) -> String {
+    if issue.starts_with('#') { format!("{repo}{issue}") } else { format!("{repo} {issue}") }
+}
+
+fn describe_label_change(repo: &RepoId, change: &LabelChange) -> String {
+    let subject = match &change.subject {
+        LabelSubject::Issue(issue_id) => issue_ref(repo, issue_id),
+        LabelSubject::PullRequest(number) => format!("{repo} pull request #{number}"),
+    };
+    let verb = match change.change {
+        LabelChangeKind::Added => "added",
+        LabelChangeKind::Removed => "removed",
+    };
+    let actor = change.actor.as_ref().map_or_else(String::new, |actor| format!(" by {actor}"));
+    format!("{subject}: {} {verb}{actor}.", change.label)
+}
+
+fn describe_agent_change(change: &AgentStatusChange) -> String {
+    let context: Vec<&str> = [change.stage.as_deref(), change.work.as_deref()].into_iter().flatten().collect();
+    let context = if context.is_empty() { String::new() } else { format!(" ({})", context.join(", ")) };
+    let agent = format!("Agent in terminal {}{context}", change.address);
+    match (change.state.as_str(), change.message.as_deref()) {
+        ("idle", _) => format!("{agent} went idle."),
+        ("done", _) => format!("{agent} is done."),
+        ("error", Some(message)) => format!("{agent} hit an error: {message}"),
+        ("error", None) => format!("{agent} hit an error."),
+        (state, _) => format!("{agent} is now {state}."),
     }
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
 }
 
 /// Keeps one event per line when an error or a harness reason spans several.
@@ -482,11 +611,14 @@ mod tests {
     use crate::daemon::WaitReason;
     use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
     use crate::daemon::conflict_handover::ConflictRepair;
+    use crate::daemon::effect::PullRequestEvent;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
     use crate::error::Error;
     use crate::labels::Priority;
     use crate::ports::{
-        AgentStage, CommentKind, CommentTarget, ForgeComment, IssueId, IssueTransition, RepoId, StatusVerdict,
+        AgentStage, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi, IssueId, IssueTransition,
+        LabelChangeKind, RepoId, StatusVerdict,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -523,8 +655,8 @@ mod tests {
     fn a_pass_end_keeps_the_counts_and_adds_its_duration_and_the_next_pass() {
         let tally = PassTally { launched: 1, repaired: 2, cleaned: 3, paused: 4, rate_limited: 5, active: 6 };
 
-        let looping = DaemonEvent::PassFinished { tally, took_secs: 7, next_pass_at: Some(300) };
-        let once = DaemonEvent::PassFinished { tally, took_secs: 0, next_pass_at: None };
+        let looping = DaemonEvent::PassFinished { tally, took_secs: 7, next_pass_at: Some(300), outlook: &[] };
+        let once = DaemonEvent::PassFinished { tally, took_secs: 0, next_pass_at: None, outlook: &[] };
 
         assert_eq!(
             describe(&looping),
@@ -532,6 +664,128 @@ mod tests {
              active. Next pass by <300>."
         );
         assert!(describe(&once).ends_with("6 active. No next pass."), "{}", describe(&once));
+    }
+
+    #[test]
+    fn a_pass_end_puts_its_outlook_between_the_counts_and_the_next_pass_and_describes_as_one_line() {
+        let tally = PassTally { launched: 0, repaired: 0, cleaned: 0, paused: 0, rate_limited: 0, active: 0 };
+        let outlook = ["Queue for acme/green: #3 Add a flag: blocked by #2.".to_owned(), "Agents\nsplit.".to_owned()];
+        let event = DaemonEvent::PassFinished { tally, took_secs: 1, next_pass_at: Some(300), outlook: &outlook };
+
+        let sentences = event.sentences(&|secs| format!("<{secs}>"));
+
+        assert_eq!(sentences.len(), 4, "{sentences:?}");
+        assert!(sentences[0].starts_with("Pass complete in 1s: 0 launched"), "{sentences:?}");
+        assert_eq!(
+            sentences[1..],
+            ["Queue for acme/green: #3 Add a flag: blocked by #2.", "Agents split.", "Next pass by <300>."]
+        );
+        assert_eq!(describe(&event), sentences.join(" "));
+    }
+
+    #[test]
+    fn a_label_change_names_its_subject_and_the_actor_when_the_forge_reports_one() {
+        let green = repo("acme/green");
+        let change = |subject, change, actor: Option<&str>| LabelChange {
+            subject,
+            label: "egregore:triage".to_owned(),
+            change,
+            actor: actor.map(str::to_owned),
+        };
+        let line = |change: &LabelChange| describe(&DaemonEvent::LabelChanged { repo: &green, change });
+
+        assert_eq!(
+            line(&change(
+                LabelSubject::Issue(IssueId::GitHub(12)),
+                LabelChangeKind::Removed,
+                Some("github-actions[bot]")
+            )),
+            "acme/green#12: egregore:triage removed by github-actions[bot]."
+        );
+        assert_eq!(
+            line(&change(LabelSubject::Issue(IssueId::Linear("OPS-7".to_owned())), LabelChangeKind::Added, None)),
+            "acme/green OPS-7: egregore:triage added."
+        );
+        assert_eq!(
+            line(&change(LabelSubject::PullRequest(9), LabelChangeKind::Added, Some("xarillian"))),
+            "acme/green pull request #9: egregore:triage added by xarillian."
+        );
+    }
+
+    #[test]
+    fn an_unlisted_issue_joins_its_display_form_to_the_repository() {
+        let green = repo("acme/green");
+        let unlisted = |issue| describe(&DaemonEvent::IssueUnlisted { repo: &green, issue });
+
+        assert_eq!(unlisted("#12"), "acme/green#12 is no longer listed among open egregore issues.");
+        assert_eq!(unlisted("OPS-7"), "acme/green OPS-7 is no longer listed among open egregore issues.");
+    }
+
+    #[test]
+    fn a_ci_change_names_the_short_head_and_both_states_without_the_old_run_url() {
+        let green = repo("acme/green");
+        let change = PrCiChange {
+            pr_number: 9,
+            head_sha: "3f2a9c1d00".to_owned(),
+            head_ref: "egregore/issue-9".to_owned(),
+            previous: Some("failed:https://ci.example/runs/1".to_owned()),
+            current: HeadCi::Failed(CiFailure {
+                workflow_name: "CI".to_owned(),
+                run_url: "https://ci.example/runs/2".to_owned(),
+                failed_at_epoch_secs: 0,
+                has_newer_run: false,
+            }),
+        };
+        let line = |previous| describe(&DaemonEvent::CiChanged { repo: &green, change: &change, previous });
+
+        assert_eq!(
+            line("failed:https://ci.example/runs/1"),
+            "CI on acme/green pull request #9 at 3f2a9c1 is now failed in https://ci.example/runs/2 (was failed)."
+        );
+        assert!(line("other:cancelled").ends_with("(was cancelled)."), "{}", line("other:cancelled"));
+        assert!(line("unfinished").ends_with("(was unfinished)."), "{}", line("unfinished"));
+    }
+
+    #[test]
+    fn a_triage_change_names_the_new_verdict() {
+        let green = repo("acme/green");
+        let verdict =
+            StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() };
+        let bare = StatusVerdict { state: "pending".to_owned(), description: String::new() };
+
+        let triage = |verdict| describe(&DaemonEvent::TriageChanged { repo: &green, pr_number: 9, verdict });
+
+        assert_eq!(
+            triage(&verdict),
+            "Review triage on acme/green pull request #9 is now success: Bypassed by the maintainer"
+        );
+        assert_eq!(triage(&bare), "Review triage on acme/green pull request #9 is now pending");
+    }
+
+    #[test]
+    fn an_agent_change_names_its_terminal_stage_and_work_and_an_error_its_message() {
+        let change = |stage: Option<&str>, work: Option<&str>, state: &str, message: Option<&str>| AgentStatusChange {
+            address: "t7".to_owned(),
+            stage: stage.map(str::to_owned),
+            work: work.map(str::to_owned),
+            state: state.to_owned(),
+            message: message.map(str::to_owned),
+        };
+        let line = |change: &AgentStatusChange| describe(&DaemonEvent::AgentStateChanged { change });
+
+        assert_eq!(
+            line(&change(Some("implement"), Some("#11"), "idle", None)),
+            "Agent in terminal t7 (implement, #11) went idle."
+        );
+        assert_eq!(
+            line(&change(Some("repair"), Some("pull request #9"), "done", None)),
+            "Agent in terminal t7 (repair, pull request #9) is done."
+        );
+        assert_eq!(
+            line(&change(None, Some("#11"), "error", Some("API overloaded"))),
+            "Agent in terminal t7 (#11) hit an error: API overloaded"
+        );
+        assert_eq!(line(&change(None, None, "error", None)), "Agent in terminal t7 hit an error.");
     }
 
     #[test]
@@ -831,6 +1085,17 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_left_unnamed_gives_the_reason_and_a_named_tab_its_name() {
+        let agent = agent();
+
+        let pending = describe(&DaemonEvent::TabNotNamed { agent: &agent, reason: "the Herdr app did not answer" });
+        let named = describe(&DaemonEvent::TabNamed { address: "t42", name: "hndvrycm" });
+
+        assert_eq!(pending, "Herdr tab of terminal t42 (issue-11) is not named yet: the Herdr app did not answer.");
+        assert_eq!(named, "Named the Herdr tab of terminal t42 hndvrycm.");
+    }
+
+    #[test]
     fn a_cleanup_names_the_worktree_its_branch_and_why() {
         let removed = |reason| {
             describe(&DaemonEvent::WorktreeRemoved {
@@ -862,6 +1127,49 @@ mod tests {
 
         assert_eq!(claimed(&IssueId::GitLab(4), &labels), "Relabelled acme/green#4: removed ready, added busy, mine.");
         assert_eq!(claimed(&IssueId::Linear("OPS-7".to_owned()), &state), "Moved acme/green OPS-7 to In Progress.");
+    }
+
+    #[test]
+    fn a_relabel_names_the_pull_request_event_and_drops_an_empty_added_clause() {
+        let app = repo("acme/app");
+        let returned = IssueTransition::Labels {
+            removed: vec!["egregore:in-progress".to_owned()],
+            added: vec!["egregore:implementation".to_owned()],
+        };
+        let held = IssueTransition::Labels { removed: vec!["egregore:in-progress".to_owned()], added: Vec::new() };
+        let reclaimed = IssueTransition::Labels {
+            removed: vec!["egregore:implementation".to_owned()],
+            added: vec!["egregore:in-progress".to_owned()],
+        };
+        let state = IssueTransition::State { to: "Todo".to_owned() };
+        let relabelled = |cause, transition| {
+            describe(&DaemonEvent::IssueRelabelled {
+                repo: &app,
+                issue_id: &IssueId::GitHub(53),
+                pr_number: 74,
+                cause,
+                transition,
+            })
+        };
+
+        assert_eq!(
+            relabelled(PullRequestEvent::ClosedUnmerged, &returned),
+            "Relabelled acme/app#53 because pull request #74 closed without merging: removed egregore:in-progress, added \
+             egregore:implementation."
+        );
+        assert_eq!(
+            relabelled(PullRequestEvent::ClosedUnmerged, &held),
+            "Relabelled acme/app#53 because pull request #74 closed without merging: removed egregore:in-progress."
+        );
+        assert_eq!(
+            relabelled(PullRequestEvent::Reopened, &reclaimed),
+            "Relabelled acme/app#53 because pull request #74 reopened: removed egregore:implementation, added \
+             egregore:in-progress."
+        );
+        assert_eq!(
+            relabelled(PullRequestEvent::Reopened, &state),
+            "Moved acme/app#53 to Todo because pull request #74 reopened."
+        );
     }
 
     #[test]

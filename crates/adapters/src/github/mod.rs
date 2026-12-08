@@ -14,9 +14,9 @@ use egregore_domain::ports::{
     BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue,
     ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
     CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent,
-    IssueId, IssueReadinessState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest, PrReview, PullRequest,
-    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict,
-    TrackerIssue, WatchedTargets,
+    IssueId, IssueReadinessState, IssueTracker, IssueTransition, LabelActor, LabelChangeKind, Mergeability,
+    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
+    RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -408,8 +408,11 @@ impl IssueTracker for GitHubAdapter {
                     issueType { name }
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
-                    timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
+                    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
                       nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
+                    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
                     }
                   }
                 }
@@ -430,7 +433,8 @@ impl IssueTracker for GitHubAdapter {
                 let stage = IssueStage::from_labels(labels.iter().map(String::as_str))?;
                 let priority = Priority::from_labels(labels.iter().map(String::as_str));
                 let open_blockers = self.open_blocker_names(node.blocked_by);
-                let marked_ready_by = last_ready_marker(node.timeline_items.nodes);
+                let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes);
+                let marked_ready_by = last_ready_marker(&label_actors);
                 Some(QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitHub(node.number),
@@ -443,17 +447,29 @@ impl IssueTracker for GitHubAdapter {
                     branch_hint: None,
                     open_blockers,
                     marked_ready_by,
+                    label_actors,
                 })
             })
             .collect())
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
-        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
-        self.remove_label(number, removed)?;
-        self.add_labels(number, &[added])?;
-        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+        for label in removed {
+            self.remove_label(number, label.name())?;
+        }
+        let added_names: Vec<&str> = added.iter().map(|label| label.name()).collect();
+        self.add_labels(number, &added_names)?;
+        Ok(IssueTransition::moved(removed, added))
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -651,12 +667,19 @@ impl CodeForge for GitHubAdapter {
                   nodes {
                     number
                     title
+                    body
                     headRefOid
                     headRefName
                     baseRefName
                     mergeable
                     reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
+                    labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 25) {
+                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                    }
+                    unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 25) {
+                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
+                    }
                     commits(last: 1) {
                       nodes {
                         commit {
@@ -697,6 +720,8 @@ impl CodeForge for GitHubAdapter {
                 labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
                 ci,
                 review_triage,
+                body: pr.body,
+                label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes),
                 mergeable: parse_mergeable(pr.mergeable.as_deref()),
                 unresolved_threads,
             });
@@ -745,6 +770,7 @@ impl CodeForge for GitHubAdapter {
                     labels: pr.labels.into_iter().map(|l| l.name).collect(),
                     merged: pr.merged_at.is_some(),
                     closed_at_epoch_secs: closed_at,
+                    body: pr.body.unwrap_or_default(),
                 })
             })
             .collect())
@@ -1262,6 +1288,7 @@ struct RestClosedPr {
     labels: Vec<NamedNode>,
     merged_at: Option<String>,
     closed_at: Option<String>,
+    body: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1515,22 +1542,47 @@ struct GraphQlOpenIssue {
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
     #[serde(default)]
-    timeline_items: Nodes<GraphQlLabeledEvent>,
+    labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    unlabeled: Nodes<GraphQlLabelEvent>,
 }
 
+/// Timeline `LabeledEvent` or `UnlabeledEvent`. Each kind comes in its own list, so removals never push the
+/// application that marked an issue ready out of its window.
 #[derive(Debug, Deserialize)]
-struct GraphQlLabeledEvent {
+struct GraphQlLabelEvent {
     label: Option<NamedNode>,
     actor: Option<GraphQlActor>,
 }
 
-/// Returns who last applied `egregore:implementation` among `events`, oldest first, as the REST API names them.
-fn last_ready_marker(events: Vec<GraphQlLabeledEvent>) -> Option<String> {
-    events
+/// Returns who last applied and who last removed each label, from `labeled` and `unlabeled` events each listed oldest
+/// first, as the REST API names them.
+fn latest_label_actors(labeled: Vec<GraphQlLabelEvent>, unlabeled: Vec<GraphQlLabelEvent>) -> Vec<LabelActor> {
+    [(labeled, LabelChangeKind::Added), (unlabeled, LabelChangeKind::Removed)]
         .into_iter()
-        .rev()
-        .find(|event| event.label.as_ref().is_some_and(|label| label.name == EgregoreLabel::Implementation.name()))
-        .map(|event| rest_login(event.actor))
+        .flat_map(|(events, change)| latest_per_label(events, change))
+        .collect()
+}
+
+fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Vec<LabelActor> {
+    let mut latest: Vec<LabelActor> = Vec::new();
+    for event in events.into_iter().rev() {
+        let Some(label) = event.label else {
+            continue;
+        };
+        if !latest.iter().any(|seen| seen.label == label.name) {
+            latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor) });
+        }
+    }
+    latest
+}
+
+/// Returns who last applied `egregore:implementation`.
+fn last_ready_marker(label_actors: &[LabelActor]) -> Option<String> {
+    label_actors
+        .iter()
+        .find(|seen| seen.label == EgregoreLabel::Implementation.name() && seen.change == LabelChangeKind::Added)
+        .map(|seen| seen.actor.clone())
 }
 
 /// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is
@@ -1558,6 +1610,8 @@ struct GraphQlOpenPrsRepository {
 struct GraphQlOpenPr {
     number: u64,
     title: String,
+    #[serde(default)]
+    body: String,
     head_ref_oid: String,
     head_ref_name: String,
     base_ref_name: String,
@@ -1567,6 +1621,10 @@ struct GraphQlOpenPr {
     #[serde(default)]
     review_threads: GraphQlReviewThreads,
     labels: Nodes<NamedNode>,
+    #[serde(default)]
+    labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    unlabeled: Nodes<GraphQlLabelEvent>,
     commits: Nodes<GraphQlCommitNode>,
 }
 
@@ -1645,4 +1703,53 @@ struct GraphQlCheckSuite {
 struct GraphQlWorkflowRun {
     url: String,
     workflow: Option<NamedNode>,
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::ports::{LabelActor, LabelChangeKind};
+
+    use super::{GraphQlLabelEvent, last_ready_marker, latest_label_actors};
+
+    fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
+        let nodes = changes
+            .iter()
+            .map(|(label, actor_type, login)| {
+                serde_json::json!({ "label": { "name": label }, "actor": { "__typename": actor_type, "login": login } })
+            })
+            .collect();
+        serde_json::from_value(serde_json::Value::Array(nodes)).expect("timeline events")
+    }
+
+    fn actor(label: &str, change: LabelChangeKind, actor: &str) -> LabelActor {
+        LabelActor { label: label.to_owned(), change, actor: actor.to_owned() }
+    }
+
+    #[test]
+    fn the_latest_application_and_removal_of_each_label_names_its_actor() {
+        let labeled =
+            events(&[("egregore:triage", "User", "xarillian"), ("egregore:implementation", "Bot", "github-actions")]);
+        let unlabeled = events(&[("egregore:triage", "User", "mallory"), ("egregore:triage", "Bot", "github-actions")]);
+
+        let actors = latest_label_actors(labeled, unlabeled);
+
+        assert_eq!(
+            actors,
+            [
+                actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]"),
+                actor("egregore:triage", LabelChangeKind::Added, "xarillian"),
+                actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ready_marker_is_whoever_last_applied_implementation_not_whoever_removed_it() {
+        let labeled =
+            events(&[("egregore:implementation", "User", "mallory"), ("egregore:implementation", "User", "xarillian")]);
+        let unlabeled = events(&[("egregore:implementation", "User", "mallory")]);
+
+        assert_eq!(last_ready_marker(&latest_label_actors(labeled, unlabeled)).as_deref(), Some("xarillian"));
+        assert_eq!(last_ready_marker(&[]), None);
+    }
 }

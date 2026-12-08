@@ -16,14 +16,16 @@ use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssu
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
-    WorktreeManager,
+    CodeForge, DaemonLog, HarnessLauncher, IssueId, IssueTracker, LedgerStore, NamedTab, RepoId, SleepInhibitor,
+    TerminalInfo, WorktreeManager,
 };
 
 use crate::digest::{DigestDelivery, send_due_digest};
+use crate::status::ProjectOutlook;
 
 mod executor;
 pub mod mirror;
+mod observations;
 mod verdict_handover;
 
 pub use mirror::{ReadPolicy, observe_world};
@@ -69,6 +71,8 @@ pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
     /// Closed issues whose factory stage labels were removed in this pass.
     pub released_issues: Vec<(RepoId, IssueId)>,
+    /// Open issues whose stage labels moved in this pass because the pull request closing them closed or reopened.
+    pub relabelled_issues: Vec<(RepoId, IssueId)>,
     pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
     /// Ready issues not dispatched in this pass, paired with why each waits.
@@ -76,6 +80,8 @@ pub struct PassSummary {
     pub repaired_prs: Vec<u64>,
     pub rate_limited_harnesses: Vec<String>,
     pub active_runs: usize,
+    /// Sentences naming each project's queue, agents, and factory pull requests once the pass ends.
+    pub outlook: Vec<String>,
 }
 
 impl PassSummary {
@@ -126,6 +132,7 @@ pub fn run_pass_with(
 
     let observed =
         mirror::observe_world(config, projects, deps, ResourceSet::DAEMON_PASS, policy, current_hour, now_epoch_secs)?;
+    observations::log_observations(deps.log, &observed.diff)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
         if matches!(project.default_branch_failure, Observed::Fresh(Some(_))) {
@@ -186,7 +193,14 @@ pub fn run_pass_with(
             }
         }
     }
-    summary.waiting = forecast_dispatch(&view).waiting;
+    let forecast = forecast_dispatch(&view);
+    summary.outlook = observed
+        .snapshot
+        .projects
+        .iter()
+        .flat_map(|project| ProjectOutlook::new(project, view.active_terminals(), now_epoch_secs, &forecast).summary())
+        .collect();
+    summary.waiting = forecast.waiting;
     for WaitingIssue { issue, reason } in &summary.waiting {
         deps.log.record(&DaemonEvent::IssueWaiting {
             repo: &issue.repo,
@@ -195,9 +209,24 @@ pub fn run_pass_with(
             reason,
         })?;
     }
+    name_pending_tabs(deps, &observed.snapshot.terminals)?;
     summary.active_runs =
         view.active_terminals().filter(|t| t.labels.contains_key(HARNESS_LABEL) && view.is_terminal_busy(t)).count();
     Ok(summary)
+}
+
+/// Names the Herdr tabs that earlier launches left unnamed, logging each tab it names.
+fn name_pending_tabs(deps: &DaemonDeps<'_>, terminals: &[TerminalInfo]) -> Result<()> {
+    // Log a failure and carry on, since a tab name is cosmetic and must never fail a pass or skip the digest.
+    match deps.launcher.name_pending_tabs(terminals) {
+        Ok(named) => {
+            for NamedTab { address, name } in &named {
+                deps.log.record(&DaemonEvent::TabNamed { address, name })?;
+            }
+            Ok(())
+        }
+        Err(error) => deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "name Herdr tabs", error: &error }),
+    }
 }
 
 /// Writes the line that closes a pass, reporting its counts, duration, and the latest time the next pass starts.
@@ -211,7 +240,12 @@ pub fn record_pass_end(
     took_secs: u64,
     next_pass_at: Option<u64>,
 ) -> Result<()> {
-    log.record(&DaemonEvent::PassFinished { tally: summary.tally(), took_secs, next_pass_at })
+    log.record(&DaemonEvent::PassFinished {
+        tally: summary.tally(),
+        took_secs,
+        next_pass_at,
+        outlook: &summary.outlook,
+    })
 }
 
 /// Writes the line that closes a failed pass, naming the next pass time in loop mode or `Stopping.` in `--once`.
@@ -344,6 +378,7 @@ pub fn run_loop<N, S, D, C, W>(
                         tally: summary.tally(),
                         took_secs: finished_at.saturating_sub(started_at),
                         next_pass_at: Some(next_pass_at),
+                        outlook: &summary.outlook,
                     },
                 );
                 summary.active_runs
@@ -628,6 +663,7 @@ mod tests {
             branch_hint: None,
             open_blockers: Vec::new(),
             marked_ready_by: None,
+            label_actors: Vec::new(),
         }
     }
 

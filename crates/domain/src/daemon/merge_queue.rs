@@ -5,7 +5,7 @@
 //! its new head before it can merge. Once a later pass sees that head, the agent on the branch hears of the update, so
 //! it pulls before it pushes again.
 
-use crate::daemon::effect::{EffectKey, Intent, pull_request_subject};
+use crate::daemon::effect::{EffectKey, Intent, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
@@ -28,7 +28,7 @@ pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str) -> bool {
 pub fn notice_key(repo: &RepoId, pr_number: u64, old_head_sha: &str) -> EffectKey {
     EffectKey {
         kind: BRANCH_UPDATE_NOTICE,
-        subject: pull_request_subject(repo, pr_number),
+        subject: pr_subject(repo, pr_number),
         event: format!("from {old_head_sha}"),
     }
 }
@@ -188,6 +188,8 @@ mod tests {
             labels: Vec::new(),
             ci: HeadCi::Passed,
             review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+            body: String::new(),
+            label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
             unresolved_threads: false,
         }

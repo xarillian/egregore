@@ -483,6 +483,7 @@ impl AgentWork {
 pub struct AgentLaunchSpec {
     pub name: String,
     pub title: String,
+    pub heading: String,
     pub repo: RepoId,
     pub harness: String,
     pub model: String,
@@ -497,8 +498,22 @@ pub struct AgentLaunchSpec {
 /// Outcome of launching an agent via [`HarnessLauncher`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
-    Launched { terminal_address: String },
+    Launched { terminal_address: String, tab: TabNaming },
     RateLimited { reason: String },
+}
+
+/// How naming an agent's Herdr tab went at launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabNaming {
+    Named,
+    Pending { reason: String },
+}
+
+/// Herdr tab that [`HarnessLauncher::name_pending_tabs`] named after its agent terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedTab {
+    pub address: String,
+    pub name: String,
 }
 
 /// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
@@ -524,6 +539,27 @@ pub enum HeadCi {
 }
 
 impl HeadCi {
+    /// Returns the state in words: `unfinished`, `passed`, `failed in <run url>`, or the run's own conclusion.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Unfinished => "unfinished".to_owned(),
+            Self::Passed => "passed".to_owned(),
+            Self::Failed(failure) => format!("failed in {}", failure.run_url),
+            Self::Other(conclusion) => conclusion.clone(),
+        }
+    }
+
+    /// Returns the state a [`Self::summary_key`] names, leaving out a failed run's URL.
+    #[must_use]
+    pub fn describe_key(key: &str) -> &str {
+        match key.split_once(':') {
+            Some(("other", conclusion)) => conclusion,
+            Some((kind, _)) => kind,
+            None => key,
+        }
+    }
+
     /// Returns a stable string key identifying the CI state across passes.
     #[must_use]
     pub fn summary_key(&self) -> String {
@@ -553,6 +589,14 @@ pub struct StatusVerdict {
     pub description: String,
 }
 
+impl StatusVerdict {
+    /// Returns the state followed by the description, such as `success: Bypassed by the maintainer`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        if self.description.is_empty() { self.state.clone() } else { format!("{}: {}", self.state, self.description) }
+    }
+}
+
 /// Commit status read back from the forge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitStatus {
@@ -572,10 +616,29 @@ pub struct OpenPullRequest {
     pub labels: Vec<String>,
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
+    /// Description, empty when the pull request has none.
+    pub body: String,
+    pub label_actors: Vec<LabelActor>,
     pub mergeable: Mergeability,
     /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
     /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
     pub unresolved_threads: bool,
+}
+
+/// Whether a label was applied to or taken off an issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelChangeKind {
+    Added,
+    Removed,
+}
+
+/// Who last applied, or last removed, one label, as the forge reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelActor {
+    pub label: String,
+    pub change: LabelChangeKind,
+    /// Login as GitHub's REST API writes it (`github-actions[bot]` for a bot).
+    pub actor: String,
 }
 
 /// Whether the forge can merge a pull request into its base without conflicts.
@@ -614,6 +677,8 @@ pub struct ClosedPullRequest {
     pub labels: Vec<String>,
     pub merged: bool,
     pub closed_at_epoch_secs: u64,
+    /// Description, empty when the pull request has none.
+    pub body: String,
 }
 
 /// Compact summary of one open pull request stored across passes to detect transitions.
@@ -724,6 +789,19 @@ pub struct ProjectMirrorState {
     pub comments_cursor: Option<u64>,
     pub closed_prs_cursor: Option<u64>,
     pub observed_prs: Vec<ObservedPr>,
+    /// `None` until a pass saves a baseline to compare the next pass against.
+    pub watched: Option<WatchedState>,
+}
+
+/// Labels and agent states one pass saw, kept so the next pass can report what changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchedState {
+    /// Labels of each listed issue, keyed by the issue's display form (`#12`, `OPS-7`), which the ledger can store
+    /// without knowing the tracker.
+    pub issue_labels: BTreeMap<String, Vec<String>>,
+    pub pr_labels: BTreeMap<u64, Vec<String>>,
+    /// Status state of each of the project's agent terminals, keyed by terminal address.
+    pub agent_states: BTreeMap<String, String>,
 }
 
 /// Classification of an agent-reported friction event for self-repair vs self-improvement.
@@ -858,6 +936,15 @@ pub enum IssueTransition {
     State { to: String },
 }
 
+impl IssueTransition {
+    /// Names each label as the tracker shows it, the form the daemon log prints.
+    #[must_use]
+    pub fn moved(removed: &[EgregoreLabel], added: &[EgregoreLabel]) -> Self {
+        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name().to_owned()).collect();
+        Self::Labels { removed: names(removed), added: names(added) }
+    }
+}
+
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
@@ -894,6 +981,19 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition>;
+
+    /// Removes the `removed` labels from `id`, adds the `added` labels, and returns the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure, or when the tracker tracks
+    /// stages without labels.
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition>;
 
     /// Moves `id` into the ready-for-implementation state after passing triage, and posts or updates `note` as its
     /// triage feedback when there is one.
@@ -1311,6 +1411,14 @@ pub trait HarnessLauncher: Sync {
     ///
     /// Returns [`Error::Io`] on failure.
     fn kill_and_remove(&self, address: &str) -> Result<()>;
+
+    /// Names the Herdr tab of each agent terminal in `terminals` whose tab still has Herdr's positional name, returning
+    /// the tabs it named. Returns none when the Herdr app does not answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] or [`Error::Config`] when the Herdr app answers with something unreadable.
+    fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>>;
 }
 
 /// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.
@@ -1333,9 +1441,9 @@ pub trait SleepInhibitor {
     fn is_active(&self) -> bool;
 }
 
-/// Log the daemon writes as it acts, one timestamped line per event.
+/// Log the daemon writes as it acts and observes: one timestamped line per event in `daemon.log`.
 pub trait DaemonLog {
-    /// Writes `event` as one line that starts with the current local time.
+    /// Writes `event` to `daemon.log` as one line that starts with the current local time.
     ///
     /// # Errors
     ///
@@ -1596,8 +1704,34 @@ pub trait LedgerStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{IssueId, RepoId};
+    use super::{CiFailure, HeadCi, IssueId, RepoId, StatusVerdict};
     use crate::config::TrackerKind;
+
+    #[test]
+    fn a_ci_state_reads_as_words_and_its_summary_key_drops_a_failed_runs_url() {
+        let failed = HeadCi::Failed(CiFailure {
+            workflow_name: "CI".to_owned(),
+            run_url: "https://ci.example/runs/2".to_owned(),
+            failed_at_epoch_secs: 0,
+            has_newer_run: false,
+        });
+        let states = [HeadCi::Unfinished, HeadCi::Passed, failed, HeadCi::Other("cancelled".to_owned())];
+
+        let described: Vec<String> = states.iter().map(HeadCi::describe).collect();
+        let keyed: Vec<String> = states.iter().map(|ci| HeadCi::describe_key(&ci.summary_key()).to_owned()).collect();
+
+        assert_eq!(described, ["unfinished", "passed", "failed in https://ci.example/runs/2", "cancelled"]);
+        assert_eq!(keyed, ["unfinished", "passed", "failed", "cancelled"]);
+    }
+
+    #[test]
+    fn a_verdict_reads_as_its_state_and_its_description_when_it_has_one() {
+        let verdict =
+            |description: &str| StatusVerdict { state: "success".to_owned(), description: description.to_owned() };
+
+        assert_eq!(verdict("Bypassed").describe(), "success: Bypassed");
+        assert_eq!(verdict("").describe(), "success");
+    }
 
     #[test]
     fn repo_id_parses_valid_slug_and_rejects_malformed_ones() {

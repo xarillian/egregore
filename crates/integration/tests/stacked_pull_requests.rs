@@ -19,7 +19,7 @@ use egregore_domain::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_domain::ports::{BranchPullRequest, BranchPullRequestState, CodeForge, IssueTracker, LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass_with};
 use support::{
-    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines, written_field,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, written_field,
 };
 
 const NOW: u64 = 1_796_385_600;
@@ -136,8 +136,7 @@ impl Factory {
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let stdout = fs::read_to_string(self.repo.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        Ok(logged_messages(&self.repo.path)?)
     }
 }
 

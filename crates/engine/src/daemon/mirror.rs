@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::comment_handover::{comment_key, watched_targets};
-use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
+use egregore_domain::daemon::effect::{CLAIM, RETURN, handover_key, issue_subject, pr_subject};
 use egregore_domain::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, MergeState, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest,
-    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
@@ -437,6 +437,7 @@ fn load_ledger_snapshot(
     let mut handled_comments = BTreeSet::new();
     let mut conflict_repair_attempts = BTreeMap::new();
     let mut pending_branch_updates = BTreeMap::new();
+    let mut returns = BTreeMap::new();
     for project in &snapshot.projects {
         for comment in project.comments.as_ref().into_iter().flatten() {
             let key = comment_key(&project.repo, comment);
@@ -463,6 +464,12 @@ fn load_ledger_snapshot(
                     )?;
                     conflict_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
                 }
+                let count = deps.check(
+                    Some(&project.repo),
+                    "count return effects",
+                    deps.ledger.count_effects(RETURN, &pr_subject(&project.repo, pr.number)),
+                )?;
+                returns.insert((project.repo.clone(), pr.number), count);
             }
             let pending = unheard_branch_updates(deps, &project.repo, open_prs)?;
             if !pending.is_empty() {
@@ -495,6 +502,7 @@ fn load_ledger_snapshot(
         claim_episodes,
         awaiting_handover,
         handled_comments,
+        returns,
         resolved_branches,
         conflict_repair_attempts,
         pending_branch_updates,
@@ -587,10 +595,12 @@ fn specced_episode(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> 
     Ok((!deps.check(Some(repo), "read applied effects", handed_over)?).then_some(episode))
 }
 
-/// Persists updated per-project mirror cursors and observed PR states once a pass finishes cleanly for each repo.
+/// Persists updated per-project mirror cursors, observed PR states, and watched labels and agent states once a pass
+/// finishes cleanly for each repo.
 ///
 /// Projects whose reconcilers failed in this pass or whose PR slices were not freshly read retain their previous
-/// cursors so no comment or close event is skipped.
+/// cursors so no comment or close event is skipped. `terminals` are the live terminals once the pass ends, so an agent
+/// launched in it is saved as working and its later change is reported.
 pub(super) fn commit_mirror_state(
     deps: &DaemonDeps<'_>,
     view: &WorldView<'_>,
@@ -625,7 +635,8 @@ pub(super) fn commit_mirror_state(
                 review_triage: pr.review_triage.clone(),
             })
             .collect();
-        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs };
+        let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project, view.active_terminals());
+        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched };
         deps.check(Some(&project.repo), "save mirror state", deps.ledger.save_project_mirror(&project.repo, &state))?;
     }
     Ok(())

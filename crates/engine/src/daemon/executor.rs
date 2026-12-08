@@ -8,7 +8,9 @@ use egregore_domain::daemon::comment_handover::{
     AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
 };
 use egregore_domain::daemon::conflict_handover::ConflictRepair;
-use egregore_domain::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, StackOutcome};
+use egregore_domain::daemon::effect::{
+    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent, StackOutcome,
+};
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
@@ -16,7 +18,7 @@ use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent, Que
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, IssueId, LaunchOutcome,
-    ManagedWorktree, RepoId, RunRecord,
+    ManagedWorktree, RepoId, RunRecord, TabNaming,
 };
 use egregore_domain::servitor::Servitor;
 
@@ -160,6 +162,7 @@ impl Executor<'_> {
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
+            Effect::MoveIssueLabels(relabel) => self.move_issue_labels(&intent.repo, relabel, overlay, summary)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =
                     self.deps.ledger.record_stacked_base(&intent.repo, *pr_number, base_ref, self.now_epoch_secs);
@@ -240,6 +243,7 @@ impl Executor<'_> {
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
+                    heading: servitor.heading,
                     repo: candidate.repo.clone(),
                     harness: harness.clone(),
                     model: model.clone(),
@@ -266,6 +270,7 @@ impl Executor<'_> {
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
+                    heading: servitor.heading,
                     repo: batch.repo.clone(),
                     harness: harness.clone(),
                     model: model.clone(),
@@ -285,6 +290,7 @@ impl Executor<'_> {
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
+                    heading: servitor.heading,
                     repo: conflict.repo.clone(),
                     harness: harness.clone(),
                     model: model.clone(),
@@ -300,8 +306,8 @@ impl Executor<'_> {
 
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
-        let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
-            LaunchOutcome::Launched { terminal_address } => terminal_address,
+        let (terminal_address, tab) = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
+            LaunchOutcome::Launched { terminal_address, tab } => (terminal_address, tab),
             LaunchOutcome::RateLimited { reason } => return self.cool_down(&spec.harness, &reason, overlay, summary),
         };
 
@@ -349,6 +355,9 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::ConflictLaunched { conflict, agent: &agent })?;
             }
         }
+        if let TabNaming::Pending { reason } = &tab {
+            self.log(&DaemonEvent::TabNotNamed { agent: &agent, reason })?;
+        }
         Ok(Applied::Done)
     }
 
@@ -383,6 +392,7 @@ impl Executor<'_> {
         Ok(AgentLaunchSpec {
             name: servitor.name,
             title: servitor.title,
+            heading: servitor.heading,
             repo: issue.repo.clone(),
             harness: plan.harness.clone(),
             model: plan.model.clone(),
@@ -570,6 +580,32 @@ impl Executor<'_> {
         attempt("release issue", project.tracker.release_issue(issue_id, labels))?;
         self.log(&DaemonEvent::IssueReleased { repo, issue_id, removed: labels })?;
         summary.released_issues.push((repo.clone(), issue_id.clone()));
+        Ok(Applied::Done)
+    }
+
+    /// Claims a reclaimed issue in the overlay too, so dispatch launches no agent on it in the same pass.
+    fn move_issue_labels(
+        &self,
+        repo: &RepoId,
+        relabel: &LabelMove,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let LabelMove { issue_id, pr_number, cause, removed, added } = relabel;
+        let project = self.project(repo)?;
+        let transition = attempt("move issue labels", project.tracker.move_issue_labels(issue_id, removed, added))?;
+        let event = DaemonEvent::IssueRelabelled {
+            repo,
+            issue_id,
+            pr_number: *pr_number,
+            cause: *cause,
+            transition: &transition,
+        };
+        self.log(&event)?;
+        if *cause == PullRequestEvent::Reopened {
+            overlay.claim_issue(repo, issue_id);
+        }
+        summary.relabelled_issues.push((repo.clone(), issue_id.clone()));
         Ok(Applied::Done)
     }
 
