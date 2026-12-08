@@ -5,7 +5,7 @@ use std::process::Command;
 
 fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
-    // Rebuild when a commit or checkout moves `HEAD`; the index changes with both.
+    // Rebuild when a commit or checkout moves `HEAD`, since the index changes with both.
     for file in ["HEAD", "index"] {
         if let Some(path) = git(&["rev-parse", "--git-path", file]) {
             writeln!(out, "cargo:rerun-if-changed={path}")?;

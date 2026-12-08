@@ -96,13 +96,13 @@ kind = "github" # "github" | "gitlab" | "linear"
 # When kind = "linear":
 # team_key = "ENG"
 # triage_state = "Queued"       # offered for issue triage
-# ready_state = "Agent Queue"   # passed triage; the daemon picks issues up from here
+# ready_state = "Agent Queue"   # passed triage, where the daemon picks issues up
 # claimed_state = "In Progress" # an agent is working on it
 # not_ready_state = "Todo"      # failed triage, with a comment saying why
 # The four states must all differ.
 
 [classifier]
-# Naming a backend here beats the machine's [decision].default; leaving it out lets the machine choose.
+# Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.
 backend = "jev" # "jev" | "harness" | "local" | "none"
 model = "jev-1.14.0"
 # When backend = "harness":
@@ -115,7 +115,7 @@ min_probability = 0.8
 auto_merge = "squash" # "off" | "merge" | "squash" | "rebase"
 
 [lint]
-# Optional. Validated like [review].min_probability; defaults to 0.8 whatever [review] says.
+# Optional. Validated like [review].min_probability, defaulting to 0.8 whatever [review] says.
 min_probability = 0.8
 # Optional. Model that judges the lints when the project's own cannot be built or fails a call.
 fallback = "none" # "none" (the default) | "local" (the machine's [decision].default)
@@ -151,7 +151,7 @@ path = "/Users/me/models/T-Decision-1-4B-SystemOne-Q4_K_M.gguf" # required, abso
 command = ["chorus-decide"]                                      # optional, defaults to ["chorus-decide"]
 ```
 
-A `--context-size N` in `command` sets the model's context window in tokens; without one it is `chorus-decide`'s default of 4096. A `--context-size` without a positive whole number after it is a configuration error.
+A `--context-size N` in `command` sets the model's context window in tokens. Without one it uses `chorus-decide`'s default of 4096. A `--context-size` without a positive whole number after it is a configuration error.
 
 The name `jev` is reserved for Jev, so no local model may take it. A triage run picks its classifier in this order:
 
@@ -162,27 +162,27 @@ The name `jev` is reserved for Jev, so no local model may take it. A triage run 
 
 A name that is neither `jev` nor a configured model is a configuration error that lists the known names. CI has no machine config, so it always runs the manifest's classifier.
 
-A project whose code must never reach Jev sets `backend = "local"`. Triage then runs `--decision-model <name>` when it names a model under `[decision.models]`, and otherwise the machine's `[decision].default`. A missing `[decision]` table, a missing default, a default of `jev`, `--decision-model jev`, or an unknown name is a configuration error; triage never falls back to Jev. CI has no machine config, so triage of a local project fails there. A local project needs no `TYPESAFE_API_KEY`, and `egregore diagnose` fails its `local-backend` check unless the machine's default names a local model.
+A project whose code must never reach Jev sets `backend = "local"`. Triage then runs `--decision-model <name>` when it names a model under `[decision.models]`, and otherwise the machine's `[decision].default`. A missing `[decision]` table, a missing default, a default of `jev`, `--decision-model jev`, or an unknown name is a configuration error, and triage never falls back to Jev. CI has no machine config, so triage of a local project fails there. A local project needs no `TYPESAFE_API_KEY`, and `egregore diagnose` fails its `local-backend` check unless the machine's default names a local model.
 
 For each request Egregore runs `<command...> <path>`, writes the request as one JSON line to stdin, and closes stdin. `chorus-decide` loads the model, answers with one line, either `{"answers": {...}, "usage": {...}}` or `{"error": {"code": "...", "message": "..."}}`, and exits 0. A model that fails to load exits non-zero with the reason on stderr. An error line, a non-zero exit, output that is not a decision line, or a run longer than 300 seconds fails triage with a message naming the model. Triage feedback names the local model, and the review check reports it as `chorus:<name>`.
 
 Each `chorus-decide` process loads a whole model, so Egregore runs one at a time on a machine, across every Egregore process:
 
-- **Queue:** a request waits for its turn in a queue of lock files in `$XDG_STATE_HOME/egregore/decision-queue` (`~/.local/state/egregore/decision-queue` without `XDG_STATE_HOME`). Requests run in the order they asked, and the wait has no limit; the 300-second limit counts only from the request's turn. The operating system releases the turn of a process that dies, so a crashed caller never blocks the queue.
+- **Queue:** a request waits for its turn in a queue of lock files in `$XDG_STATE_HOME/egregore/decision-queue` (`~/.local/state/egregore/decision-queue` without `XDG_STATE_HOME`). Requests run in the order they asked, and the wait has no limit. The 300-second limit counts only from the request's turn. The operating system releases the turn of a process that dies, so a crashed caller never blocks the queue.
 - **Context check:** before it queues, Egregore estimates the request's size at one token per three bytes of its JSON line, which errs high for the source diffs lints judge. A request estimated over the model's context window fails with a message naming both sizes, and no model starts.
 
 ## Decision-model lints
 
 A lint is a rubric the decision model judges against the diff an agent's change makes. Lints are advisory locally and blocking in review triage: agents may run them for early advice while they work, pull request creation shows their result without refusing the pull request, and review triage holds a pull request while a lint fails. A passing `verify_cmd` is the only local requirement for opening a pull request, so lints that cannot run locally never stop one.
 
-- **Where they live:** `.agents/lints/*.yml`, one lint per file, named by its file stem. A lint has the shape of a review classifier (`instructions`, `criteria`, `merges_on`), and the review classifier loader validates it. A repository without the directory has no lints; a directory with no `.yml` files is a configuration error.
+- **Where they live:** `.agents/lints/*.yml`, one lint per file, named by its file stem. A lint has the shape of a review classifier (`instructions`, `criteria`, `merges_on`), and the review classifier loader validates it. A repository without the directory has no lints, while a directory with no `.yml` files is a configuration error.
 - **Verdict:** a lint passes when the probabilities of its `merges_on` choices sum to at least `[lint].min_probability` (default `0.8`), as review triage decides a classifier.
-- **What the model sees:** only `{"diff": ...}`, the unified diff from the merge base of the base ref and `HEAD` to the working tree's tracked files, without [generated files](#generated-files). Staged and unstaged edits count locally; review triage judges the pull request's diff from its merge base to its head. Untracked files do not count.
+- **What the model sees:** only `{"diff": ...}`, the unified diff from the merge base of the base ref and `HEAD` to the working tree's tracked files, without [generated files](#generated-files). Staged and unstaged edits count locally, while review triage judges the pull request's diff from its merge base to its head. Untracked files do not count.
 - **How lints differ from review classifiers:** lints judge the diff alone, so they need no issue, pull request, or forge access, and they run before a pull request exists. Review classifiers judge a pull request against its linked issue at the end.
 - **Model choice:** lints pick their decision model as triage does (`--decision-model`, then the manifest's `[classifier]`, then the machine's `[decision].default`), so a `backend = "local"` project never reaches Jev. A project whose backend is `none` cannot run lints. The model is only connected when there are lints and a non-empty diff, so a run with nothing to judge needs no credentials.
-- **Fallback:** `[lint] fallback` decides what judges when the project's model cannot be built (a missing `TYPESAFE_API_KEY`, say) or a call to it fails (a network or server error). With `"none"`, the default, the lints cannot run. With `"local"`, the machine's `[decision].default` judges instead when it names a local model, and the tally names that model and the project model's error. A model that answers is final, so a failing lint never falls back. Nothing falls back when `--decision-model` names a model, when the manifest names no backend (the machine's default already judges), or when the backend is `local`, so a local project never reaches Jev. Fallback applies to `egregore lint` and preflight only: review triage judges lints with the model it chose for its classifiers and never falls back.
+- **Fallback:** `[lint] fallback` decides what judges when the project's model cannot be built (a missing `TYPESAFE_API_KEY`, say) or a call to it fails (a network or server error). With `"none"`, the default, the lints cannot run. With `"local"`, the machine's `[decision].default` judges instead when it names a local model, and the tally names that model and the project model's error. A model that answers is final, so a failing lint never falls back. Nothing falls back when `--decision-model` names a model, when the manifest names no backend (the machine's default already judges), or when the backend is `local`, so a local project never reaches Jev. Fallback applies to `egregore lint` and preflight only. Review triage judges lints with the model it chose for its classifiers and never falls back.
 - **Guardrails:** once `.agents/lints/` exists, `egregore diagnose` fails `guardrail-coverage` unless `.agents/guardrails` covers it, so an agent cannot weaken a lint that judges its change. The `lints` check in `egregore diagnose` validates every lint, passes a repository without lints, and fails lints in a project whose backend is `none`.
-- **In review triage:** once the fixed rules pass, review triage judges the lints in the checkout it reads, which is the default branch in CI, so a pull request cannot weaken its own lint; guardrails already hold a pull request that edits `.agents/lints/`. The lints judge the same diff the review classifiers see, with the same decision model, in a separate request that carries only the diff, against `[lint].min_probability` rather than `[review].min_probability`. A failing lint holds the change with a reason such as `lint:comments failed (restates; passing choices 0.12, needs 0.80)`. The job summary lists the lints in their own section after the classifiers, the dry run prints a `lint:<name>` line for each, and the ledger records a held lint as `lint:<name>` among the held classifiers, so `egregore tally` never mixes a lint with a classifier of the same name. An invalid lint, or lints in a project whose backend is `none`, means triage cannot classify: the commit status holds the change and names the failure, as it does when the classifiers cannot run. A repository without lints makes no extra model call.
+- **In review triage:** once the fixed rules pass, review triage judges the lints in the checkout it reads, which is the default branch in CI, so a pull request cannot weaken its own lint, and guardrails already hold a pull request that edits `.agents/lints/`. The lints judge the same diff the review classifiers see, with the same decision model, in a separate request that carries only the diff, against `[lint].min_probability` rather than `[review].min_probability`. A failing lint holds the change with a reason such as `lint:comments failed (restates; passing choices 0.12, needs 0.80)`. The job summary lists the lints in their own section after the classifiers, the dry run prints a `lint:<name>` line for each, and the ledger records a held lint as `lint:<name>` among the held classifiers, so `egregore tally` never mixes a lint with a classifier of the same name. An invalid lint, or lints in a project whose backend is `none`, means triage cannot classify. The commit status holds the change and names the failure, as it does when the classifiers cannot run. A repository without lints makes no extra model call.
 
 `egregore lint [--base <ref>] [--repo-path <path>] [--decision-model <name>] [--config <path>]` prints one line per lint, such as `[PASS] comments  clean; passing choices 0.93` or `[FAIL] comments  restates; passing choices 0.12, needs 0.80`, giving the model's top choice and the probability mass on the lint's passing (`merges_on`) choices, then a tally naming the model. `--base` defaults to the manifest's `default_branch`. A repository without lints or with an empty diff passes with a line saying so. Exit codes:
 
@@ -190,13 +190,13 @@ A lint is a rubric the decision model judges against the diff an agent's change 
 |---|---|
 | `0` | Every lint passed, or there was nothing to judge |
 | `1` | At least one lint failed |
-| `2` | The lints could not run: an invalid lint or manifest, a git error, no decision model, or a model failure with no fallback to judge instead. Stderr gives the reason and says that review triage in CI will judge the lints |
+| `2` | The lints could not run due to an invalid lint or manifest, a git error, no decision model, or a model failure with no fallback to judge instead. Stderr gives the reason and says that review triage in CI will judge the lints |
 
-The `preflight` hook and `egregore open` run the same lints against `origin/<base branch>`, the base a pull request's review triage diffs from, after the PR body checks pass. Locally the lints are advisory: they never refuse the pull request, whether a lint fails or the lints cannot run. Preflight allows it and prints a notice marked advisory, carrying each lint's line and the tally, with the pointer that review triage holds the pull request while a lint fails, when the model judged. When the lints could not run, it carries the reason and says that review triage in CI will judge the lints, without pointing back to another local run. Only the PR body checks refuse. No CI job runs the lints: a `pull_request` job would expose the decision-model key to workflow edits in the pull request, so review triage, which runs from the default branch's workflow definition and already holds the key, enforces them instead.
+The `preflight` hook and `egregore open` run the same lints against `origin/<base branch>`, the base a pull request's review triage diffs from, after the PR body checks pass. Locally the lints are advisory and never refuse the pull request, whether a lint fails or the lints cannot run. Preflight allows it and prints a notice marked advisory, carrying each lint's line and the tally, with the pointer that review triage holds the pull request while a lint fails, when the model judged. When the lints could not run, it carries the reason and says that review triage in CI will judge the lints, without pointing back to another local run. Only the PR body checks refuse. No CI job runs the lints because a `pull_request` job would expose the decision-model key to workflow edits in the pull request, so review triage, which runs from the default branch's workflow definition and already holds the key, enforces them instead.
 
 ## Generated files
 
-A file is generated when `.gitattributes` marks it `gitlab-generated` or `linguist-generated`, set bare or to `true`. GitLab collapses such files in merge request diffs and GitHub's Linguist leaves them out of language statistics; review triage and lints set them aside too.
+A file is generated when `.gitattributes` marks it `gitlab-generated` or `linguist-generated`, set bare or to `true`. GitLab collapses such files in merge request diffs and GitHub's Linguist leaves them out of language statistics, and review triage and lints set them aside too.
 
 - **Size:** generated files do not count toward `max_diff_lines`. When a change is over the limit anyway, the hold says how many generated files it left out, such as `changes 612 lines, over the limit of 500 (3 generated files not counted)`.
 - **What the model sees:** review classifiers and lints judge the diff without generated files. A note after the diff names up to 20 of them and counts the rest, so the model knows the change regenerated code.
@@ -212,7 +212,7 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 2. **`egregore triage review <owner/repo> --pr <number> [--dry-run] [--decision-model <name>] [--config <path>]`**
    Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, lints, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA, or when `egregore:bypass` is on the PR and the maintainer added it most recently. The bypass lasts until the label is removed, so later commits merge without review. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, changed lines outside [generated files](#generated-files) within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, no model attribution in its commits or description, linked tracker issue present, and optional `review_rules_cmd` passes), runs the chosen decision model, Jev by default, against `.agents/classifiers/review/*.yml` and the [lints](#decision-model-lints) in `.agents/lints/*.yml`, posts the `Review triage` commit status on the head commit, and enables auto-merge when `success` and `auto_merge != "off"`. The status carries the verdict and its hold reasons in its 140-character description and links to the triage run, whose job summary holds the action-first summary: each hold reason, the classifier and lint scores, and how to override. Unlike a check run, which GitHub files into whichever check suite the commit already has and hides with that suite, a commit status always shows in the merge box.
 
-   `--dry-run` decides the same verdict and prints it in the lint format instead of publishing it: no commit status, comment, label, auto-merge change, or ledger row. It still fetches the pull request's refs into the checkout. It exits `0` when the change may merge on its own, `1` when triage holds it, and `2` when triage cannot run.
+   `--dry-run` decides the same verdict and prints it in the lint format instead of publishing a commit status, comment, label, auto-merge change, or ledger row. It still fetches the pull request's refs into the checkout. It exits `0` when the change may merge on its own, `1` when triage holds it, and `2` when triage cannot run.
 
    Without `--pr` or `--head-sha`, the dry run reviews the working tree as if a pull request carried its change: everything since the merge base of `--base` (the manifest's `default_branch` by default) and `HEAD`, uncommitted edits to tracked files included, read by the same function `egregore lint` uses. It runs the fixed rules that need no pull request (`max_diff_lines`, guardrail and protected paths, model attribution in the commits and the description, `review_rules_cmd`, a named issue), the review classifiers, and the lints. The issue comes from `--issue`, or from the branch name or `--description <file>`, which stands in for the PR body. The dry run connects to the tracker only when a classifier reads that issue, so a change that names none is held without tracker credentials. Maintainer sign-off, CI, and the external-contributor label need a pull request, so the dry run skips them and says so, and the classifiers see an empty PR title. It chooses the decision model the way published triage does, so a `local` project never reaches Jev.
 
@@ -247,6 +247,9 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 8. **`egregore sync`, `egregore diagnose`, `egregore brief`, and `egregore tally`**
    `sync` reconciles labels, the GitHub caller stub, and the [merge rule](#merge-rule). `diagnose` checks the manifest, the guardrails and whether they cover the protected list, classifiers, lints, manifest, and CI entry point, the classifiers and lints themselves, the triage secrets in the repository's triage environment and the merge rule (with `--repo`), and each local decision model's file and command. `brief` builds or sends the morning digest. `tally` prints tuning metrics from the ledger.
 
+9. **`egregore update`**
+   Queries `origin/main` in `xarillian/egregore` via `git ls-remote`, compares it against the commit embedded in `egregore --version`, and runs `cargo install --locked --force --git ... --rev <commit> --root <root> egregore` over the running binary when a newer commit exists. Requires the running binary to live under a `bin/` directory.
+
 ### Merge rule
 
 GitHub blocks a merge while review triage does not pass, for everyone except the maintainer.
@@ -261,7 +264,7 @@ GitHub blocks a merge while review triage does not pass, for everyone except the
 - **Quota and rate-limit circuit breakers:** Track active slots, rate-limit errors, and cooldown deadlines per harness in SQLite. When one harness hits a cap, dispatch shifts eligible work to remaining harnesses instead of retrying the blocked harness.
 - **Schedule windows:** Each harness in `~/.config/egregore/config.toml` has `daytime_slots` and `nighttime_slots`. `[schedule]` sets daytime from `daytime_start_hour` (default `8`) to `daytime_end_hour` (default `22`) in `America/Regina`, so the daemon can keep headroom during interactive work and drain queued work overnight. `max_concurrent` on a project caps its parallel runs.
 - **Complexity-tiered routing:** Routing rules map `(repo, issue_type, label)` to `(harness, model, effort)` so `Docs` and small `Enhancement` issues use lighter tiers while `Feature` and `Bug` work receive frontier capacity.
-- **Dispatch gating:** Event-driven issue triage rejects under-specified issues before local dispatch. The red-branch pause stops dispatch to a repository while its default branch CI is failing.
+- **Dispatch checks:** Event-driven issue triage rejects under-specified issues before local dispatch. The red-branch pause stops dispatch to a repository while its default branch CI is failing.
 - **Shared build cache:** When `[worktree].shared_target_dir` is enabled, `egregore` sets `CARGO_TARGET_DIR` to a per-repository shared directory so new worktrees reuse compiled artifacts.
 
 ## Closed-loop CI repair
