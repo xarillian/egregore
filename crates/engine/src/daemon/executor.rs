@@ -7,7 +7,7 @@ use egregore_domain::daemon::comment_handover::{
     AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
 };
 use egregore_domain::daemon::effect::{
-    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent,
+    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent, StackOutcome,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
@@ -157,6 +157,16 @@ impl Executor<'_> {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
             Effect::MoveIssueLabels(relabel) => self.move_issue_labels(&intent.repo, relabel, overlay, summary)?,
+            Effect::RecordStackedBase { pr_number, base_ref } => {
+                let recorded =
+                    self.deps.ledger.record_stacked_base(&intent.repo, *pr_number, base_ref, self.now_epoch_secs);
+                attempt("record stacked pull request", recorded)?;
+                Applied::Done
+            }
+            Effect::ChangePullRequestBase { pr_number, underneath, from, to } => {
+                self.change_base(&intent.repo, *pr_number, *underneath, from, to)?
+            }
+            Effect::ConcludeStackHandover => Applied::Done,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
         };
         if applied == Applied::Done
@@ -385,11 +395,31 @@ impl Executor<'_> {
                 })?;
                 summary.repaired_prs.push(candidate.pr_number);
             }
+            MessagePurpose::StackSettled(settlement) => {
+                let merged = match &settlement.outcome {
+                    StackOutcome::Merged { merge_commit_sha, .. } => Some(merge_commit_sha.as_str()),
+                    StackOutcome::Closed => None,
+                };
+                self.log(&DaemonEvent::StackedBaseMessaged {
+                    repo: &settlement.repo,
+                    pr_number: settlement.pr_number,
+                    underneath: settlement.underneath,
+                    terminal,
+                    merged,
+                })?;
+            }
             MessagePurpose::Comments(batch) => {
                 self.record_comments(batch, overlay)?;
                 self.log(&DaemonEvent::CommentsMessaged { batch, terminal })?;
             }
         }
+        Ok(Applied::Done)
+    }
+
+    fn change_base(&self, repo: &RepoId, pr_number: u64, underneath: u64, from: &str, to: &str) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        attempt("change pull request base", project.forge.change_pull_request_base(pr_number, to))?;
+        self.log(&DaemonEvent::PullRequestBaseChanged { repo, pr_number, underneath, from, to })?;
         Ok(Applied::Done)
     }
 
