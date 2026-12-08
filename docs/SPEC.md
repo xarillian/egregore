@@ -238,7 +238,7 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
    - **Reconcilers:** pure functions returning idempotent `Intent` values without calling any forge, tracker, launcher, or SQLite store directly. Six default reconcilers run in order:
      1. Claim release removes `egregore:implementation` and `egregore:in-progress` from closed issues, once per close event. Linear issues track stages via workflow state replaced on close, so none need release.
      2. Worktree cleanup removes clean, non-occupied worktrees whose pull requests merged or closed.
-     3. Stacked pull requests records factory pull requests built on another pull request's branch, moves each onto the merged base's own base, and tells its agent when the pull request underneath merges or closes. See [Stacked pull requests](#stacked-pull-requests).
+     3. Stacked pull requests records each factory pull request built on another pull request's branch. When the pull request underneath merges, it moves the stacked pull request onto the merged pull request's base and tells the agent. When the pull request underneath closes unmerged, it only tells the agent. See [Stacked pull requests](#stacked-pull-requests).
      4. CI repair resumes agents on open pull requests whose CI failure has settled. See [Closed-loop CI repair](#closed-loop-ci-repair).
      5. Spec handover starts an implementing agent for each issue whose spec was submitted in its current claim episode. See [Spec stage](#spec-stage).
      6. Dispatch records red-branch pauses and routes ready, unblocked issues in green projects to `(harness, model, effort)`, launching agents and claiming issues (`egregore:in-progress` or the Linear `claimed_state`). In a project with `[spec] enabled = true`, the agent it launches is a spec agent.
@@ -324,7 +324,7 @@ For each recorded pull request that is still open, the daemon asks the forge for
 
 - **It merged.** The daemon changes the stacked pull request's base to the merged pull request's own base, as GitHub does when it deletes a merged branch. A stack of three settles one level at a time. When the forge has already made the change, the daemon skips it. It then tells the implementing agent, with `hc send`, which pull request merged, its merge commit SHA, and the new base, that work held for it can go on, and that egregore will bring the new base into its branch or ask it to resolve conflicts.
 - **It closed without merging.** The base stays, and the daemon tells the agent that the pull request underneath closed unmerged.
-- **Someone restacked it by hand** onto a third branch. The daemon leaves it alone, and the next pass records the new base.
+- **Someone restacked it by hand.** The stacked pull request targets a third branch. The daemon leaves it alone, and the next pass records the new base.
 
 Each merge or close hands over once per stacked pull request, across daemon restarts too, because its effect key names the recorded base, the pull request underneath, and how it ended. A busy agent hears on a later pass. With no live agent, the base still changes and the daemon sends nothing, so an agent started later never gets a stale message. Each base change and each message writes a daemon log line naming the project, both pull requests, and the reason. `egregore status` makes none of these forge calls.
 
