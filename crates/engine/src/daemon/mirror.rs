@@ -90,6 +90,7 @@ pub fn observe_world(
                         open_prs: Observed::Skipped,
                         closed_prs: Observed::Skipped,
                         worktrees: Observed::Skipped,
+                        checkouts: Observed::Skipped,
                     },
                     errors: vec![("refresh project mirror", err)],
                 }
@@ -178,10 +179,17 @@ fn read_project(
         Observed::Skipped
     };
 
-    let worktrees = if resources.includes(Resource::Worktrees) {
-        read_worktrees(project, worktrees, open_prs.as_ref(), closed_prs.as_ref(), &mut errors)
+    let (checkouts, worktrees) = if resources.includes(Resource::Worktrees) {
+        let checkouts = record_slice("list checkouts", worktrees.list_checkouts(&project.path), &mut errors);
+        let worktrees = match &checkouts {
+            Observed::Failed(failure) => Observed::Failed(failure.clone()),
+            Observed::Fresh(_) | Observed::Skipped => {
+                read_worktrees(project, worktrees, open_prs.as_ref(), closed_prs.as_ref(), &mut errors)
+            }
+        };
+        (checkouts, worktrees)
     } else {
-        Observed::Skipped
+        (Observed::Skipped, Observed::Skipped)
     };
 
     ProjectReadResult {
@@ -193,6 +201,7 @@ fn read_project(
             open_prs,
             closed_prs,
             worktrees,
+            checkouts,
         },
         errors,
     }

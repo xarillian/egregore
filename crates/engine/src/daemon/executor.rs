@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use egregore_domain::daemon::effect::{Effect, Intent, LaunchIntent};
+use egregore_domain::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig};
@@ -58,9 +58,9 @@ impl Executor<'_> {
         snapshot: &WorldSnapshot,
         diff: &WorldDiff,
         ledger: &LedgerSnapshot,
+        mut overlay: PassOverlay,
         summary: &mut PassSummary,
     ) -> Result<(PassOverlay, BTreeSet<RepoId>)> {
-        let mut overlay = PassOverlay::default();
         let mut skipped_scopes = BTreeSet::new();
         let mut skipped_repos = BTreeSet::new();
 
@@ -141,6 +141,9 @@ impl Executor<'_> {
                 Applied::Done
             }
             Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
+            Effect::MessageAgent { terminal, message, purpose } => {
+                self.message_agent(terminal, message, purpose, overlay, summary)?
+            }
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
             Effect::RemoveIssueLabels { issue_id, labels } => {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
@@ -204,10 +207,12 @@ impl Executor<'_> {
                     cargo_target_dir: self.cargo_target_dir(project),
                 }
             }
-            LaunchIntent::CiRepair { candidate, harness, model, effort } => {
+            LaunchIntent::CiRepair { candidate, checkout, harness, model, effort } => {
                 let project = self.project(&candidate.repo)?;
-                let slug = format!("pr-{}", candidate.pr_number);
-                let worktree = self.open_worktree(project, &slug, &candidate.head_ref)?;
+                let worktree = match checkout {
+                    Some(existing) => existing.clone(),
+                    None => self.open_worktree(project, &format!("pr-{}", candidate.pr_number), &candidate.head_ref)?,
+                };
                 let taken = self.taken_names(snapshot, overlay);
                 let servitor = Servitor::for_pull_request(candidate.pr_number, &candidate.title, &taken);
                 AgentLaunchSpec {
@@ -258,6 +263,32 @@ impl Executor<'_> {
                     agent: &agent_terminal(&spec, &terminal_address),
                 })?;
                 overlay.add_agent(&spec, terminal_address);
+                summary.repaired_prs.push(candidate.pr_number);
+            }
+        }
+        Ok(Applied::Done)
+    }
+
+    fn message_agent(
+        &self,
+        terminal: &str,
+        message: &str,
+        purpose: &MessagePurpose,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        attempt("send message to agent", self.deps.launcher.send(terminal, message))?;
+        overlay.message_terminal(terminal);
+        match purpose {
+            MessagePurpose::CiRepair(candidate) => {
+                self.record_repair_attempt(candidate)?;
+                self.log(&DaemonEvent::RepairMessaged {
+                    repo: &candidate.repo,
+                    pr_number: candidate.pr_number,
+                    terminal,
+                    workflow_name: &candidate.workflow_name,
+                    failed_run_url: &candidate.run_url,
+                })?;
                 summary.repaired_prs.push(candidate.pr_number);
             }
         }
@@ -377,4 +408,5 @@ fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> St
         .replace("{{branch}}", &candidate.head_ref)
         .replace("{{head_sha}}", &candidate.head_sha)
         .replace("{{workflow_name}}", &candidate.workflow_name)
+        .replace("{{run_url}}", &candidate.run_url)
 }

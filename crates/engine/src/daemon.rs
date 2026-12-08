@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
-use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, ResourceSet, WorldView, is_busy_status};
+use egregore_domain::daemon::world::{HARNESS_LABEL, Observed, PassOverlay, ResourceSet, WorldView, is_busy_status};
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::{Error, Result};
@@ -131,18 +131,27 @@ pub fn run_pass_with(
             summary.paused_repos.push(project.repo.clone());
         }
     }
+    let mut initial_overlay = PassOverlay::default();
     let mut handover_skipped = BTreeSet::new();
     for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
-        if let Observed::Fresh(open_prs) = &world.open_prs
-            && verdict_handover::hand_over_review_verdicts(
+        if let (Observed::Fresh(open_prs), Observed::Fresh(checkouts)) = (&world.open_prs, &world.checkouts) {
+            match verdict_handover::hand_over_review_verdicts(
                 deps,
                 project,
                 open_prs,
+                checkouts,
                 &observed.snapshot.terminals,
                 policy,
-            )? == verdict_handover::HandoverStatus::Skipped
-        {
-            handover_skipped.insert(project.repo.clone());
+            )? {
+                verdict_handover::Handover::Done(messaged) => {
+                    for address in messaged {
+                        initial_overlay.message_terminal(address);
+                    }
+                }
+                verdict_handover::Handover::Skipped => {
+                    handover_skipped.insert(project.repo.clone());
+                }
+            }
         }
     }
 
@@ -151,6 +160,7 @@ pub fn run_pass_with(
         &observed.snapshot,
         &observed.diff,
         &observed.ledger,
+        initial_overlay,
         &mut summary,
     )?;
     skipped_repos.extend(handover_skipped);
@@ -185,10 +195,8 @@ pub fn run_pass_with(
             reason,
         })?;
     }
-    summary.active_runs = view
-        .active_terminals()
-        .filter(|t| t.labels.contains_key(HARNESS_LABEL) && is_busy_status(&t.status_state))
-        .count();
+    summary.active_runs =
+        view.active_terminals().filter(|t| t.labels.contains_key(HARNESS_LABEL) && view.is_terminal_busy(t)).count();
     Ok(summary)
 }
 

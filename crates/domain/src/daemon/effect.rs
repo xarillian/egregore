@@ -1,5 +1,7 @@
 //! Primitive side effects emitted by reconcilers and idempotency keys tracked by the executor.
 
+use std::path::PathBuf;
+
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::CleanupReason;
 use crate::ports::{ClosedIssue, IssueId, ManagedWorktree, RepoId};
@@ -19,7 +21,20 @@ pub struct EffectKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchIntent {
     Issue(DispatchPlan),
-    CiRepair { candidate: CiRepairCandidate, harness: String, model: String, effort: String },
+    CiRepair {
+        candidate: CiRepairCandidate,
+        /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
+        checkout: Option<PathBuf>,
+        harness: String,
+        model: String,
+        effort: String,
+    },
+}
+
+/// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessagePurpose {
+    CiRepair(Box<CiRepairCandidate>),
 }
 
 /// Primitive port mutation executed by the daemon pass executor.
@@ -27,6 +42,7 @@ pub enum LaunchIntent {
 pub enum Effect {
     RemoveWorktree { worktree: ManagedWorktree, reason: CleanupReason, terminals: Vec<String> },
     LaunchAgent(Box<LaunchIntent>),
+    MessageAgent { terminal: String, message: String, purpose: MessagePurpose },
     ClaimIssue { issue_id: IssueId },
     RemoveIssueLabels { issue_id: IssueId, labels: Vec<String> },
     RecordPause { failed_run_url: String },
@@ -66,17 +82,38 @@ impl Intent {
 
     /// Constructs a CI-repair launch intent keyed by pull request, head SHA, and attempt number.
     #[must_use]
-    pub fn repair_ci(candidate: CiRepairCandidate, harness: String, model: String, effort: String) -> Self {
+    pub fn repair_ci(
+        candidate: CiRepairCandidate,
+        checkout: Option<PathBuf>,
+        harness: String,
+        model: String,
+        effort: String,
+    ) -> Self {
         let repo = candidate.repo.clone();
-        let key = EffectKey {
-            kind: "repair",
-            subject: format!("{repo} pull request {}", candidate.pr_number),
-            event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
-        };
+        let key = repair_effect_key(&candidate);
         Self {
             repo,
             key: Some(key),
-            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair { candidate, harness, model, effort })),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair {
+                candidate,
+                checkout,
+                harness,
+                model,
+                effort,
+            })),
+        }
+    }
+
+    /// Constructs a CI-repair message intent keyed by pull request, head SHA, and attempt number.
+    #[must_use]
+    pub fn message_ci_repair(candidate: CiRepairCandidate, terminal: String) -> Self {
+        let repo = candidate.repo.clone();
+        let key = repair_effect_key(&candidate);
+        let message = format_ci_repair_message(&candidate);
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(Box::new(candidate)) },
         }
     }
 
@@ -116,4 +153,64 @@ impl Intent {
 #[must_use]
 pub fn issue_subject(repo: &RepoId, issue_id: &IssueId) -> String {
     format!("{repo} {issue_id}")
+}
+
+/// Formats the single-line prompt sent to an implementing agent when its pull request's CI fails.
+#[must_use]
+pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
+    let run = if candidate.run_url.is_empty() { String::new() } else { format!(" Failed run: {}.", candidate.run_url) };
+    format!(
+        "CI workflow `{}` failed on {} pull request #{} at {}.{run} Inspect the failure, fix the root cause on branch \
+         `{}`, verify locally, and push commits to update the pull request.",
+        candidate.workflow_name, candidate.repo, candidate.pr_number, candidate.head_sha, candidate.head_ref,
+    )
+}
+
+fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
+    EffectKey {
+        kind: "repair",
+        subject: format!("{} pull request {}", candidate.repo, candidate.pr_number),
+        event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Intent, format_ci_repair_message};
+    use crate::daemon::CiRepairCandidate;
+    use crate::ports::RepoId;
+
+    fn candidate(run_url: &str) -> CiRepairCandidate {
+        CiRepairCandidate {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number: 47,
+            title: "Fix CI".to_owned(),
+            head_sha: "deadbeef".to_owned(),
+            head_ref: "egregore/47-fix".to_owned(),
+            workflow_name: "CI".to_owned(),
+            run_url: run_url.to_owned(),
+            failed_at_epoch_secs: 100,
+            attempt: 1,
+        }
+    }
+
+    #[test]
+    fn ci_repair_message_names_pr_sha_workflow_link_and_stays_single_line() {
+        let with_url = format_ci_repair_message(&candidate("https://ci.example/runs/9"));
+        assert!(!with_url.contains('\n'), "{with_url}");
+        assert!(with_url.contains("CI workflow `CI` failed on acme/app pull request #47 at deadbeef."), "{with_url}");
+        assert!(with_url.contains("Failed run: https://ci.example/runs/9."), "{with_url}");
+        assert!(with_url.contains("on branch `egregore/47-fix`"), "{with_url}");
+
+        let without_url = format_ci_repair_message(&candidate(""));
+        assert!(!without_url.contains("Failed run"), "{without_url}");
+    }
+
+    #[test]
+    fn repair_ci_and_message_ci_repair_share_the_same_effect_key() {
+        let c = candidate("https://ci.example/runs/9");
+        let launched = Intent::repair_ci(c.clone(), None, "claude".to_owned(), "sonnet".to_owned(), "high".to_owned());
+        let messaged = Intent::message_ci_repair(c, "t1".to_owned());
+        assert_eq!(launched.key, messaged.key);
+    }
 }

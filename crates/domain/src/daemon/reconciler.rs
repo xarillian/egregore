@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::daemon::effect::Intent;
-use crate::daemon::world::{HARNESS_LABEL, Observed, WorktreeState, WorldView, is_busy_status};
+use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::world::{HARNESS_LABEL, Observed, REPO_LABEL, WorktreeState, WorldView};
 use crate::daemon::{
     ActiveHarnessState, DispatchForecast, IssueStage, QueuedIssue, select_ci_repairs, select_next_dispatch,
     select_repair_harness, waiting_issues,
 };
 use crate::daemon_log::CleanupReason;
-use crate::ports::{HeadCi, OpenPrCiStatus, PullRequestBranchState, RepoId};
+use crate::ports::{HeadCi, OpenPrCiStatus, PullRequestBranchState, RepoId, TerminalInfo};
 
 /// Pure policy component deciding which effects a pass should apply given the current [`WorldView`].
 pub trait Reconciler {
@@ -116,9 +117,35 @@ impl Reconciler for CiRepair {
             world.config.max_ci_repair_attempts,
             world.snapshot.now_epoch_secs,
         );
-        let mut slots = Slots::from_world(world);
-        let mut intents = Vec::new();
+        let mut ready_messages = Vec::new();
+        let mut cold_launches = Vec::new();
         for candidate in repairs {
+            match world.implementing_agent(&candidate.repo, &candidate.head_ref) {
+                Some(ImplementingAgent::Ready(terminal)) => ready_messages.push((candidate, terminal)),
+                Some(ImplementingAgent::Absent) => cold_launches.push(candidate),
+                Some(ImplementingAgent::Busy) | None => {}
+            }
+        }
+
+        let mut slots = Slots::from_world(world);
+        let mut messaged_terminals = BTreeSet::new();
+        let mut claimed_branches = BTreeSet::new();
+        let mut intents = Vec::new();
+
+        for (candidate, terminal) in ready_messages {
+            if !messaged_terminals.insert(terminal.address.as_str())
+                || !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone()))
+            {
+                continue;
+            }
+            slots.occupy_terminal(terminal);
+            intents.push(Intent::message_ci_repair(candidate, terminal.address.clone()));
+        }
+
+        for candidate in cold_launches {
+            if !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone())) {
+                continue;
+            }
             let picked = select_repair_harness(
                 world.config,
                 &slots.harnesses,
@@ -127,10 +154,11 @@ impl Reconciler for CiRepair {
                 world.snapshot.current_hour,
             );
             let Some((harness, model, effort)) = picked else {
-                break;
+                continue;
             };
+            let checkout = world.checkout_for_branch(&candidate.repo, &candidate.head_ref).map(|c| c.path.clone());
             slots.occupy(&harness, &candidate.repo);
-            intents.push(Intent::repair_ci(candidate, harness, model, effort));
+            intents.push(Intent::repair_ci(candidate, checkout, harness, model, effort));
         }
         intents
     }
@@ -139,7 +167,7 @@ impl Reconciler for CiRepair {
 fn failed_prs(world: &WorldView<'_>) -> Vec<(RepoId, OpenPrCiStatus, u32)> {
     let mut failed = Vec::new();
     for project in &world.snapshot.projects {
-        let Some(open_prs) = project.open_prs.as_ref() else {
+        let (Some(open_prs), Some(_checkouts)) = (project.open_prs.as_ref(), project.checkouts.as_ref()) else {
             continue;
         };
         for pr in open_prs {
@@ -255,7 +283,7 @@ impl Slots {
                 busy_slots: world
                     .active_terminals()
                     .filter(|t| {
-                        t.labels.get(HARNESS_LABEL).is_some_and(|h| h == &pool.name) && is_busy_status(&t.status_state)
+                        t.labels.get(HARNESS_LABEL).is_some_and(|h| h == &pool.name) && world.is_terminal_busy(t)
                     })
                     .count(),
                 cooldown_active: world.is_harness_cooling(&pool.name),
@@ -270,6 +298,19 @@ impl Slots {
         }
         *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
     }
+
+    fn occupy_terminal(&mut self, terminal: &TerminalInfo) {
+        if let Some(harness) = terminal.labels.get(HARNESS_LABEL)
+            && let Some(state) = self.harnesses.iter_mut().find(|state| &state.name == harness)
+        {
+            state.busy_slots += 1;
+        }
+        if let Some(repo_str) = terminal.labels.get(REPO_LABEL)
+            && let Ok(repo) = RepoId::parse(repo_str)
+        {
+            *self.repo_counts.entry(repo).or_insert(0) += 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -277,17 +318,17 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent};
+    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, WorktreeState, WorldDiff, WorldSnapshot,
-        WorldView,
+        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure, WorktreeState,
+        WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
     use crate::daemon_log::CleanupReason;
     use crate::labels::Priority;
     use crate::ports::{
-        CiFailure, ClosedIssue, HeadCi, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState, RepoId,
-        TerminalActivity, TerminalInfo,
+        Checkout, CiFailure, ClosedIssue, HeadCi, IssueId, ManagedWorktree, OpenPullRequest, PullRequestBranchState,
+        RepoId, TerminalActivity, TerminalInfo,
     };
 
     use super::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup, forecast_dispatch};
@@ -355,6 +396,7 @@ default_effort = "high"
                     worktree_state("open", PullRequestBranchState::Open, TreeState::Clean),
                     worktree_state("human", PullRequestBranchState::Closed, TreeState::Clean),
                 ]),
+                checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: vec![
                 TerminalInfo {
@@ -428,6 +470,7 @@ default_effort = "high"
                 }]),
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(Vec::new()),
+                checkouts: Observed::Fresh(Vec::new()),
             }],
             terminals: Vec::new(),
             current_hour: 14,
@@ -480,6 +523,7 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
                     repo: green.clone(),
@@ -501,6 +545,7 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    checkouts: Observed::Fresh(Vec::new()),
                 },
             ],
             terminals: Vec::new(),
@@ -554,6 +599,7 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    checkouts: Observed::Fresh(Vec::new()),
                 },
                 ProjectWorld {
                     repo: green.clone(),
@@ -575,6 +621,7 @@ default_effort = "high"
                     open_prs: Observed::Fresh(Vec::new()),
                     closed_prs: Observed::Fresh(Vec::new()),
                     worktrees: Observed::Fresh(Vec::new()),
+                    checkouts: Observed::Fresh(Vec::new()),
                 },
             ],
             terminals: Vec::new(),
@@ -598,5 +645,224 @@ default_effort = "high"
         assert_eq!(forecast.waiting[0].reason, WaitReason::DefaultBranchRed);
         assert_eq!(forecast.waiting[1].reason, WaitReason::OpenBlockers(vec!["#2".to_owned()]));
         assert_eq!(green, forecast.waiting[1].issue.repo);
+    }
+
+    fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
+        OpenPullRequest {
+            number,
+            title: format!("PR {number}"),
+            head_sha: format!("sha-{number}"),
+            head_ref: head_ref.to_owned(),
+            base_ref: "main".to_owned(),
+            labels: Vec::new(),
+            ci: HeadCi::Failed(CiFailure {
+                workflow_name: "CI".to_owned(),
+                run_url: format!("https://ci.example/{number}"),
+                failed_at_epoch_secs: 100,
+                has_newer_run: false,
+            }),
+            review_triage: None,
+            new_comments: Vec::new(),
+        }
+    }
+
+    fn term(address: &str, cwd: &str, status: &str, harness: Option<&str>, repo_id: Option<&RepoId>) -> TerminalInfo {
+        let mut labels = BTreeMap::new();
+        if let Some(h) = harness {
+            labels.insert(HARNESS_LABEL.to_owned(), h.to_owned());
+        }
+        if let Some(r) = repo_id {
+            labels.insert(REPO_LABEL.to_owned(), r.to_string());
+        }
+        TerminalInfo {
+            address: address.to_owned(),
+            name: None,
+            cwd: PathBuf::from(cwd),
+            status_state: status.to_owned(),
+            labels,
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
+        ProjectWorld {
+            repo,
+            default_branch_failure: Observed::Fresh(None),
+            issues: Observed::Fresh(Vec::new()),
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(open_prs),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(Vec::new()),
+            checkouts,
+        }
+    }
+
+    #[test]
+    fn ci_repair_messages_idle_or_done_implementing_agent_even_with_zero_slots() {
+        let green = repo("acme/green");
+        let cfg = DaemonConfig::parse(
+            "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 0\nnighttime_slots = 0\n",
+        )
+        .expect("cfg");
+        let snapshot = WorldSnapshot {
+            projects: vec![project_with(
+                green.clone(),
+                vec![failed_pr(12, "egregore/12"), failed_pr(13, "hand/13")],
+                Observed::Fresh(vec![
+                    Checkout { path: PathBuf::from("/repo"), branch: "hand/13".to_owned(), head: "h1".to_owned() },
+                    Checkout {
+                        path: PathBuf::from("/repo/.agents/worktrees/issue-12"),
+                        branch: "egregore/12".to_owned(),
+                        head: "h2".to_owned(),
+                    },
+                ]),
+            )],
+            terminals: vec![
+                term("t-wt", "/repo/.agents/worktrees/issue-12", "idle", Some("claude"), Some(&green)),
+                term("t-hand", "/repo/crates", "done", None, None),
+            ],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents = CiRepair.reconcile(&view);
+
+        assert_eq!(intents.len(), 2);
+        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(c) } = &intents[0].effect
+        else {
+            panic!("expected message intent, got {:?}", intents[0].effect);
+        };
+        assert_eq!(terminal, "t-wt");
+        assert_eq!(c.pr_number, 12);
+        assert!(message.contains("https://ci.example/12"), "{message}");
+
+        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(c) } = &intents[1].effect
+        else {
+            panic!("expected message intent, got {:?}", intents[1].effect);
+        };
+        assert_eq!(terminal, "t-hand");
+        assert_eq!(c.pr_number, 13);
+        assert!(message.contains("https://ci.example/13"), "{message}");
+    }
+
+    #[test]
+    fn ci_repair_waits_for_busy_agent_and_skips_errored_or_shell_for_existing_checkout_launch() {
+        let green = repo("acme/green");
+        let mut cfg = base_config();
+        cfg.harnesses[0].daytime_slots = 2;
+        let snapshot = WorldSnapshot {
+            projects: vec![project_with(
+                green.clone(),
+                vec![failed_pr(1, "busy-wt"), failed_pr(2, "main-branch"), failed_pr(3, "err-wt")],
+                Observed::Fresh(vec![
+                    Checkout { path: PathBuf::from("/repo"), branch: "main-branch".to_owned(), head: "h1".to_owned() },
+                    Checkout {
+                        path: PathBuf::from("/repo/.agents/worktrees/issue-1"),
+                        branch: "busy-wt".to_owned(),
+                        head: "h2".to_owned(),
+                    },
+                    Checkout {
+                        path: PathBuf::from("/repo/.agents/worktrees/issue-3"),
+                        branch: "err-wt".to_owned(),
+                        head: "h3".to_owned(),
+                    },
+                ]),
+            )],
+            terminals: vec![
+                // Busy working agent beside a done agent in issue-1 -> must wait.
+                term("t-busy", "/repo/.agents/worktrees/issue-1", "working", Some("claude"), Some(&green)),
+                term("t-done", "/repo/.agents/worktrees/issue-1", "done", Some("claude"), Some(&green)),
+                // Plain shell in main checkout + nested busy agent in issue-1 -> main-branch has no agent, launches in /repo.
+                term("t-shell", "/repo", "", None, None),
+                // Errored agent in issue-3 -> not messaged, launches in existing worktree.
+                term("t-err", "/repo/.agents/worktrees/issue-3", "error", Some("claude"), Some(&green)),
+            ],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents = CiRepair.reconcile(&view);
+
+        assert_eq!(intents.len(), 2);
+        let launched: Vec<(u64, Option<PathBuf>)> = intents
+            .iter()
+            .map(|i| {
+                let Effect::LaunchAgent(launch) = &i.effect else {
+                    panic!("unexpected effect {:?}", i.effect);
+                };
+                let LaunchIntent::CiRepair { candidate, checkout, .. } = launch.as_ref() else {
+                    panic!("unexpected launch {launch:?}");
+                };
+                (candidate.pr_number, checkout.clone())
+            })
+            .collect();
+        assert_eq!(
+            launched,
+            vec![(2, Some(PathBuf::from("/repo"))), (3, Some(PathBuf::from("/repo/.agents/worktrees/issue-3"))),]
+        );
+    }
+
+    #[test]
+    fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launches() {
+        let full = repo("acme/full");
+        let open = repo("acme/open");
+        let missing = repo("acme/missing");
+        let cfg = DaemonConfig::parse(
+            "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n\
+             [[projects]]\nrepo = \"acme/full\"\npath = \"/full\"\nmax_concurrent = 1\n\n\
+             [[projects]]\nrepo = \"acme/open\"\npath = \"/open\"\nmax_concurrent = 1\n\n\
+             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+        )
+        .expect("cfg");
+
+        let snapshot = WorldSnapshot {
+            projects: vec![
+                project_with(
+                    full.clone(),
+                    vec![failed_pr(10, "full-cold"), failed_pr(11, "full-ready")],
+                    Observed::Fresh(vec![Checkout {
+                        path: PathBuf::from("/full/.agents/worktrees/issue-11"),
+                        branch: "full-ready".to_owned(),
+                        head: "h11".to_owned(),
+                    }]),
+                ),
+                project_with(open.clone(), vec![failed_pr(20, "open-cold")], Observed::Fresh(Vec::new())),
+                project_with(
+                    missing,
+                    vec![failed_pr(30, "missing-branch")],
+                    Observed::Failed(SourceFailure { call: "list checkouts", message: "git error".to_owned() }),
+                ),
+            ],
+            terminals: vec![term("t-ready", "/full/.agents/worktrees/issue-11", "idle", Some("claude"), Some(&full))],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+
+        let diff = WorldDiff::default();
+        let ledger = LedgerSnapshot::default();
+        let overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents = CiRepair.reconcile(&view);
+
+        // full-ready is messaged first and claims acme/full's 1 slot, so full-cold is skipped without blocking open-cold.
+        assert_eq!(intents.len(), 2);
+        assert!(matches!(
+            &intents[0].effect,
+            Effect::MessageAgent { terminal, purpose: MessagePurpose::CiRepair(c), .. }
+                if terminal == "t-ready" && c.pr_number == 11
+        ));
+        assert!(matches!(
+            &intents[1].effect,
+            Effect::LaunchAgent(launch)
+                if matches!(launch.as_ref(), LaunchIntent::CiRepair { candidate, checkout: None, .. } if candidate.pr_number == 20)
+        ));
     }
 }
