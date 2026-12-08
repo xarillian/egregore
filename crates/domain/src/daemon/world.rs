@@ -10,9 +10,9 @@ pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    ActivityMark, AgentLaunchSpec, AgentStage, Checkout, ClosedIssue, ClosedPullRequest, ForgeComment, HeadCi, IssueId,
-    ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
-    TerminalActivity, TerminalInfo,
+    ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, Checkout, ClosedIssue, ClosedPullRequest,
+    ForgeComment, HeadCi, IssueId, ManagedWorktree, OpenPullRequest, ProjectMirrorState, PullRequestBranchState,
+    RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -38,6 +38,7 @@ pub enum Resource {
     Comments,
     ClosedPrs,
     Worktrees,
+    StackedPrs,
 }
 
 impl Resource {
@@ -50,6 +51,7 @@ impl Resource {
             Self::Comments => 1 << 4,
             Self::ClosedPrs => 1 << 5,
             Self::Worktrees => 1 << 6,
+            Self::StackedPrs => 1 << 7,
         }
     }
 }
@@ -67,7 +69,8 @@ impl ResourceSet {
             | Resource::OpenPrs.bit()
             | Resource::Comments.bit()
             | Resource::ClosedPrs.bit()
-            | Resource::Worktrees.bit(),
+            | Resource::Worktrees.bit()
+            | Resource::StackedPrs.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
@@ -125,12 +128,22 @@ pub struct WorktreeState {
     pub dirty: bool,
 }
 
+/// Open pull request the ledger recorded as stacked, with the pull request whose head is its recorded base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedPullRequest {
+    pub pr_number: u64,
+    pub recorded_base: String,
+    /// `None` when no pull request has the recorded base as its head.
+    pub underneath: Option<BranchPullRequest>,
+}
+
 /// Observed state for one managed repository at the start of a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    pub default_branch: String,
     pub tracker: TrackerKind,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
@@ -141,6 +154,19 @@ pub struct ProjectWorld {
     pub checkouts: Observed<Vec<Checkout>>,
     /// New comments on the pull requests and issues an agent's checkout works on, read after the checkouts.
     pub comments: Observed<Vec<ForgeComment>>,
+    pub stacked_prs: Observed<Vec<StackedPullRequest>>,
+}
+
+impl ProjectWorld {
+    /// Returns the open pull requests whose head branch has a managed worktree.
+    #[must_use]
+    pub fn factory_pull_requests(&self) -> Vec<&OpenPullRequest> {
+        let Some(open_prs) = self.open_prs.as_ref() else {
+            return Vec::new();
+        };
+        let worktrees = self.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
+        open_prs.iter().filter(|pr| worktrees.iter().any(|state| state.worktree.branch == pr.head_ref)).collect()
+    }
 }
 
 /// Immutable point-in-time snapshot across all managed projects and live terminals.
@@ -247,8 +273,13 @@ pub struct LedgerSnapshot {
     /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
     /// agent takes over.
     pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
+    /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
+    /// episode, leaving out branches with commits beyond the default branch.
+    pub resolved_branches: BTreeSet<(RepoId, String)>,
     /// Keys of snapshot comments already handed to an agent or skipped.
     pub handled_comments: BTreeSet<EffectKey>,
+    /// Closes of each open pull request that returned its issue to implementation, by repository and number.
+    pub returns: BTreeMap<(RepoId, u64), u64>,
     /// Claimed issues in spec-enabled projects whose current claim episode has no submitted spec, by that episode.
     pub unspecced: BTreeMap<(RepoId, IssueId), u64>,
     /// Activity marks of live agent terminals, advanced to this pass, by terminal address.
@@ -476,6 +507,13 @@ impl<'a> WorldView<'a> {
         self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
     }
 
+    /// Counts the closes of pull request `pr_number` in `repo` that returned its issue, or 0 for a pull request the
+    /// mirror did not list as open.
+    #[must_use]
+    pub fn returns_of(&self, repo: &RepoId, pr_number: u64) -> u64 {
+        self.ledger.returns.get(&(repo.clone(), pr_number)).copied().unwrap_or(0)
+    }
+
     /// Returns whether `repo`'s manifest enables the `[spec]` stage.
     #[must_use]
     pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
@@ -486,6 +524,13 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {
         self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
+    }
+
+    /// Returns whether an agent closed the issue on `branch` in `repo` as already solved in its current claim episode
+    /// and the branch holds no commits beyond the default branch.
+    #[must_use]
+    pub fn is_branch_resolved(&self, repo: &RepoId, branch: &str) -> bool {
+        self.ledger.resolved_branches.contains(&(repo.clone(), branch.to_owned()))
     }
 
     /// Returns whether the comment under `key` was handed to an agent or skipped, in an earlier pass or this one.
@@ -560,6 +605,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -578,6 +625,7 @@ mod tests {
                         has_newer_run: false,
                     }),
                     review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+                    body: String::new(),
                 }]),
                 closed_prs: Observed::Fresh(vec![ClosedPullRequest {
                     number: 5,
@@ -586,6 +634,7 @@ mod tests {
                     labels: Vec::new(),
                     merged: true,
                     closed_at_epoch_secs: 180,
+                    body: String::new(),
                 }]),
                 worktrees: Observed::Fresh(Vec::new()),
                 comments: Observed::Fresh(Vec::new()),
@@ -614,6 +663,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -722,6 +773,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),
@@ -809,6 +862,8 @@ mod tests {
             projects: vec![ProjectWorld {
                 repo: green.clone(),
                 spec_enabled: false,
+                default_branch: "main".to_owned(),
+                stacked_prs: Observed::Skipped,
                 tracker: TrackerKind::GitHub,
                 default_branch_failure: Observed::Fresh(None),
                 issues: Observed::Fresh(Vec::new()),

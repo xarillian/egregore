@@ -69,6 +69,8 @@ pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
     /// Closed issues whose factory stage labels were removed in this pass.
     pub released_issues: Vec<(RepoId, IssueId)>,
+    /// Open issues whose stage labels moved in this pass because the pull request closing them closed or reopened.
+    pub relabelled_issues: Vec<(RepoId, IssueId)>,
     pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
     /// Ready issues not dispatched in this pass, paired with why each waits.
@@ -664,6 +666,43 @@ mod tests {
             "{prompt}"
         );
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_checks_the_default_branch_first_and_resolves_an_already_solved_issue() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        let check = prompt.find("## Before you change anything").expect("check section");
+        let implement = prompt.find("Follow `implementation-flow`").expect("implementation steps");
+        assert!(check < implement, "the check comes before implementing: {prompt}");
+        assert!(prompt.contains("Run `git fetch origin trunk` and read `origin/trunk`."), "{prompt}");
+        assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
+        assert!(
+            prompt
+                .contains("lists each acceptance criterion with the commit, pull request, file, or test that meets it"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("`egregore resolve 12 --file <path>`"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
+
+        assert!(
+            prompt.contains(
+                "Leave the pull request open once you open it, whatever review triage decides. Never merge it."
+            ),
+            "{prompt}"
+        );
+        let prompt_lowercase = prompt.to_lowercase();
+        assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
+        assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
     }
 
     #[test]

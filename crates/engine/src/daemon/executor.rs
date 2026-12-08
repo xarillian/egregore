@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use egregore_domain::daemon::comment_handover::{
     AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
 };
-use egregore_domain::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose};
+use egregore_domain::daemon::effect::{
+    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent, StackOutcome,
+};
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::stall::StallReport;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
@@ -156,6 +158,17 @@ impl Executor<'_> {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
+            Effect::MoveIssueLabels(relabel) => self.move_issue_labels(&intent.repo, relabel, overlay, summary)?,
+            Effect::RecordStackedBase { pr_number, base_ref } => {
+                let recorded =
+                    self.deps.ledger.record_stacked_base(&intent.repo, *pr_number, base_ref, self.now_epoch_secs);
+                attempt("record stacked pull request", recorded)?;
+                Applied::Done
+            }
+            Effect::ChangePullRequestBase { pr_number, underneath, from, to } => {
+                self.change_base(&intent.repo, *pr_number, *underneath, from, to)?
+            }
+            Effect::ConcludeStackHandover => Applied::Done,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
         };
         if applied == Applied::Done
@@ -388,6 +401,19 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::AgentNudged { notice })?;
                 summary.nudged.push(terminal.to_owned());
             }
+            MessagePurpose::StackSettled(settlement) => {
+                let merged = match &settlement.outcome {
+                    StackOutcome::Merged { merge_commit_sha, .. } => Some(merge_commit_sha.as_str()),
+                    StackOutcome::Closed => None,
+                };
+                self.log(&DaemonEvent::StackedBaseMessaged {
+                    repo: &settlement.repo,
+                    pr_number: settlement.pr_number,
+                    underneath: settlement.underneath,
+                    terminal,
+                    merged,
+                })?;
+            }
             MessagePurpose::Comments(batch) => {
                 self.record_comments(batch, overlay)?;
                 self.log(&DaemonEvent::CommentsMessaged { batch, terminal })?;
@@ -416,6 +442,13 @@ impl Executor<'_> {
         }
         self.log(&DaemonEvent::AgentStopped { report })?;
         summary.stopped.push(terminal.clone());
+        Ok(Applied::Done)
+    }
+
+    fn change_base(&self, repo: &RepoId, pr_number: u64, underneath: u64, from: &str, to: &str) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        attempt("change pull request base", project.forge.change_pull_request_base(pr_number, to))?;
+        self.log(&DaemonEvent::PullRequestBaseChanged { repo, pr_number, underneath, from, to })?;
         Ok(Applied::Done)
     }
 
@@ -472,6 +505,32 @@ impl Executor<'_> {
         attempt("release issue", project.tracker.release_issue(issue_id, labels))?;
         self.log(&DaemonEvent::IssueReleased { repo, issue_id, removed: labels })?;
         summary.released_issues.push((repo.clone(), issue_id.clone()));
+        Ok(Applied::Done)
+    }
+
+    /// Claims a reclaimed issue in the overlay too, so dispatch launches no agent on it in the same pass.
+    fn move_issue_labels(
+        &self,
+        repo: &RepoId,
+        relabel: &LabelMove,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let LabelMove { issue_id, pr_number, cause, removed, added } = relabel;
+        let project = self.project(repo)?;
+        let transition = attempt("move issue labels", project.tracker.move_issue_labels(issue_id, removed, added))?;
+        let event = DaemonEvent::IssueRelabelled {
+            repo,
+            issue_id,
+            pr_number: *pr_number,
+            cause: *cause,
+            transition: &transition,
+        };
+        self.log(&event)?;
+        if *cause == PullRequestEvent::Reopened {
+            overlay.claim_issue(repo, issue_id);
+        }
+        summary.relabelled_issues.push((repo.clone(), issue_id.clone()));
         Ok(Applied::Done)
     }
 

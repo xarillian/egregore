@@ -11,11 +11,11 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CodeLocation,
-    CommentAuthorKind, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest, ForgeComment,
-    HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition,
-    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
-    RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue,
+    ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
+    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId,
+    IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -147,6 +147,22 @@ impl GitHubAdapter {
             self.post_comment(number, body)?;
         }
         Ok(())
+    }
+
+    fn issue_path(&self, number: u64) -> String {
+        format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name)
+    }
+
+    fn update_issue(&self, number: u64, payload: &serde_json::Value) -> Result<()> {
+        let _: serde_json::Value = self.rest_json("PATCH", &self.issue_path(number), Some(payload))?;
+        Ok(())
+    }
+
+    /// Lists pull requests whose head is `branch` in this repository, newest first.
+    fn pulls_for_branch<T: for<'de> Deserialize<'de>>(&self, branch: &str) -> Result<Vec<T>> {
+        let head = crate::encode_path_segment(&format!("{}:{branch}", self.repo.owner));
+        let path = format!("/repos/{}/{}/pulls?head={head}&state=all&per_page=10", self.repo.owner, self.repo.name);
+        self.rest_json("GET", &path, Option::<&()>::None)
     }
 
     fn post_comment(&self, number: u64, body: &str) -> Result<()> {
@@ -338,13 +354,18 @@ impl IssueTracker for GitHubAdapter {
         self.upsert_feedback_comment(number, &body)
     }
 
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.post_comment(number, comment)?;
+        self.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
+        self.update_issue(number, &serde_json::json!({ "state": "closed", "state_reason": "completed" }))
+    }
+
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
-        let path = format!("/repos/{}/{}/issues/{number}", self.repo.owner, self.repo.name);
-        let current: RestIssueBody = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let current: RestIssueBody = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
         let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&serde_json::json!({ "body": body })))?;
-        Ok(())
+        self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
     fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {
@@ -415,11 +436,22 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
-        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
-        self.remove_label(number, removed)?;
-        self.add_labels(number, &[added])?;
-        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+        for label in removed {
+            self.remove_label(number, label.name())?;
+        }
+        let added_names: Vec<&str> = added.iter().map(|label| label.name()).collect();
+        self.add_labels(number, &added_names)?;
+        Ok(IssueTransition::moved(removed, added))
     }
 
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
@@ -553,9 +585,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let head = crate::encode_path_segment(&format!("{}:{branch}", self.repo.owner));
-        let path = format!("/repos/{}/{}/pulls?head={head}&state=all&per_page=10", self.repo.owner, self.repo.name);
-        let prs: Vec<RestBranchPr> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let prs: Vec<RestBranchPr> = self.pulls_for_branch(branch)?;
         if prs.iter().any(|pr| pr.state == "open") {
             return Ok(PullRequestBranchState::Open);
         }
@@ -568,6 +598,29 @@ impl CodeForge for GitHubAdapter {
         Ok(PullRequestBranchState::None)
     }
 
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        let prs: Vec<RestBranchPullRequest> = self.pulls_for_branch(branch)?;
+        let Some(pr) = crate::open_or_newest(prs, |pr| pr.state == "open") else {
+            return Ok(None);
+        };
+        let state = match (pr.state.as_str(), pr.merged_at, pr.merge_commit_sha) {
+            ("open", _, _) => BranchPullRequestState::Open,
+            (_, Some(_), Some(merge_commit_sha)) => BranchPullRequestState::Merged { merge_commit_sha },
+            (_, Some(_), None) => {
+                return Err(Error::Forge(format!("merged pull request #{} has no merge commit SHA", pr.number)));
+            }
+            (_, None, _) => BranchPullRequestState::Closed,
+        };
+        Ok(Some(BranchPullRequest { number: pr.number, base_ref: pr.base.ref_name, state }))
+    }
+
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
+        let path = format!("/repos/{}/{}/pulls/{number}", self.repo.owner, self.repo.name);
+        let payload = serde_json::json!({ "base": base });
+        let _: serde_json::Value = self.rest_json("PATCH", &path, Some(&payload))?;
+        Ok(())
+    }
+
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
         let query = r"
             query($owner: String!, $name: String!) {
@@ -576,6 +629,7 @@ impl CodeForge for GitHubAdapter {
                   nodes {
                     number
                     title
+                    body
                     headRefOid
                     headRefName
                     baseRefName
@@ -619,6 +673,7 @@ impl CodeForge for GitHubAdapter {
                 labels: pr.labels.nodes.into_iter().map(|l| l.name).collect(),
                 ci,
                 review_triage,
+                body: pr.body,
             });
         }
         Ok(out)
@@ -665,6 +720,7 @@ impl CodeForge for GitHubAdapter {
                     labels: pr.labels.into_iter().map(|l| l.name).collect(),
                     merged: pr.merged_at.is_some(),
                     closed_at_epoch_secs: closed_at,
+                    body: pr.body.unwrap_or_default(),
                 })
             })
             .collect())
@@ -1190,6 +1246,7 @@ struct RestClosedPr {
     labels: Vec<NamedNode>,
     merged_at: Option<String>,
     closed_at: Option<String>,
+    body: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1409,6 +1466,15 @@ struct RestBranchPr {
 }
 
 #[derive(Debug, Deserialize)]
+struct RestBranchPullRequest {
+    number: u64,
+    state: String,
+    merged_at: Option<String>,
+    merge_commit_sha: Option<String>,
+    base: RestBranchName,
+}
+
+#[derive(Debug, Deserialize)]
 struct RestCreatedPullRequest {
     number: u64,
     html_url: String,
@@ -1477,6 +1543,8 @@ struct GraphQlOpenPrsRepository {
 struct GraphQlOpenPr {
     number: u64,
     title: String,
+    #[serde(default)]
+    body: String,
     head_ref_oid: String,
     head_ref_name: String,
     base_ref_name: String,

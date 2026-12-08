@@ -54,6 +54,7 @@ impl Scene {
         let project = ProjectWorld {
             repo: repo(),
             spec_enabled: true,
+            default_branch: "main".to_owned(),
             tracker: TrackerKind::GitHub,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
@@ -66,6 +67,7 @@ impl Scene {
                 Checkout { path: PathBuf::from(WORKTREE), branch: BRANCH.to_owned(), head: "abc1234".to_owned() },
             ]),
             comments: Observed::Fresh(Vec::new()),
+            stacked_prs: Observed::Fresh(Vec::new()),
         };
         let terminal = TerminalInfo {
             address: "t-agent".to_owned(),
@@ -180,6 +182,7 @@ fn pull_request(ci: HeadCi) -> OpenPullRequest {
         labels: Vec::new(),
         ci,
         review_triage: None,
+        body: String::new(),
     }
 }
 

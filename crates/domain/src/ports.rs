@@ -209,6 +209,29 @@ pub enum PullRequestBranchState {
     None,
 }
 
+/// Newest pull request whose head is a branch, preferring an open one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchPullRequest {
+    pub number: u64,
+    pub base_ref: String,
+    pub state: BranchPullRequestState,
+}
+
+/// Whether a [`BranchPullRequest`] is open, merged, or closed without merging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchPullRequestState {
+    Open,
+    Merged { merge_commit_sha: String },
+    Closed,
+}
+
+/// Pull request the ledger recorded as stacked on another pull request's head branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedBase {
+    pub pr_number: u64,
+    pub base_ref: String,
+}
+
 /// Pull request metadata retrieved from a [`CodeForge`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequest {
@@ -567,6 +590,8 @@ pub struct OpenPullRequest {
     pub labels: Vec<String>,
     pub ci: HeadCi,
     pub review_triage: Option<StatusVerdict>,
+    /// Description, empty when the pull request has none.
+    pub body: String,
 }
 
 /// Pull or merge request closed or merged since the previous mirror cursor.
@@ -578,6 +603,8 @@ pub struct ClosedPullRequest {
     pub labels: Vec<String>,
     pub merged: bool,
     pub closed_at_epoch_secs: u64,
+    /// Description, empty when the pull request has none.
+    pub body: String,
 }
 
 /// Compact summary of one open pull request stored across passes to detect transitions.
@@ -787,6 +814,16 @@ pub struct SpecSubmission {
     pub commit: String,
 }
 
+/// Issue an implementing agent closed as already solved, recorded against the claim episode and branch it ran on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub episode: u64,
+    /// Branch of the worktree the agent resolved the issue from.
+    pub branch: String,
+}
+
 /// Factory step that sends an issue back to under-specified, named in the comment the tracker leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SentBackBy {
@@ -810,6 +847,15 @@ impl SentBackBy {
 pub enum IssueTransition {
     Labels { removed: Vec<String>, added: Vec<String> },
     State { to: String },
+}
+
+impl IssueTransition {
+    /// Names each label as the tracker shows it, the form the daemon log prints.
+    #[must_use]
+    pub fn moved(removed: &[EgregoreLabel], added: &[EgregoreLabel]) -> Self {
+        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name().to_owned()).collect();
+        Self::Labels { removed: names(removed), added: names(added) }
+    }
 }
 
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
@@ -849,6 +895,19 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition>;
 
+    /// Removes the `removed` labels from `id`, adds the `added` labels, and returns the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure, or when the tracker tracks
+    /// stages without labels.
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition>;
+
     /// Moves `id` into the ready-for-implementation state after passing triage, and posts or updates `note` as its
     /// triage feedback when there is one.
     ///
@@ -870,6 +929,14 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] if state update or commenting fails.
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()>;
+
+    /// Posts `comment` on `id`, adds `egregore:duplicate`, and closes it as completed. Posts the comment first and
+    /// closes last, so a failure partway leaves the issue open for the maintainer to see.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] if commenting, labelling, or closing fails.
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()>;
 
     /// Writes `spec` into the collapsed spec section at the bottom of `id`'s description, replacing the section when
     /// one exists. Reads the description just before writing it back, so an edit made meanwhile survives.
@@ -956,6 +1023,21 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
+
+    /// Returns the open pull request whose head is `branch`, or else the newest one, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure, or [`Error::Forge`] when a merged pull request carries
+    /// no commit SHA.
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>>;
+
+    /// Changes the base branch of pull request `number` to `base`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()>;
 
     /// Lists open pull/merge requests with head CI, `Review triage` verdict, and labels.
     ///
@@ -1179,6 +1261,13 @@ pub trait WorktreeManager: Sync {
     /// Returns [`Error::Git`] if `git log` fails.
     fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>>;
 
+    /// Returns whether `worktree`'s `HEAD` has commits that `base` does not, pushed or not.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `git rev-list` fails.
+    fn has_commits_beyond(&self, worktree: &Path, base: &str) -> Result<bool>;
+
     /// Removes `worktree` and deletes its local `branch`.
     ///
     /// # Errors
@@ -1367,6 +1456,20 @@ pub trait LedgerStore {
     /// Returns [`Error::Database`] on query failure.
     fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
 
+    /// Records `resolution`, replacing an earlier resolution for the same issue and claim episode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_resolution(&self, resolution: &Resolution) -> Result<()>;
+
+    /// Returns the latest resolution recorded on `branch` in `repo`, if any, reading its issue as one of `tracker`'s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure, or an error for a stored issue that does not parse for `tracker`.
+    fn resolution_on_branch(&self, repo: &RepoId, branch: &str, tracker: TrackerKind) -> Result<Option<Resolution>>;
+
     /// Returns whether the daemon has applied the effect named by `key`.
     ///
     /// # Errors
@@ -1422,6 +1525,21 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on write failure.
     fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()>;
+
+    /// Records that pull request `pr_number` in `repo` is stacked on `base_ref`, keeping the bases it was recorded on
+    /// before.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_stacked_base(&self, repo: &RepoId, pr_number: u64, base_ref: &str, recorded_at: u64) -> Result<()>;
+
+    /// Returns every base each pull request in `repo` was recorded as stacked on, oldest first per pull request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn stacked_bases(&self, repo: &RepoId) -> Result<Vec<StackedBase>>;
 
     /// Inserts or increments a deduplicated snag by `fingerprint`.
     ///

@@ -144,10 +144,10 @@ fn triage_linear(blockers: &[&str]) -> TestResult<TriageRun> {
             "labels": { "nodes": [{ "name": "Feature" }] },
             "comments": { "nodes": [] },
             "inverseRelations": { "nodes": relations },
-            "team": { "states": { "nodes": [
-                { "id": "st-todo", "name": "Todo" },
-                { "id": "st-queued", "name": "Queued" },
-                { "id": "st-agent-queue", "name": "Agent Queue" }
+            "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                { "id": "st-todo", "name": "Todo", "type": "unstarted" },
+                { "id": "st-queued", "name": "Queued", "type": "unstarted" },
+                { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" }
             ] } }
         } }
     })

@@ -382,6 +382,7 @@ mod tests {
             labels: Vec::new(),
             ci: HeadCi::Passed,
             review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+            body: String::new(),
         }
     }
 
@@ -422,6 +423,7 @@ mod tests {
             repo: repo(),
             spec_enabled: false,
             tracker: TrackerKind::GitHub,
+            default_branch: "main".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),
@@ -430,6 +432,7 @@ mod tests {
             worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(checkouts),
             comments: Observed::Fresh(comments),
+            stacked_prs: Observed::Skipped,
         }
     }
 
@@ -495,7 +498,11 @@ mod tests {
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }
+            | Effect::MoveIssueLabels(_)
             | Effect::SkipComment { .. }
+            | Effect::RecordStackedBase { .. }
+            | Effect::ChangePullRequestBase { .. }
+            | Effect::ConcludeStackHandover
             | Effect::StopAgent(_) => None,
         }
     }

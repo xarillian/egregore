@@ -2,22 +2,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::comment_handover::{comment_key, watched_targets};
-use egregore_domain::daemon::effect::{CLAIM, handover_key, issue_subject};
+use egregore_domain::daemon::effect::{CLAIM, RETURN, handover_key, issue_subject, pr_subject};
 use egregore_domain::daemon::stall::{LabelledAgent, NUDGE, advance_activity};
 use egregore_domain::daemon::world::{
-    LedgerSnapshot, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState,
-    WorldDiff, WorldSnapshot, WorldView,
+    LedgerSnapshot, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ActivityMark, Checkout, ClosedPullRequest, ForgeComment, HeadCi, IssueId, ObservedPr, OpenPullRequest,
-    ProjectMirrorState, PullRequestBranchState, RepoId, TerminalInfo, WorktreeManager,
+    ProjectMirrorState, PullRequestBranchState, RepoId, StackedBase, TerminalInfo, WorktreeManager,
 };
 
 use super::{DaemonDeps, ProjectHandle};
+use crate::claim::claim_episode;
 
 /// Controls whether a mirror source error aborts the pass or degrades only the affected project slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,7 @@ pub fn observe_world(
             deps.check(Some(&project.repo), "load mirror state", deps.ledger.load_project_mirror(&project.repo))?;
         previous.insert(project.repo.clone(), state);
     }
+    let stacked_bases = load_stacked_bases(projects, deps, resources)?;
 
     let launcher = deps.launcher;
     let worktrees = deps.worktrees;
@@ -72,7 +75,8 @@ pub fn observe_world(
             .iter()
             .map(|project| {
                 let prior = previous.get(&project.repo);
-                scope.spawn(move || read_project(project, worktrees, prior, resources))
+                let stacked = stacked_bases.get(&project.repo).map_or(&[][..], Vec::as_slice);
+                scope.spawn(move || read_project(project, worktrees, prior, stacked, resources))
             })
             .collect();
 
@@ -87,6 +91,7 @@ pub fn observe_world(
                     world: ProjectWorld {
                         repo: project.repo.clone(),
                         spec_enabled: project.config.spec.enabled,
+                        default_branch: project.config.default_branch.clone(),
                         tracker: project.config.tracker.kind,
                         default_branch_failure: Observed::Skipped,
                         issues: Observed::Skipped,
@@ -95,6 +100,7 @@ pub fn observe_world(
                         closed_prs: Observed::Skipped,
                         worktrees: Observed::Skipped,
                         checkouts: Observed::Skipped,
+                        stacked_prs: Observed::Skipped,
                         comments: Observed::Skipped,
                     },
                     errors: vec![("refresh project mirror", err)],
@@ -136,10 +142,29 @@ pub fn observe_world(
     Ok(ObservedPass { snapshot, diff, ledger, previous })
 }
 
+/// Reads each project's recorded stacked pull requests before the mirror threads start, since the ledger is not
+/// shared into them.
+fn load_stacked_bases(
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    resources: ResourceSet,
+) -> Result<BTreeMap<RepoId, Vec<StackedBase>>> {
+    let mut stacked = BTreeMap::new();
+    if !resources.includes(Resource::StackedPrs) {
+        return Ok(stacked);
+    }
+    for project in projects {
+        let bases = deps.ledger.stacked_bases(&project.repo);
+        stacked.insert(project.repo.clone(), deps.check(Some(&project.repo), "read stacked pull requests", bases)?);
+    }
+    Ok(stacked)
+}
+
 fn read_project(
     project: &ProjectHandle<'_>,
     worktrees: &dyn WorktreeManager,
     previous: Option<&ProjectMirrorState>,
+    stacked_bases: &[StackedBase],
     resources: ResourceSet,
 ) -> ProjectReadResult {
     let mut errors = Vec::new();
@@ -195,6 +220,12 @@ fn read_project(
         (Observed::Skipped, Observed::Skipped)
     };
 
+    let stacked_prs = match open_prs.as_ref() {
+        Some(open) if resources.includes(Resource::StackedPrs) => {
+            Observed::Fresh(read_stacked_prs(project, stacked_bases, open, &mut errors))
+        }
+        Some(_) | None => Observed::Skipped,
+    };
     let comments = if resources.includes(Resource::Comments) {
         read_comments(project, previous, open_prs.as_ref(), checkouts.as_ref(), &mut errors)
     } else {
@@ -205,6 +236,7 @@ fn read_project(
         world: ProjectWorld {
             repo: project.repo.clone(),
             spec_enabled: project.config.spec.enabled,
+            default_branch: project.config.default_branch.clone(),
             tracker: project.config.tracker.kind,
             default_branch_failure,
             issues,
@@ -213,10 +245,34 @@ fn read_project(
             closed_prs,
             worktrees,
             checkouts,
+            stacked_prs,
             comments,
         },
         errors,
     }
+}
+
+/// Looks up the pull request whose head is the recorded base of each stacked pull request that is still open.
+///
+/// A failed lookup leaves out only its own entry, so one unreadable base does not hold back the project's other stacks.
+fn read_stacked_prs(
+    project: &ProjectHandle<'_>,
+    stacked_bases: &[StackedBase],
+    open_prs: &[OpenPullRequest],
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Vec<StackedPullRequest> {
+    let mut stacked = Vec::new();
+    for base in stacked_bases.iter().filter(|base| open_prs.iter().any(|pr| pr.number == base.pr_number)) {
+        match project.forge.pull_request_for_branch(&base.base_ref) {
+            Ok(underneath) => stacked.push(StackedPullRequest {
+                pr_number: base.pr_number,
+                recorded_base: base.base_ref.clone(),
+                underneath,
+            }),
+            Err(err) => errors.push(("read stacked base pull request", err)),
+        }
+    }
+    stacked
 }
 
 /// Reads new comments on the pull requests and issues checked out in `project`, which depend on its open pull requests
@@ -340,6 +396,7 @@ fn load_ledger_snapshot(
     let mut awaiting_handover = BTreeMap::new();
     let mut unspecced = BTreeMap::new();
     let mut handled_comments = BTreeSet::new();
+    let mut returns = BTreeMap::new();
     for project in &snapshot.projects {
         for comment in project.comments.as_ref().into_iter().flatten() {
             let key = comment_key(&project.repo, comment);
@@ -358,6 +415,12 @@ fn load_ledger_snapshot(
                     )?;
                     ci_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
                 }
+                let count = deps.check(
+                    Some(&project.repo),
+                    "count return effects",
+                    deps.ledger.count_effects(RETURN, &pr_subject(&project.repo, pr.number)),
+                )?;
+                returns.insert((project.repo.clone(), pr.number), count);
             }
         }
         if let Some(issues) = project.issues.as_ref() {
@@ -386,16 +449,74 @@ fn load_ledger_snapshot(
         }
     }
 
+    let resolved_branches = resolved_branches(snapshot, deps);
     Ok(LedgerSnapshot {
         cooling_harnesses,
         ci_repair_attempts,
         claim_episodes,
         awaiting_handover,
         handled_comments,
+        returns,
+        resolved_branches,
         unspecced,
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
     })
+}
+
+/// Returns the branches of clean managed worktrees without a pull request whose issue an agent closed as already
+/// solved and that hold no commits beyond the default branch.
+fn resolved_branches(snapshot: &WorldSnapshot, deps: &DaemonDeps<'_>) -> BTreeSet<(RepoId, String)> {
+    let mut branches = BTreeSet::new();
+    for project in &snapshot.projects {
+        let default_ref = format!("origin/{}", project.default_branch);
+        let removable = project
+            .worktrees
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .filter(|state| !state.dirty && state.pull_request == PullRequestBranchState::None);
+        for state in removable {
+            // Keep the worktree when either read fails: removal force-deletes the branch, and cleanup can wait a pass.
+            let resolved = resolved_without_commits(deps, &project.repo, project.tracker, state, &default_ref);
+            if matches!(resolved, Ok(true)) {
+                branches.insert((project.repo.clone(), state.worktree.branch.clone()));
+            }
+        }
+    }
+    branches
+}
+
+fn resolved_without_commits(
+    deps: &DaemonDeps<'_>,
+    repo: &RepoId,
+    tracker: TrackerKind,
+    state: &WorktreeState,
+    default_ref: &str,
+) -> Result<bool> {
+    if !resolved_in_current_episode(deps, repo, tracker, &state.worktree.branch)? {
+        return Ok(false);
+    }
+    let ahead = deps.worktrees.has_commits_beyond(&state.worktree.path, default_ref);
+    Ok(!deps.check(Some(repo), "compare worktree with the default branch", ahead)?)
+}
+
+/// Returns whether an agent closed the issue on `branch` as already solved in the issue's current claim episode.
+///
+/// A reopened issue's next claim reuses the branch name, so a resolution from an earlier episode must not mark the
+/// new, still clean worktree for removal.
+fn resolved_in_current_episode(
+    deps: &DaemonDeps<'_>,
+    repo: &RepoId,
+    tracker: TrackerKind,
+    branch: &str,
+) -> Result<bool> {
+    let resolution = deps.ledger.resolution_on_branch(repo, branch, tracker);
+    let Some(resolution) = deps.check(Some(repo), "read resolutions", resolution)? else {
+        return Ok(false);
+    };
+    let episode = claim_episode(deps.ledger, repo, &resolution.issue);
+    Ok(deps.check(Some(repo), "count claim effects", episode)? == Some(resolution.episode))
 }
 
 /// Where a claimed issue stands in the spec stage of its current claim episode.
@@ -407,8 +528,8 @@ enum SpecProgress {
 }
 
 fn spec_progress(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Result<SpecProgress> {
-    let claims = deps.ledger.count_effects(CLAIM, &issue_subject(repo, issue_id));
-    let Some(episode) = deps.check(Some(repo), "count claim effects", claims)?.checked_sub(1) else {
+    let Some(episode) = deps.check(Some(repo), "count claim effects", claim_episode(deps.ledger, repo, issue_id))?
+    else {
         return Ok(SpecProgress::Unclaimed);
     };
     let submitted = deps.ledger.spec_submitted(repo, issue_id, episode);

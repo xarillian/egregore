@@ -8,7 +8,7 @@ use serde::Deserialize;
 use egregore_domain::config::{AssigneeFilter, LinearStates, TrackerConfig};
 use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels::{EgregoreLabel, Priority};
+use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
     IssueTransition, RepoId, SentBackBy, TrackerIssue,
@@ -189,7 +189,7 @@ impl LinearAdapter {
                 labels { nodes { name } }
                 comments { nodes { body createdAt user { name app } } }
                 inverseRelations { nodes { type issue { identifier state { type } } } }
-                team { states { nodes { id name } } }
+                team { id key states { nodes { id name type } } }
               }
             }
         ";
@@ -213,6 +213,16 @@ impl LinearAdapter {
         if let Some(assignee_id) = assignee_id {
             input.insert("assigneeId".to_owned(), assignee_id.into());
         }
+        self.send_issue_update(raw, &input, &format!("moving {} to `{target_state}`", raw.identifier))
+    }
+
+    /// Sends one `issueUpdate` with `input`, naming `change` when Linear refuses it.
+    fn send_issue_update(
+        &self,
+        raw: &RawLinearIssue,
+        input: &serde_json::Map<String, serde_json::Value>,
+        change: &str,
+    ) -> Result<()> {
         let mutation = r"
             mutation($id: String!, $input: IssueUpdateInput!) {
               issueUpdate(id: $id, input: $input) { success }
@@ -220,9 +230,60 @@ impl LinearAdapter {
         ";
         let data: IssueUpdateData = self.graphql(mutation, &serde_json::json!({ "id": raw.id, "input": input }))?;
         if !data.issue_update.success {
-            return Err(Error::Tracker(format!("Linear refused moving {} to `{target_state}`", raw.identifier)));
+            return Err(Error::Tracker(format!("Linear refused {change}")));
         }
         Ok(())
+    }
+
+    /// Returns the id of the issue team's first workflow state of type `completed`.
+    fn completed_state(raw: &RawLinearIssue) -> Result<&str> {
+        raw.team.states.nodes.iter().find(|s| s.kind == "completed").map(|s| s.id.as_str()).ok_or_else(|| {
+            Error::Tracker(format!(
+                "Linear team {} has no completed state to close {} in",
+                raw.team.key, raw.identifier
+            ))
+        })
+    }
+
+    /// Returns the id of `spec`'s label on the issue's team or the workspace, creating it on the team when neither has it.
+    ///
+    /// `egregore sync` reaches only the forge, so a Linear workspace gets the label the first time it is needed.
+    fn team_label_id(&self, raw: &RawLinearIssue, spec: LabelSpec) -> Result<String> {
+        let query = r"
+            query($name: String!) {
+              issueLabels(filter: {name: {eq: $name}}) { nodes { id team { id } } }
+            }
+        ";
+        let data: IssueLabelsData = self.graphql(query, &serde_json::json!({ "name": spec.name }))?;
+        let usable = data.issue_labels.nodes.into_iter().find(|label| match &label.team {
+            Some(team) => team.id == raw.team.id,
+            None => true,
+        });
+        match usable {
+            Some(label) => Ok(label.id),
+            None => self.create_team_label(raw, spec),
+        }
+    }
+
+    fn create_team_label(&self, raw: &RawLinearIssue, spec: LabelSpec) -> Result<String> {
+        let mutation = r"
+            mutation($input: IssueLabelCreateInput!) {
+              issueLabelCreate(input: $input) { success issueLabel { id } }
+            }
+        ";
+        let input = serde_json::json!({
+            "name": spec.name,
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+            "teamId": raw.team.id,
+        });
+        let data: IssueLabelCreateData = self.graphql(mutation, &serde_json::json!({ "input": input }))?;
+        match data.issue_label_create {
+            LabelCreatePayload { success: true, issue_label: Some(label) } => Ok(label.id),
+            LabelCreatePayload { .. } => {
+                Err(Error::Tracker(format!("Linear refused creating label `{}` on team {}", spec.name, raw.team.key)))
+            }
+        }
     }
 
     fn create_comment(&self, raw: &RawLinearIssue, body: &str) -> Result<()> {
@@ -393,21 +454,26 @@ impl IssueTracker for LinearAdapter {
         self.create_comment(&raw, &body)
     }
 
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let completed = Self::completed_state(&raw)?;
+        let label = self.team_label_id(&raw, EgregoreLabel::Duplicate.spec())?;
+        self.create_comment(&raw, comment)?;
+        let mut input = serde_json::Map::new();
+        input.insert("stateId".to_owned(), completed.into());
+        // Send `addedLabelIds`, not `labelIds`, which would drop the issue's other labels.
+        input.insert("addedLabelIds".to_owned(), serde_json::json!([label]));
+        self.send_issue_update(&raw, &input, &format!("closing {} as already solved", raw.identifier))
+    }
+
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         let description = with_spec(raw.description.as_deref().unwrap_or_default(), spec, Collapsible::Linear);
-        let mutation = r"
-            mutation($id: String!, $description: String!) {
-              issueUpdate(id: $id, input: {description: $description}) { success }
-            }
-        ";
-        let variables = serde_json::json!({ "id": raw.id, "description": description });
-        let data: IssueUpdateData = self.graphql(mutation, &variables)?;
-        if !data.issue_update.success {
-            return Err(Error::Tracker(format!("Linear refused writing the spec into {}", raw.identifier)));
-        }
-        Ok(())
+        let mut input = serde_json::Map::new();
+        input.insert("description".to_owned(), description.into());
+        self.send_issue_update(&raw, &input, &format!("writing the spec into {}", raw.identifier))
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
@@ -484,6 +550,15 @@ impl IssueTracker for LinearAdapter {
         let raw = self.fetch_raw_issue(identifier)?;
         self.move_to_state(&raw, &self.states.not_ready)?;
         self.create_comment(&raw, note)
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        _removed: &[EgregoreLabel],
+        _added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
+        Err(Error::Tracker(format!("Linear issue {id} moves by workflow state, not by stage labels")))
     }
 
     fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
@@ -641,6 +716,8 @@ struct RawStateType {
 
 #[derive(Debug, Deserialize)]
 struct RawTeam {
+    id: String,
+    key: String,
     states: Nodes<RawWorkflowState>,
 }
 
@@ -648,6 +725,33 @@ struct RawTeam {
 struct RawWorkflowState {
     id: String,
     name: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueLabelsData {
+    issue_labels: Nodes<RawIssueLabel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawIssueLabel {
+    id: String,
+    team: Option<IdNode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueLabelCreateData {
+    issue_label_create: LabelCreatePayload,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LabelCreatePayload {
+    success: bool,
+    issue_label: Option<IdNode>,
 }
 
 #[derive(Debug, Deserialize)]

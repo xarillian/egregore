@@ -474,9 +474,9 @@ fn a_linear_claim_is_dropped_by_moving_the_issue_to_the_not_ready_state_with_a_c
                 "labels": { "nodes": [] },
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
-                "team": { "states": { "nodes": [
-                    { "id": "st-in-progress", "name": "In Progress" },
-                    { "id": "st-not-ready", "name": not_ready }
+                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                    { "id": "st-in-progress", "name": "In Progress", "type": "started" },
+                    { "id": "st-not-ready", "name": not_ready, "type": "unstarted" }
                 ] } }
             } })
         };

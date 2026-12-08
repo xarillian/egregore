@@ -12,11 +12,11 @@ use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind,
-    CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi,
-    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, OpenPullRequest,
-    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy,
-    StatusVerdict, TrackerIssue, WatchedTargets,
+    BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest,
+    CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
+    CreatedPullRequest, ForgeComment, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState,
+    IssueTracker, IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -87,8 +87,6 @@ impl GitLabAdapter {
         if add.is_empty() && remove.is_empty() {
             return Ok(());
         }
-        let project = self.encoded_project();
-        let path = format!("/projects/{project}/issues/{iid}");
         let mut payload = serde_json::Map::new();
         if !add.is_empty() {
             payload.insert("add_labels".to_owned(), serde_json::Value::String(add.join(",")));
@@ -96,8 +94,12 @@ impl GitLabAdapter {
         if !remove.is_empty() {
             payload.insert("remove_labels".to_owned(), serde_json::Value::String(remove.join(",")));
         }
-        let body = serde_json::Value::Object(payload);
-        let _: serde_json::Value = self.rest_put(&path, Some(&body))?;
+        self.update_issue(iid, &serde_json::Value::Object(payload))
+    }
+
+    fn update_issue(&self, iid: u64, payload: &serde_json::Value) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let _: serde_json::Value = self.rest_put(&path, Some(payload))?;
         Ok(())
     }
 
@@ -155,6 +157,13 @@ impl GitLabAdapter {
             .header("PRIVATE-TOKEN", &self.token)
             .header("Accept", "application/json")
             .header("User-Agent", "egregore")
+    }
+
+    /// Lists merge requests whose source is `branch`, newest first.
+    fn merge_requests_for_branch<T: DeserializeOwned>(&self, branch: &str) -> Result<Vec<T>> {
+        let project = self.encoded_project();
+        let enc_branch = crate::encode_path_segment(branch);
+        self.rest_get(&format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20"))
     }
 
     fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -270,10 +279,19 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
+    }
+
+    fn move_issue_labels(
+        &self,
+        id: &IssueId,
+        removed: &[EgregoreLabel],
+        added: &[EgregoreLabel],
+    ) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
-        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
-        self.update_issue_labels(iid, &[added], &[removed])?;
-        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name()).collect::<Vec<_>>();
+        self.update_issue_labels(iid, &names(added), &names(removed))?;
+        Ok(IssueTransition::moved(removed, added))
     }
 
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
@@ -336,6 +354,13 @@ impl IssueTracker for GitLabAdapter {
             body.push_str(reason);
         }
         self.upsert_feedback_note(iid, &body)
+    }
+
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.post_note(iid, comment)?;
+        let close = serde_json::json!({ "add_labels": EgregoreLabel::Duplicate.name(), "state_event": "close" });
+        self.update_issue(iid, &close)
     }
 
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
@@ -468,10 +493,7 @@ impl CodeForge for GitLabAdapter {
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
-        let project = self.encoded_project();
-        let enc_branch = crate::encode_path_segment(branch);
-        let path = format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20");
-        let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
+        let mrs: Vec<GitLabMrSummary> = self.merge_requests_for_branch(branch)?;
         if mrs.iter().any(|mr| mr.state == "opened") {
             return Ok(PullRequestBranchState::Open);
         }
@@ -482,6 +504,31 @@ impl CodeForge for GitLabAdapter {
             return Ok(PullRequestBranchState::Closed);
         }
         Ok(PullRequestBranchState::None)
+    }
+
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        let mrs: Vec<GitLabBranchMr> = self.merge_requests_for_branch(branch)?;
+        let Some(mr) = crate::open_or_newest(mrs, |mr| mr.state == "opened") else {
+            return Ok(None);
+        };
+        let state = match mr.state.as_str() {
+            // A fast-forward merge makes no merge commit, so the merged head stands in for it.
+            "merged" => match mr.merge_commit_sha.or(mr.squash_commit_sha).or(mr.sha) {
+                Some(merge_commit_sha) => BranchPullRequestState::Merged { merge_commit_sha },
+                None => return Err(Error::Forge(format!("merged merge request !{} has no commit SHA", mr.iid))),
+            },
+            "closed" => BranchPullRequestState::Closed,
+            // `locked` means GitLab is merging it right now, so it has not ended yet.
+            _ => BranchPullRequestState::Open,
+        };
+        Ok(Some(BranchPullRequest { number: mr.iid, base_ref: mr.target_branch, state }))
+    }
+
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}", self.encoded_project());
+        let payload = serde_json::json!({ "target_branch": base });
+        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
+        Ok(())
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
@@ -499,6 +546,7 @@ impl CodeForge for GitLabAdapter {
                 labels: mr.labels,
                 ci: self.head_ci(&mr.sha)?,
                 review_triage: self.review_triage_verdict(&mr.sha)?,
+                body: mr.description.unwrap_or_default(),
             });
         }
         Ok(out)
@@ -556,6 +604,7 @@ impl CodeForge for GitLabAdapter {
                     labels: mr.labels,
                     merged: mr.state == "merged",
                     closed_at_epoch_secs: closed_at,
+                    body: mr.description.unwrap_or_default(),
                 })
             })
             .collect())
@@ -930,6 +979,16 @@ struct GitLabMrSummary {
 }
 
 #[derive(Debug, Deserialize)]
+struct GitLabBranchMr {
+    iid: u64,
+    state: String,
+    target_branch: String,
+    merge_commit_sha: Option<String>,
+    squash_commit_sha: Option<String>,
+    sha: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct GitLabOpenMr {
     iid: u64,
     title: String,
@@ -939,6 +998,7 @@ struct GitLabOpenMr {
     target_branch: String,
     #[serde(default)]
     labels: Vec<String>,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -952,6 +1012,7 @@ struct GitLabUpdatedMr {
     labels: Vec<String>,
     merged_at: Option<String>,
     closed_at: Option<String>,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

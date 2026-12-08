@@ -16,8 +16,8 @@ use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use egregore_engine::spec::SpecDesk;
 use support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
-    write_standard_classifiers,
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    write_standard_classifiers, written_field,
 };
 
 const DESCRIPTION: &str = "# Description\n\nAdd a flag.\n\n# Acceptance Criteria\n\n- The flag exists.";
@@ -40,11 +40,6 @@ fn read(description: &Arc<Mutex<String>>) -> String {
         Ok(guard) => guard.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
     }
-}
-
-fn written_field(req: &RecordedRequest, pointer: &str) -> Option<String> {
-    let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
-    body.pointer(pointer)?.as_str().map(str::to_owned)
 }
 
 /// Submits a first spec, then a second one, then blocks: the trackers see the same three calls on every forge.
@@ -175,7 +170,7 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
         let data = if req.body.contains("commentCreate") {
             serde_json::json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("issueUpdate") {
-            if let Some(written) = written_field(req, "/variables/description") {
+            if let Some(written) = written_field(req, "/variables/input/description") {
                 *served.lock().expect("description") = written;
             }
             serde_json::json!({ "issueUpdate": { "success": true } })
@@ -189,9 +184,9 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
                 "labels": { "nodes": [] },
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
-                "team": { "states": { "nodes": [
-                    { "id": "st-in-progress", "name": "In Progress" },
-                    { "id": "st-not-ready", "name": not_ready }
+                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                    { "id": "st-in-progress", "name": "In Progress", "type": "started" },
+                    { "id": "st-not-ready", "name": not_ready, "type": "unstarted" }
                 ] } }
             } })
         };
