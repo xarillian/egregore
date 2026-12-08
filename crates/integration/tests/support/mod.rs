@@ -276,6 +276,12 @@ pub(crate) fn daemon_log_in(dir: &Path) -> Result<DaemonLogWriter<fs::File>> {
     DaemonLogWriter::new(console, dir.join("state/egregore/daemon.log"))
 }
 
+/// Returns the message after the local time on each line of the `daemon.log` that [`daemon_log_in`] writes under `dir`.
+pub(crate) fn logged_messages(dir: &Path) -> std::io::Result<Vec<String>> {
+    let text = fs::read_to_string(dir.join("state/egregore/daemon.log"))?;
+    Ok(stamped_lines(&text).into_iter().map(|(_, message)| message).collect())
+}
+
 /// Splits each line of `text` into its leading local time and the message after it.
 pub(crate) fn stamped_lines(text: &str) -> Vec<(String, String)> {
     text.lines()

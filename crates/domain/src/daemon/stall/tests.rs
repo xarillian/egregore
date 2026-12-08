@@ -50,6 +50,7 @@ impl Scene {
             branch_hint: None,
             open_blockers: Vec::new(),
             marked_ready_by: None,
+            label_actors: Vec::new(),
         };
         let project = ProjectWorld {
             repo: repo(),
@@ -183,6 +184,7 @@ fn pull_request(ci: HeadCi) -> OpenPullRequest {
         ci,
         review_triage: None,
         body: String::new(),
+        label_actors: Vec::new(),
     }
 }
 

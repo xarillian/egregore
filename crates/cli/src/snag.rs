@@ -14,7 +14,8 @@ use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_engine::snags::{SnagReportOutcome, report_snag};
 
-use crate::{build_linear_tracker, build_tracker, linear_adapter, open_ledger, require_github_token};
+use crate::github_token::require_github_token;
+use crate::{build_linear_tracker, build_tracker, linear_adapter, open_ledger};
 
 #[derive(Args)]
 pub(crate) struct ReportArgs {

@@ -19,7 +19,7 @@ use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_once, 
 use egregore_engine::spec::SpecDesk;
 use egregore_engine::status::collect_status;
 use support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
 };
 
@@ -126,8 +126,7 @@ impl Factory {
     }
 
     fn daemon_messages(&self) -> std::io::Result<Vec<String>> {
-        let stdout = std::fs::read_to_string(self.work.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        logged_messages(&self.work.path)
     }
 }
 

@@ -165,6 +165,17 @@ fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_pa
     DoctorFinding::pass("guardrail-coverage", detail)
 }
 
+/// Reports where the GitHub token came from, never the token itself, or why there is none.
+///
+/// A missing token skips rather than fails: a GitLab project needs none, and CI runs `diagnose` without one.
+#[must_use]
+pub fn check_github_token(source: std::result::Result<&str, &str>) -> DoctorFinding {
+    match source {
+        Ok(source) => DoctorFinding::pass("github-token", format!("read from {source}")),
+        Err(reason) => DoctorFinding::skip("github-token", reason),
+    }
+}
+
 /// Checks each local decision model in the machine config so its model file exists and its command resolves on
 /// `search_path`. A project whose classifier `backend` is `local` also needs the machine's default to name one.
 ///

@@ -3,7 +3,6 @@
 
 mod support;
 
-use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +17,7 @@ use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, IssueReturn, Reco
 use egregore_domain::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, ProjectMirrorState, RepoId};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
 use support::{
-    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, stamped_lines,
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
 };
 
 /// 2026-12-07T00:00:00Z, the closed pull request cursor a previous pass left.
@@ -97,8 +96,12 @@ impl Factory {
     /// Sets the closed pull request cursor before the close, as a pass left it. Rewinding after a pass lists the close
     /// again, as a daemon that crashed before committing its cursor would.
     fn rewind_cursor(&self) -> TestResult {
-        let state =
-            ProjectMirrorState { comments_cursor: None, closed_prs_cursor: Some(CURSOR), observed_prs: Vec::new() };
+        let state = ProjectMirrorState {
+            comments_cursor: None,
+            closed_prs_cursor: Some(CURSOR),
+            observed_prs: Vec::new(),
+            watched: None,
+        };
         self.ledger()?.save_project_mirror(&RepoId::parse("acme/app")?, &state)?;
         Ok(())
     }
@@ -146,8 +149,7 @@ impl Factory {
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let stdout = fs::read_to_string(self.work.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        Ok(logged_messages(&self.work.path)?)
     }
 }
 

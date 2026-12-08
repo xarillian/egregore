@@ -15,7 +15,7 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::{LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, stamped_lines};
+use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const NOW: u64 = 1_796_385_600;
 const FAILED_AT: &str = "2026-12-04T11:40:00Z";
@@ -118,8 +118,7 @@ impl Factory {
     }
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
-        let stdout = fs::read_to_string(self.repo.path.join("stdout"))?;
-        Ok(stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect())
+        Ok(logged_messages(&self.repo.path)?)
     }
 }
 

@@ -27,7 +27,8 @@ use egregore_engine::daemon::{
 use egregore_engine::lint::LintDeps;
 use support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
-    lint_deps_without_model, linted_repo_with_change, no_fallback, stamped_lines, write_standard_classifiers,
+    lint_deps_without_model, linted_repo_with_change, logged_messages, no_fallback, stamped_lines,
+    write_standard_classifiers,
 };
 
 #[test]
@@ -219,7 +220,7 @@ esac
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] },
-                                    "timelineItems": { "nodes": [ready_mark("User", "xarillian")] }
+                                    "labeled": { "nodes": [ready_mark("User", "xarillian")] }
                                 },
                                 {
                                     "number": 11,
@@ -228,7 +229,7 @@ esac
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [] },
-                                    "timelineItems": { "nodes": [ready_mark("Bot", "github-actions")] }
+                                    "labeled": { "nodes": [ready_mark("Bot", "github-actions")] }
                                 },
                                 {
                                     "number": 12,
@@ -237,7 +238,7 @@ esac
                                     "issueType": { "name": "Feature" },
                                     "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [] },
-                                    "timelineItems": { "nodes": [ready_mark("Bot", "github-actions"), ready_mark("User", "mallory")] }
+                                    "labeled": { "nodes": [ready_mark("Bot", "github-actions"), ready_mark("User", "mallory")] }
                                 }
                             ]
                         }
@@ -347,13 +348,15 @@ default_effort = "high"
     use egregore_domain::ports::LedgerStore;
     assert!(ledger.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
 
-    let stdout = std::fs::read_to_string(work_green.path.join("stdout")).expect("stdout");
     let log_file = std::fs::read_to_string(work_green.path.join("state/egregore/daemon.log")).expect("log file");
-    assert_eq!(stdout, log_file);
-    let lines = stamped_lines(&stdout);
-    assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{stdout}");
+    let lines = stamped_lines(&log_file);
+    assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{log_file}");
+    let console = std::fs::read_to_string(work_green.path.join("stdout")).expect("console");
+    let console_lines: Vec<&str> = console.lines().collect();
+    assert_eq!(console_lines[0], format!("{} Pass started, polling xarillian/green, xarillian/red.", lines[0].0));
+    assert!(console_lines[1..].iter().all(|line| line.is_empty() || line.starts_with("  ")), "{console}");
     let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 9, "{stdout}");
+    assert_eq!(messages.len(), 9, "{log_file}");
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
     assert_eq!(
         messages[1],
@@ -383,14 +386,19 @@ default_effort = "high"
         "Skipped xarillian/green#12 because mallory, not the maintainer or issue triage, applied egregore:implementation."
     );
     assert_eq!(messages[7], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
-    let next_pass = messages[8]
+    let (outlook, next_pass) = messages[8]
         .strip_prefix(
             "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
-             active. Next pass by ",
+             active. ",
         )
-        .and_then(|rest| rest.strip_suffix('.'))
+        .and_then(|rest| rest.rsplit_once("Next pass by "))
         .expect("pass end line");
-    assert!(is_local_time(next_pass), "{next_pass}");
+    assert_eq!(
+        outlook,
+        "Queue for xarillian/green: #10 Blocked p0: blocked by #99. Agents for xarillian/green: implement #11 in t42 \
+         (working). Nothing queued or in flight for xarillian/red. "
+    );
+    assert!(is_local_time(next_pass.trim_end_matches('.')), "{next_pass}");
 }
 
 /// Returns a GitHub timeline `LabeledEvent` in which `login` applied `egregore:implementation`.
@@ -506,11 +514,10 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
     assert!(listed.body.contains("Agent Queue"), "lists the ready state: {}", listed.body);
     let claim = requests.iter().find(|r| r.body.contains("issueUpdate")).expect("claim");
     assert!(claim.body.contains("st-in-progress"), "claims into the claimed state: {}", claim.body);
-    let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("stdout");
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
+    let messages = logged_messages(&work.path).expect("daemon log");
     let launch = messages.iter().find(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")).expect("launch");
     assert!(launch.contains("in terminal t5q (rdywk-2)"), "a live terminal already holds rdywk: {launch}");
-    assert!(messages.iter().any(|m| m == "Moved acme/billing OPS-7 to In Progress."), "{stdout}");
+    assert!(messages.iter().any(|m| m == "Moved acme/billing OPS-7 to In Progress."), "{messages:?}");
 }
 
 #[test]
@@ -549,12 +556,11 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
 
     let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect_err("the forge fails");
 
-    let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("stdout");
-    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
+    let messages = logged_messages(&work.path).expect("daemon log");
     assert_eq!(
         messages.last().map(String::as_str),
         Some(format!("read default branch CI failed for xarillian/green: {error}").as_str()),
-        "{stdout}"
+        "{messages:?}"
     );
 }
 

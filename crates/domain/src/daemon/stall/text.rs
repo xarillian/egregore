@@ -135,18 +135,8 @@ pub fn format_duration(secs: u64) -> String {
 /// Describes a pull request's head CI and `Review triage` verdict, such as `CI passed, review triage success: Pass`.
 #[must_use]
 pub fn pull_request_state(ci: &HeadCi, review_triage: Option<&StatusVerdict>) -> String {
-    let ci = match ci {
-        HeadCi::Unfinished => "CI unfinished".to_owned(),
-        HeadCi::Passed => "CI passed".to_owned(),
-        HeadCi::Failed(failure) => format!("CI failed in {}", failure.run_url),
-        HeadCi::Other(conclusion) => format!("CI {conclusion}"),
-    };
-    let triage = match review_triage {
-        None => "review triage not posted".to_owned(),
-        Some(StatusVerdict { state, description }) if description.is_empty() => format!("review triage {state}"),
-        Some(StatusVerdict { state, description }) => format!("review triage {state}: {description}"),
-    };
-    format!("{ci}, {triage}")
+    let triage = review_triage.map_or_else(|| "not posted".to_owned(), StatusVerdict::describe);
+    format!("CI {}, review triage {triage}", ci.describe())
 }
 
 const fn role(stage: AgentStage) -> &'static str {

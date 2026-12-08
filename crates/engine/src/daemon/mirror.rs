@@ -8,7 +8,7 @@ use egregore_domain::daemon::effect::{CLAIM, RETURN, handover_key, issue_subject
 use egregore_domain::daemon::stall::{LabelledAgent, NUDGE, advance_activity};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure, StackedPullRequest,
-    WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+    WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
 use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
@@ -570,10 +570,12 @@ pub(super) fn commit_activity(deps: &DaemonDeps<'_>, ledger: &LedgerSnapshot, ov
     deps.check(None, "save agent activity", deps.ledger.save_agent_activity(&open))
 }
 
-/// Persists updated per-project mirror cursors and observed PR states once a pass finishes cleanly for each repo.
+/// Persists updated per-project mirror cursors, observed PR states, and watched labels and agent states once a pass
+/// finishes cleanly for each repo.
 ///
 /// Projects whose reconcilers failed in this pass or whose PR slices were not freshly read retain their previous
-/// cursors so no comment or close event is skipped.
+/// cursors so no comment or close event is skipped. `terminals` are the live terminals once the pass ends, so an agent
+/// launched in it is saved as working and its later change is reported.
 pub(super) fn commit_mirror_state(
     deps: &DaemonDeps<'_>,
     view: &WorldView<'_>,
@@ -608,7 +610,8 @@ pub(super) fn commit_mirror_state(
                 review_triage: pr.review_triage.clone(),
             })
             .collect();
-        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs };
+        let watched = watched_state(prev.and_then(|s| s.watched.as_ref()), project, view.active_terminals());
+        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs, watched };
         deps.check(Some(&project.repo), "save mirror state", deps.ledger.save_project_mirror(&project.repo, &state))?;
     }
     Ok(())

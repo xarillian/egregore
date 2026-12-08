@@ -1,5 +1,7 @@
 //! Runs `egregore report` as a subprocess to check where each project's snags are filed.
 
+mod support;
+
 use std::env;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -55,16 +57,17 @@ impl ScratchProject {
         self.path.join("egregore.db")
     }
 
-    /// Runs `egregore report` from `project` with only the credentials in `credentials` set.
+    /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
+        let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
         command.args(["report", "--kind", "repair", "--project"]).arg(project).arg("--ledger").arg(self.ledger());
-        command.args(extra).arg(SUMMARY);
+        command.args(extra).arg(SUMMARY).env("PATH", path);
         for var in CREDENTIAL_VARS {
             command.env_remove(var);
         }
         command.envs(credentials.iter().copied());
-        command.output()
+        support::run(&mut command)
     }
 }
 
@@ -230,7 +233,7 @@ fn report_to_a_github_target_without_a_token_says_no_issue_was_filed() {
     let stdout = stdout(&output);
     assert!(stdout.contains("Recorded snag"), "{stdout}");
     assert!(stdout.contains("No issue filed on acme/factory: "), "{stdout}");
-    assert!(stdout.contains("GH_TOKEN or GITHUB_TOKEN"), "{stdout}");
+    assert!(stdout.contains("set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`"), "{stdout}");
 }
 
 #[test]
