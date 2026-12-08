@@ -25,15 +25,28 @@ pub fn find_implementing_agent<'a>(
     checkouts: &[Checkout],
     terminals: &'a [TerminalInfo],
 ) -> ImplementingAgent<'a> {
-    let Some(checkout) = checkouts.iter().find(|c| c.branch == branch) else {
+    let checkout_refs: Vec<&Checkout> = checkouts.iter().collect();
+    find_implementing_agent_in(branch, &checkout_refs, terminals, |t| is_busy_status(&t.status_state))
+}
+
+pub(crate) fn find_implementing_agent_in<'a, F>(
+    branch: &str,
+    checkouts: &[&Checkout],
+    terminals: impl IntoIterator<Item = &'a TerminalInfo>,
+    is_busy: F,
+) -> ImplementingAgent<'a>
+where
+    F: Fn(&TerminalInfo) -> bool,
+{
+    let Some(checkout) = checkouts.iter().copied().find(|c| c.branch == branch) else {
         return ImplementingAgent::Absent;
     };
     let agents: Vec<&TerminalInfo> = terminals
-        .iter()
+        .into_iter()
         .filter(|t| !t.status_state.is_empty())
         .filter(|t| innermost_checkout(&t.cwd, checkouts).is_some_and(|c| c.path == checkout.path))
         .collect();
-    if agents.iter().any(|t| is_busy_status(&t.status_state)) {
+    if agents.iter().any(|t| is_busy(t)) {
         return ImplementingAgent::Busy;
     }
     agents
@@ -42,14 +55,15 @@ pub fn find_implementing_agent<'a>(
         .map_or(ImplementingAgent::Absent, ImplementingAgent::Ready)
 }
 
-/// Returns whether a terminal in `status_state` is still working, as opposed to `idle`, `done`, or `error`.
+/// Returns whether a terminal in `status_state` is actively working, as opposed to a plain shell, `idle`, `done`, or
+/// `error`.
 #[must_use]
 pub fn is_busy_status(status_state: &str) -> bool {
-    !matches!(status_state, "idle" | "done" | "error")
+    !matches!(status_state, "" | "idle" | "done" | "error")
 }
 
-fn innermost_checkout<'a>(cwd: &Path, checkouts: &'a [Checkout]) -> Option<&'a Checkout> {
-    checkouts.iter().filter(|c| cwd.starts_with(&c.path)).max_by_key(|c| c.path.components().count())
+fn innermost_checkout<'a>(cwd: &Path, checkouts: &[&'a Checkout]) -> Option<&'a Checkout> {
+    checkouts.iter().copied().filter(|c| cwd.starts_with(&c.path)).max_by_key(|c| c.path.components().count())
 }
 
 #[cfg(test)]
@@ -57,7 +71,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{ImplementingAgent, find_implementing_agent};
+    use super::{ImplementingAgent, find_implementing_agent, is_busy_status};
     use crate::ports::{Checkout, TerminalInfo};
 
     const HAND_BRANCH: &str = "egregore/by-hand";
@@ -141,5 +155,15 @@ mod tests {
         let agent = find_implementing_agent("egregore/elsewhere", &checkouts(), &terminals);
 
         assert_eq!(agent, ImplementingAgent::Absent);
+    }
+
+    #[test]
+    fn empty_idle_done_and_error_statuses_are_not_busy() {
+        for state in ["", "idle", "done", "error"] {
+            assert!(!is_busy_status(state), "expected `{state}` not to be busy");
+        }
+        for state in ["working", "thinking"] {
+            assert!(is_busy_status(state), "expected `{state}` to be busy");
+        }
     }
 }

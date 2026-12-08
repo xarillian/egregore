@@ -31,6 +31,13 @@ pub enum DaemonEvent<'a> {
         failed_run_url: &'a str,
         agent: &'a AgentTerminal,
     },
+    RepairMessaged {
+        repo: &'a RepoId,
+        pr_number: u64,
+        terminal: &'a str,
+        workflow_name: &'a str,
+        failed_run_url: &'a str,
+    },
     VerdictHandedOver {
         repo: &'a RepoId,
         pr_number: u64,
@@ -138,6 +145,16 @@ impl DaemonEvent<'_> {
                 "Repairing {repo} pull request #{pr_number}, whose CI failed in {failed_run_url}, {}.",
                 describe_agent(agent)
             ),
+            Self::RepairMessaged { repo, pr_number, terminal, workflow_name, failed_run_url } => {
+                if failed_run_url.is_empty() {
+                    format!("Told terminal {terminal} that {workflow_name} failed on {repo} pull request #{pr_number}.")
+                } else {
+                    format!(
+                        "Told terminal {terminal} that {workflow_name} failed on {repo} pull request #{pr_number} in \
+                         {failed_run_url}."
+                    )
+                }
+            }
             Self::VerdictHandedOver { repo, pr_number, terminal, verdict } => format!(
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}: {}",
                 verdict.state, verdict.description
@@ -326,6 +343,32 @@ mod tests {
             "Repairing acme/green pull request #9, whose CI failed in https://ci.example/runs/3, in terminal t42 \
              (issue-11) with claude, model opus, effort high, on branch egregore/issue-11."
         );
+    }
+
+    #[test]
+    fn a_repair_message_names_the_terminal_workflow_pull_request_and_run_url() {
+        let green = repo("acme/green");
+
+        let with_url = describe(&DaemonEvent::RepairMessaged {
+            repo: &green,
+            pr_number: 9,
+            terminal: "t42",
+            workflow_name: "CI",
+            failed_run_url: "https://ci.example/runs/3",
+        });
+        let without_url = describe(&DaemonEvent::RepairMessaged {
+            repo: &green,
+            pr_number: 9,
+            terminal: "t42",
+            workflow_name: "CI",
+            failed_run_url: "",
+        });
+
+        assert_eq!(
+            with_url,
+            "Told terminal t42 that CI failed on acme/green pull request #9 in https://ci.example/runs/3."
+        );
+        assert_eq!(without_url, "Told terminal t42 that CI failed on acme/green pull request #9.");
     }
 
     #[test]
