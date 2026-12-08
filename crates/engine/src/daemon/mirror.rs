@@ -1,0 +1,362 @@
+//! Central typed resource mirrors refreshing project and terminal state concurrently per pass.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use egregore_domain::daemon::effect::{CLAIM, issue_subject};
+use egregore_domain::daemon::world::{
+    LedgerSnapshot, Observed, ProjectWorld, Resource, ResourceSet, SourceFailure, WorktreeState, WorldDiff,
+    WorldSnapshot,
+};
+use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+use egregore_domain::daemon_log::DaemonEvent;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{
+    ClosedPullRequest, HeadCi, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId,
+    WorktreeManager,
+};
+
+use super::{DaemonDeps, ProjectHandle};
+
+/// Controls whether a mirror source error aborts the pass or degrades only the affected project slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadPolicy {
+    /// Logs `CallFailed` and stops on the first source error.
+    Strict,
+    /// Records `SourceFailed` per failing slice and lets remaining projects continue.
+    BestEffort,
+}
+
+/// Complete immutable observation, persisted delta, and preloaded ledger view for one pass or status query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedPass {
+    pub snapshot: WorldSnapshot,
+    pub diff: WorldDiff,
+    pub ledger: LedgerSnapshot,
+    pub previous: BTreeMap<RepoId, ProjectMirrorState>,
+}
+
+struct ProjectReadResult {
+    world: ProjectWorld,
+    errors: Vec<(&'static str, Error)>,
+}
+
+/// Refreshes the requested central mirrors concurrently across `projects` and preloads ledger state.
+///
+/// # Errors
+///
+/// Returns an error if persisted mirror or ledger queries fail, or when `policy` is [`ReadPolicy::Strict`] and any
+/// source read fails.
+pub fn observe_world(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    resources: ResourceSet,
+    policy: ReadPolicy,
+    current_hour: u8,
+    now_epoch_secs: u64,
+) -> Result<ObservedPass> {
+    let mut previous = BTreeMap::new();
+    for project in projects {
+        let state =
+            deps.check(Some(&project.repo), "load mirror state", deps.ledger.load_project_mirror(&project.repo))?;
+        previous.insert(project.repo.clone(), state);
+    }
+
+    let launcher = deps.launcher;
+    let worktrees = deps.worktrees;
+    let (terminals_res, project_results) = std::thread::scope(|scope| {
+        let term_handle = scope.spawn(move || launcher.list_terminals());
+        let project_handles: Vec<_> = projects
+            .iter()
+            .map(|project| {
+                let prior = previous.get(&project.repo);
+                scope.spawn(move || read_project(project, worktrees, prior, resources))
+            })
+            .collect();
+
+        let terminals = term_handle
+            .join()
+            .unwrap_or_else(|_| Err(Error::Io(std::io::Error::other("terminal mirror thread panicked"))));
+        let mut results = Vec::with_capacity(project_handles.len());
+        for (project, handle) in projects.iter().zip(project_handles) {
+            let result = handle.join().unwrap_or_else(|_| {
+                let err = Error::Io(std::io::Error::other("project mirror thread panicked"));
+                ProjectReadResult {
+                    world: ProjectWorld {
+                        repo: project.repo.clone(),
+                        default_branch_failure: Observed::Skipped,
+                        issues: Observed::Skipped,
+                        open_prs: Observed::Skipped,
+                        closed_prs: Observed::Skipped,
+                        worktrees: Observed::Skipped,
+                    },
+                    errors: vec![("refresh project mirror", err)],
+                }
+            });
+            results.push(result);
+        }
+        (terminals, results)
+    });
+
+    let terminals = deps.check(None, "list terminals", terminals_res)?;
+    let mut world_projects = Vec::with_capacity(project_results.len());
+    for result in project_results {
+        if !result.errors.is_empty() {
+            match policy {
+                ReadPolicy::Strict => {
+                    if let Some((call, err)) = result.errors.into_iter().next() {
+                        return deps.check(Some(&result.world.repo), call, Err(err));
+                    }
+                }
+                ReadPolicy::BestEffort => {
+                    for (call, err) in result.errors {
+                        let message = err.to_string();
+                        deps.log.record(&DaemonEvent::SourceFailed {
+                            repo: &result.world.repo,
+                            call,
+                            error: &message,
+                        })?;
+                    }
+                }
+            }
+        }
+        world_projects.push(result.world);
+    }
+
+    let snapshot = WorldSnapshot { projects: world_projects, terminals, current_hour, now_epoch_secs };
+    let diff = WorldDiff::compute(&previous, &snapshot);
+    let ledger = load_ledger_snapshot(config, &snapshot, deps, now_epoch_secs)?;
+    Ok(ObservedPass { snapshot, diff, ledger, previous })
+}
+
+fn read_project(
+    project: &ProjectHandle<'_>,
+    worktrees: &dyn WorktreeManager,
+    previous: Option<&ProjectMirrorState>,
+    resources: ResourceSet,
+) -> ProjectReadResult {
+    let mut errors = Vec::new();
+    let default_branch_failure = if resources.includes(Resource::BranchCi) {
+        record_slice(
+            "read default branch CI",
+            project.forge.default_branch_failure(&project.config.default_branch),
+            &mut errors,
+        )
+    } else {
+        Observed::Skipped
+    };
+
+    let issues = if resources.includes(Resource::OpenIssues) {
+        record_slice("list open issues", read_issues(project), &mut errors)
+    } else {
+        Observed::Skipped
+    };
+
+    let open_prs = if resources.includes(Resource::OpenPrs) {
+        let comments_since =
+            previous.and_then(|state| state.comments_cursor).filter(|_| resources.includes(Resource::Comments));
+        record_slice("list open pull requests", project.forge.list_open_pull_requests(comments_since), &mut errors)
+    } else {
+        Observed::Skipped
+    };
+
+    let closed_prs = if resources.includes(Resource::ClosedPrs) {
+        match previous.and_then(|state| state.closed_prs_cursor) {
+            Some(since) => {
+                record_slice("list closed pull requests", project.forge.list_closed_pull_requests(since), &mut errors)
+            }
+            None => Observed::Fresh(Vec::new()),
+        }
+    } else {
+        Observed::Skipped
+    };
+
+    let worktrees = if resources.includes(Resource::Worktrees) {
+        read_worktrees(project, worktrees, open_prs.as_ref(), closed_prs.as_ref(), &mut errors)
+    } else {
+        Observed::Skipped
+    };
+
+    ProjectReadResult {
+        world: ProjectWorld {
+            repo: project.repo.clone(),
+            default_branch_failure,
+            issues,
+            open_prs,
+            closed_prs,
+            worktrees,
+        },
+        errors,
+    }
+}
+
+fn record_slice<T>(call: &'static str, result: Result<T>, errors: &mut Vec<(&'static str, Error)>) -> Observed<T> {
+    match result {
+        Ok(value) => Observed::Fresh(value),
+        Err(err) => {
+            let message = err.to_string();
+            errors.push((call, err));
+            Observed::Failed(SourceFailure { call, message })
+        }
+    }
+}
+
+fn read_issues(project: &ProjectHandle<'_>) -> Result<Vec<QueuedIssue>> {
+    let mut issues = project.tracker.list_open_issues()?;
+    // Trackers such as Linear serve multiple repositories per team, so bind each listed issue to this project.
+    for issue in &mut issues {
+        issue.repo = project.repo.clone();
+    }
+    Ok(issues)
+}
+
+fn read_worktrees(
+    project: &ProjectHandle<'_>,
+    worktrees: &dyn WorktreeManager,
+    open_prs: Option<&Vec<OpenPullRequest>>,
+    closed_prs: Option<&Vec<ClosedPullRequest>>,
+    errors: &mut Vec<(&'static str, Error)>,
+) -> Observed<Vec<WorktreeState>> {
+    let managed = match worktrees.list_managed(&project.path) {
+        Ok(list) => list,
+        Err(err) => {
+            let message = err.to_string();
+            errors.push(("list worktrees", err));
+            return Observed::Failed(SourceFailure { call: "list worktrees", message });
+        }
+    };
+
+    let mut states = Vec::with_capacity(managed.len());
+    for worktree in managed {
+        let pull_request = match resolve_branch_pr_state(&worktree.branch, open_prs, closed_prs) {
+            Some(state) => state,
+            None => match project.forge.pr_state_for_branch(&worktree.branch) {
+                Ok(state) => state,
+                Err(err) => {
+                    let message = err.to_string();
+                    errors.push(("read pull request state", err));
+                    return Observed::Failed(SourceFailure { call: "read pull request state", message });
+                }
+            },
+        };
+        let dirty = match worktrees.is_dirty(&worktree.path) {
+            Ok(dirty) => dirty,
+            Err(err) => {
+                let message = err.to_string();
+                errors.push(("check worktree for changes", err));
+                return Observed::Failed(SourceFailure { call: "check worktree for changes", message });
+            }
+        };
+        states.push(WorktreeState { worktree, pull_request, dirty });
+    }
+    Observed::Fresh(states)
+}
+
+fn resolve_branch_pr_state(
+    branch: &str,
+    open_prs: Option<&Vec<OpenPullRequest>>,
+    closed_prs: Option<&Vec<ClosedPullRequest>>,
+) -> Option<PullRequestBranchState> {
+    if let Some(prs) = open_prs
+        && prs.iter().any(|pr| pr.head_ref == branch)
+    {
+        return Some(PullRequestBranchState::Open);
+    }
+    if let Some(prs) = closed_prs
+        && let Some(pr) = prs.iter().find(|pr| pr.head_ref == branch)
+    {
+        return Some(if pr.merged { PullRequestBranchState::Merged } else { PullRequestBranchState::Closed });
+    }
+    None
+}
+
+fn load_ledger_snapshot(
+    config: &DaemonConfig,
+    snapshot: &WorldSnapshot,
+    deps: &DaemonDeps<'_>,
+    now_epoch_secs: u64,
+) -> Result<LedgerSnapshot> {
+    let mut cooling_harnesses = BTreeSet::new();
+    for pool in &config.harnesses {
+        let cooldown = deps.ledger.is_harness_in_cooldown(&pool.name, now_epoch_secs);
+        if deps.check(None, "read harness cooldown", cooldown)? {
+            cooling_harnesses.insert(pool.name.clone());
+        }
+    }
+
+    let mut ci_repair_attempts = BTreeMap::new();
+    let mut claim_episodes = BTreeMap::new();
+    for project in &snapshot.projects {
+        if let Some(open_prs) = project.open_prs.as_ref() {
+            let repo_str = project.repo.to_string();
+            for pr in open_prs {
+                if matches!(pr.ci, HeadCi::Failed(_)) {
+                    let attempts = deps.check(
+                        Some(&project.repo),
+                        "read CI repair attempts",
+                        deps.ledger.ci_repair_attempts(&repo_str, pr.number, &pr.head_sha),
+                    )?;
+                    ci_repair_attempts.insert((project.repo.clone(), pr.number, pr.head_sha.clone()), attempts);
+                }
+            }
+        }
+        if let Some(issues) = project.issues.as_ref() {
+            for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
+                let count = deps.check(
+                    Some(&project.repo),
+                    "count claim effects",
+                    deps.ledger.count_effects(CLAIM, &issue_subject(&project.repo, &issue.issue_id)),
+                )?;
+                claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
+            }
+        }
+    }
+
+    Ok(LedgerSnapshot { cooling_harnesses, ci_repair_attempts, claim_episodes })
+}
+
+/// Persists updated per-project mirror cursors and observed PR states once a pass finishes cleanly for each repo.
+///
+/// Projects whose reconcilers failed in this pass or whose PR slices were not freshly read retain their previous
+/// cursors so no comment or close event is skipped.
+pub(super) fn commit_mirror_state(
+    deps: &DaemonDeps<'_>,
+    snapshot: &WorldSnapshot,
+    previous: &BTreeMap<RepoId, ProjectMirrorState>,
+    skipped_repos: &BTreeSet<RepoId>,
+) -> Result<()> {
+    for project in &snapshot.projects {
+        if skipped_repos.contains(&project.repo) {
+            continue;
+        }
+        let (Some(open_prs), Some(closed_prs)) = (project.open_prs.as_ref(), project.closed_prs.as_ref()) else {
+            continue;
+        };
+        let prev = previous.get(&project.repo);
+        let max_closed_at = closed_prs.iter().map(|pr| pr.closed_at_epoch_secs).max();
+        let closed_prs_cursor = Some(match max_closed_at {
+            Some(ts) => ts.saturating_add(1),
+            None => prev
+                .and_then(|s| s.closed_prs_cursor)
+                .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
+        });
+        let comments_cursor = Some(
+            prev.and_then(|s| s.comments_cursor)
+                .map_or(snapshot.now_epoch_secs, |cursor| cursor.max(snapshot.now_epoch_secs)),
+        );
+        let observed_prs = open_prs
+            .iter()
+            .map(|pr| ObservedPr {
+                number: pr.number,
+                head_sha: pr.head_sha.clone(),
+                head_ref: pr.head_ref.clone(),
+                base_ref: pr.base_ref.clone(),
+                ci_key: pr.ci.summary_key(),
+                review_triage: pr.review_triage.clone(),
+            })
+            .collect();
+        let state = ProjectMirrorState { comments_cursor, closed_prs_cursor, observed_prs };
+        deps.check(Some(&project.repo), "save mirror state", deps.ledger.save_project_mirror(&project.repo, &state))?;
+    }
+    Ok(())
+}

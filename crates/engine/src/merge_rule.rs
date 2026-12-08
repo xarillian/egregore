@@ -3,11 +3,9 @@
 
 use egregore_domain::error::Result;
 use egregore_domain::ports::{BranchRuleset, Bypasser, CodeForge, RequiredCheck};
+pub use egregore_domain::triage::review_rules::REVIEW_TRIAGE;
 
 use crate::doctor::{CheckStatus, DoctorFinding};
-
-/// Context review triage publishes its commit status under.
-pub const REVIEW_TRIAGE: &str = "Review triage";
 
 /// Name of the ruleset `egregore sync` creates when no ruleset applies to the default branch.
 const NEW_RULESET: &str = "Require review triage";

@@ -1,0 +1,363 @@
+//! Applies primitive effects emitted by pure reconcilers while isolating failures per `(reconciler, repo)`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use egregore_domain::daemon::effect::{Effect, Intent, LaunchIntent};
+use egregore_domain::daemon::reconciler::Reconciler;
+use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
+use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig};
+use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent};
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{AgentLaunchSpec, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord};
+use egregore_domain::servitor::Servitor;
+
+use super::{DaemonDeps, PassSummary, ProjectHandle, format_kickoff_prompt};
+
+const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
+
+/// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
+pub(super) struct Executor<'p> {
+    pub(super) config: &'p DaemonConfig,
+    pub(super) projects: &'p [ProjectHandle<'p>],
+    pub(super) deps: &'p DaemonDeps<'p>,
+    pub(super) now_epoch_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Round {
+    Settled,
+    Replan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    Done,
+    Duplicate,
+    RateLimited,
+}
+
+struct Failure {
+    call: &'static str,
+    error: Error,
+}
+
+type Outcome<T> = std::result::Result<T, Failure>;
+
+fn attempt<T>(call: &'static str, result: Result<T>) -> Outcome<T> {
+    result.map_err(|error| Failure { call, error })
+}
+
+type Scope = (&'static str, RepoId);
+
+impl Executor<'_> {
+    /// Runs `reconcilers` in order and returns both the in-pass overlay and every repository that saw an error.
+    pub(super) fn run(
+        &self,
+        reconcilers: &[&dyn Reconciler],
+        snapshot: &WorldSnapshot,
+        diff: &WorldDiff,
+        ledger: &LedgerSnapshot,
+        summary: &mut PassSummary,
+    ) -> Result<(PassOverlay, BTreeSet<RepoId>)> {
+        let mut overlay = PassOverlay::default();
+        let mut skipped_scopes = BTreeSet::new();
+        let mut skipped_repos = BTreeSet::new();
+
+        for reconciler in reconcilers {
+            let max_attempts = self.config.harnesses.len();
+            for _ in 0..=max_attempts {
+                let view = WorldView { config: self.config, snapshot, diff, ledger, overlay: &overlay };
+                let intents = reconciler.reconcile(&view);
+                match self.apply_reconciler(
+                    reconciler.name(),
+                    &intents,
+                    snapshot,
+                    &mut overlay,
+                    &mut skipped_scopes,
+                    summary,
+                )? {
+                    Round::Settled => break,
+                    Round::Replan => {}
+                }
+            }
+        }
+
+        for (_, repo) in skipped_scopes {
+            skipped_repos.insert(repo);
+        }
+        Ok((overlay, skipped_repos))
+    }
+
+    fn apply_reconciler(
+        &self,
+        reconciler: &'static str,
+        intents: &[Intent],
+        snapshot: &WorldSnapshot,
+        overlay: &mut PassOverlay,
+        skipped_scopes: &mut BTreeSet<Scope>,
+        summary: &mut PassSummary,
+    ) -> Result<Round> {
+        for intent in intents {
+            let scope = (reconciler, intent.repo.clone());
+            if skipped_scopes.contains(&scope) {
+                continue;
+            }
+            match self.apply_intent(intent, snapshot, overlay, summary) {
+                Ok(Applied::RateLimited) => return Ok(Round::Replan),
+                Ok(Applied::Done | Applied::Duplicate) => {}
+                Err(failure) => {
+                    self.skip(reconciler, &scope.1, &failure)?;
+                    skipped_scopes.insert(scope);
+                }
+            }
+        }
+        Ok(Round::Settled)
+    }
+
+    fn skip(&self, watcher: &str, repo: &RepoId, failure: &Failure) -> Result<()> {
+        let Failure { call, error } = failure;
+        self.deps.log.record(&DaemonEvent::WatcherSkipped { watcher, repo: Some(repo), call, error })
+    }
+
+    fn apply_intent(
+        &self,
+        intent: &Intent,
+        snapshot: &WorldSnapshot,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        if let Some(key) = &intent.key
+            && attempt("read applied effects", self.deps.ledger.is_effect_applied(key))?
+        {
+            return Ok(Applied::Duplicate);
+        }
+        let applied = match &intent.effect {
+            Effect::RemoveWorktree { worktree, reason, terminals } => {
+                self.remove_worktree(&intent.repo, worktree, *reason, terminals, overlay, summary)?
+            }
+            Effect::RecordPause { failed_run_url } => {
+                self.log(&DaemonEvent::ProjectPaused { repo: &intent.repo, failed_run_url })?;
+                Applied::Done
+            }
+            Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
+            Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
+        };
+        if applied == Applied::Done
+            && let Some(key) = &intent.key
+        {
+            attempt("record effect", self.deps.ledger.record_effect(key, self.now_epoch_secs))?;
+        }
+        Ok(applied)
+    }
+
+    fn remove_worktree(
+        &self,
+        repo: &RepoId,
+        worktree: &ManagedWorktree,
+        reason: CleanupReason,
+        terminals: &[String],
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        for address in terminals {
+            attempt("remove terminal", self.deps.launcher.kill_and_remove(address))?;
+        }
+        let removed = self.deps.worktrees.remove_worktree(&project.path, &worktree.path, &worktree.branch);
+        attempt("remove worktree", removed)?;
+        self.log(&DaemonEvent::WorktreeRemoved { worktree: &worktree.path, branch: &worktree.branch, reason })?;
+        overlay.remove_worktree(repo, &worktree.path, terminals);
+        summary.cleaned_worktrees.push(worktree.path.clone());
+        Ok(Applied::Done)
+    }
+
+    fn launch_agent(
+        &self,
+        launch: &LaunchIntent,
+        snapshot: &WorldSnapshot,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let spec = match launch {
+            LaunchIntent::Issue(plan) => {
+                let project = self.project(&plan.issue.repo)?;
+                let slug = plan.issue.issue_id.worktree_slug();
+                let branch = plan.issue.branch_hint.clone().unwrap_or_else(|| format!("egregore/{slug}"));
+                let worktree = self.open_worktree(project, &slug, &branch)?;
+                let taken = self.taken_names(snapshot, overlay);
+                let servitor = Servitor::for_issue(&plan.issue.issue_id, &plan.issue.title, &taken);
+                AgentLaunchSpec {
+                    name: servitor.name,
+                    title: servitor.title,
+                    repo: plan.issue.repo.clone(),
+                    harness: plan.harness.clone(),
+                    model: plan.model.clone(),
+                    effort: plan.effort.clone(),
+                    issue_id: plan.issue.issue_id.clone(),
+                    prompt: format_kickoff_prompt(&plan.issue, &worktree, &branch, &project.config.default_branch),
+                    worktree,
+                    branch,
+                    cargo_target_dir: self.cargo_target_dir(project),
+                }
+            }
+            LaunchIntent::CiRepair { candidate, harness, model, effort } => {
+                let project = self.project(&candidate.repo)?;
+                let slug = format!("pr-{}", candidate.pr_number);
+                let worktree = self.open_worktree(project, &slug, &candidate.head_ref)?;
+                let taken = self.taken_names(snapshot, overlay);
+                let servitor = Servitor::for_pull_request(candidate.pr_number, &candidate.title, &taken);
+                AgentLaunchSpec {
+                    name: servitor.name,
+                    title: servitor.title,
+                    repo: candidate.repo.clone(),
+                    harness: harness.clone(),
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    issue_id: IssueId::GitHub(candidate.pr_number),
+                    prompt: format_ci_repair_prompt(candidate, &worktree),
+                    worktree,
+                    branch: candidate.head_ref.clone(),
+                    cargo_target_dir: self.cargo_target_dir(project),
+                }
+            }
+        };
+
+        // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
+        overlay.reserve_terminal_name(spec.name.clone());
+        let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
+            LaunchOutcome::Launched { terminal_address } => terminal_address,
+            LaunchOutcome::RateLimited { reason } => return self.cool_down(&spec.harness, &reason, overlay, summary),
+        };
+
+        match launch {
+            LaunchIntent::Issue(plan) => {
+                self.log(&DaemonEvent::AgentLaunched {
+                    repo: &plan.issue.repo,
+                    issue_id: &plan.issue.issue_id,
+                    title: &plan.issue.title,
+                    priority: plan.issue.priority,
+                    agent: &agent_terminal(&spec, &terminal_address),
+                })?;
+                attempt(
+                    "record run start",
+                    self.deps.ledger.record_run_start(&run_record(&spec, self.now_epoch_secs)),
+                )?;
+                overlay.add_agent(&spec, terminal_address);
+                summary.launched.push(plan.clone());
+            }
+            LaunchIntent::CiRepair { candidate, .. } => {
+                self.record_repair_attempt(candidate)?;
+                self.log(&DaemonEvent::RepairLaunched {
+                    repo: &candidate.repo,
+                    pr_number: candidate.pr_number,
+                    failed_run_url: &candidate.run_url,
+                    agent: &agent_terminal(&spec, &terminal_address),
+                })?;
+                overlay.add_agent(&spec, terminal_address);
+                summary.repaired_prs.push(candidate.pr_number);
+            }
+        }
+        Ok(Applied::Done)
+    }
+
+    fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {
+        let recorded = self.deps.ledger.record_ci_repair_attempt(
+            &candidate.repo.to_string(),
+            candidate.pr_number,
+            &candidate.head_sha,
+            &candidate.workflow_name,
+            &candidate.failed_at_epoch_secs.to_string(),
+        );
+        attempt("record CI repair attempt", recorded).map(drop)
+    }
+
+    fn claim_issue(&self, repo: &RepoId, issue_id: &IssueId, overlay: &mut PassOverlay) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let transition = attempt("claim issue", project.tracker.claim_issue(issue_id))?;
+        self.log(&DaemonEvent::IssueClaimed { repo, issue_id, transition: &transition })?;
+        overlay.claim_issue(repo, issue_id);
+        Ok(Applied::Done)
+    }
+
+    fn cool_down(
+        &self,
+        harness: &str,
+        reason: &str,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let cooldown_ends_at =
+            self.now_epoch_secs.saturating_add(self.config.default_cooldown_minutes.saturating_mul(60));
+        let recorded = self.deps.ledger.set_harness_cooldown(harness, cooldown_ends_at, reason);
+        attempt("record harness cooldown", recorded)?;
+        overlay.cool_down(harness);
+        self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
+        summary.rate_limited_harnesses.push(harness.to_owned());
+        Ok(Applied::RateLimited)
+    }
+
+    fn taken_names(&self, snapshot: &WorldSnapshot, overlay: &PassOverlay) -> BTreeSet<String> {
+        let mut names = overlay.taken_terminal_names.clone();
+        for term in &snapshot.terminals {
+            if !overlay.killed_terminals.contains(&term.address)
+                && let Some(name) = &term.name
+            {
+                names.insert(name.clone());
+            }
+        }
+        names
+    }
+
+    fn project(&self, repo: &RepoId) -> Outcome<&ProjectHandle<'_>> {
+        let unknown = || Error::Config(format!("{repo} is not a project this pass polls"));
+        attempt("find project", self.projects.iter().find(|project| &project.repo == repo).ok_or_else(unknown))
+    }
+
+    fn open_worktree(&self, project: &ProjectHandle<'_>, slug: &str, branch: &str) -> Outcome<PathBuf> {
+        let opened = self.deps.worktrees.open_or_reuse(&project.path, &project.config.default_branch, slug, branch);
+        attempt("open worktree", opened)
+    }
+
+    fn cargo_target_dir(&self, project: &ProjectHandle<'_>) -> Option<PathBuf> {
+        project.config.worktree.shared_target_dir.then(|| self.deps.worktrees.shared_target_dir(&project.path))
+    }
+
+    fn log(&self, event: &DaemonEvent<'_>) -> Outcome<()> {
+        attempt("write daemon log", self.deps.log.record(event))
+    }
+}
+
+fn agent_terminal(spec: &AgentLaunchSpec, address: &str) -> AgentTerminal {
+    AgentTerminal {
+        address: address.to_owned(),
+        name: spec.name.clone(),
+        harness: spec.harness.clone(),
+        model: spec.model.clone(),
+        effort: spec.effort.clone(),
+        branch: spec.branch.clone(),
+    }
+}
+
+fn run_record(spec: &AgentLaunchSpec, started_at: u64) -> RunRecord {
+    RunRecord {
+        repo: spec.repo.to_string(),
+        issue_number: spec.issue_id.telemetry_number(),
+        harness: spec.harness.clone(),
+        model: spec.model.clone(),
+        effort: spec.effort.clone(),
+        worktree: spec.worktree.display().to_string(),
+        branch: spec.branch.clone(),
+        started_at: started_at.to_string(),
+    }
+}
+
+fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> String {
+    CI_REPAIR_PROMPT_TEMPLATE
+        .replace("{{pr_number}}", &candidate.pr_number.to_string())
+        .replace("{{repo}}", &candidate.repo.to_string())
+        .replace("{{worktree}}", &worktree.display().to_string())
+        .replace("{{branch}}", &candidate.head_ref)
+        .replace("{{head_sha}}", &candidate.head_sha)
+        .replace("{{workflow_name}}", &candidate.workflow_name)
+}
