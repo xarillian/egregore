@@ -652,6 +652,8 @@ pub struct LabelActor {
 pub enum Mergeability {
     Clean,
     Conflicting,
+    /// The forge would refuse the merge for a reason the maintainer settles, such as a draft or a missing approval.
+    Blocked,
     /// The forge has not finished computing it, as GitHub often reports on the first read after a push.
     Unknown,
 }
@@ -670,6 +672,8 @@ pub enum HeadGuarded {
 pub struct BranchUpdate {
     pub pr_number: u64,
     pub old_head_sha: String,
+    /// Default branch tip the update brought in.
+    pub default_tip_sha: String,
     pub updated_at: u64,
 }
 

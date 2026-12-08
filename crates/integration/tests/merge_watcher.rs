@@ -42,6 +42,7 @@ enum Fact {
     MainCiFailed,
     HeadMovesBeforeMerge,
     HeadCiFailed,
+    Draft,
 }
 
 struct PullRequest {
@@ -267,6 +268,7 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
         "headRefOid": pr.head,
         "headRefName": BRANCH,
         "baseRefName": "main",
+        "isDraft": pr.has(Fact::Draft),
         "mergeable": if pr.has(Fact::Conflicting) { "CONFLICTING" } else { "MERGEABLE" },
         "reviewThreads": { "totalCount": 1, "nodes": [{ "isResolved": !pr.has(Fact::UnresolvedThread) }] },
         "labels": { "nodes": [] },
@@ -348,6 +350,22 @@ fn github_merges_nothing_while_a_review_thread_is_unresolved_or_main_is_red() ->
          {FAILED_MAIN_RUN}."
     );
     assert_eq!(count(&factory.log_messages()?, &paused), 1);
+    Ok(())
+}
+
+#[test]
+fn neither_forge_is_asked_to_merge_a_draft() -> TestResult {
+    let draft = || shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::Draft]);
+    let on_github = Factory::new("merge-gh-draft", "github")?;
+    let (github_server, github_forge) = github(&draft())?;
+    let on_gitlab = Factory::new("merge-gl-draft", "gitlab")?;
+    let (gitlab_server, gitlab_forge) = gitlab(&draft())?;
+
+    on_github.pass(&github_forge, &on_github.ledger()?)?;
+    on_gitlab.pass(&gitlab_forge, &on_gitlab.ledger()?)?;
+
+    assert_eq!(writes_to(&github_server, GITHUB_MERGE), Vec::<String>::new(), "GitHub draft");
+    assert_eq!(writes_to(&gitlab_server, GITLAB_MERGE), Vec::<String>::new(), "GitLab draft");
     Ok(())
 }
 
@@ -535,7 +553,8 @@ fn gitlab_open_merge_requests(pr: &PullRequest) -> serde_json::Value {
         "target_branch": "main",
         "labels": [],
         "has_conflicts": pr.has(Fact::Conflicting),
-        "merge_status": if pr.has(Fact::Conflicting) { "cannot_be_merged" } else { "can_be_merged" }
+        "merge_status": if pr.has(Fact::Conflicting) { "cannot_be_merged" } else { "can_be_merged" },
+        "detailed_merge_status": if pr.has(Fact::Draft) { "draft_status" } else { "mergeable" }
     }])
 }
 

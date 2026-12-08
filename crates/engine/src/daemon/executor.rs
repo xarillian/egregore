@@ -475,8 +475,12 @@ impl Executor<'_> {
         let project = self.project(repo)?;
         match attempt("update pull request branch", project.forge.update_pull_request_branch(pr_number, head_sha))? {
             HeadGuarded::Applied => {
-                let update =
-                    BranchUpdate { pr_number, old_head_sha: head_sha.to_owned(), updated_at: self.now_epoch_secs };
+                let update = BranchUpdate {
+                    pr_number,
+                    old_head_sha: head_sha.to_owned(),
+                    default_tip_sha: default_tip.to_owned(),
+                    updated_at: self.now_epoch_secs,
+                };
                 attempt("record branch update", self.deps.ledger.record_branch_update(repo, &update))?;
                 let default_branch = &project.config.default_branch;
                 self.log(&DaemonEvent::BranchUpdated { repo, pr_number, head_sha, default_branch, default_tip })?;
@@ -681,7 +685,6 @@ fn run_record(spec: &AgentLaunchSpec, issue_id: &IssueId, started_at: u64) -> Ru
     }
 }
 
-/// Returns the marker of the agent on `branch`, the head of pull request `pr_number` in `project`.
 /// Pull request a repair agent works on, and the checkout it works in.
 struct RepairTarget<'a> {
     repo: &'a RepoId,
@@ -691,6 +694,7 @@ struct RepairTarget<'a> {
     worktree: PathBuf,
 }
 
+/// Returns the marker of the agent on `branch`, the head of pull request `pr_number` in `project`.
 fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: &str, pr_number: u64) -> AgentMarker {
     let issues = snapshot
         .projects

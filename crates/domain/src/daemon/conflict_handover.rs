@@ -99,7 +99,7 @@ mod tests {
     use super::{ConflictHandover, ConflictRepair, format_conflict_message};
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
+    use crate::daemon::effect::{Effect, Intent, LaunchIntent};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorktreeState,
@@ -220,13 +220,6 @@ default_effort = \"high\"
         let intents = hand_over(project(conflicting()), vec![agent("idle")], &LedgerSnapshot::default());
 
         assert_eq!(intents, [Intent::message_conflict(repair(1), "t7".to_owned())]);
-        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::Conflict(conflict) } =
-            &intents[0].effect
-        else {
-            panic!("expected a conflict message: {intents:?}");
-        };
-        assert_eq!((terminal.as_str(), conflict.as_ref()), ("t7", &repair(1)));
-        assert_eq!(message, &format_conflict_message(&repair(1)));
         let key = intents[0].key.as_ref().expect("a hand-over is keyed");
         assert_eq!(
             (key.kind, key.subject.as_str(), key.event.as_str()),

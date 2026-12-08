@@ -1032,6 +1032,8 @@ struct GitLabOpenMr {
     has_conflicts: bool,
     #[serde(default)]
     merge_status: Option<String>,
+    #[serde(default)]
+    detailed_merge_status: Option<String>,
 }
 
 impl GitLabOpenMr {
@@ -1039,8 +1041,29 @@ impl GitLabOpenMr {
         match self.merge_status.as_deref() {
             None | Some("unchecked" | "checking" | "cannot_be_merged_recheck") => Mergeability::Unknown,
             Some(_) if self.has_conflicts => Mergeability::Conflicting,
+            Some(_) if self.refused_for_the_maintainer() => Mergeability::Blocked,
             Some(_) => Mergeability::Clean,
         }
+    }
+
+    /// Returns whether GitLab would refuse the merge for a reason the daemon does not settle itself. A branch behind
+    /// its target, CI, and unresolved threads are left out, since the daemon handles each of them on its own.
+    fn refused_for_the_maintainer(&self) -> bool {
+        self.detailed_merge_status.as_deref().is_some_and(|status| {
+            !matches!(
+                status,
+                "mergeable"
+                    | "need_rebase"
+                    | "ci_must_pass"
+                    | "ci_still_running"
+                    | "discussions_not_resolved"
+                    | "conflict"
+                    | "unchecked"
+                    | "checking"
+                    | "preparing"
+                    | "approvals_syncing"
+            )
+        })
     }
 }
 
@@ -1134,4 +1157,38 @@ struct GitLabLabel {
     name: String,
     color: String,
     description: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::ports::Mergeability;
+
+    use super::GitLabOpenMr;
+
+    fn mergeability(merge_status: &str, detailed_merge_status: &str) -> Mergeability {
+        let mr: GitLabOpenMr = serde_json::from_value(serde_json::json!({
+            "iid": 7,
+            "title": "Seven",
+            "sha": "sha-7",
+            "source_branch": "egregore/issue-7",
+            "merge_status": merge_status,
+            "detailed_merge_status": detailed_merge_status,
+        }))
+        .expect("merge request");
+        mr.mergeability()
+    }
+
+    #[test]
+    fn a_merge_request_waiting_on_the_maintainer_reads_as_blocked() {
+        for status in ["not_approved", "draft_status", "blocked_status", "requested_changes"] {
+            assert_eq!(mergeability("can_be_merged", status), Mergeability::Blocked, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_merge_request_the_daemon_can_bring_up_to_date_reads_as_clean() {
+        for status in ["mergeable", "need_rebase", "ci_must_pass", "discussions_not_resolved"] {
+            assert_eq!(mergeability("can_be_merged", status), Mergeability::Clean, "{status}");
+        }
+    }
 }

@@ -74,7 +74,7 @@ impl Reconciler for MergeQueue {
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
         let mut intents = Vec::new();
         for project in &world.snapshot.projects {
-            intents.extend(next_step(project));
+            intents.extend(next_step(world, project));
             intents.extend(update_notices(world, project));
         }
         intents
@@ -84,13 +84,14 @@ impl Reconciler for MergeQueue {
 /// Merges the oldest pull request the queue can act on when its head is built on the default branch tip, and
 /// otherwise brings the tip into it. Neither happens unless default-branch CI reads green: dispatch logs the pause for
 /// a red branch.
-fn next_step(project: &ProjectWorld) -> Option<Intent> {
+fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
     let Observed::Fresh(None) = project.default_branch_failure else {
         return None;
     };
     let method = project.auto_merge.merge_method()?;
     let merge_state = project.merge_state.as_ref()?;
-    let next = oldest_actionable(project, merge_state)?;
+    let in_flight = world.pending_branch_updates(&project.repo);
+    let next = oldest_actionable(project, merge_state, in_flight)?;
     let repo = project.repo.clone();
     let head_sha = next.head_sha.clone();
     if merge_state.current.contains(&next.number) {
@@ -103,9 +104,14 @@ fn next_step(project: &ProjectWorld) -> Option<Intent> {
 /// Returns the lowest-numbered clean candidate that is built on the default branch tip, or that egregore can update
 /// because the factory owns its branch.
 ///
-/// A conflicting candidate goes to conflict hand-over, one whose mergeability is unknown waits a pass, and an external
-/// one that fell behind waits for its contributor, so none of them holds back the rest.
-fn oldest_actionable<'a>(project: &'a ProjectWorld, merge_state: &MergeState) -> Option<&'a OpenPullRequest> {
+/// A conflicting candidate goes to conflict hand-over, one whose mergeability is unknown or blocked waits, an external
+/// one that fell behind waits for its contributor, and one whose update to this tip the forge has yet to apply waits for
+/// it, so none of them holds back the rest. An update that never lands is retried once the tip moves.
+fn oldest_actionable<'a>(
+    project: &'a ProjectWorld,
+    merge_state: &MergeState,
+    in_flight: &[BranchUpdate],
+) -> Option<&'a OpenPullRequest> {
     let open_prs = project.open_prs.as_ref()?;
     // Without the worktrees, the queue cannot tell a factory pull request from an external one.
     project.worktrees.as_ref()?;
@@ -115,7 +121,14 @@ fn oldest_actionable<'a>(project: &'a ProjectWorld, merge_state: &MergeState) ->
         .iter()
         .filter(|pr| is_merge_candidate(pr, &project.default_branch))
         .filter(|pr| merge_state.current.contains(&pr.number) || updatable(pr))
+        .filter(|pr| !awaits_update(pr, &merge_state.default_tip, in_flight))
         .min_by_key(|pr| pr.number)
+}
+
+fn awaits_update(pr: &OpenPullRequest, default_tip: &str, in_flight: &[BranchUpdate]) -> bool {
+    in_flight.iter().any(|update| {
+        update.pr_number == pr.number && update.old_head_sha == pr.head_sha && update.default_tip_sha == default_tip
+    })
 }
 
 /// Tells the agent on each updated branch once the new head shows. A busy agent hears on a later pass. With no live
@@ -160,7 +173,7 @@ mod tests {
     use super::{BranchUpdateNotice, MergeQueue, format_branch_update_message, notice_key};
     use crate::config::{AutoMergeMode, MergeMethod, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent, MessagePurpose};
+    use crate::daemon::effect::{Effect, Intent};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure,
@@ -377,13 +390,14 @@ mod tests {
     }
 
     #[test]
-    fn held_pending_unchecked_conflicting_and_discussed_pull_requests_are_skipped_for_the_next_oldest() {
+    fn held_pending_unchecked_blocked_conflicting_and_discussed_pull_requests_are_skipped_for_the_next_oldest() {
         let verdict = |state: &str| Some(StatusVerdict { state: state.to_owned(), description: String::new() });
         let skipped = [
             OpenPullRequest { review_triage: verdict("failure"), ..candidate(5) },
             OpenPullRequest { review_triage: verdict("pending"), ..candidate(5) },
             OpenPullRequest { review_triage: None, ..candidate(5) },
             OpenPullRequest { mergeable: Mergeability::Unknown, ..candidate(5) },
+            OpenPullRequest { mergeable: Mergeability::Blocked, ..candidate(5) },
             OpenPullRequest { mergeable: Mergeability::Conflicting, ..candidate(5) },
             OpenPullRequest { unresolved_threads: true, ..candidate(5) },
             OpenPullRequest { base_ref: "egregore/issue-3".to_owned(), ..candidate(5) },
@@ -405,8 +419,28 @@ mod tests {
         assert_eq!(current, [merge(5)]);
     }
 
+    #[test]
+    fn a_candidate_whose_update_to_this_tip_has_not_landed_lets_the_next_oldest_act() {
+        let open_prs = vec![candidate(5), candidate(7)];
+
+        let in_flight = queue(project(open_prs.clone(), &[7]), Vec::new(), &pending(5, "sha-5"));
+        let onto_an_older_tip = queue(project(open_prs, &[7]), Vec::new(), &pending_onto(5, "sha-5", "old-tip"));
+
+        assert_eq!(in_flight, [merge(7)]);
+        assert_eq!(onto_an_older_tip, [update(5)]);
+    }
+
     fn pending(number: u64, old_head_sha: &str) -> LedgerSnapshot {
-        let update = BranchUpdate { pr_number: number, old_head_sha: old_head_sha.to_owned(), updated_at: 900 };
+        pending_onto(number, old_head_sha, TIP)
+    }
+
+    fn pending_onto(number: u64, old_head_sha: &str, default_tip: &str) -> LedgerSnapshot {
+        let update = BranchUpdate {
+            pr_number: number,
+            old_head_sha: old_head_sha.to_owned(),
+            default_tip_sha: default_tip.to_owned(),
+            updated_at: 900,
+        };
         LedgerSnapshot { pending_branch_updates: BTreeMap::from([(repo(), vec![update])]), ..LedgerSnapshot::default() }
     }
 
@@ -431,13 +465,6 @@ mod tests {
         let intents = queue(awaiting_ci(vec![candidate(7)]), vec![agent(7, "idle")], &pending(7, "sha-old"));
 
         assert_eq!(intents, [Intent::message_branch_updated(notice(), "t7".to_owned())]);
-        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::BranchUpdated(heard) } =
-            &intents[0].effect
-        else {
-            panic!("expected a branch update message: {intents:?}");
-        };
-        assert_eq!((terminal.as_str(), heard.as_ref()), ("t7", &notice()));
-        assert_eq!(message, &format_branch_update_message(&notice()));
         assert_eq!(intents[0].key, Some(notice_key(&repo(), 7, "sha-old")));
     }
 

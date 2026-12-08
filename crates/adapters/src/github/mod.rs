@@ -661,6 +661,7 @@ impl CodeForge for GitHubAdapter {
                     headRefOid
                     headRefName
                     baseRefName
+                    isDraft
                     mergeable
                     reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
@@ -712,7 +713,7 @@ impl CodeForge for GitHubAdapter {
                 review_triage,
                 body: pr.body,
                 label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes),
-                mergeable: parse_mergeable(pr.mergeable.as_deref()),
+                mergeable: if pr.is_draft { Mergeability::Blocked } else { parse_mergeable(pr.mergeable.as_deref()) },
                 unresolved_threads,
             });
         }
@@ -1077,51 +1078,79 @@ fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Result<HeadCi>
     let Some(commit) = commit else {
         return Ok(HeadCi::Unfinished);
     };
-    let suites: Vec<(&GraphQlCheckSuite, String, &str)> = commit
+    let suites = workflow_suites(commit);
+    let has_newer_run = suites.iter().any(|run| !run.is_completed());
+    let latest = latest_completed_per_workflow(&suites);
+    if let Some(failed) = latest.iter().filter(|run| run.concluded("failure")).max_by_key(|run| run.finished_at) {
+        let failed_at_epoch_secs = failed
+            .finished_at
+            .ok_or_else(|| Error::Forge(format!("workflow run {} has an unreadable time", failed.url)))?;
+        return Ok(HeadCi::Failed(CiFailure {
+            workflow_name: failed.workflow_name.to_owned(),
+            run_url: failed.url.to_owned(),
+            failed_at_epoch_secs,
+            has_newer_run,
+        }));
+    }
+    if has_newer_run || latest.is_empty() {
+        return Ok(HeadCi::Unfinished);
+    }
+    let unsuccessful = latest.iter().filter(|run| !run.concluded("success")).max_by_key(|run| run.finished_at);
+    match unsuccessful.and_then(|run| run.suite.conclusion.as_deref()) {
+        Some(conclusion) => Ok(HeadCi::Other(conclusion.to_ascii_lowercase())),
+        None => Ok(HeadCi::Passed),
+    }
+}
+
+/// Workflow run on a pull request's head, read from its check suite.
+struct WorkflowSuite<'a> {
+    suite: &'a GraphQlCheckSuite,
+    workflow_name: &'a str,
+    url: &'a str,
+    /// When the suite last changed, or `None` when the forge wrote an unreadable time.
+    finished_at: Option<u64>,
+}
+
+impl WorkflowSuite<'_> {
+    fn is_completed(&self) -> bool {
+        self.suite.conclusion.is_some() && self.suite.status.eq_ignore_ascii_case("COMPLETED")
+    }
+
+    fn concluded(&self, conclusion: &str) -> bool {
+        self.suite.conclusion.as_deref().is_some_and(|seen| seen.eq_ignore_ascii_case(conclusion))
+    }
+}
+
+/// Returns the head's workflow runs, leaving out `Review triage`, which judges the pull request rather than building it.
+fn workflow_suites(commit: &GraphQlPrHeadCommit) -> Vec<WorkflowSuite<'_>> {
+    commit
         .check_suites
         .nodes
         .iter()
         .filter_map(|suite| {
             let run = suite.workflow_run.as_ref()?;
             let workflow_name = run.workflow.as_ref().map_or("CI", |wf| wf.name.as_str());
-            if workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE) {
-                return None;
-            }
-            Some((suite, workflow_name.to_owned(), run.url.as_str()))
-        })
-        .collect();
-
-    let has_newer_run =
-        suites.iter().any(|(s, _, _)| s.conclusion.is_none() || !s.status.eq_ignore_ascii_case("COMPLETED"));
-    let latest = suites
-        .into_iter()
-        .enumerate()
-        .filter(|(_, (s, _, _))| s.conclusion.is_some())
-        .max_by_key(|(idx, (s, _, _))| {
-            let ts = s.updated_at.as_deref().unwrap_or(&s.created_at);
-            (crate::parse_rfc3339_epoch_secs(ts).unwrap_or(0), *idx)
-        })
-        .map(|(_, entry)| entry);
-
-    let Some((suite, workflow_name, run_url)) = latest else {
-        return Ok(HeadCi::Unfinished);
-    };
-    let conclusion = suite.conclusion.as_deref().unwrap_or_default().to_ascii_lowercase();
-    match conclusion.as_str() {
-        "success" => Ok(HeadCi::Passed),
-        "failure" => {
-            let failed_at = suite.updated_at.as_deref().unwrap_or(&suite.created_at);
-            let failed_at_epoch_secs = crate::parse_rfc3339_epoch_secs(failed_at)
-                .ok_or_else(|| Error::Forge(format!("workflow run {run_url} has an unreadable time")))?;
-            Ok(HeadCi::Failed(CiFailure {
+            let finished_at = crate::parse_rfc3339_epoch_secs(suite.updated_at.as_deref().unwrap_or(&suite.created_at));
+            (!workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE)).then_some(WorkflowSuite {
+                suite,
                 workflow_name,
-                run_url: run_url.to_owned(),
-                failed_at_epoch_secs,
-                has_newer_run,
-            }))
+                url: run.url.as_str(),
+                finished_at,
+            })
+        })
+        .collect()
+}
+
+/// Returns each workflow's latest completed run, so a workflow that passed later cannot hide another that failed.
+fn latest_completed_per_workflow<'a>(suites: &'a [WorkflowSuite<'a>]) -> Vec<&'a WorkflowSuite<'a>> {
+    let mut latest: BTreeMap<&str, &WorkflowSuite<'_>> = BTreeMap::new();
+    for run in suites.iter().filter(|run| run.is_completed()) {
+        let newer = latest.get(run.workflow_name).is_none_or(|seen| run.finished_at >= seen.finished_at);
+        if newer {
+            latest.insert(run.workflow_name, run);
         }
-        _ => Ok(HeadCi::Other(conclusion)),
     }
+    latest.into_values().collect()
 }
 
 const fn rest_merge_method(method: MergeMethod) -> &'static str {
@@ -1613,6 +1642,8 @@ struct GraphQlOpenPr {
     head_ref_oid: String,
     head_ref_name: String,
     base_ref_name: String,
+    #[serde(default)]
+    is_draft: bool,
     /// `MERGEABLE`, `CONFLICTING`, or `UNKNOWN`. Optional so that a response without it reads as unknown.
     #[serde(default)]
     mergeable: Option<String>,
@@ -1707,7 +1738,79 @@ struct GraphQlWorkflowRun {
 mod tests {
     use egregore_domain::ports::{LabelActor, LabelChangeKind};
 
-    use super::{GraphQlLabelEvent, last_ready_marker, latest_label_actors};
+    use egregore_domain::ports::HeadCi;
+
+    use super::{
+        GraphQlLabelEvent, GraphQlPrHeadCommit, last_ready_marker, latest_label_actors, parse_graphql_head_ci,
+    };
+
+    /// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
+    fn head(suites: &[(&str, &str, Option<&str>, &str)]) -> GraphQlPrHeadCommit {
+        let nodes: Vec<serde_json::Value> = suites
+            .iter()
+            .map(|(workflow, status, conclusion, at)| {
+                serde_json::json!({
+                    "status": status,
+                    "conclusion": conclusion,
+                    "createdAt": "2026-12-08T10:00:00Z",
+                    "updatedAt": at,
+                    "workflowRun": { "url": format!("https://ci.example/{workflow}"), "workflow": { "name": workflow } },
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "checkSuites": { "nodes": nodes } })).expect("head commit")
+    }
+
+    fn ci(suites: &[(&str, &str, Option<&str>, &str)]) -> HeadCi {
+        parse_graphql_head_ci(Some(&head(suites))).expect("head CI")
+    }
+
+    #[test]
+    fn a_head_passes_only_when_every_workflow_passed_and_none_still_runs() {
+        let passed = ci(&[
+            ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:00:00Z"),
+            ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+        ]);
+        let running = ci(&[
+            ("CI", "IN_PROGRESS", None, "2026-12-08T11:00:00Z"),
+            ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+        ]);
+
+        assert_eq!(passed, HeadCi::Passed);
+        assert_eq!(running, HeadCi::Unfinished);
+    }
+
+    #[test]
+    fn a_failed_workflow_is_not_hidden_by_another_that_passed_later() {
+        let head_ci = ci(&[
+            ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+            ("Docs", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:05:00Z"),
+        ]);
+
+        let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
+        assert_eq!((failure.workflow_name.as_str(), failure.has_newer_run), ("CI", false));
+    }
+
+    #[test]
+    fn a_workflow_that_passed_on_a_later_run_no_longer_fails_the_head() {
+        let head_ci = ci(&[
+            ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+            ("CI", "COMPLETED", Some("SUCCESS"), "2026-12-08T11:10:00Z"),
+        ]);
+
+        assert_eq!(head_ci, HeadCi::Passed);
+    }
+
+    #[test]
+    fn a_failure_with_a_run_still_going_reports_the_newer_run() {
+        let head_ci = ci(&[
+            ("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z"),
+            ("CI", "QUEUED", None, "2026-12-08T11:10:00Z"),
+        ]);
+
+        let HeadCi::Failed(failure) = head_ci else { panic!("expected a failure, got {head_ci:?}") };
+        assert!(failure.has_newer_run);
+    }
 
     fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
         let nodes = changes
