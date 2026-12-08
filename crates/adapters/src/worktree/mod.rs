@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{Checkout, WorktreeManager};
+use egregore_domain::ports::{Checkout, CommitMessage, WorktreeManager};
+
+use crate::git::{COMMIT_LOG_FORMAT, parse_commit_log};
 
 /// Manages isolated git worktrees under `<common_root>/.agents/worktrees/`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -63,6 +65,12 @@ impl WorktreeManager for LocalWorktreeManager {
         Ok(!status.trim().is_empty())
     }
 
+    fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>> {
+        let log =
+            run_git(worktree, &[&["log"], COMMIT_LOG_FORMAT.as_slice(), &["HEAD", "--not", "--remotes"]].concat())?;
+        Ok(parse_commit_log(&log))
+    }
+
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {
         let root = Self::common_root(repo_path)?;
         let wt_str = worktree.to_string_lossy().into_owned();
@@ -80,16 +88,22 @@ impl WorktreeManager for LocalWorktreeManager {
 fn parse_worktree_list(porcelain: &str) -> Vec<Checkout> {
     let mut checkouts = Vec::new();
     let mut current_path: Option<PathBuf> = None;
+    let mut current_head: Option<String> = None;
     for line in porcelain.lines() {
         if let Some(path_str) = line.strip_prefix("worktree ") {
             current_path = Some(PathBuf::from(path_str));
+            current_head = None;
+        } else if let Some(head_sha) = line.strip_prefix("HEAD ") {
+            current_head = Some(head_sha.trim().to_owned());
         } else if let Some(branch_ref) = line.strip_prefix("branch ")
             && let Some(path) = current_path.take()
         {
             let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref).to_owned();
-            checkouts.push(Checkout { path, branch });
+            let head = current_head.take().unwrap_or_default();
+            checkouts.push(Checkout { path, branch, head });
         } else if line.is_empty() {
             current_path = None;
+            current_head = None;
         }
     }
     checkouts
@@ -126,9 +140,16 @@ mod tests {
 
         let checkouts = parse_worktree_list(porcelain);
 
-        let expected =
-            [("/repo", "main"), ("/repo/.agents/worktrees/issue-7", "egregore/issue-7"), ("/side", "fix/red-ci")]
-                .map(|(path, branch)| Checkout { path: PathBuf::from(path), branch: branch.to_owned() });
+        let expected = [
+            ("/repo", "main", "aaa"),
+            ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),
+            ("/side", "fix/red-ci", "ddd"),
+        ]
+        .map(|(path, branch, head)| Checkout {
+            path: PathBuf::from(path),
+            branch: branch.to_owned(),
+            head: head.to_owned(),
+        });
         assert_eq!(checkouts, expected);
     }
 }

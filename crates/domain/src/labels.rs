@@ -56,7 +56,9 @@ impl EgregoreLabel {
             Self::Implementation => "Issue passes triage and is ready to be picked up by a free agent.",
             Self::InProgress => "Issue is claimed by an active worktree and agent.",
             Self::Review => "Runs review triage on the pull request head commit at maintainer request.",
-            Self::Bypass => "Bypass review and allow merge by the maintainer.",
+            Self::Bypass => {
+                "On an issue, the maintainer skips issue triage. On a pull request, the maintainer bypasses review."
+            }
         }
     }
 
@@ -198,6 +200,7 @@ mod tests {
             assert_eq!(spec.color.len(), 6);
             assert!(spec.color.bytes().all(|byte| byte.is_ascii_hexdigit()));
             assert!(!spec.description.is_empty());
+            assert!(spec.description.len() <= 100, "GitHub refuses descriptions over 100 characters: {}", spec.name);
         }
     }
 }

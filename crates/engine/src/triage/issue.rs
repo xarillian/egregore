@@ -1,16 +1,16 @@
 //! Issue readiness triage orchestration across GitHub Issues and Linear.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use egregore_domain::config::ProjectConfig;
-use egregore_domain::error::{Error, Result};
+use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    ClassificationRequest, ClassifierBackend, ClassifierQuestion, CommentAuthorKind, IssueId, IssueTracker,
-    LedgerStore, TriageVerdictRecord,
+    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueTracker, LedgerStore,
 };
-use egregore_domain::triage::classifiers::{load_issue_classifiers, score_issue_answers};
+use egregore_domain::triage::classifiers::{issue_choice_questions, load_issue_classifiers, score_issue_answers};
 use egregore_domain::triage::issue_rules::check_issue;
+
+use super::{VerdictRecord, record_verdict};
 
 /// Outcome of evaluating an issue against fixed readiness rules and classifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,19 +44,7 @@ pub fn run_issue_triage(
         && let Some(backend) = classifier
     {
         let classifiers = load_issue_classifiers(repo_path)?;
-        let questions: BTreeMap<String, ClassifierQuestion> = classifiers
-            .iter()
-            .map(|(name, c)| {
-                (
-                    name.clone(),
-                    ClassifierQuestion {
-                        kind: "choice",
-                        instructions: c.instructions.clone(),
-                        criteria: c.criteria.clone(),
-                    },
-                )
-            })
-            .collect();
+        let questions = issue_choice_questions(&classifiers);
 
         let comments: Vec<serde_json::Value> = issue
             .comments
@@ -88,40 +76,33 @@ pub fn run_issue_triage(
     let target_number = issue_id.telemetry_number();
     if reasons.is_empty() {
         tracker.mark_ready(issue_id)?;
-        record_verdict(ledger, "issue", repo_label, target_number, None, "ready", &[], &[])?;
+        record_verdict(
+            ledger,
+            &VerdictRecord {
+                kind: "issue",
+                repo: repo_label,
+                target_number,
+                head_sha: None,
+                verdict: "ready",
+                reasons: &[],
+                classifiers: &[],
+            },
+        )?;
         Ok(IssueTriageOutcome::Ready)
     } else {
         tracker.mark_not_ready(issue_id, &reasons)?;
-        record_verdict(ledger, "issue", repo_label, target_number, None, "not_ready", &reasons, &held_classifiers)?;
+        record_verdict(
+            ledger,
+            &VerdictRecord {
+                kind: "issue",
+                repo: repo_label,
+                target_number,
+                head_sha: None,
+                verdict: "not_ready",
+                reasons: &reasons,
+                classifiers: &held_classifiers,
+            },
+        )?;
         Ok(IssueTriageOutcome::NotReady(reasons))
     }
-}
-
-#[expect(clippy::too_many_arguments, reason = "maps directly onto the triage_verdicts schema columns")]
-fn record_verdict(
-    ledger: Option<&dyn LedgerStore>,
-    kind: &str,
-    repo: &str,
-    target_number: u64,
-    head_sha: Option<&str>,
-    verdict: &str,
-    reasons: &[String],
-    classifiers: &[String],
-) -> Result<()> {
-    let Some(ledger) = ledger else {
-        return Ok(());
-    };
-    let reasons_json = serde_json::to_string(reasons).map_err(|err| Error::Database(format!("JSON error: {err}")))?;
-    let classifiers_json =
-        serde_json::to_string(classifiers).map_err(|err| Error::Database(format!("JSON error: {err}")))?;
-
-    ledger.record_triage_verdict(&TriageVerdictRecord {
-        kind: kind.to_owned(),
-        repo: repo.to_owned(),
-        target_number,
-        head_sha: head_sha.map(str::to_owned),
-        verdict: verdict.to_owned(),
-        reasons_json,
-        classifiers_json,
-    })
 }

@@ -41,15 +41,15 @@ pub struct LocalDecisionModel {
 /// Classifier a triage run asks, after weighing the command line, the project manifest, and the machine config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecisionChoice {
-    /// Runs a `[classifier]` backend: the project's own table, or Jev chosen by name.
+    /// Runs a `[classifier]` backend from the project manifest, or Jev chosen by name.
     Classifier(ClassifierConfig),
     /// Runs a model from `[decision.models]` on this machine.
     Local { name: String, model: LocalDecisionModel },
 }
 
 impl LocalDecisionModel {
-    /// Returns the context window in tokens that `command` gives the model: the value after its `--context-size`,
-    /// else `chorus-decide`'s default of 4096.
+    /// Returns the context window in tokens that `command` gives the model from `--context-size`, or
+    /// `chorus-decide`'s default of 4096.
     ///
     /// # Errors
     ///
@@ -128,8 +128,8 @@ pub fn choose_lint_fallback(
     decision.models.get(name).map(|model| DecisionChoice::Local { name: name.to_owned(), model: model.clone() })
 }
 
-/// Chooses the machine model for a project whose `[classifier].backend` is `local`: the `--decision-model` flag, else
-/// the machine's `[decision].default`.
+/// Chooses the machine model for a project whose `[classifier].backend` is `local` from `--decision-model` or
+/// `[decision].default`.
 ///
 /// # Errors
 ///

@@ -77,13 +77,18 @@ permissions: {}
 
 jobs:
   issue-triage:
-    if: github.event_name == 'issues' && github.event.label.name == 'egregore:triage'
+    if: >-
+      github.event_name == 'issues'
+      && (contains(fromJSON('["egregore:triage", "egregore:bypass"]'), github.event.label.name)
+      || (github.event.label.name == 'egregore:implementation' && github.event.sender.login != github.repository_owner))
     uses: xarillian/egregore/.github/workflows/issue-triage.yml@__EGREGORE_REF__
     permissions:
       contents: read
       issues: write
     with:
       issue_number: ${{ github.event.issue.number || 0 }}
+      label: ${{ github.event.label.name }}
+      sender: ${{ github.event.sender.login }}
       egregore_ref: __EGREGORE_REF__
       environment: "__TRIAGE_ENVIRONMENT__"
     secrets:

@@ -66,17 +66,19 @@ mod tests {
 
     fn checkouts() -> Vec<Checkout> {
         vec![
-            Checkout { path: PathBuf::from("/repo"), branch: HAND_BRANCH.to_owned() },
-            Checkout { path: PathBuf::from(MANAGED_PATH), branch: MANAGED_BRANCH.to_owned() },
+            Checkout { path: PathBuf::from("/repo"), branch: HAND_BRANCH.to_owned(), head: String::new() },
+            Checkout { path: PathBuf::from(MANAGED_PATH), branch: MANAGED_BRANCH.to_owned(), head: String::new() },
         ]
     }
 
     fn terminal(address: &str, cwd: &str, status: &str) -> TerminalInfo {
         TerminalInfo {
             address: address.to_owned(),
+            name: None,
             cwd: PathBuf::from(cwd),
             status_state: status.to_owned(),
             labels: BTreeMap::new(),
+            activity: Default::default(),
         }
     }
 

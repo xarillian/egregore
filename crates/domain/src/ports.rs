@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AutoMergeMode, TrackerKind};
 use crate::daemon::QueuedIssue;
+use crate::daemon::effect::EffectKey;
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
-use crate::labels::{LabelSpec, Priority};
+use crate::labels::{EgregoreLabel, LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::review_rules::{CheckConclusion, HoldReason};
 
@@ -66,7 +67,7 @@ impl fmt::Display for RepoId {
 }
 
 /// Issue identifier across supported trackers.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IssueId {
     GitHub(u64),
     GitLab(u64),
@@ -231,7 +232,7 @@ pub struct PrReview {
     pub commit_id: String,
 }
 
-/// Issue/PR timeline event used to verify post-push label timing.
+/// Issue/PR timeline event used to check who added a label and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueEvent {
     pub event: String,
@@ -367,21 +368,44 @@ pub struct ClassifierOverrideStat {
 pub struct Checkout {
     pub path: PathBuf,
     pub branch: String,
+    pub head: String,
+}
+
+/// Alias kept for mirror and reconciler call sites that refer to a branch checkout as a managed worktree.
+pub type ManagedWorktree = Checkout;
+
+/// Activity timing and status message reported for a live terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalActivity {
+    pub started_at_epoch_secs: Option<u64>,
+    pub status_since_epoch_secs: Option<u64>,
+    pub status_message: Option<String>,
 }
 
 /// Terminal handle reported by [`HarnessLauncher`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalInfo {
     pub address: String,
+    pub name: Option<String>,
     pub cwd: PathBuf,
     pub status_state: String,
     pub labels: BTreeMap<String, String>,
+    pub activity: TerminalActivity,
+}
+
+/// Closed issue still carrying factory stage labels that need removal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedIssue {
+    pub id: IssueId,
+    pub closed_at: String,
+    pub labels: Vec<String>,
 }
 
 /// Parameters required to spawn an agent in a worktree.
 #[derive(Debug, Clone)]
 pub struct AgentLaunchSpec {
     pub name: String,
+    pub title: String,
     pub repo: RepoId,
     pub harness: String,
     pub model: String,
@@ -400,15 +424,51 @@ pub enum LaunchOutcome {
     RateLimited { reason: String },
 }
 
-/// Open pull/merge request and the head commit its checks run on.
+/// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenPullRequest {
-    pub number: u64,
+pub struct OpenPrCiStatus {
+    pub pr_number: u64,
+    pub title: String,
     pub head_sha: String,
     pub head_ref: String,
+    pub workflow_name: String,
+    pub run_url: String,
+    pub failed_at_epoch_secs: u64,
+    pub has_newer_run: bool,
 }
 
-/// State and description of a commit status: what an agent needs to learn when the status changes.
+/// Latest completed CI state for an open pull request's head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadCi {
+    Unfinished,
+    Passed,
+    Failed(CiFailure),
+    Other(String),
+}
+
+impl HeadCi {
+    /// Returns a stable string key identifying the CI state across passes.
+    #[must_use]
+    pub fn summary_key(&self) -> String {
+        match self {
+            Self::Unfinished => "unfinished".to_owned(),
+            Self::Passed => "passed".to_owned(),
+            Self::Failed(failure) => format!("failed:{}", failure.run_url),
+            Self::Other(conclusion) => format!("other:{conclusion}"),
+        }
+    }
+}
+
+/// Failed non-triage CI run on a pull request's head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFailure {
+    pub workflow_name: String,
+    pub run_url: String,
+    pub failed_at_epoch_secs: u64,
+    pub has_newer_run: bool,
+}
+
+/// Commit status posted for `Review triage` on a pull request's head commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusVerdict {
     /// The forge's own word for the state, such as `success` or `failure`.
@@ -424,16 +484,48 @@ pub struct CommitStatus {
     pub target_url: String,
 }
 
-/// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
+/// Open pull or merge request observed by a pass's pull request mirror.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenPrCiStatus {
-    pub pr_number: u64,
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub title: String,
     pub head_sha: String,
     pub head_ref: String,
-    pub workflow_name: String,
-    pub run_url: String,
-    pub failed_at_epoch_secs: u64,
-    pub has_newer_run: bool,
+    pub base_ref: String,
+    pub labels: Vec<String>,
+    pub ci: HeadCi,
+    pub review_triage: Option<StatusVerdict>,
+    pub new_comments: Vec<IssueComment>,
+}
+
+/// Pull or merge request closed or merged since the previous mirror cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedPullRequest {
+    pub number: u64,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub labels: Vec<String>,
+    pub merged: bool,
+    pub closed_at_epoch_secs: u64,
+}
+
+/// Compact summary of one open pull request stored across passes to detect transitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedPr {
+    pub number: u64,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub ci_key: String,
+    pub review_triage: Option<StatusVerdict>,
+}
+
+/// Persisted per-project mirror cursors and last-observed PR states.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectMirrorState {
+    pub comments_cursor: Option<u64>,
+    pub closed_prs_cursor: Option<u64>,
+    pub observed_prs: Vec<ObservedPr>,
 }
 
 /// Classification of an agent-reported friction event for self-repair vs self-improvement.
@@ -530,8 +622,8 @@ pub enum IssueTransition {
     State { to: String },
 }
 
-/// Issue tracker port implemented for GitHub Issues and Linear.
-pub trait IssueTracker {
+/// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
+pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
     ///
     /// # Errors
@@ -539,12 +631,26 @@ pub trait IssueTracker {
     /// Returns [`Error::Tracker`] or [`Error::Http`] if the issue cannot be retrieved.
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue>;
 
-    /// Lists issues ready for agent implementation (`egregore:implementation` or Linear `Queued`).
+    /// Lists open issues at an egregore lifecycle stage.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on query failure.
-    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>>;
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>>;
+
+    /// Lists closed issues still carrying `egregore:implementation` or `egregore:in-progress`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on query failure.
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>>;
+
+    /// Removes `labels` from issue `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on failure.
+    fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()>;
 
     /// Marks an issue as actively claimed (`egregore:in-progress` or Linear `In Progress`) and returns the change.
     ///
@@ -567,6 +673,21 @@ pub trait IssueTracker {
     /// Returns [`Error::Tracker`] or [`Error::Http`] if state update or commenting fails.
     fn mark_not_ready(&self, id: &IssueId, reasons: &[String]) -> Result<()>;
 
+    /// Moves `id` to the ready-for-implementation state without triage and posts `note` as the record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on transition or comment failure, or when the tracker cannot skip
+    /// triage.
+    fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()>;
+
+    /// Removes `label` from `id` and posts `note` saying why.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] on label or comment failure, or when the tracker cannot refuse labels.
+    fn refuse_label(&self, id: &IssueId, label: EgregoreLabel, note: &str) -> Result<()>;
+
     /// Creates a new issue from `draft` and returns its assigned identifier.
     ///
     /// # Errors
@@ -576,7 +697,7 @@ pub trait IssueTracker {
 }
 
 /// Code forge port for pull requests, CI runs, commit statuses, branch rulesets, auto-merge, and labels.
-pub trait CodeForge {
+pub trait CodeForge: Sync {
     /// Returns the `owner/repo` target of this forge adapter.
     fn repo_id(&self) -> &RepoId;
 
@@ -630,19 +751,20 @@ pub trait CodeForge {
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
 
-    /// Lists open pull/merge requests whose latest non-triage CI run failed.
+    /// Lists open pull/merge requests with head CI, `Review triage` verdict, labels, and comments since
+    /// `comments_since` (Unix epoch seconds).
     ///
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>>;
+    fn list_open_pull_requests(&self, comments_since: Option<u64>) -> Result<Vec<OpenPullRequest>>;
 
-    /// Lists open pull/merge requests with their head commits.
+    /// Lists pull/merge requests closed or merged at or after `since` (Unix epoch seconds).
     ///
     /// # Errors
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
-    fn list_open_prs(&self) -> Result<Vec<OpenPullRequest>>;
+    fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>>;
 
     /// Reads the latest commit status named `context` on commit `sha`, or `None` when the commit has none.
     ///
@@ -798,7 +920,7 @@ pub trait GitInspector {
     /// Returns [`Error::Git`] if `git diff` fails.
     fn working_tree_diff(&self, repo_path: &Path, base: &str) -> Result<ChangeDiff>;
 
-    /// Returns a commit holding the working tree's tracked files, staged or not, without moving any ref; `HEAD` itself
+    /// Returns a commit holding the working tree's tracked files, staged or not, without moving any ref, or `HEAD` itself
     /// when nothing differs from it.
     ///
     /// # Errors
@@ -808,7 +930,7 @@ pub trait GitInspector {
 }
 
 /// Git worktree lifecycle manager port.
-pub trait WorktreeManager {
+pub trait WorktreeManager: Sync {
     /// Lists worktrees currently checked out under `<repo_path>/.agents/worktrees/`.
     ///
     /// # Errors
@@ -837,6 +959,13 @@ pub trait WorktreeManager {
     /// Returns [`Error::Git`] if git status fails.
     fn is_dirty(&self, worktree: &Path) -> Result<bool>;
 
+    /// Lists commits checked out in `worktree` that no remote-tracking branch holds, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if `git log` fails.
+    fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>>;
+
     /// Removes `worktree` and deletes its local `branch`.
     ///
     /// # Errors
@@ -849,7 +978,7 @@ pub trait WorktreeManager {
 }
 
 /// Terminal launcher and process orchestrator port (implemented via Herdr `hc`).
-pub trait HarnessLauncher {
+pub trait HarnessLauncher: Sync {
     /// Lists live terminals currently managed by the factory.
     ///
     /// # Errors
@@ -1010,6 +1139,41 @@ pub trait LedgerStore {
         head_sha: &str,
         verdict: &StatusVerdict,
     ) -> Result<()>;
+
+    /// Returns whether the daemon has applied the effect named by `key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn is_effect_applied(&self, key: &EffectKey) -> Result<bool>;
+
+    /// Records that the daemon applied the effect named by `key` at `applied_at` (Unix epoch seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()>;
+
+    /// Counts the applied effects of `kind` on `subject` across every event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn count_effects(&self, kind: &str, subject: &str) -> Result<u64>;
+
+    /// Loads the persisted mirror cursors and observed pull requests for `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn load_project_mirror(&self, repo: &RepoId) -> Result<ProjectMirrorState>;
+
+    /// Replaces the persisted mirror cursors and observed pull requests for `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn save_project_mirror(&self, repo: &RepoId, state: &ProjectMirrorState) -> Result<()>;
 
     /// Inserts or increments a deduplicated snag by `fingerprint`.
     ///

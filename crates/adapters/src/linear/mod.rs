@@ -6,12 +6,12 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use egregore_domain::config::LinearStates;
-use egregore_domain::daemon::QueuedIssue;
+use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels::Priority;
+use egregore_domain::labels::{EgregoreLabel, Priority};
 use egregore_domain::ports::{
-    CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RepoId,
-    TrackerIssue,
+    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
+    IssueTransition, RepoId, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 
@@ -67,6 +67,7 @@ impl fmt::Debug for LinearAdapter {
         f.debug_struct("LinearAdapter")
             .field("auth", &self.auth)
             .field("graphql_url", &self.graphql_url)
+            .field("team_key", &self.team_key)
             .field("project", &self.project)
             .field("states", &self.states)
             .finish()
@@ -314,34 +315,42 @@ impl IssueTracker for LinearAdapter {
         Ok(())
     }
 
-    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let team_key = self
             .team_key
             .as_deref()
-            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list ready Linear issues".to_owned()))?;
+            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))?;
         let query = r"
-            query($team: String!, $state: String!) {
-              issues(first: 100, filter: {team: {key: {eq: $team}}, state: {name: {eq: $state}}}) {
+            query($team: String!, $states: [String!]) {
+              issues(first: 100, filter: {team: {key: {eq: $team}}, state: {name: {in: $states}}}) {
                 nodes {
                   identifier
                   title
                   priority
                   createdAt
                   branchName
+                  state { name }
                   labels { nodes { name } }
                   inverseRelations { nodes { type issue { identifier state { type } } } }
                 }
               }
             }
         ";
-        let data: ReadyLinearIssuesData =
-            self.graphql(query, &serde_json::json!({ "team": team_key, "state": self.states.ready }))?;
+        let states = [
+            self.states.triage.as_str(),
+            self.states.not_ready.as_str(),
+            self.states.ready.as_str(),
+            self.states.claimed.as_str(),
+        ];
+        let data: OpenLinearIssuesData =
+            self.graphql(query, &serde_json::json!({ "team": team_key, "states": states }))?;
         let placeholder_repo = RepoId::parse("linear/workspace")?;
         Ok(data
             .issues
             .nodes
             .into_iter()
-            .map(|node| {
+            .filter_map(|node| {
+                let stage = self.stage_for_state(&node.state.name)?;
                 let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
                 let priority = match node.priority {
                     1 => Priority::P0,
@@ -357,9 +366,10 @@ impl IssueTracker for LinearAdapter {
                     .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
                     .map(|rel| rel.issue.identifier)
                     .collect();
-                QueuedIssue {
+                Some(QueuedIssue {
                     repo: placeholder_repo.clone(),
                     issue_id: IssueId::Linear(node.identifier),
+                    stage,
                     title: node.title,
                     priority,
                     issue_type: None,
@@ -367,7 +377,8 @@ impl IssueTracker for LinearAdapter {
                     created_at: node.created_at,
                     branch_hint: Some(node.branch_name),
                     open_blockers,
-                }
+                    marked_ready_by: None,
+                })
             })
             .collect())
     }
@@ -377,6 +388,23 @@ impl IssueTracker for LinearAdapter {
         let raw = self.fetch_raw_issue(identifier)?;
         self.move_to_state(&raw, &self.states.claimed)?;
         Ok(IssueTransition::State { to: self.states.claimed.clone() })
+    }
+
+    fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
+        Err(Error::Tracker("skipping issue triage is not supported on Linear yet".to_owned()))
+    }
+
+    fn refuse_label(&self, _id: &IssueId, _label: EgregoreLabel, _note: &str) -> Result<()> {
+        Err(Error::Tracker("refusing issue labels is not supported on Linear yet".to_owned()))
+    }
+
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
+        // Linear issues track stages via workflow state, which closing the issue replaces.
+        Ok(Vec::new())
+    }
+
+    fn release_issue(&self, id: &IssueId, _labels: &[String]) -> Result<()> {
+        Err(Error::Tracker(format!("Linear issue {id} has no stage labels to release")))
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
@@ -542,40 +570,52 @@ struct SuccessFlag {
     success: bool,
 }
 
+impl LinearAdapter {
+    fn stage_for_state(&self, name: &str) -> Option<IssueStage> {
+        if name == self.states.triage {
+            Some(IssueStage::Triage)
+        } else if name == self.states.not_ready {
+            Some(IssueStage::UnderSpecified)
+        } else if name == self.states.ready {
+            Some(IssueStage::Ready)
+        } else if name == self.states.claimed {
+            Some(IssueStage::InProgress)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
-struct ReadyLinearIssuesData {
-    issues: Nodes<ReadyLinearIssueNode>,
+struct OpenLinearIssuesData {
+    issues: Nodes<OpenLinearIssueNode>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ReadyLinearIssueNode {
+struct OpenLinearIssueNode {
     identifier: String,
     title: String,
     priority: u8,
     created_at: String,
     branch_name: String,
+    state: NamedNode,
     labels: Nodes<NamedNode>,
     inverse_relations: Nodes<RawInverseRelation>,
 }
 
 #[derive(Debug, Deserialize)]
 struct TeamLookupData {
-    teams: Nodes<TeamNode>,
-}
-
-#[derive(Debug, Deserialize)]
-struct TeamNode {
-    id: String,
+    teams: Nodes<IdNode>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProjectLookupData {
-    projects: Nodes<ProjectNode>,
+    projects: Nodes<IdNode>,
 }
 
 #[derive(Debug, Deserialize)]
-struct ProjectNode {
+struct IdNode {
     id: String,
 }
 

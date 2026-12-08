@@ -30,6 +30,20 @@ pub struct DoctorFinding {
     pub detail: String,
 }
 
+impl DoctorFinding {
+    pub(crate) fn pass(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Pass, detail: detail.into() }
+    }
+
+    pub(crate) fn fail(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Fail, detail: detail.into() }
+    }
+
+    pub(crate) fn skip(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Skip, detail: detail.into() }
+    }
+}
+
 /// Checks local repository configuration, guardrails, protected list, classifiers, triage secrets, and the merge rule.
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
@@ -41,126 +55,94 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
 
     match &config {
         Ok(cfg) => {
-            findings.push(DoctorFinding {
-                check: "manifest".to_owned(),
-                status: CheckStatus::Pass,
-                detail: format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
-            });
+            findings.push(DoctorFinding::pass(
+                "manifest",
+                format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
+            ));
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
         }
-        Err(err) => findings.push(DoctorFinding {
-            check: "manifest".to_owned(),
-            status: CheckStatus::Fail,
-            detail: err.to_string(),
-        }),
+        Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
 
-    let guardrails_path = repo_path.join(".agents/guardrails");
-    match fs::read_to_string(&guardrails_path) {
-        Ok(raw) => {
-            let patterns = listed_patterns(&raw);
-            if patterns.is_empty() {
-                findings.push(DoctorFinding {
-                    check: "guardrails".to_owned(),
-                    status: CheckStatus::Fail,
-                    detail: ".agents/guardrails defines no patterns".to_owned(),
-                });
-            } else {
-                findings.push(DoctorFinding {
-                    check: "guardrails".to_owned(),
-                    status: CheckStatus::Pass,
-                    detail: format!(".agents/guardrails defines {} patterns", patterns.len()),
-                });
-            }
-            let forge = config.as_ref().ok().map(|cfg| cfg.forge.kind);
-            findings.push(check_guardrail_coverage(&patterns, forge, repo_path));
-        }
-        Err(err) => findings.push(DoctorFinding {
-            check: "guardrails".to_owned(),
-            status: CheckStatus::Fail,
-            detail: format!("missing .agents/guardrails: {err}"),
-        }),
-    }
+    let forge_kind = config.as_ref().ok().map(|cfg| cfg.forge.kind);
+    findings.extend(check_guardrails(repo_path, forge_kind));
+    findings.push(check_protected(repo_path));
 
-    let protected_path = repo_path.join(".agents/protected");
-    match fs::read_to_string(&protected_path) {
-        Ok(raw) if !listed_patterns(&raw).is_empty() => findings.push(DoctorFinding {
-            check: "protected".to_owned(),
-            status: CheckStatus::Pass,
-            detail: format!(".agents/protected defines {} patterns", listed_patterns(&raw).len()),
-        }),
-        Ok(_) => findings.push(DoctorFinding {
-            check: "protected".to_owned(),
-            status: CheckStatus::Fail,
-            detail: ".agents/protected defines no patterns".to_owned(),
-        }),
-        Err(err) => findings.push(DoctorFinding {
-            check: "protected".to_owned(),
-            status: CheckStatus::Fail,
-            detail: format!("missing .agents/protected: {err}"),
-        }),
-    }
-
-    let classifier_disabled = matches!(&config, Ok(cfg) if cfg.classifier.backend == ClassifierBackendKind::None);
-    findings.push(check_lints(repo_path, config.as_ref().ok().map(|cfg| cfg.classifier.backend)));
-    if classifier_disabled {
-        findings.push(DoctorFinding {
-            check: "classifiers".to_owned(),
-            status: CheckStatus::Pass,
-            detail: "classifier backend is `none`; skipping YAML classifier checks".to_owned(),
-        });
-        return findings;
-    }
-
-    match load_issue_classifiers(repo_path) {
-        Ok(map) => findings.push(DoctorFinding {
-            check: "issue-classifiers".to_owned(),
-            status: CheckStatus::Pass,
-            detail: format!("validated {} issue classifier(s)", map.len()),
-        }),
-        Err(err) => findings.push(DoctorFinding {
-            check: "issue-classifiers".to_owned(),
-            status: CheckStatus::Fail,
-            detail: err.to_string(),
-        }),
-    }
-
-    match load_review_classifiers(repo_path) {
-        Ok(map) => findings.push(DoctorFinding {
-            check: "review-classifiers".to_owned(),
-            status: CheckStatus::Pass,
-            detail: format!("validated {} review classifier(s)", map.len()),
-        }),
-        Err(err) => findings.push(DoctorFinding {
-            check: "review-classifiers".to_owned(),
-            status: CheckStatus::Fail,
-            detail: err.to_string(),
-        }),
-    }
+    let backend = config.as_ref().ok().map(|cfg| cfg.classifier.backend);
+    findings.push(check_lints(repo_path, backend));
+    findings.extend(check_classifiers(repo_path, backend));
 
     findings
 }
 
-/// Validates the lints in `.agents/lints/`. A repository without lints passes, since lints are optional and the check
-/// ran; a project without a decision model fails, since `egregore lint` cannot judge its lints.
+fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {
+    let guardrails_path = repo_path.join(".agents/guardrails");
+    match fs::read_to_string(&guardrails_path) {
+        Ok(raw) => {
+            let patterns = listed_patterns(&raw);
+            let status = if patterns.is_empty() {
+                DoctorFinding::fail("guardrails", ".agents/guardrails defines no patterns")
+            } else {
+                DoctorFinding::pass("guardrails", format!(".agents/guardrails defines {} patterns", patterns.len()))
+            };
+            vec![status, check_guardrail_coverage(&patterns, forge, repo_path)]
+        }
+        Err(err) => vec![DoctorFinding::fail("guardrails", format!("missing .agents/guardrails: {err}"))],
+    }
+}
+
+fn check_protected(repo_path: &Path) -> DoctorFinding {
+    let protected_path = repo_path.join(".agents/protected");
+    match fs::read_to_string(&protected_path) {
+        Ok(raw) => {
+            let count = listed_patterns(&raw).len();
+            if count == 0 {
+                DoctorFinding::fail("protected", ".agents/protected defines no patterns")
+            } else {
+                DoctorFinding::pass("protected", format!(".agents/protected defines {count} patterns"))
+            }
+        }
+        Err(err) => DoctorFinding::fail("protected", format!("missing .agents/protected: {err}")),
+    }
+}
+
+fn check_classifiers(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> Vec<DoctorFinding> {
+    if backend == Some(ClassifierBackendKind::None) {
+        return vec![DoctorFinding::pass(
+            "classifiers",
+            "classifier backend is `none`; skipping YAML classifier checks",
+        )];
+    }
+    let issues = match load_issue_classifiers(repo_path) {
+        Ok(map) => DoctorFinding::pass("issue-classifiers", format!("validated {} issue classifier(s)", map.len())),
+        Err(err) => DoctorFinding::fail("issue-classifiers", err.to_string()),
+    };
+    let review = match load_review_classifiers(repo_path) {
+        Ok(map) => DoctorFinding::pass("review-classifiers", format!("validated {} review classifier(s)", map.len())),
+        Err(err) => DoctorFinding::fail("review-classifiers", err.to_string()),
+    };
+    vec![issues, review]
+}
+
+/// Validates the lints in `.agents/lints/`. A repository without lints passes because lints are optional and the check
+/// ran, while a project without a decision model fails because `egregore lint` cannot judge its lints.
 fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> DoctorFinding {
-    let finding = |status, detail: String| DoctorFinding { check: "lints".to_owned(), status, detail };
     match load_lints(repo_path) {
         Ok(None) => {
-            finding(CheckStatus::Pass, format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
+            DoctorFinding::pass("lints", format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
         }
         Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => {
-            finding(CheckStatus::Fail, "lints need a decision model, but [classifier].backend is `none`".to_owned())
+            DoctorFinding::fail("lints", "lints need a decision model, but [classifier].backend is `none`")
         }
-        Ok(Some(lints)) => finding(CheckStatus::Pass, format!("validated {} lint(s)", lints.len())),
-        Err(err) => finding(CheckStatus::Fail, err.to_string()),
+        Ok(Some(lints)) => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
+        Err(err) => DoctorFinding::fail("lints", err.to_string()),
     }
 }
 
 /// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
 ///
-/// `forge` is `None` when the manifest failed to load; the manifest check reports that, and the CI path is skipped
+/// `forge` is `None` when the manifest failed to load, so the manifest check reports that and the CI path is skipped
 /// rather than guessed. A repository at `repo_path` with `.agents/lints/` must cover it too, since an agent climbing
 /// against a lint must not be able to weaken it.
 fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_path: &Path) -> DoctorFinding {
@@ -173,19 +155,17 @@ fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_pa
         .chain(repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str()))
         .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
         .collect();
-    let check = "guardrail-coverage".to_owned();
     if !uncovered.is_empty() {
-        let detail = format!("guardrails do not cover: {}", uncovered.join(", "));
-        return DoctorFinding { check, status: CheckStatus::Fail, detail };
+        return DoctorFinding::fail("guardrail-coverage", format!("guardrails do not cover: {}", uncovered.join(", ")));
     }
     let detail = match ci_entry_point {
         Some(path) => format!("guardrails cover protected list, classifiers, manifest, and CI entry point {path}"),
         None => "guardrails cover protected list, classifiers, and manifest; CI entry point unknown".to_owned(),
     };
-    DoctorFinding { check, status: CheckStatus::Pass, detail }
+    DoctorFinding::pass("guardrail-coverage", detail)
 }
 
-/// Checks each local decision model in the machine config: its model file exists and its command resolves on
+/// Checks each local decision model in the machine config so its model file exists and its command resolves on
 /// `search_path`. A project whose classifier `backend` is `local` also needs the machine's default to name one.
 ///
 /// `machine` is the machine config's `[decision]` table (`None` when it has none), or why the machine config could not
@@ -197,13 +177,7 @@ pub fn check_decision_models(
     search_path: Option<&OsStr>,
 ) -> Vec<DoctorFinding> {
     let decision = match machine {
-        Err(reason) => {
-            return vec![DoctorFinding {
-                check: "machine-config".to_owned(),
-                status: CheckStatus::Fail,
-                detail: reason.to_owned(),
-            }];
-        }
+        Err(reason) => return vec![DoctorFinding::fail("machine-config", reason)],
         Ok(decision) => decision,
     };
     let local_default =
@@ -219,14 +193,9 @@ pub fn check_decision_models(
 
 /// Checks that the machine's `[decision].default` names a local model for a project that never runs Jev.
 fn check_local_default(machine: Option<&DecisionConfig>) -> DoctorFinding {
-    let check = "local-backend".to_owned();
     match choose_local_model(None, machine) {
-        Ok((name, _)) => DoctorFinding {
-            check,
-            status: CheckStatus::Pass,
-            detail: format!("triage runs the machine default `{name}`"),
-        },
-        Err(err) => DoctorFinding { check, status: CheckStatus::Fail, detail: err.to_string() },
+        Ok((name, _)) => DoctorFinding::pass("local-backend", format!("triage runs the machine default `{name}`")),
+        Err(err) => DoctorFinding::fail("local-backend", err.to_string()),
     }
 }
 
@@ -248,10 +217,9 @@ fn check_decision_model(
     let check = format!("decision:{name}");
     if problems.is_empty() {
         let marker = if default == Some(name) { " (default)" } else { "" };
-        let detail = format!("{} runs {}{marker}", model.command.join(" "), model.path.display());
-        DoctorFinding { check, status: CheckStatus::Pass, detail }
+        DoctorFinding::pass(check, format!("{} runs {}{marker}", model.command.join(" "), model.path.display()))
     } else {
-        DoctorFinding { check, status: CheckStatus::Fail, detail: problems.join("; ") }
+        DoctorFinding::fail(check, problems.join("; "))
     }
 }
 
@@ -266,26 +234,33 @@ fn command_found(program: &str, search_path: Option<&OsStr>) -> bool {
 
 /// Checks that the triage environment named in the manifest holds every secret the classifier backend needs.
 fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn CodeForge, &str>) -> DoctorFinding {
-    let finding = |status, detail: String| DoctorFinding { check: "triage-secrets".to_owned(), status, detail };
     let environment = &config.triage.environment;
     let required = config.classifier.backend.required_triage_secrets();
     if required.is_empty() {
-        return finding(CheckStatus::Pass, "classifier backend needs no triage secrets".to_owned());
+        return DoctorFinding::pass("triage-secrets", "classifier backend needs no triage secrets");
     }
     let forge = match forge {
         Ok(forge) => forge,
-        Err(reason) => return finding(CheckStatus::Skip, format!("cannot read the forge: {reason}")),
+        Err(reason) => return DoctorFinding::skip("triage-secrets", format!("cannot read the forge: {reason}")),
     };
     let repo = forge.repo_id();
     match forge.environment_secret_names(environment) {
-        Err(err) => finding(CheckStatus::Skip, format!("cannot read the forge: {err}")),
-        Ok(None) => finding(CheckStatus::Fail, format!("environment `{environment}` does not exist in {repo}")),
+        Err(err) => DoctorFinding::skip("triage-secrets", format!("cannot read the forge: {err}")),
+        Ok(None) => {
+            DoctorFinding::fail("triage-secrets", format!("environment `{environment}` does not exist in {repo}"))
+        }
         Ok(Some(names)) => {
             let missing: Vec<&str> = required.iter().copied().filter(|name| !names.iter().any(|n| n == name)).collect();
             if missing.is_empty() {
-                finding(CheckStatus::Pass, format!("environment `{environment}` has {}", required.join(", ")))
+                DoctorFinding::pass(
+                    "triage-secrets",
+                    format!("environment `{environment}` has {}", required.join(", ")),
+                )
             } else {
-                finding(CheckStatus::Fail, format!("environment `{environment}` is missing {}", missing.join(", ")))
+                DoctorFinding::fail(
+                    "triage-secrets",
+                    format!("environment `{environment}` is missing {}", missing.join(", ")),
+                )
             }
         }
     }

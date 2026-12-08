@@ -15,8 +15,7 @@ pub struct ReviewClassifierSummary {
     pub answers: Vec<ClassifierScore>,
 }
 
-/// What the decision model said about a change that passed the fixed rules: the review classifiers' scores and, when
-/// the repository has lints, theirs.
+/// Scores a decision model gave a change that passed the fixed rules, covering review classifiers and any lints.
 #[derive(Debug, Clone)]
 pub struct ReviewJudgement {
     pub classifiers: ReviewClassifierSummary,

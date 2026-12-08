@@ -172,6 +172,34 @@ fn github_with_pull_request_106(status: TriageStatus) -> std::io::Result<MockSer
             let statuses: Vec<_> = Some(current).filter(|s| !s.is_null()).into_iter().collect();
             (200, serde_json::json!({ "state": "pending", "statuses": statuses }).to_string())
         }
+        ("GET", p)
+            if p.contains("/pulls?state=closed")
+                || p.contains("/issues?state=closed")
+                || p.contains("/issues/comments?since=") =>
+        {
+            (200, "[]".to_owned())
+        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [{
+                                "number": 106,
+                                "title": "Fix 106",
+                                "headRefOid": HEAD_SHA,
+                                "headRefName": HEAD_BRANCH,
+                                "baseRefName": "main",
+                                "labels": { "nodes": [] },
+                                "commits": { "nodes": [] }
+                            }]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
         ("POST", "/graphql") => (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string()),
         _ => (404, "{}".to_owned()),
     }

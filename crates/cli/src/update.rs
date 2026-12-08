@@ -1,4 +1,4 @@
-//! `egregore update`: replaces the running binary with a build of the head of `main`.
+//! `egregore update` replaces the running binary with a build of the head of `main`.
 
 use std::env;
 use std::io::{self, Write as _};
@@ -32,7 +32,7 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns the `cargo install --root` that writes over `binary`; cargo installs into `<root>/bin`.
+/// Returns the `cargo install --root` that writes over `binary`, because cargo installs into `<root>/bin`.
 fn install_root(binary: &Path) -> Result<&Path> {
     binary.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "bin")).and_then(Path::parent).ok_or_else(
         || {
