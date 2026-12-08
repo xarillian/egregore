@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use egregore_domain::config::TrackerKind;
-use egregore_domain::daemon::effect::EffectKey;
+use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    BranchUpdate, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr, OverrideRecord,
-    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase,
-    StatusVerdict, TriageVerdictRecord, WatchedState,
+    ActivityMark, BranchUpdate, ClassifierOverrideStat, DigestSnapshot, IssueId, LedgerStore, ObservedPr,
+    OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission,
+    StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -120,6 +120,14 @@ CREATE TABLE IF NOT EXISTS spec_submissions (
     commit_sha TEXT NOT NULL,
     submitted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (repo, issue, episode)
+);
+
+CREATE TABLE IF NOT EXISTS agent_activity (
+    terminal TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    status_message TEXT,
+    foreground TEXT,
+    since INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS resolutions (
@@ -589,6 +597,64 @@ impl LedgerStore for SqliteLedger {
         Ok(())
     }
 
+    fn applied_effects(&self, kind: &str, subject: &str) -> Result<Vec<AppliedEffect>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT event, applied_at FROM daemon_actions WHERE kind = ?1 AND subject = ?2 ORDER BY applied_at, event",
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![kind, subject], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let mut effects = Vec::new();
+        for row in rows {
+            let (event, applied_at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            effects.push(AppliedEffect { event, applied_at: sql_to_epoch(applied_at)? });
+        }
+        Ok(effects)
+    }
+
+    fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT terminal, state, status_message, foreground, since FROM agent_activity ORDER BY terminal")
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    ActivityMark {
+                        terminal: r.get(0)?,
+                        state: r.get(1)?,
+                        status_message: r.get(2)?,
+                        foreground: r.get(3)?,
+                        since: 0,
+                    },
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let mut marks = Vec::new();
+        for row in rows {
+            let (mark, since) = row.map_err(|err| Error::Database(err.to_string()))?;
+            marks.push(ActivityMark { since: sql_to_epoch(since)?, ..mark });
+        }
+        Ok(marks)
+    }
+
+    fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(|err| Error::Database(err.to_string()))?;
+        tx.execute("DELETE FROM agent_activity", []).map_err(|err| Error::Database(err.to_string()))?;
+        for mark in marks {
+            tx.execute(
+                "INSERT INTO agent_activity (terminal, state, status_message, foreground, since) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![mark.terminal, mark.state, mark.status_message, mark.foreground, epoch_to_sql(mark.since)?],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        }
+        tx.commit().map_err(|err| Error::Database(err.to_string()))
+    }
+
     fn count_effects(&self, kind: &str, subject: &str) -> Result<u64> {
         let count: i64 = self
             .conn
@@ -906,7 +972,11 @@ fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
 }
 
 fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
-    raw.map(|at| u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))).transpose()
+    raw.map(sql_to_epoch).transpose()
+}
+
+fn sql_to_epoch(at: i64) -> Result<u64> {
+    u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))
 }
 
 #[cfg(test)]
@@ -914,10 +984,11 @@ mod tests {
     use std::collections::BTreeMap;
 
     use egregore_domain::config::TrackerKind;
-    use egregore_domain::daemon::effect::EffectKey;
+    use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
     use egregore_domain::ports::{
-        BranchUpdate, ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord, ProjectMirrorState,
-        RepoId, Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
+        ActivityMark, BranchUpdate, ClassifierOverrideStat, IssueId, LedgerStore, ObservedPr, OverrideRecord,
+        ProjectMirrorState, RepoId, Resolution, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord,
+        WatchedState,
     };
 
     use super::SqliteLedger;
@@ -1087,6 +1158,45 @@ mod tests {
         };
         ledger.save_project_mirror(&repo, &replaced).expect("replace mirror");
         assert_eq!(ledger.load_project_mirror(&repo).expect("reload"), replaced);
+    }
+
+    #[test]
+    fn applied_effects_list_every_event_of_one_kind_and_subject_oldest_first() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let key =
+            |kind, subject: &str, event: &str| EffectKey { kind, subject: subject.to_owned(), event: event.to_owned() };
+        ledger.record_effect(&key("nudge", "acme/app implement #7 t1", "same status since 50"), 300).expect("later");
+        ledger.record_effect(&key("nudge", "acme/app implement #7 t1", "no pull request"), 100).expect("earlier");
+        ledger.record_effect(&key("stop", "acme/app implement #7 t1", "no pull request"), 400).expect("other kind");
+        ledger.record_effect(&key("nudge", "acme/app spec #7 t2", "no spec in episode 0"), 200).expect("other subject");
+
+        let nudges = ledger.applied_effects("nudge", "acme/app implement #7 t1").expect("query");
+
+        assert_eq!(
+            nudges,
+            [
+                AppliedEffect { event: "no pull request".to_owned(), applied_at: 100 },
+                AppliedEffect { event: "same status since 50".to_owned(), applied_at: 300 },
+            ]
+        );
+        assert!(ledger.applied_effects("nudge", "acme/app implement #8 t1").expect("query").is_empty());
+    }
+
+    #[test]
+    fn saved_activity_marks_replace_every_earlier_mark() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let mark = |terminal: &str, message: Option<&str>, since| ActivityMark {
+            terminal: terminal.to_owned(),
+            state: "working".to_owned(),
+            status_message: message.map(str::to_owned),
+            foreground: Some("cargo test".to_owned()),
+            since,
+        };
+        ledger.save_agent_activity(&[mark("t-gone", Some("Reading"), 10), mark("t1", None, 20)]).expect("first save");
+
+        ledger.save_agent_activity(&[mark("t1", Some("Running tests"), 30)]).expect("second save");
+
+        assert_eq!(ledger.load_agent_activity().expect("load"), [mark("t1", Some("Running tests"), 30)]);
     }
 
     #[test]

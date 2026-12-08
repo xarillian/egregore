@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{MergeMethod, TrackerKind};
 use crate::daemon::QueuedIssue;
-use crate::daemon::effect::EffectKey;
+use crate::daemon::effect::{AppliedEffect, EffectKey};
 use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
@@ -404,6 +404,18 @@ pub struct TerminalActivity {
     pub started_at_epoch_secs: Option<u64>,
     pub status_since_epoch_secs: Option<u64>,
     pub status_message: Option<String>,
+    /// Command line of the process in the terminal's foreground, in full.
+    pub foreground: Option<String>,
+}
+
+/// What an agent terminal showed when the daemon last saw it change, and since when (Unix epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityMark {
+    pub terminal: String,
+    pub state: String,
+    pub status_message: Option<String>,
+    pub foreground: Option<String>,
+    pub since: u64,
 }
 
 /// Terminal handle reported by [`HarnessLauncher`].
@@ -442,6 +454,12 @@ impl AgentStage {
             Self::Implement => "implement",
             Self::Repair => "repair",
         }
+    }
+
+    /// Returns the stage an `egregore.stage` label value names.
+    #[must_use]
+    pub fn from_label(value: &str) -> Option<Self> {
+        [Self::Spec, Self::Implement, Self::Repair].into_iter().find(|stage| stage.as_str() == value)
     }
 }
 
@@ -1011,6 +1029,13 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition or comment failure.
     fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()>;
+
+    /// Takes `id` out of the claimed stage without marking it ready, then posts `note` as a new comment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on transition or comment failure.
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()>;
 
     /// Moves `id` back to human refinement, dropping any claim, and posts or updates `reasons` in `by`'s name.
     ///
@@ -1603,6 +1628,27 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on write failure.
     fn record_effect(&self, key: &EffectKey, applied_at: u64) -> Result<()>;
+
+    /// Returns every applied effect of `kind` on `subject`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn applied_effects(&self, kind: &str, subject: &str) -> Result<Vec<AppliedEffect>>;
+
+    /// Returns the activity marks saved by the last pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn load_agent_activity(&self) -> Result<Vec<ActivityMark>>;
+
+    /// Replaces every saved activity mark with `marks`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()>;
 
     /// Counts the applied effects of `kind` on `subject` across every event.
     ///

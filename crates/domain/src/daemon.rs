@@ -20,6 +20,7 @@ pub mod conflict_handover;
 pub mod effect;
 pub mod merge_queue;
 pub mod reconciler;
+pub mod stall;
 pub mod world;
 
 pub mod implementing_agent;
@@ -69,6 +70,9 @@ pub struct HarnessPoolEntry {
     pub default_model: String,
     #[serde(default)]
     pub default_effort: String,
+    /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
+    #[serde(default = "default_stall_minutes")]
+    pub stall_minutes: u64,
 }
 
 impl HarnessPoolEntry {
@@ -167,6 +171,12 @@ impl DaemonConfig {
             if harness.name.trim().is_empty() {
                 return Err(Error::Config("harness name must not be empty".to_owned()));
             }
+            if harness.stall_minutes == 0 {
+                return Err(Error::Config(format!(
+                    "harness {} must have stall_minutes greater than zero",
+                    harness.name
+                )));
+            }
         }
         if config.poll_interval_secs == 0 {
             return Err(Error::Config("poll_interval_secs must be greater than zero".to_owned()));
@@ -185,6 +195,12 @@ impl DaemonConfig {
             decision.validate()?;
         }
         Ok(config)
+    }
+
+    /// Returns the stall window of `harness` in minutes, or the default for a harness no longer configured.
+    #[must_use]
+    pub fn stall_minutes(&self, harness: &str) -> u64 {
+        self.harnesses.iter().find(|pool| pool.name == harness).map_or(DEFAULT_STALL_MINUTES, |pool| pool.stall_minutes)
     }
 
     /// Returns the default XDG config path (`~/.config/egregore/config.toml`).
@@ -564,6 +580,13 @@ const fn default_max_ci_repair_attempts() -> u32 {
     2
 }
 
+/// Stall window for a harness whose `[[harnesses]]` entry sets no `stall_minutes`.
+pub const DEFAULT_STALL_MINUTES: u64 = 30;
+
+const fn default_stall_minutes() -> u64 {
+    DEFAULT_STALL_MINUTES
+}
+
 const fn default_digest_enabled() -> bool {
     true
 }
@@ -798,5 +821,20 @@ from = "egregore@example.com"
         assert_eq!(legacy.effective_digest_hour(), Some(8));
 
         assert!(DaemonConfig::parse("[digest]\nhour = 24").is_err());
+    }
+
+    #[test]
+    fn a_harness_stalls_after_its_own_stall_minutes_or_thirty_and_never_after_zero() {
+        let pool =
+            |extra: &str| format!("[[harnesses]]\nname = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n{extra}");
+
+        let default = DaemonConfig::parse(&pool("")).expect("default stall window");
+        let explicit = DaemonConfig::parse(&pool("stall_minutes = 90")).expect("explicit stall window");
+        let zero = DaemonConfig::parse(&pool("stall_minutes = 0")).expect_err("zero stall window");
+
+        assert_eq!(default.stall_minutes("pi"), 30);
+        assert_eq!(explicit.stall_minutes("pi"), 90);
+        assert_eq!(explicit.stall_minutes("removed-harness"), 30);
+        assert!(zero.to_string().contains("harness pi must have stall_minutes greater than zero"), "{zero}");
     }
 }

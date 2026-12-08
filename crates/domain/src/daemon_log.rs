@@ -8,6 +8,7 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::PullRequestEvent;
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::stall::{StallNotice, StallReport};
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
 use crate::error::Error;
 use crate::labels::Priority;
@@ -80,6 +81,12 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         terminal: &'a str,
         verdict: &'a StatusVerdict,
+    },
+    AgentNudged {
+        notice: &'a StallNotice,
+    },
+    AgentStopped {
+        report: &'a StallReport,
     },
     TabNotNamed {
         agent: &'a AgentTerminal,
@@ -333,6 +340,8 @@ impl DaemonEvent<'_> {
                 "Told terminal {terminal} that review triage on {repo} pull request #{pr_number} is now {}",
                 verdict.describe()
             ),
+            Self::AgentNudged { notice } => notice.summary(),
+            Self::AgentStopped { report } => report.summary(&local_time(report.nudged_at)),
             Self::TabNotNamed { agent, reason } => {
                 format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
             }

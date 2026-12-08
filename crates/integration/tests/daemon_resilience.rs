@@ -13,14 +13,14 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::daemon::effect::EffectKey;
+use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
 use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot, EmailSender,
-    HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord, ProjectMirrorState, RepoId,
-    Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
+    ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot,
+    EmailSender, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord, ProjectMirrorState,
+    RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
     TabNaming, TerminalActivity, TerminalInfo, TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
@@ -329,6 +329,15 @@ impl LedgerStore for FaultyLedger {
     }
     fn count_effects(&self, kind: &str, subject: &str) -> Result<u64> {
         self.inner.count_effects(kind, subject)
+    }
+    fn applied_effects(&self, kind: &str, subject: &str) -> Result<Vec<AppliedEffect>> {
+        self.inner.applied_effects(kind, subject)
+    }
+    fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
+        self.inner.load_agent_activity()
+    }
+    fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
+        self.inner.save_agent_activity(marks)
     }
     fn load_project_mirror(&self, repo: &RepoId) -> Result<ProjectMirrorState> {
         if self.fail_mirror_loads.load(Ordering::Relaxed) > 0 {

@@ -10,9 +10,9 @@ pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::ports::{
-    AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue, ClosedPullRequest,
-    ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind, ManagedWorktree, OpenPullRequest, ProjectMirrorState,
-    PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
+    ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue,
+    ClosedPullRequest, ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind, ManagedWorktree, OpenPullRequest,
+    ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -480,6 +480,12 @@ pub struct LedgerSnapshot {
     pub pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
     /// Closes of each open pull request that returned its issue to implementation, by repository and number.
     pub returns: BTreeMap<(RepoId, u64), u64>,
+    /// Claimed issues in spec-enabled projects whose current claim episode has no submitted spec, by that episode.
+    pub unspecced: BTreeMap<(RepoId, IssueId), u64>,
+    /// Activity marks of live agent terminals, advanced to this pass, by terminal address.
+    pub activity: BTreeMap<String, ActivityMark>,
+    /// When the stall watch nudged an agent, by stall subject and event.
+    pub nudges: BTreeMap<(String, String), u64>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating

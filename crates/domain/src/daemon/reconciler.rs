@@ -8,6 +8,7 @@ use crate::daemon::conflict_handover::ConflictHandover;
 use crate::daemon::effect::{Intent, LaunchIntent, StackOutcome, StackSettlement};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
+use crate::daemon::stall::StallWatch;
 use crate::daemon::world::{
     HARNESS_LABEL, Observed, ProjectWorld, REPO_LABEL, StackedPullRequest, WorktreeState, WorldView,
 };
@@ -32,15 +33,16 @@ pub trait Reconciler {
     fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent>;
 }
 
-/// Default daemon reconcilers in execution order: release and cleanup free labels/slots before repairs and dispatch,
-/// and specced issues take free slots before new issues do. The merge queue takes no slot, so it runs before any
-/// launch. Conflict handover follows CI repair, so an agent whose pull request is both red and conflicting hears of CI
-/// first and of the conflict on a later pass. Comment handover follows spec handover, so comments wait for an
-/// implementing agent launched this pass instead of waking its finished spec agent. Issue return precedes dispatch, so
-/// an issue it reclaims for a reopened pull request gets no new agent in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 10] = [
+/// Default daemon reconcilers in execution order: release, cleanup, and stopping stalled agents free labels and slots
+/// before repairs and dispatch, and specced issues take free slots before new issues do. The merge queue takes no slot,
+/// so it runs before any launch. Conflict handover follows CI repair, so an agent whose pull request is both red and
+/// conflicting hears of CI first and of the conflict on a later pass. Comment handover follows spec handover, so
+/// comments wait for an implementing agent launched this pass instead of waking its finished spec agent. Issue return
+/// precedes dispatch, so an issue it reclaims for a reopened pull request gets no new agent in the same pass.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 11] = [
     &ClaimRelease,
     &WorktreeCleanup,
+    &StallWatch,
     &StackedPullRequests,
     &IssueReturn,
     &MergeQueue,

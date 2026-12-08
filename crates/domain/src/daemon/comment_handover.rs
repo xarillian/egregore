@@ -505,7 +505,8 @@ mod tests {
             | Effect::ChangePullRequestBase { .. }
             | Effect::ConcludeHandover
             | Effect::MergePullRequest { .. }
-            | Effect::UpdatePullRequestBranch { .. } => None,
+            | Effect::UpdatePullRequestBranch { .. }
+            | Effect::StopAgent(_) => None,
         }
     }
 
