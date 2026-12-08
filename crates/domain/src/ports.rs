@@ -483,6 +483,7 @@ impl AgentWork {
 pub struct AgentLaunchSpec {
     pub name: String,
     pub title: String,
+    pub heading: String,
     pub repo: RepoId,
     pub harness: String,
     pub model: String,
@@ -497,8 +498,22 @@ pub struct AgentLaunchSpec {
 /// Outcome of launching an agent via [`HarnessLauncher`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
-    Launched { terminal_address: String },
+    Launched { terminal_address: String, tab: TabNaming },
     RateLimited { reason: String },
+}
+
+/// How naming an agent's Herdr tab went at launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabNaming {
+    Named,
+    Pending { reason: String },
+}
+
+/// Herdr tab that [`HarnessLauncher::name_pending_tabs`] named after its agent terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedTab {
+    pub address: String,
+    pub name: String,
 }
 
 /// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
@@ -1342,6 +1357,14 @@ pub trait HarnessLauncher: Sync {
     ///
     /// Returns [`Error::Io`] on failure.
     fn kill_and_remove(&self, address: &str) -> Result<()>;
+
+    /// Names the Herdr tab of each agent terminal in `terminals` whose tab still has Herdr's positional name, returning
+    /// the tabs it named. Returns none when the Herdr app does not answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] or [`Error::Config`] when the Herdr app answers with something unreadable.
+    fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>>;
 }
 
 /// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.

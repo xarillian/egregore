@@ -7,11 +7,12 @@ use crate::ports::IssueId;
 
 const SIGIL_LETTERS: usize = 8;
 
-/// Terminal name and `egregore.title` label of one agent.
+/// Terminal name, `egregore.title` label and Herdr heading of one agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Servitor {
     pub name: String,
     pub title: String,
+    pub heading: String,
 }
 
 impl Servitor {
@@ -20,13 +21,21 @@ impl Servitor {
     pub fn for_issue(issue_id: &IssueId, title: &str, taken: &BTreeSet<String>) -> Self {
         let key = issue_id.to_string();
         let fallback = key.trim_start_matches('#').to_ascii_lowercase();
-        Self { name: unique_name(title, &fallback, taken), title: format!("{key}: {title}") }
+        Self {
+            name: unique_name(title, &fallback, taken),
+            title: format!("{key}: {title}"),
+            heading: format!("({key}) {title}"),
+        }
     }
 
     /// Returns the servitor for an agent repairing pull request `number`, avoiding the names in `taken`.
     #[must_use]
     pub fn for_pull_request(number: u64, title: &str, taken: &BTreeSet<String>) -> Self {
-        Self { name: unique_name(title, &format!("pr-{number}"), taken), title: format!("PR #{number}: {title}") }
+        Self {
+            name: unique_name(title, &format!("pr-{number}"), taken),
+            title: format!("PR #{number}: {title}"),
+            heading: format!("(PR #{number}) {title}"),
+        }
     }
 }
 
@@ -104,6 +113,20 @@ mod tests {
         );
         let repair = Servitor::for_pull_request(22, "Fix the stale suite", &free);
         assert_eq!((repair.name.as_str(), repair.title.as_str()), ("fxthsl", "PR #22: Fix the stale suite"));
+    }
+
+    #[test]
+    fn the_heading_puts_the_issue_key_or_pull_request_number_in_parentheses_before_the_title() {
+        let free = BTreeSet::new();
+        let heading = |issue_id: IssueId| Servitor::for_issue(&issue_id, "Adapter parity", &free).heading;
+
+        assert_eq!(heading(IssueId::GitHub(86)), "(#86) Adapter parity");
+        assert_eq!(heading(IssueId::GitLab(112)), "(#112) Adapter parity");
+        assert_eq!(heading(IssueId::Linear("VCM-123".to_owned())), "(VCM-123) Adapter parity");
+        assert_eq!(
+            Servitor::for_pull_request(22, "Fix the stale suite", &free).heading,
+            "(PR #22) Fix the stale suite"
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, ForgeComment, IssueId, LaunchOutcome, ManagedWorktree, RepoId, RunRecord,
+    TabNaming,
 };
 use egregore_domain::servitor::Servitor;
 
@@ -227,6 +228,7 @@ impl Executor<'_> {
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
+                    heading: servitor.heading,
                     repo: candidate.repo.clone(),
                     harness: harness.clone(),
                     model: model.clone(),
@@ -253,6 +255,7 @@ impl Executor<'_> {
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
+                    heading: servitor.heading,
                     repo: batch.repo.clone(),
                     harness: harness.clone(),
                     model: model.clone(),
@@ -268,8 +271,8 @@ impl Executor<'_> {
 
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
-        let terminal_address = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
-            LaunchOutcome::Launched { terminal_address } => terminal_address,
+        let (terminal_address, tab) = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
+            LaunchOutcome::Launched { terminal_address, tab } => (terminal_address, tab),
             LaunchOutcome::RateLimited { reason } => return self.cool_down(&spec.harness, &reason, overlay, summary),
         };
 
@@ -312,6 +315,9 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::CommentsLaunched { batch, agent: &agent })?;
             }
         }
+        if let TabNaming::Pending { reason } = &tab {
+            self.log(&DaemonEvent::TabNotNamed { agent: &agent, reason })?;
+        }
         Ok(Applied::Done)
     }
 
@@ -346,6 +352,7 @@ impl Executor<'_> {
         Ok(AgentLaunchSpec {
             name: servitor.name,
             title: servitor.title,
+            heading: servitor.heading,
             repo: issue.repo.clone(),
             harness: plan.harness.clone(),
             model: plan.model.clone(),
