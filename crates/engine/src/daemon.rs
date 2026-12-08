@@ -1,24 +1,26 @@
-//! Multi-project daemon pass executing worktree cleanup, CI repairs, and optimized dispatch. A red-branch pause stops
-//! dispatch to a repository while its default branch CI is red.
+//! Multi-project daemon pass. Each pass reads every project once into a snapshot, lets each watcher decide from it,
+//! and has one executor carry out what they decide. Each action goes to the daemon log as it happens.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
-use egregore_domain::daemon::{
-    ActiveHarnessState, CiRepairCandidate, DaemonConfig, DispatchPlan, QueuedIssue, select_ci_repairs,
-    select_next_dispatch, select_repair_harness,
-};
+use egregore_domain::daemon::snapshot::{HARNESS_LABEL, is_busy_status};
+use egregore_domain::daemon::watchers::{DEFAULT_WATCHERS, Watcher};
+use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue};
+use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::Result;
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
-    AgentLaunchSpec, CodeForge, HarnessLauncher, IssueId, IssueTracker, LaunchOutcome, LedgerStore,
-    PullRequestBranchState, RepoId, RunRecord, SleepInhibitor, TerminalInfo, WorktreeManager,
+    CodeForge, DaemonLog, HarnessLauncher, IssueTracker, LedgerStore, RepoId, SleepInhibitor, TerminalInfo,
+    WorktreeManager,
 };
 
-const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("ci_repair_prompt.md");
+mod executor;
+mod snapshot;
+
 const OUTBOX_PROMPT_TEMPLATE: &str = include_str!("outbox_prompt.md");
 
 /// Managed repository handle passed into [`run_pass`].
@@ -41,11 +43,18 @@ pub struct DaemonDeps<'a> {
     pub worktrees: &'a dyn WorktreeManager,
     pub launcher: &'a dyn HarnessLauncher,
     pub ledger: &'a dyn LedgerStore,
+    pub log: &'a dyn DaemonLog,
 }
 
 impl fmt::Debug for DaemonDeps<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DaemonDeps").finish_non_exhaustive()
+    }
+}
+
+impl DaemonDeps<'_> {
+    fn check<T>(&self, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
+        log_failure(self.log, repo, call, result)
     }
 }
 
@@ -60,11 +69,24 @@ pub struct PassSummary {
     pub active_runs: usize,
 }
 
-/// Executes one complete daemon scheduling and cleanup pass across `projects`.
+impl PassSummary {
+    fn tally(&self) -> PassTally {
+        PassTally {
+            launched: self.launched.len(),
+            repaired: self.repaired_prs.len(),
+            cleaned: self.cleaned_worktrees.len(),
+            paused: self.paused_repos.len(),
+            rate_limited: self.rate_limited_harnesses.len(),
+            active: self.active_runs,
+        }
+    }
+}
+
+/// Executes one complete daemon pass across `projects` with the default watchers.
 ///
 /// # Errors
 ///
-/// Returns an error on fatal git, forge, tracker, launcher, or ledger failures.
+/// Returns an error when the pass cannot read its snapshot or write the log, after logging which call failed.
 pub fn run_pass(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
@@ -72,215 +94,66 @@ pub fn run_pass(
     current_hour: u8,
     now_epoch_secs: u64,
 ) -> Result<PassSummary> {
-    let mut summary = PassSummary::default();
-    let mut terminals = deps.launcher.list_terminals()?;
-
-    for project in projects {
-        cleanup_finished_worktrees(project, deps, &mut terminals, &mut summary)?;
-    }
-
-    let mut green_repos = BTreeSet::new();
-    let mut queued_issues = Vec::new();
-    for project in projects {
-        if project.forge.default_branch_ci_green(&project.config.default_branch)? {
-            green_repos.insert(project.repo.clone());
-            let mut ready = project.tracker.list_ready_issues()?;
-            // A tracker can serve several repositories, as a Linear team does, so the project that listed an issue owns it.
-            for issue in &mut ready {
-                issue.repo = project.repo.clone();
-            }
-            queued_issues.append(&mut ready);
-        } else {
-            summary.paused_repos.push(project.repo.clone());
-        }
-    }
-
-    let mut active_repo_counts = count_active_by_repo(&terminals);
-    let mut active_harnesses = build_harness_states(config, &terminals, deps.ledger, now_epoch_secs)?;
-    dispatch_ci_repairs(
-        config,
-        projects,
-        deps,
-        &terminals,
-        &mut active_harnesses,
-        &mut active_repo_counts,
-        current_hour,
-        now_epoch_secs,
-        &mut summary,
-    )?;
-
-    while let Some(plan) =
-        select_next_dispatch(config, &active_harnesses, &active_repo_counts, &green_repos, &queued_issues, current_hour)
-    {
-        let Some(project) = projects.iter().find(|p| p.repo == plan.issue.repo) else {
-            break;
-        };
-
-        let slug = plan.issue.issue_id.worktree_slug();
-        let branch = plan.issue.branch_hint.clone().unwrap_or_else(|| format!("egregore/{slug}"));
-        let worktree = deps.worktrees.open_or_reuse(&project.path, &project.config.default_branch, &slug, &branch)?;
-        let cargo_target_dir = if project.config.worktree.shared_target_dir {
-            Some(deps.worktrees.shared_target_dir(&project.path))
-        } else {
-            None
-        };
-
-        let prompt = format_kickoff_prompt(&plan.issue, &worktree, &branch, &project.config.default_branch);
-        let spec = AgentLaunchSpec {
-            name: slug,
-            repo: plan.issue.repo.clone(),
-            harness: plan.harness.clone(),
-            model: plan.model.clone(),
-            effort: plan.effort.clone(),
-            issue_id: plan.issue.issue_id.clone(),
-            worktree: worktree.clone(),
-            branch: branch.clone(),
-            prompt,
-            cargo_target_dir,
-        };
-
-        match deps.launcher.launch(&spec)? {
-            LaunchOutcome::Launched { .. } => {
-                project.tracker.claim_issue(&plan.issue.issue_id)?;
-                deps.ledger.record_run_start(&RunRecord {
-                    repo: plan.issue.repo.to_string(),
-                    issue_number: plan.issue.issue_id.telemetry_number(),
-                    harness: plan.harness.clone(),
-                    model: plan.model.clone(),
-                    effort: plan.effort.clone(),
-                    worktree: worktree.display().to_string(),
-                    branch,
-                    started_at: format!("{now_epoch_secs}"),
-                })?;
-
-                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == plan.harness) {
-                    h.busy_slots += 1;
-                }
-                *active_repo_counts.entry(plan.issue.repo.clone()).or_insert(0) += 1;
-                queued_issues.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
-                summary.launched.push(plan);
-            }
-            LaunchOutcome::RateLimited { reason } => {
-                let until = now_epoch_secs.saturating_add(config.default_cooldown_minutes.saturating_mul(60));
-                deps.ledger.set_harness_cooldown(&plan.harness, until, &reason)?;
-                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == plan.harness) {
-                    h.cooldown_active = true;
-                }
-                summary.rate_limited_harnesses.push(plan.harness);
-            }
-        }
-    }
-
-    summary.active_runs =
-        count_active_runs(&terminals).saturating_add(summary.launched.len()).saturating_add(summary.repaired_prs.len());
-
-    Ok(summary)
+    run_pass_with(config, projects, deps, &DEFAULT_WATCHERS, current_hour, now_epoch_secs)
 }
 
-#[expect(clippy::too_many_arguments, reason = "keeps daemon repair pass cleanly separated from new-issue dispatch")]
-fn dispatch_ci_repairs(
+/// Executes one daemon pass across `projects`: reads one snapshot, then runs `watchers` in order against it.
+///
+/// A watcher whose call fails for a project is logged and skipped for that project; the other watchers and projects
+/// still run.
+///
+/// # Errors
+///
+/// Returns an error when the pass cannot read its snapshot or write the log, after logging which call failed.
+pub fn run_pass_with(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
-    terminals: &[TerminalInfo],
-    active_harnesses: &mut [ActiveHarnessState],
-    active_repo_counts: &mut BTreeMap<RepoId, usize>,
+    watchers: &[&dyn Watcher],
     current_hour: u8,
     now_epoch_secs: u64,
-    summary: &mut PassSummary,
-) -> Result<()> {
-    let mut busy_branches = BTreeSet::new();
-    let mut raw_failed = Vec::new();
-    for project in projects {
-        for wt in deps.worktrees.list_managed(&project.path)? {
-            if terminals.iter().any(|t| is_busy_status(&t.status_state) && path_inside(&t.cwd, &wt.path)) {
-                busy_branches.insert((project.repo.clone(), wt.branch));
-            }
-        }
-        for pr_status in project.forge.list_failed_open_prs()? {
-            let attempts =
-                deps.ledger.ci_repair_attempts(&project.repo.to_string(), pr_status.pr_number, &pr_status.head_sha)?;
-            raw_failed.push((project.repo.clone(), pr_status, attempts));
-        }
-    }
+) -> Result<PassSummary> {
+    let repos: Vec<RepoId> = projects.iter().map(|project| project.repo.clone()).collect();
+    deps.log.record(&DaemonEvent::PassStarted { projects: &repos })?;
 
-    let repairs = select_ci_repairs(
-        &raw_failed,
-        &busy_branches,
-        config.ci_repair_delay_minutes,
-        config.max_ci_repair_attempts,
-        now_epoch_secs,
-    );
+    let mut snapshot = snapshot::read(config, projects, deps, current_hour, now_epoch_secs)?;
+    let mut summary = PassSummary::default();
+    executor::Executor { config, projects, deps, now_epoch_secs }.run(watchers, &mut snapshot, &mut summary)?;
 
-    for candidate in repairs {
-        let Some(project) = projects.iter().find(|p| p.repo == candidate.repo) else {
-            continue;
-        };
-        let Some((harness, model, effort)) =
-            select_repair_harness(config, active_harnesses, active_repo_counts, &candidate.repo, current_hour)
-        else {
-            break;
-        };
-
-        let slug = format!("pr-{}", candidate.pr_number);
-        let worktree =
-            deps.worktrees.open_or_reuse(&project.path, &project.config.default_branch, &slug, &candidate.head_ref)?;
-        let cargo_target_dir = if project.config.worktree.shared_target_dir {
-            Some(deps.worktrees.shared_target_dir(&project.path))
-        } else {
-            None
-        };
-        let prompt = format_ci_repair_prompt(&candidate, &worktree);
-        let spec = AgentLaunchSpec {
-            name: slug,
-            repo: candidate.repo.clone(),
-            harness: harness.clone(),
-            model: model.clone(),
-            effort: effort.clone(),
-            issue_id: IssueId::GitHub(candidate.pr_number),
-            worktree: worktree.clone(),
-            branch: candidate.head_ref.clone(),
-            prompt,
-            cargo_target_dir,
-        };
-
-        match deps.launcher.launch(&spec)? {
-            LaunchOutcome::Launched { .. } => {
-                deps.ledger.record_ci_repair_attempt(
-                    &candidate.repo.to_string(),
-                    candidate.pr_number,
-                    &candidate.head_sha,
-                    &candidate.workflow_name,
-                    &candidate.failed_at_epoch_secs.to_string(),
-                )?;
-                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == harness) {
-                    h.busy_slots += 1;
-                }
-                *active_repo_counts.entry(candidate.repo.clone()).or_insert(0) += 1;
-                summary.repaired_prs.push(candidate.pr_number);
-            }
-            LaunchOutcome::RateLimited { reason } => {
-                let until = now_epoch_secs.saturating_add(config.default_cooldown_minutes.saturating_mul(60));
-                deps.ledger.set_harness_cooldown(&harness, until, &reason)?;
-                if let Some(h) = active_harnesses.iter_mut().find(|h| h.name == harness) {
-                    h.cooldown_active = true;
-                }
-                summary.rate_limited_harnesses.push(harness);
-            }
-        }
-    }
-    Ok(())
+    summary.paused_repos = snapshot
+        .projects
+        .iter()
+        .filter(|project| project.default_branch_failure.is_some())
+        .map(|project| project.repo.clone())
+        .collect();
+    summary.active_runs = count_active_runs(&snapshot.terminals);
+    Ok(summary)
 }
 
-fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path) -> String {
-    CI_REPAIR_PROMPT_TEMPLATE
-        .replace("{{pr_number}}", &candidate.pr_number.to_string())
-        .replace("{{repo}}", &candidate.repo.to_string())
-        .replace("{{worktree}}", &worktree.display().to_string())
-        .replace("{{branch}}", &candidate.head_ref)
-        .replace("{{head_sha}}", &candidate.head_sha)
-        .replace("{{workflow_name}}", &candidate.workflow_name)
-        .replace("{{outbox}}", &outbox_instructions())
+/// Writes the line that closes a pass: what it did, how long it took, and the latest time the next pass starts.
+///
+/// # Errors
+///
+/// Returns an error if the log cannot be written.
+pub fn record_pass_end(
+    log: &dyn DaemonLog,
+    summary: &PassSummary,
+    took_secs: u64,
+    next_pass_at: Option<u64>,
+) -> Result<()> {
+    log.record(&DaemonEvent::PassFinished { tally: summary.tally(), took_secs, next_pass_at })
+}
+
+/// Hands back `result`, first logging a failure of `call` for `repo`, so the log names what stopped the daemon.
+///
+/// # Errors
+///
+/// Returns the error `result` holds, or the log's own error if the failure cannot be written.
+pub fn log_failure<T>(log: &dyn DaemonLog, repo: Option<&RepoId>, call: &str, result: Result<T>) -> Result<T> {
+    result.or_else(|error| {
+        log.record(&DaemonEvent::CallFailed { repo, call, error: &error })?;
+        Err(error)
+    })
 }
 
 /// Returns the instructions every agent prompt carries for reporting and asking for decisions on the pull request.
@@ -291,7 +164,7 @@ fn outbox_instructions() -> String {
 /// Counts live factory terminals currently executing an agent task.
 #[must_use]
 pub fn count_active_runs(terminals: &[TerminalInfo]) -> usize {
-    terminals.iter().filter(|t| t.labels.contains_key("egregore.harness") && is_busy_status(&t.status_state)).count()
+    terminals.iter().filter(|t| t.labels.contains_key(HARNESS_LABEL) && is_busy_status(&t.status_state)).count()
 }
 
 /// Reason the daemon sleep wait ended and triggered another scheduling pass.
@@ -387,81 +260,6 @@ pub fn sync_sleep_inhibition(inhibitor: &mut dyn SleepInhibitor, active_runs: us
     if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
 }
 
-fn cleanup_finished_worktrees(
-    project: &ProjectHandle<'_>,
-    deps: &DaemonDeps<'_>,
-    terminals: &mut Vec<TerminalInfo>,
-    summary: &mut PassSummary,
-) -> Result<()> {
-    let worktrees = deps.worktrees.list_managed(&project.path)?;
-    for wt in worktrees {
-        let state = project.forge.pr_state_for_branch(&wt.branch)?;
-        if !matches!(state, PullRequestBranchState::Merged | PullRequestBranchState::Closed) {
-            continue;
-        }
-        if deps.worktrees.is_dirty(&wt.path)? {
-            continue;
-        }
-
-        let occupying: Vec<TerminalInfo> =
-            terminals.iter().filter(|t| path_inside(&t.cwd, &wt.path)).cloned().collect();
-        let has_stranger = occupying.iter().any(|t| !t.labels.contains_key("egregore.harness"));
-        if has_stranger {
-            continue;
-        }
-
-        for term in &occupying {
-            deps.launcher.kill_and_remove(&term.address)?;
-        }
-        terminals.retain(|t| !occupying.iter().any(|killed| killed.address == t.address));
-
-        deps.worktrees.remove_worktree(&project.path, &wt.path, &wt.branch)?;
-        summary.cleaned_worktrees.push(wt.path);
-    }
-    Ok(())
-}
-
-fn path_inside(cwd: &Path, root: &Path) -> bool {
-    cwd == root || cwd.starts_with(root)
-}
-
-fn count_active_by_repo(terminals: &[TerminalInfo]) -> BTreeMap<RepoId, usize> {
-    let mut counts = BTreeMap::new();
-    for term in terminals {
-        if is_busy_status(&term.status_state)
-            && let Some(repo_str) = term.labels.get("egregore.repo")
-            && let Ok(repo) = RepoId::parse(repo_str)
-        {
-            *counts.entry(repo).or_insert(0) += 1;
-        }
-    }
-    counts
-}
-
-fn build_harness_states(
-    config: &DaemonConfig,
-    terminals: &[TerminalInfo],
-    ledger: &dyn LedgerStore,
-    now_epoch_secs: u64,
-) -> Result<Vec<ActiveHarnessState>> {
-    let mut states = Vec::with_capacity(config.harnesses.len());
-    for pool in &config.harnesses {
-        let busy_slots = terminals
-            .iter()
-            .filter(|t| {
-                t.labels.get("egregore.harness").is_some_and(|h| h == &pool.name) && is_busy_status(&t.status_state)
-            })
-            .count();
-        let cooldown_active = ledger.is_harness_in_cooldown(&pool.name, now_epoch_secs)?;
-        states.push(ActiveHarnessState { name: pool.name.clone(), busy_slots, cooldown_active });
-    }
-    Ok(states)
-}
-
-fn is_busy_status(status_state: &str) -> bool {
-    !matches!(status_state, "idle" | "done" | "error")
-}
-
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");
 
 fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str, default_branch: &str) -> String {
@@ -479,22 +277,23 @@ fn format_kickoff_prompt(issue: &QueuedIssue, worktree: &Path, branch: &str, def
 mod tests {
     use std::path::Path;
 
-    use egregore_domain::daemon::{CiRepairCandidate, QueuedIssue};
+    use egregore_domain::daemon::{IssueStage, QueuedIssue};
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{IssueId, RepoId};
 
-    use super::{format_ci_repair_prompt, format_kickoff_prompt};
+    use super::format_kickoff_prompt;
 
-    const ASKS_ON_THE_PULL_REQUEST: &str = "When you need a decision from the maintainer, post it as one comment on your \
-        pull request, or on the issue when you have no pull request: give the options and your recommendation. Then \
-        add the `egregore:awaiting-decision` label to the issue and stop.";
-    const OWN_CHOICES_IN_THE_DESCRIPTION: &str =
+    pub(super) const ASKS_ON_THE_PULL_REQUEST: &str = "When you need a decision from the maintainer, post it as one \
+        comment on your pull request, or on the issue when you have no pull request: give the options and your \
+        recommendation. Then add the `egregore:awaiting-decision` label to the issue and stop.";
+    pub(super) const OWN_CHOICES_IN_THE_DESCRIPTION: &str =
         "Record the choices you made on your own in the pull request description.";
 
     fn queued_issue() -> QueuedIssue {
         QueuedIssue {
             repo: RepoId::parse("acme/factory").expect("slug"),
             issue_id: IssueId::GitHub(12),
+            stage: IssueStage::Ready,
             title: "Add a flag".to_owned(),
             priority: Priority::Unset,
             issue_type: None,
@@ -506,11 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn kickoff_prompt_requires_lints_against_the_remote_default_branch() {
+    fn kickoff_prompt_opens_the_pull_request_without_waiting_on_lints() {
         let prompt = format_kickoff_prompt(&queued_issue(), Path::new("/work/acme-12"), "egregore/12-flag", "trunk");
 
-        assert!(prompt.contains("run `egregore lint --base origin/trunk` and change the code until every lint passes"));
-        assert!(prompt.contains("review triage holds a pull request while a lint fails"), "{prompt}");
+        assert!(prompt.contains("once the project's verification passes; the lints do not gate it"), "{prompt}");
+        assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
+        assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
+        assert!(!prompt.contains("until every lint passes"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
@@ -522,23 +323,5 @@ mod tests {
         assert!(prompt.contains(OWN_CHOICES_IN_THE_DESCRIPTION), "{prompt}");
         assert!(prompt.contains("Change only what the issue calls for."), "{prompt}");
         assert!(prompt.contains("Leave files listed in `.agents/protected` alone unless the issue asks"), "{prompt}");
-    }
-
-    #[test]
-    fn ci_repair_prompt_asks_for_decisions_on_the_pull_request() {
-        let candidate = CiRepairCandidate {
-            repo: RepoId::parse("acme/factory").expect("slug"),
-            pr_number: 31,
-            head_sha: "abc123".to_owned(),
-            head_ref: "egregore/12-flag".to_owned(),
-            workflow_name: "CI".to_owned(),
-            failed_at_epoch_secs: 0,
-        };
-
-        let prompt = format_ci_repair_prompt(&candidate, Path::new("/work/acme-12"));
-
-        assert!(prompt.contains(ASKS_ON_THE_PULL_REQUEST), "{prompt}");
-        assert!(prompt.contains(OWN_CHOICES_IN_THE_DESCRIPTION), "{prompt}");
-        assert!(!prompt.contains("{{"), "{prompt}");
     }
 }

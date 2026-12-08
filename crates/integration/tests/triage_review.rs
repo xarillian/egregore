@@ -10,6 +10,7 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::daemon::action::ActionKey;
 use egregore_domain::error::Error;
 use std::cell::RefCell;
 
@@ -89,7 +90,7 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_enables_squash_merge(
         ("GET", p) if p.contains("/actions/runs") => (
             200,
             serde_json::json!({
-                "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T10:00:00Z" }]
+                "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T10:00:00Z" }]
             })
             .to_string(),
         ),
@@ -220,7 +221,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
         ("GET", p) if p.contains("/actions/runs") => (
             200,
             serde_json::json!({
-                "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T10:00:00Z" }]
+                "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/2", "conclusion": "success", "created_at": "2026-12-04T10:00:00Z" }]
             })
             .to_string(),
         ),
@@ -450,7 +451,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
         ("GET", p) if p.contains("/actions/runs") => (
             200,
             serde_json::json!({
-                "workflow_runs": [{ "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T10:00:00Z" }]
+                "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "failure", "created_at": "2026-12-04T10:00:00Z" }]
             })
             .to_string(),
         ),
@@ -539,7 +540,7 @@ fn stale_bypass_label_before_ci_does_not_pass_and_jev_hold_posts_table() {
         ("GET", p) if p.contains("/actions/runs") => (
             200,
             serde_json::json!({
-                "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T11:00:00Z" }]
+                "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/4", "conclusion": "success", "created_at": "2026-12-04T11:00:00Z" }]
             })
             .to_string(),
         ),
@@ -690,7 +691,8 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
     repo.git(&["checkout", "--quiet", "main"])?;
 
     let head_clone = head_sha.clone();
-    let github_server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+    let github_server = MockServer::start(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/xarillian/egregore/pulls/42") => with_auto_merge(&pr_payload(&PrFixture {
             number: 42,
             author: "xarillian",
@@ -703,7 +705,7 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
         ("GET", p) if p.contains("/actions/runs") => (
             200,
             serde_json::json!({
-                "workflow_runs": [{ "name": "CI", "conclusion": ci_conclusion, "created_at": "2026-12-04T10:00:00Z" }]
+                "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/5", "conclusion": ci_conclusion, "created_at": "2026-12-04T10:00:00Z" }]
             })
             .to_string(),
         ),
@@ -733,6 +735,7 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
         ),
         ("POST", p) if p.starts_with("/repos/xarillian/egregore/statuses/") => (commit_status, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
+    }
     })?;
     Ok((repo, head_sha, github_server))
 }
@@ -1013,6 +1016,26 @@ impl LedgerStore for VerdictLedger {
         _workflow: &str,
         _failed_at: &str,
     ) -> Result<u32, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn is_action_applied(&self, _key: &ActionKey) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_action(&self, _key: &ActionKey, _applied_at: u64) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn count_actions(&self, _kind: &str, _subject: &str) -> Result<u64, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn last_pass_at(&self) -> Result<Option<u64>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_pass(&self, _at: u64) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 

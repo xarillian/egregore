@@ -29,16 +29,19 @@ impl WorktreeManager for LocalWorktreeManager {
 
         let mut managed = Vec::new();
         let mut current_path: Option<PathBuf> = None;
+        let mut current_head = String::new();
 
         for line in output.lines() {
             if let Some(path_str) = line.strip_prefix("worktree ") {
                 current_path = Some(PathBuf::from(path_str));
+            } else if let Some(head) = line.strip_prefix("HEAD ") {
+                head.clone_into(&mut current_head);
             } else if let Some(branch_ref) = line.strip_prefix("branch ")
                 && let Some(wt_path) = current_path.take()
                 && wt_path.starts_with(&worktree_root)
             {
                 let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref).to_owned();
-                managed.push(ManagedWorktree { path: wt_path, branch });
+                managed.push(ManagedWorktree { path: wt_path, branch, head: current_head.clone() });
             } else if line.is_empty() {
                 current_path = None;
             }

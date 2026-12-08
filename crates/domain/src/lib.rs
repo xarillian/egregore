@@ -5,6 +5,7 @@
 pub mod attribution;
 pub mod config;
 pub mod daemon;
+pub mod daemon_log;
 pub mod decision;
 pub mod diff;
 pub mod error;

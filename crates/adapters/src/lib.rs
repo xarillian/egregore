@@ -4,6 +4,7 @@
 //! harnesses, git, and SQLite.
 
 pub mod chorus;
+pub mod daemon_log;
 pub mod email;
 pub mod git;
 pub mod github;
@@ -15,6 +16,15 @@ pub mod ledger;
 pub mod linear;
 pub mod sleep;
 pub mod worktree;
+
+/// Formats Unix epoch seconds as an RFC 3339 UTC date-time, such as `2026-12-04T12:00:00Z`.
+pub(crate) fn format_rfc3339_utc(epoch_secs: u64) -> egregore_domain::error::Result<String> {
+    use egregore_domain::error::Error;
+    let secs = i64::try_from(epoch_secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
+    let timestamp =
+        jiff::Timestamp::from_second(secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;
+    Ok(timestamp.to_string())
+}
 
 /// Parses an RFC 3339 / ISO-8601 UTC date-time prefix (`YYYY-MM-DDTHH:MM:SS...`) into Unix epoch seconds.
 pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {

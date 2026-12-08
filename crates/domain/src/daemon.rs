@@ -9,9 +9,13 @@ use serde::Deserialize;
 
 use crate::decision::DecisionConfig;
 use crate::error::{Error, Result};
-use crate::labels::Priority;
+use crate::labels::{EgregoreLabel, Priority};
 use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
+
+pub mod action;
+pub mod snapshot;
+pub mod watchers;
 
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -194,11 +198,42 @@ impl DaemonConfig {
     }
 }
 
-/// Ready, unblocked issue candidate collected from a project's tracker.
+/// Where an open issue stands in egregore's lifecycle, ordered from first to last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IssueStage {
+    Triage,
+    UnderSpecified,
+    Ready,
+    InProgress,
+}
+
+impl IssueStage {
+    /// Every stage, from first to last.
+    pub const ALL: [Self; 4] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress];
+
+    /// Returns the `egregore:*` label that marks this stage on GitHub and GitLab.
+    #[must_use]
+    pub const fn label(self) -> EgregoreLabel {
+        match self {
+            Self::Triage => EgregoreLabel::Triage,
+            Self::UnderSpecified => EgregoreLabel::UnderSpecified,
+            Self::Ready => EgregoreLabel::Implementation,
+            Self::InProgress => EgregoreLabel::InProgress,
+        }
+    }
+
+    /// Reads the stage from an issue's labels, taking the last stage when several labels are present.
+    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        labels.into_iter().filter_map(|name| Self::ALL.into_iter().find(|stage| stage.label().name() == name)).max()
+    }
+}
+
+/// Open issue at an egregore stage, collected from a project's tracker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedIssue {
     pub repo: RepoId,
     pub issue_id: IssueId,
+    pub stage: IssueStage,
     pub title: String,
     pub priority: Priority,
     pub issue_type: Option<IssueType>,
@@ -230,9 +265,12 @@ pub struct DispatchPlan {
 pub struct CiRepairCandidate {
     pub repo: RepoId,
     pub pr_number: u64,
+    /// Which repair of this head commit this would be, counting from 1.
+    pub attempt: u32,
     pub head_sha: String,
     pub head_ref: String,
     pub workflow_name: String,
+    pub run_url: String,
     pub failed_at_epoch_secs: u64,
 }
 
@@ -262,9 +300,11 @@ pub fn select_ci_repairs(
         selected.push(CiRepairCandidate {
             repo: repo.clone(),
             pr_number: status.pr_number,
+            attempt: attempts.saturating_add(1),
             head_sha: status.head_sha.clone(),
             head_ref: status.head_ref.clone(),
             workflow_name: status.workflow_name.clone(),
+            run_url: status.run_url.clone(),
             failed_at_epoch_secs: status.failed_at_epoch_secs,
         });
     }
@@ -417,7 +457,7 @@ const fn default_digest_enabled() -> bool {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{ActiveHarnessState, DaemonConfig, QueuedIssue, select_next_dispatch};
+    use super::{ActiveHarnessState, DaemonConfig, IssueStage, QueuedIssue, select_next_dispatch};
     use crate::labels::Priority;
     use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
     use crate::triage::issue_rules::IssueType;
@@ -464,6 +504,7 @@ effort = "low"
             QueuedIssue {
                 repo: other.clone(),
                 issue_id: IssueId::GitHub(1),
+                stage: IssueStage::Ready,
                 title: "Red branch issue".into(),
                 priority: Priority::P0,
                 issue_type: Some(IssueType::Bug),
@@ -475,6 +516,7 @@ effort = "low"
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(2),
+                stage: IssueStage::Ready,
                 title: "Blocked p0".into(),
                 priority: Priority::P0,
                 issue_type: Some(IssueType::Feature),
@@ -486,6 +528,7 @@ effort = "low"
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(3),
+                stage: IssueStage::Ready,
                 title: "Docs task".into(),
                 priority: Priority::P2,
                 issue_type: Some(IssueType::Docs),
@@ -497,6 +540,7 @@ effort = "low"
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(4),
+                stage: IssueStage::Ready,
                 title: "High priority feature".into(),
                 priority: Priority::P1,
                 issue_type: Some(IssueType::Feature),
@@ -545,6 +589,7 @@ effort = "low"
             head_sha: format!("sha-{pr}"),
             head_ref: branch.to_owned(),
             workflow_name: wf.to_owned(),
+            run_url: format!("https://ci.example/runs/{pr}"),
             failed_at_epoch_secs: failed_at,
             has_newer_run: newer,
         };
@@ -567,6 +612,18 @@ effort = "low"
         let selected = select_ci_repairs(&candidates, &busy, 10, 2, now);
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].pr_number, 6);
+    }
+
+    #[test]
+    fn an_issue_stage_comes_from_its_lifecycle_label_and_the_last_stage_wins() {
+        assert_eq!(IssueStage::from_labels(["p1", "egregore:triage"]), Some(IssueStage::Triage));
+        assert_eq!(IssueStage::from_labels(["egregore:under-specified"]), Some(IssueStage::UnderSpecified));
+        assert_eq!(
+            IssueStage::from_labels(["egregore:implementation", "egregore:in-progress"]),
+            Some(IssueStage::InProgress)
+        );
+        assert_eq!(IssueStage::from_labels(["egregore:implementation"]), Some(IssueStage::Ready));
+        assert_eq!(IssueStage::from_labels(["egregore:bypass", "p0"]), None);
     }
 
     #[test]

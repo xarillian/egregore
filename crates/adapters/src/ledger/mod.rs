@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use egregore_domain::daemon::action::ActionKey;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierOverrideStat, DigestSnapshot, LedgerStore, OverrideRecord, RunRecord, SnagInput, SnagKind, SnagRecord,
@@ -84,6 +85,18 @@ CREATE TABLE IF NOT EXISTS snags (
     github_issue_number INTEGER,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS daemon_actions (
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    event TEXT NOT NULL,
+    applied_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, subject, event)
+);
+
+CREATE TABLE IF NOT EXISTS daemon_passes (
+    snapshot_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS digests (
@@ -342,6 +355,56 @@ impl LedgerStore for SqliteLedger {
         u32::try_from(updated).map_err(|err| Error::Database(format!("repair attempt count overflow: {err}")))
     }
 
+    fn is_action_applied(&self, key: &ActionKey) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM daemon_actions WHERE kind = ?1 AND subject = ?2 AND event = ?3)",
+                params![key.kind, key.subject, key.event],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))
+    }
+
+    fn record_action(&self, key: &ActionKey, applied_at: u64) -> Result<()> {
+        let applied_at = epoch_to_sql(applied_at)?;
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO daemon_actions (kind, subject, event, applied_at) VALUES (?1, ?2, ?3, ?4)",
+                params![key.kind, key.subject, key.event, applied_at],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
+    fn count_actions(&self, kind: &str, subject: &str) -> Result<u64> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM daemon_actions WHERE kind = ?1 AND subject = ?2",
+                params![kind, subject],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        u64::try_from(count).map_err(|err| Error::Database(format!("negative action count: {err}")))
+    }
+
+    fn last_pass_at(&self) -> Result<Option<u64>> {
+        let latest: Option<i64> = self
+            .conn
+            .query_row("SELECT MAX(snapshot_at) FROM daemon_passes", [], |r| r.get(0))
+            .map_err(|err| Error::Database(err.to_string()))?;
+        latest
+            .map(|at| u64::try_from(at).map_err(|err| Error::Database(format!("negative pass time: {err}"))))
+            .transpose()
+    }
+
+    fn record_pass(&self, at: u64) -> Result<()> {
+        self.conn
+            .execute("INSERT INTO daemon_passes (snapshot_at) VALUES (?1)", params![epoch_to_sql(at)?])
+            .map_err(|err| Error::Database(err.to_string()))?;
+        Ok(())
+    }
+
     fn upsert_snag(&self, fingerprint: &str, input: &SnagInput) -> Result<SnagRecord> {
         let row = self
             .conn
@@ -486,11 +549,47 @@ fn parse_snag_kind(raw: &str) -> SnagKind {
     if raw.eq_ignore_ascii_case("improvement") { SnagKind::Improvement } else { SnagKind::Repair }
 }
 
+fn epoch_to_sql(epoch_secs: u64) -> Result<i64> {
+    i64::try_from(epoch_secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))
+}
+
 #[cfg(test)]
 mod tests {
+    use egregore_domain::daemon::action::ActionKey;
     use egregore_domain::ports::{ClassifierOverrideStat, LedgerStore, OverrideRecord, TriageVerdictRecord};
 
     use super::SqliteLedger;
+
+    fn claim(subject: &str, episode: u64) -> ActionKey {
+        ActionKey { kind: "claim", subject: subject.to_owned(), event: format!("episode {episode}") }
+    }
+
+    #[test]
+    fn an_applied_action_is_known_by_its_exact_key_and_counted_per_subject() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let first = claim("acme/app #7", 0);
+
+        ledger.record_action(&first, 100).expect("record");
+        ledger.record_action(&first, 200).expect("recording again is harmless");
+        ledger.record_action(&claim("acme/app #7", 1), 300).expect("record next episode");
+
+        assert!(ledger.is_action_applied(&first).expect("query"));
+        assert!(!ledger.is_action_applied(&claim("acme/app #8", 0)).expect("query other subject"));
+        assert!(!ledger.is_action_applied(&ActionKey { kind: "launch", ..first }).expect("query other kind"));
+        assert_eq!(ledger.count_actions("claim", "acme/app #7").expect("count"), 2);
+        assert_eq!(ledger.count_actions("claim", "acme/app #70").expect("count"), 0);
+    }
+
+    #[test]
+    fn the_last_pass_is_the_latest_recorded_snapshot() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        assert_eq!(ledger.last_pass_at().expect("empty"), None);
+
+        ledger.record_pass(500).expect("record");
+        ledger.record_pass(800).expect("record");
+
+        assert_eq!(ledger.last_pass_at().expect("latest"), Some(800));
+    }
 
     #[test]
     fn records_verdicts_and_aggregates_classifier_override_stats() {

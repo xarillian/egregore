@@ -1,5 +1,6 @@
 //! GitLab REST v4 adapter implementing [`CodeForge`] and [`IssueTracker`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -8,16 +9,17 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use egregore_domain::config::{AutoMergeMode, ForgeConfig};
-use egregore_domain::daemon::QueuedIssue;
+use egregore_domain::daemon::{IssueStage, QueuedIssue};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchRuleset, CiRun, CodeForge, CommentAuthorKind, CommitStatusRequest, CreatedPullRequest, IssueComment,
-    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, OpenPrCiStatus, PrReview, PullRequest,
-    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, TrackerIssue,
+    BranchRuleset, CiFailure, CiRun, ClosedPullRequest, CodeForge, CommentAuthorKind, CommitStatusRequest,
+    CreatedPullRequest, HeadCi, IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker,
+    IssueTransition, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel,
+    RepoId, RequiredCheck, StatusVerdict, TrackerIssue,
 };
 use egregore_domain::triage::issue_rules::IssueType;
-use egregore_domain::triage::review_rules::CheckConclusion;
+use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
@@ -183,6 +185,68 @@ fn read_json_response<T: DeserializeOwned>(
     response.body_mut().read_json().map_err(|err| Error::Forge(format!("invalid JSON on {method} {path}: {err}")))
 }
 
+/// Reads the parts of an open merge request that live beside it: its head pipeline, review triage verdict, and notes.
+impl GitLabAdapter {
+    fn head_ci(&self, sha: &str) -> Result<HeadCi> {
+        let project = self.encoded_project();
+        let pipelines: Vec<GitLabPipeline> =
+            self.rest_get(&format!("/projects/{project}/pipelines?sha={sha}&per_page=20"))?;
+        let has_newer_run = pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
+        let Some(latest) =
+            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
+        else {
+            return Ok(HeadCi::Unfinished);
+        };
+        match latest.status.as_str() {
+            "success" => Ok(HeadCi::Passed),
+            "failed" => {
+                let failed_at = latest.updated_at.as_deref().unwrap_or(&latest.created_at);
+                let failed_at_epoch_secs = crate::parse_rfc3339_epoch_secs(failed_at)
+                    .ok_or_else(|| Error::Forge(format!("pipeline {} has an unreadable time", latest.web_url)))?;
+                Ok(HeadCi::Failed(CiFailure {
+                    workflow_name: "CI".to_owned(),
+                    run_url: latest.web_url,
+                    failed_at_epoch_secs,
+                    has_newer_run,
+                }))
+            }
+            _ => Ok(HeadCi::Other(latest.status)),
+        }
+    }
+
+    fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
+        let project = self.encoded_project();
+        let name = percent_encode_component(REVIEW_TRIAGE);
+        let path = format!("/projects/{project}/repository/commits/{sha}/statuses?name={name}&all=true");
+        let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
+        Ok(statuses
+            .into_iter()
+            .max_by_key(|status| status.id)
+            .map(|status| StatusVerdict { state: status.status, description: status.description.unwrap_or_default() }))
+    }
+
+    fn mr_comments_since(&self, iid: u64, since: u64) -> Result<Vec<IssueComment>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{iid}/notes?sort=desc&order_by=created_at&per_page=100");
+        let notes: Vec<GitLabNote> = self.rest_get(&path)?;
+        Ok(notes
+            .into_iter()
+            .filter(|note| !note.system)
+            .filter(|note| crate::parse_rfc3339_epoch_secs(&note.created_at).is_some_and(|at| at >= since))
+            .map(|note| IssueComment {
+                author: note.author.username,
+                body: note.body,
+                created_at: note.created_at,
+                author_kind: if note.author.bot == Some(true) {
+                    CommentAuthorKind::Bot
+                } else {
+                    CommentAuthorKind::Human
+                },
+            })
+            .collect())
+    }
+}
+
 impl IssueTracker for GitLabAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
         let iid = Self::require_gitlab_iid(id)?;
@@ -224,19 +288,29 @@ impl IssueTracker for GitLabAdapter {
         })
     }
 
-    fn list_ready_issues(&self) -> Result<Vec<QueuedIssue>> {
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let project = self.encoded_project();
-        let label = percent_encode_component(EgregoreLabel::Implementation.name());
-        let path = format!("/projects/{project}/issues?state=opened&labels={label}&per_page=100");
-        let raw: Vec<GitLabIssue> = self.rest_get(&path)?;
-        let mut out = Vec::with_capacity(raw.len());
-        for issue in raw {
+        // GitLab's `labels` filter matches issues carrying every label given, so each stage is its own query.
+        let mut by_iid = BTreeMap::new();
+        for stage in IssueStage::ALL {
+            let label = percent_encode_component(stage.label().name());
+            let path = format!("/projects/{project}/issues?state=opened&labels={label}&per_page=100");
+            let raw: Vec<GitLabIssue> = self.rest_get(&path)?;
+            by_iid.extend(raw.into_iter().map(|issue| (issue.iid, issue)));
+        }
+        let mut out = Vec::with_capacity(by_iid.len());
+        for issue in by_iid.into_values() {
+            let Some(stage) = IssueStage::from_labels(issue.labels.iter().map(String::as_str)) else {
+                continue;
+            };
             let priority = Priority::from_labels(issue.labels.iter().map(String::as_str));
             let issue_type = infer_issue_type(&issue.labels, issue.issue_type.as_deref());
-            let open_blockers = self.list_open_blockers(issue.iid)?;
+            let open_blockers =
+                if stage == IssueStage::Ready { self.list_open_blockers(issue.iid)? } else { Vec::new() };
             out.push(QueuedIssue {
                 repo: self.repo.clone(),
                 issue_id: IssueId::GitLab(issue.iid),
+                stage,
                 title: issue.title,
                 priority,
                 issue_type,
@@ -249,9 +323,11 @@ impl IssueTracker for GitLabAdapter {
         Ok(out)
     }
 
-    fn claim_issue(&self, id: &IssueId) -> Result<()> {
+    fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
-        self.update_issue_labels(iid, &[EgregoreLabel::InProgress.name()], &[EgregoreLabel::Implementation.name()])
+        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
+        self.update_issue_labels(iid, &[added], &[removed])?;
+        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
     }
 
     fn mark_ready(&self, id: &IssueId) -> Result<()> {
@@ -379,17 +455,13 @@ impl CodeForge for GitLabAdapter {
             .map(|p| CiRun { conclusion: map_pipeline_conclusion(&p.status), created_at: p.created_at }))
     }
 
-    fn default_branch_ci_green(&self, branch: &str) -> Result<bool> {
+    fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let project = self.encoded_project();
         let enc_branch = percent_encode_component(branch);
         let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
-        let Some(latest) =
-            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
-        else {
-            return Ok(true);
-        };
-        Ok(latest.status == "success")
+        let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"));
+        Ok(latest.filter(|p| p.status != "success").map(|p| p.web_url))
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
@@ -409,38 +481,49 @@ impl CodeForge for GitLabAdapter {
         Ok(PullRequestBranchState::None)
     }
 
-    fn list_failed_open_prs(&self) -> Result<Vec<OpenPrCiStatus>> {
+    fn list_open_pull_requests(&self, comments_since: Option<u64>) -> Result<Vec<OpenPullRequest>> {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/merge_requests?state=opened&per_page=50");
         let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(open_mrs.len());
         for mr in open_mrs {
-            let pipes_path = format!("/projects/{project}/pipelines?sha={}&per_page=20", mr.sha);
-            let pipelines: Vec<GitLabPipeline> = self.rest_get(&pipes_path)?;
-            let has_newer_run =
-                pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
-            let Some(latest_completed) =
-                pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
-            else {
-                continue;
+            let new_comments = match comments_since {
+                Some(since) => self.mr_comments_since(mr.iid, since)?,
+                None => Vec::new(),
             };
-            if latest_completed.status != "failed" {
-                continue;
-            }
-            let ts = latest_completed.updated_at.as_deref().unwrap_or(&latest_completed.created_at);
-            let Some(failed_at_epoch_secs) = crate::parse_rfc3339_epoch_secs(ts) else {
-                continue;
-            };
-            out.push(OpenPrCiStatus {
-                pr_number: mr.iid,
+            out.push(OpenPullRequest {
+                number: mr.iid,
+                ci: self.head_ci(&mr.sha)?,
+                review_triage: self.review_triage_verdict(&mr.sha)?,
+                new_comments,
+                labels: mr.labels,
                 head_sha: mr.sha,
                 head_ref: mr.source_branch,
-                workflow_name: "CI".to_owned(),
-                failed_at_epoch_secs,
-                has_newer_run,
             });
         }
         Ok(out)
+    }
+
+    fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
+        let project = self.encoded_project();
+        let after = percent_encode_component(&crate::format_rfc3339_utc(since)?);
+        let path = format!("/projects/{project}/merge_requests?state=all&updated_after={after}&per_page=50");
+        let mrs: Vec<GitLabUpdatedMr> = self.rest_get(&path)?;
+        let ended_since = |at: Option<&str>| at.and_then(crate::parse_rfc3339_epoch_secs).is_some_and(|at| at >= since);
+        Ok(mrs
+            .into_iter()
+            .filter(|mr| match mr.state.as_str() {
+                "merged" => ended_since(mr.merged_at.as_deref()),
+                "closed" => ended_since(mr.closed_at.as_deref()),
+                _ => false,
+            })
+            .map(|mr| ClosedPullRequest {
+                number: mr.iid,
+                merged: mr.state == "merged",
+                head_ref: mr.source_branch,
+                labels: mr.labels,
+            })
+            .collect())
     }
 
     fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
@@ -651,6 +734,26 @@ struct GitLabOpenMr {
     iid: u64,
     sha: String,
     source_branch: String,
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabUpdatedMr {
+    iid: u64,
+    state: String,
+    source_branch: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    merged_at: Option<String>,
+    closed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabCommitStatus {
+    id: u64,
+    status: String,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -686,6 +789,7 @@ struct GitLabLabelEvent {
 #[derive(Debug, Deserialize)]
 struct GitLabPipeline {
     status: String,
+    web_url: String,
     created_at: String,
     updated_at: Option<String>,
 }

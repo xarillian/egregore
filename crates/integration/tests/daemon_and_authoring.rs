@@ -21,12 +21,13 @@ use egregore_domain::ports::{
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
-    DaemonDeps, ProjectHandle, WaitOptions, WakeReason, run_pass, sync_sleep_inhibition, wait_for_next_pass,
+    DaemonDeps, ProjectHandle, WaitOptions, WakeReason, record_pass_end, run_pass, sync_sleep_inhibition,
+    wait_for_next_pass,
 };
 use egregore_engine::lint::LintDeps;
 use support::{
-    ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, lint_deps_without_model,
-    linted_repo_with_change, no_fallback, write_standard_classifiers,
+    ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
+    lint_deps_without_model, linted_repo_with_change, no_fallback, stamped_lines, write_standard_classifiers,
 };
 
 #[test]
@@ -113,7 +114,7 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
 }
 
 #[test]
-fn daemon_pass_cleans_merged_worktrees_skips_red_branch_and_fails_over_on_rate_limit() {
+fn daemon_pass_cleans_merged_worktrees_skips_red_branch_fails_over_on_rate_limit_and_logs_each_action() {
     let origin_bare = TempRepo::new("daemon-origin").expect("bare");
     origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
 
@@ -152,7 +153,7 @@ case "$cmd" in
     exit 0
     ;;
   get)
-    echo '{"parent":null,"status":{"state":"working","msg":"active"},"labels":{}}'
+    echo '{"address":"t42","parent":null,"status":{"state":"working","msg":"active"},"labels":{}}'
     ;;
   kill|rm)
     exit 0
@@ -165,11 +166,11 @@ esac
         // Default branch CI checks
         ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=20") => (
             200,
-            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", "/repos/xarillian/red/actions/runs?branch=main&per_page=20") => (
             200,
-            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "failure", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.com/xarillian/red/actions/runs/7", "conclusion": "failure", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         // PR states for cleanup
         ("GET", p) if p.contains("/repos/xarillian/green/pulls") && p.contains("issue-1") => (
@@ -194,7 +195,7 @@ esac
                                     "title": "Blocked p0",
                                     "createdAt": "2026-12-01T00:00:00Z",
                                     "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p0" }] },
+                                    "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] }
                                 },
                                 {
@@ -202,7 +203,7 @@ esac
                                     "title": "Eligible p1",
                                     "createdAt": "2026-12-02T00:00:00Z",
                                     "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p1" }] },
+                                    "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
                                     "blockedBy": { "nodes": [] }
                                 }
                             ]
@@ -283,10 +284,12 @@ default_effort = "high"
 
     let launcher =
         HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger };
+    let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
+    let log = daemon_log_in(&work_green.path).expect("daemon log");
+    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
+    record_pass_end(&log, &summary, 4, Some(1_700_000_300)).expect("pass end");
 
     assert_eq!(summary.cleaned_worktrees, vec![clean_wt.clone()]);
     assert!(!clean_wt.exists());
@@ -301,6 +304,46 @@ default_effort = "high"
     // Cooldown persisted in SQLite for claude
     use egregore_domain::ports::LedgerStore;
     assert!(ledger.is_harness_in_cooldown("claude", 1_700_000_100).expect("cooldown"));
+
+    let stdout = std::fs::read_to_string(work_green.path.join("stdout")).expect("stdout");
+    let log_file = std::fs::read_to_string(work_green.path.join("state/egregore/daemon.log")).expect("log file");
+    assert_eq!(stdout, log_file);
+    let lines = stamped_lines(&stdout);
+    assert!(lines.iter().all(|(stamp, _)| is_local_time(stamp)), "{stdout}");
+    let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
+    assert_eq!(messages.len(), 7, "{stdout}");
+    assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
+    assert_eq!(
+        messages[1],
+        format!("Removed worktree {} (branch egregore/issue-1) because its pull request merged.", clean_wt.display())
+    );
+    assert_eq!(
+        messages[2],
+        "Paused dispatch to xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
+    );
+    let (until, reason) = messages[3]
+        .strip_prefix("Rate-limited claude until ")
+        .and_then(|rest| rest.split_once(": "))
+        .expect("rate limit line");
+    assert!(is_local_time(until), "{until}");
+    assert_eq!(reason, "429 rate limit exceeded");
+    assert_eq!(
+        messages[4],
+        "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (issue-11) with antigravity, model \
+         gemini-4-neon, effort high, on branch egregore/issue-11."
+    );
+    assert_eq!(
+        messages[5],
+        "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
+    );
+    let next_pass = messages[6]
+        .strip_prefix(
+            "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
+             active. Next pass by ",
+        )
+        .and_then(|rest| rest.strip_suffix('.'))
+        .expect("pass end line");
+    assert!(is_local_time(next_pass), "{next_pass}");
 }
 
 #[test]
@@ -320,14 +363,14 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
     create_executable_script(
         &work.path,
         "fake_hc.sh",
-        "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[]}' ;;\n  get) echo '{\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
+        "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[]}' ;;\n  get) echo '{\"address\":\"t5q\",\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
     )
     .expect("fake hc");
 
     let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/billing/actions/runs?branch=main&per_page=20") => (
             200,
-            serde_json::json!({ "workflow_runs": [{ "name": "CI", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
+            serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -343,6 +386,7 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
                 "priority": 2,
                 "createdAt": "2026-12-02T00:00:00Z",
                 "branchName": "ops-7-ready-work",
+                "state": { "name": "Agent Queue" },
                 "labels": { "nodes": [] },
                 "inverseRelations": { "nodes": [] }
             }] } })
@@ -393,7 +437,8 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
         Duration::from_millis(20),
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger };
+    let log = daemon_log_in(&work.path).expect("daemon log");
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
 
@@ -405,6 +450,55 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
     assert!(listed.body.contains("Agent Queue"), "lists the ready state: {}", listed.body);
     let claim = requests.iter().find(|r| r.body.contains("issueUpdate")).expect("claim");
     assert!(claim.body.contains("st-in-progress"), "claims into the claimed state: {}", claim.body);
+    let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("stdout");
+    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
+    assert!(messages.iter().any(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")), "{stdout}");
+    assert!(messages.iter().any(|m| m == "Moved acme/billing OPS-7 to In Progress."), "{stdout}");
+}
+
+#[test]
+fn daemon_pass_logs_the_failed_call_that_stops_it() {
+    let work = TempRepo::new("daemon-failure").expect("work repo");
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
+    work.init_git_with_base("main").expect("init base");
+    create_executable_script(&work.path, "fake_hc.sh", "#!/usr/bin/env sh\necho '{\"terminals\":[]}'\n")
+        .expect("fake hc");
+    let github_server = MockServer::start(|_req| (500, r#"{"message":"Server Error"}"#.to_owned())).expect("mock");
+    let daemon_cfg =
+        DaemonConfig::parse(&format!("[[projects]]\nrepo = \"xarillian/green\"\npath = \"{}\"\n", work.path.display()))
+            .expect("daemon cfg");
+    let repo = RepoId::parse("xarillian/green").expect("repo");
+    let forge = GitHubAdapter::with_urls(
+        repo.clone(),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let projects = [ProjectHandle {
+        repo,
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("cfg"),
+        tracker: &forge,
+        forge: &forge,
+    }];
+    let launcher = HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(20),
+    );
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&work.path).expect("daemon log");
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect_err("the forge fails");
+
+    let stdout = std::fs::read_to_string(work.path.join("stdout")).expect("stdout");
+    let messages: Vec<String> = stamped_lines(&stdout).into_iter().map(|(_, message)| message).collect();
+    assert_eq!(
+        messages.last().map(String::as_str),
+        Some(format!("Stopping: read default branch CI failed for xarillian/green: {error}").as_str()),
+        "{stdout}"
+    );
 }
 
 #[test]

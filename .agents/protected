@@ -7,4 +7,3 @@ clippy.toml
 rustfmt.toml
 rust-toolchain.toml
 .github/
-docs/SPEC.md

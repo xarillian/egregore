@@ -67,7 +67,7 @@ auto_merge = "squash"
             (200, "[]".to_owned())
         }
         ("GET", p) if p.starts_with("/projects/acme%2Fplatform%2Fpayments/pipelines?sha=") => {
-            (200, serde_json::json!([{ "status": "success", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
+            (200, serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/pipelines/1", "created_at": "2026-12-04T00:00:00Z" }]).to_string())
         }
         ("POST", p) if p.starts_with("/projects/acme%2Fplatform%2Fpayments/statuses/") => (201, "{}".to_owned()),
         ("PUT", "/projects/acme%2Fplatform%2Fpayments/merge_requests/14/merge") => (200, "{}".to_owned()),
