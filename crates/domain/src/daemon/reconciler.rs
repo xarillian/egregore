@@ -11,12 +11,14 @@ use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::Slots;
 use crate::daemon::stall::StallWatch;
-use crate::daemon::world::{HARNESS_LABEL, Observed, ProjectWorld, StackedPullRequest, WorktreeState, WorldView};
+use crate::daemon::world::{
+    HARNESS_LABEL, Observed, ProjectWorld, STAGE_LABEL, StackedPullRequest, WorktreeState, WorldView,
+};
 use crate::daemon::{
     DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs, select_issue_harness,
     select_next_dispatch, waiting_issues,
 };
-use crate::daemon_log::CleanupReason;
+use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::EgregoreLabel;
 use crate::ports::{
     AgentStage, BranchPullRequestState, ClosedPullRequest, HeadCi, IssueId, OpenPrCiStatus, OpenPullRequest,
@@ -137,7 +139,14 @@ fn removal_intent(world: &WorldView<'_>, repo: &RepoId, state: &WorktreeState) -
     if occupying.iter().any(|t| !t.labels.contains_key(HARNESS_LABEL)) {
         return None;
     }
-    let terminals = occupying.iter().map(|t| t.address.clone()).collect();
+    let terminals = occupying
+        .iter()
+        .map(|t| ClosedTerminal {
+            address: t.address.clone(),
+            sigil: t.name.clone(),
+            stage: t.labels.get(STAGE_LABEL).cloned(),
+        })
+        .collect();
     Some(Intent::remove_worktree(repo.clone(), state.worktree.clone(), reason, terminals))
 }
 
@@ -587,7 +596,7 @@ mod tests {
         SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
-    use crate::daemon_log::CleanupReason;
+    use crate::daemon_log::{CleanupReason, ClosedTerminal};
     use crate::labels::{EgregoreLabel, Priority};
     use crate::ports::Mergeability;
     use crate::ports::{
@@ -681,7 +690,10 @@ default_effort = "high"
                     name: Some("agent".to_owned()),
                     cwd: PathBuf::from("/wt/merged"),
                     status_state: "done".to_owned(),
-                    labels: BTreeMap::from([(HARNESS_LABEL.to_owned(), "claude".to_owned())]),
+                    labels: BTreeMap::from([
+                        (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+                        (STAGE_LABEL.to_owned(), "implement".to_owned()),
+                    ]),
                     activity: TerminalActivity::default(),
                 },
                 TerminalInfo {
@@ -715,7 +727,11 @@ default_effort = "high"
                     head: "head-merged".to_owned(),
                 },
                 reason: CleanupReason::PullRequestMerged,
-                terminals: vec!["t-agent".to_owned()],
+                terminals: vec![ClosedTerminal {
+                    address: "t-agent".to_owned(),
+                    sigil: Some("agent".to_owned()),
+                    stage: Some("implement".to_owned()),
+                }],
             }
         );
     }
@@ -1019,7 +1035,11 @@ default_effort = "high"
                     head: "head-solved".to_owned(),
                 },
                 reason: CleanupReason::IssueResolved,
-                terminals: vec!["t-agent".to_owned()],
+                terminals: vec![ClosedTerminal {
+                    address: "t-agent".to_owned(),
+                    sigil: Some("agent".to_owned()),
+                    stage: None
+                }],
             }]
         );
     }

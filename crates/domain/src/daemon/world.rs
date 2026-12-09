@@ -9,6 +9,7 @@ use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
+use crate::daemon_log::ClosedTerminal;
 use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use crate::ports::{
     ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue,
@@ -572,10 +573,10 @@ pub struct PassOverlay {
 
 impl PassOverlay {
     /// Marks a worktree and its occupied terminals as removed in this pass.
-    pub fn remove_worktree(&mut self, repo: &RepoId, path: &Path, killed: &[String]) {
+    pub fn remove_worktree(&mut self, repo: &RepoId, path: &Path, killed: &[ClosedTerminal]) {
         self.removed_worktrees.insert((repo.clone(), path.to_path_buf()));
-        for address in killed {
-            self.killed_terminals.insert(address.clone());
+        for terminal in killed {
+            self.killed_terminals.insert(terminal.address.clone());
         }
     }
 
@@ -904,9 +905,9 @@ mod tests {
     };
 
     use super::{
-        AgentStatusChange, CiBaseline, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
-        PULL_REQUEST_LABEL, PassOverlay, PrHeadMoved, PrOpened, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure,
-        WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
+        AgentStatusChange, CiBaseline, ClosedTerminal, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject,
+        LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, PrHeadMoved, PrOpened, ProjectWorld, REPO_LABEL,
+        STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -1364,7 +1365,11 @@ mod tests {
         };
 
         let mut overlay = PassOverlay::default();
-        overlay.remove_worktree(&green, &wt_path, &["t1".to_owned()]);
+        overlay.remove_worktree(
+            &green,
+            &wt_path,
+            &[ClosedTerminal { address: "t1".to_owned(), sigil: None, stage: None }],
+        );
         overlay.cool_down("claude");
         overlay.claim_issue(&green, &IssueId::GitHub(9));
         overlay.add_agent(

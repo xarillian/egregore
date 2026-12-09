@@ -165,6 +165,14 @@ pub enum DaemonEvent<'a> {
         worktree: &'a Path,
         branch: &'a str,
         reason: CleanupReason,
+        closed: &'a [ClosedTerminal],
+    },
+    TerminalCloseFailed {
+        terminal: &'a ClosedTerminal,
+        worktree: &'a Path,
+        /// Terminals closed earlier in the same cleanup, which stay closed.
+        closed: &'a [ClosedTerminal],
+        error: &'a Error,
     },
     IssueClaimed {
         repo: &'a RepoId,
@@ -325,6 +333,16 @@ pub enum CleanupReason {
     IssueResolved,
 }
 
+/// An agent terminal that worktree cleanup closes, as the world view showed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedTerminal {
+    pub address: String,
+    /// The servitor sigil, when the terminal has a name.
+    pub sigil: Option<String>,
+    /// The agent stage label, when the terminal carries one.
+    pub stage: Option<String>,
+}
+
 impl DaemonEvent<'_> {
     /// Returns the event as one line of text, writing each time in it with `local_time` from Unix epoch seconds.
     #[must_use]
@@ -445,8 +463,23 @@ impl DaemonEvent<'_> {
             Self::ConflictLaunched { conflict, agent } => {
                 format!("Launched an agent {} because {}.", describe_agent(agent), describe_conflict(conflict))
             }
-            Self::WorktreeRemoved { worktree, branch, reason } => {
-                format!("Removed worktree {} (branch {branch}) because {}.", worktree.display(), reason.describe())
+            Self::WorktreeRemoved { worktree, branch, reason, closed } => format!(
+                "Removed worktree {} (branch {branch}) because {}, closing {}.",
+                worktree.display(),
+                reason.describe(),
+                describe_closed_list(closed)
+            ),
+            Self::TerminalCloseFailed { terminal, worktree, closed, error } => {
+                let already = if closed.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Already closed: {}.", describe_closed_list(closed))
+                };
+                format!(
+                    "Could not close {} in worktree {}: {error}. Leaving the worktree in place.{already}",
+                    terminal.describe(),
+                    worktree.display()
+                )
             }
             Self::IssueClaimed { repo, issue_id, transition } => describe_claim(&issue_ref(repo, issue_id), transition),
             Self::IssueReleased { repo, issue_id, removed } => {
@@ -542,6 +575,26 @@ impl QueueStep {
         match self {
             Self::Merge => "merge",
             Self::BranchUpdate => "branch update",
+        }
+    }
+}
+
+impl ClosedTerminal {
+    fn describe(&self) -> String {
+        let stage = self.stage.as_deref().map(|stage| format!("{stage} ")).unwrap_or_default();
+        let sigil = self.sigil.as_deref().map(|sigil| format!(" ({sigil})")).unwrap_or_default();
+        format!("{stage}agent terminal {}{sigil}", self.address)
+    }
+}
+
+fn describe_closed_list(closed: &[ClosedTerminal]) -> String {
+    match closed {
+        [] => "no agent terminals".to_owned(),
+        [only] => only.describe(),
+        [init @ .., last] => {
+            let init: Vec<String> = init.iter().map(ClosedTerminal::describe).collect();
+            let separator = if init.len() > 1 { ", and " } else { " and " };
+            format!("{}{separator}{}", init.join(", "), last.describe())
         }
     }
 }
@@ -709,7 +762,7 @@ fn one_line(text: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{AgentTerminal, CleanupReason, DaemonEvent, PassTally, QueueStep};
+    use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep};
     use crate::config::MergeMethod;
     use crate::daemon::WaitReason;
     use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -1253,15 +1306,81 @@ mod tests {
                 worktree: Path::new("/wt/issue-1"),
                 branch: "egregore/issue-1",
                 reason,
+                closed: &[],
             })
         };
 
         assert_eq!(
             removed(CleanupReason::PullRequestMerged),
-            "Removed worktree /wt/issue-1 (branch egregore/issue-1) because its pull request merged."
+            "Removed worktree /wt/issue-1 (branch egregore/issue-1) because its pull request merged, \
+             closing no agent terminals."
         );
-        assert!(removed(CleanupReason::PullRequestClosed).ends_with("because its pull request was closed."));
-        assert!(removed(CleanupReason::IssueResolved).ends_with("because its issue was closed as already solved."));
+        assert!(removed(CleanupReason::PullRequestClosed).contains("because its pull request was closed,"));
+        assert!(removed(CleanupReason::IssueResolved).contains("because its issue was closed as already solved,"));
+    }
+
+    fn closed(address: &str, sigil: Option<&str>, stage: Option<&str>) -> ClosedTerminal {
+        ClosedTerminal { address: address.to_owned(), sigil: sigil.map(str::to_owned), stage: stage.map(str::to_owned) }
+    }
+
+    #[test]
+    fn a_cleanup_names_each_terminal_it_closed_by_address_sigil_and_stage() {
+        let terminals =
+            [closed("t13f", Some("lgbp"), Some("implement")), closed("t13g", Some("sprtchkn"), Some("spec"))];
+
+        let line = describe(&DaemonEvent::WorktreeRemoved {
+            worktree: Path::new("/wt/issue-131"),
+            branch: "egregore/issue-131",
+            reason: CleanupReason::PullRequestMerged,
+            closed: &terminals,
+        });
+
+        assert_eq!(
+            line,
+            "Removed worktree /wt/issue-131 (branch egregore/issue-131) because its pull request merged, closing \
+             implement agent terminal t13f (lgbp) and spec agent terminal t13g (sprtchkn)."
+        );
+    }
+
+    #[test]
+    fn a_cleanup_of_three_terminals_puts_and_before_the_last() {
+        let terminals = [closed("t1", None, None), closed("t2", None, None), closed("t3", None, None)];
+
+        let line = describe(&DaemonEvent::WorktreeRemoved {
+            worktree: Path::new("/wt/a"),
+            branch: "b",
+            reason: CleanupReason::IssueResolved,
+            closed: &terminals,
+        });
+
+        assert!(line.ends_with("closing agent terminal t1, agent terminal t2, and agent terminal t3."), "{line}");
+    }
+
+    #[test]
+    fn a_terminal_without_sigil_or_stage_is_named_by_address_alone() {
+        assert_eq!(closed("t1", None, None).describe(), "agent terminal t1");
+        assert_eq!(closed("t1", Some("lgbp"), None).describe(), "agent terminal t1 (lgbp)");
+        assert_eq!(closed("t1", None, Some("repair")).describe(), "repair agent terminal t1");
+    }
+
+    #[test]
+    fn a_failed_close_names_the_terminal_the_error_and_those_already_closed() {
+        let failed = closed("t13g", Some("lgbp"), Some("implement"));
+        let earlier = [closed("t13f", Some("sprtchkn"), Some("spec"))];
+        let error = Error::TerminalGone("herdr refused".to_owned());
+
+        let line = describe(&DaemonEvent::TerminalCloseFailed {
+            terminal: &failed,
+            worktree: Path::new("/wt/issue-131"),
+            closed: &earlier,
+            error: &error,
+        });
+
+        assert_eq!(
+            line,
+            "Could not close implement agent terminal t13g (lgbp) in worktree /wt/issue-131: Terminal gone: herdr refused. \
+             Leaving the worktree in place. Already closed: spec agent terminal t13f (sprtchkn)."
+        );
     }
 
     #[test]
