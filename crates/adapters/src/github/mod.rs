@@ -514,6 +514,16 @@ impl IssueTracker for GitHubAdapter {
         let created: RestCreatedIssue = self.rest_json("POST", &path, Some(&payload))?;
         Ok(IssueId::GitHub(created.number))
     }
+
+    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.add_labels(number, &[EgregoreLabel::AwaitingDecision.name()])
+    }
+
+    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        self.remove_label(number, EgregoreLabel::AwaitingDecision.name())
+    }
 }
 
 impl CodeForge for GitHubAdapter {

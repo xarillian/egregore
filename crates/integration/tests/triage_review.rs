@@ -14,9 +14,10 @@ use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
-    ActivityMark, BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DigestSnapshot, HeldMessage, IssueId,
-    LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord,
-    SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord,
+    ActivityMark, BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DecisionFilter, DecisionNotificationRecord,
+    DecisionRecord, DeliveryStatus, DigestSnapshot, HeldMessage, IssueId, LedgerStore, NewDecision, OverrideRecord,
+    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecReviewOutcome, SpecSubmission,
+    StackedBase, StatusVerdict, TriageVerdictRecord,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
@@ -1153,6 +1154,81 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn latest_branch_updates(&self, _repo: &RepoId) -> Result<Vec<BranchUpdate>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_decision(&self, _decision: &NewDecision) -> Result<u64, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn get_decision(&self, _id: u64) -> Result<Option<DecisionRecord>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn list_decisions(&self, _filter: DecisionFilter) -> Result<Vec<DecisionRecord>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn pending_decisions_count(&self, _repo: &RepoId, _issue: &IssueId) -> Result<u64, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_decision_answer(
+        &self,
+        _id: u64,
+        _answer: &str,
+        _answered_at_epoch_secs: u64,
+        _delivery: DeliveryStatus,
+    ) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn set_decision_delivery(&self, _id: u64, _delivery: DeliveryStatus) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn is_model_in_cooldown(&self, _harness: &str, _model: &str, _now_epoch_secs: u64) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn set_model_cooldown(
+        &self,
+        _harness: &str,
+        _model: &str,
+        _until_epoch_secs: u64,
+        _reason: &str,
+    ) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_spec_review(
+        &self,
+        _repo: &RepoId,
+        _issue: &IssueId,
+        _episode: u64,
+        _outcome: SpecReviewOutcome,
+        _reviewed_at_epoch_secs: u64,
+    ) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn spec_reviewed(&self, _repo: &RepoId, _issue: &IssueId, _episode: u64) -> Result<bool, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_decision_notification(&self, _record: &DecisionNotificationRecord) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn list_decision_notifications(&self, _channel: &str) -> Result<Vec<DecisionNotificationRecord>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn notification_cursor(&self, _channel: &str, _external_channel_id: &str) -> Result<Option<String>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn set_notification_cursor(&self, _channel: &str, _external_channel_id: &str, _cursor: &str) -> Result<(), Error> {
         Err(unused_ledger_method())
     }
 }

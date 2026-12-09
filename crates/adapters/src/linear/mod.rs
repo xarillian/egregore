@@ -245,22 +245,31 @@ impl LinearAdapter {
         })
     }
 
-    /// Returns the id of `spec`'s label on the issue's team or the workspace, creating it on the team when neither has it.
-    ///
-    /// `egregore sync` reaches only the forge, so a Linear workspace gets the label the first time it is needed.
-    fn team_label_id(&self, raw: &RawLinearIssue, spec: LabelSpec) -> Result<String> {
+    /// Returns the id of `name` on the issue's team or the workspace, if one exists.
+    fn find_team_label_id(&self, raw: &RawLinearIssue, name: &str) -> Result<Option<String>> {
         let query = r"
             query($name: String!) {
               issueLabels(filter: {name: {eq: $name}}) { nodes { id team { id } } }
             }
         ";
-        let data: IssueLabelsData = self.graphql(query, &serde_json::json!({ "name": spec.name }))?;
-        let usable = data.issue_labels.nodes.into_iter().find(|label| match &label.team {
-            Some(team) => team.id == raw.team.id,
-            None => true,
-        });
-        match usable {
-            Some(label) => Ok(label.id),
+        let data: IssueLabelsData = self.graphql(query, &serde_json::json!({ "name": name }))?;
+        Ok(data
+            .issue_labels
+            .nodes
+            .into_iter()
+            .find(|label| match &label.team {
+                Some(team) => team.id == raw.team.id,
+                None => true,
+            })
+            .map(|label| label.id))
+    }
+
+    /// Returns the id of `spec`'s label on the issue's team or the workspace, creating it on the team when neither has it.
+    ///
+    /// `egregore sync` reaches only the forge, so a Linear workspace gets the label the first time it is needed.
+    fn team_label_id(&self, raw: &RawLinearIssue, spec: LabelSpec) -> Result<String> {
+        match self.find_team_label_id(raw, spec.name)? {
+            Some(id) => Ok(id),
             None => self.create_team_label(raw, spec),
         }
     }
@@ -633,6 +642,34 @@ impl IssueTracker for LinearAdapter {
             .map(|i| i.identifier)
             .ok_or_else(|| Error::Tracker("Linear issueCreate returned no identifier".to_owned()))?;
         Ok(IssueId::Linear(ident))
+    }
+
+    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let label = self.team_label_id(&raw, EgregoreLabel::AwaitingDecision.spec())?;
+        let mut input = serde_json::Map::new();
+        input.insert("addedLabelIds".to_owned(), serde_json::json!([label]));
+        self.send_issue_update(
+            &raw,
+            &input,
+            &format!("adding `{}` to {}", EgregoreLabel::AwaitingDecision.name(), raw.identifier),
+        )
+    }
+
+    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let Some(label) = self.find_team_label_id(&raw, EgregoreLabel::AwaitingDecision.name())? else {
+            return Ok(());
+        };
+        let mut input = serde_json::Map::new();
+        input.insert("removedLabelIds".to_owned(), serde_json::json!([label]));
+        self.send_issue_update(
+            &raw,
+            &input,
+            &format!("removing `{}` from {}", EgregoreLabel::AwaitingDecision.name(), raw.identifier),
+        )
     }
 }
 

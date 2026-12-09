@@ -6,6 +6,8 @@ pub mod authoring;
 mod change;
 mod claim;
 pub mod daemon;
+pub mod decisions;
+pub mod demiurge;
 pub mod digest;
 pub mod doctor;
 pub mod hooks;

@@ -6,14 +6,15 @@ use crate::config::MergeMethod;
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
-use crate::daemon::effect::PullRequestEvent;
+use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::stall::{StallNotice, StallReport};
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentStage, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind, RepoId, StatusVerdict,
+    AgentStage, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind, RepoId,
+    SpecReviewOutcome, StatusVerdict,
 };
 
 /// One action, outcome, or observed change of a daemon pass, written as one line of `daemon.log`.
@@ -240,6 +241,44 @@ pub enum DaemonEvent<'a> {
     AgentStateChanged {
         change: &'a AgentStatusChange,
     },
+    DemiurgeLaunched {
+        address: &'a str,
+        harness: &'a str,
+        model: &'a str,
+        effort: &'a str,
+    },
+    DemiurgeModelRateLimited {
+        harness: &'a str,
+        model: &'a str,
+        cooldown_ends_at: u64,
+        reason: &'a str,
+    },
+    DemiurgeUnavailable {
+        reason: &'a str,
+    },
+    SpecReviewRequested {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        episode: u64,
+        terminal: &'a str,
+    },
+    SpecReviewed {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        episode: u64,
+        outcome: SpecReviewOutcome,
+    },
+    SpecHandoverBypassedReview {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        bypass: SpecReviewBypass,
+    },
+    DecisionAnsweredFromChannel {
+        id: u64,
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        channel: &'a str,
+    },
 }
 
 /// Counts of what one pass did, closing the pass in the log.
@@ -450,6 +489,30 @@ impl DaemonEvent<'_> {
                 format!("Review triage on {repo} pull request #{pr_number} is now {}", verdict.describe())
             }
             Self::AgentStateChanged { change } => describe_agent_change(change),
+            Self::DemiurgeLaunched { address, harness, model, effort } => {
+                let effort_note = if effort.is_empty() { String::new() } else { format!(", effort {effort}") };
+                format!("Launched demiurge in terminal {address} with {harness}, model {model}{effort_note}.")
+            }
+            Self::DemiurgeModelRateLimited { harness, model, cooldown_ends_at, reason } => format!(
+                "Rate-limited demiurge model {harness}/{model} until {}: {reason}",
+                local_time(*cooldown_ends_at)
+            ),
+            Self::DemiurgeUnavailable { reason } => format!("Could not launch demiurge this pass: {reason}"),
+            Self::SpecReviewRequested { repo, issue_id, episode, terminal } => format!(
+                "Asked demiurge terminal {terminal} to review the spec of {} (episode {episode}).",
+                issue_ref(repo, issue_id)
+            ),
+            Self::SpecReviewed { repo, issue_id, episode, outcome } => {
+                format!("Demiurge {} the spec of {} (episode {episode}).", outcome.as_str(), issue_ref(repo, issue_id))
+            }
+            Self::SpecHandoverBypassedReview { repo, issue_id, bypass } => format!(
+                "Handed over {} without demiurge spec review ({}).",
+                issue_ref(repo, issue_id),
+                bypass.describe()
+            ),
+            Self::DecisionAnsweredFromChannel { id, repo, issue_id, channel } => {
+                format!("Answered decision #{id} on {} via {channel}.", issue_ref(repo, issue_id))
+            }
         };
         vec![one_line(&text)]
     }

@@ -16,6 +16,7 @@ use egregore_domain::daemon::stall::StallReport;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent, QueueStep};
+use egregore_domain::demiurge::{DEMIURGE_REPORT_INSTRUCTION, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId,
@@ -157,7 +158,7 @@ impl Executor<'_> {
             }
             Effect::LaunchAgent(launch) => self.launch_agent(launch, snapshot, overlay, summary)?,
             Effect::MessageAgent { terminal, message, purpose } => {
-                self.message_agent(terminal, message, purpose, overlay, summary)?
+                self.message_agent(terminal, message, purpose, snapshot, overlay, summary)?
             }
             Effect::ClaimIssue { issue_id } => self.claim_issue(&intent.repo, issue_id, overlay)?,
             Effect::RemoveIssueLabels { issue_id, labels } => {
@@ -223,11 +224,18 @@ impl Executor<'_> {
         let spec = match launch {
             LaunchIntent::Spec(plan) => self.issue_agent(plan, AgentStage::Spec, snapshot, overlay)?,
             LaunchIntent::Implement(plan) => self.issue_agent(plan, AgentStage::Implement, snapshot, overlay)?,
-            LaunchIntent::HandOver { plan, spec_agents } => {
+            LaunchIntent::HandOver { plan, spec_agents, bypass } => {
                 for address in spec_agents {
                     attempt("close spec agent", self.deps.launcher.kill_and_remove(address))?;
                 }
                 overlay.close_terminals(spec_agents);
+                if let Some(bypass) = bypass {
+                    self.log(&DaemonEvent::SpecHandoverBypassedReview {
+                        repo: &plan.issue.repo,
+                        issue_id: &plan.issue.issue_id,
+                        bypass: *bypass,
+                    })?;
+                }
                 self.issue_agent(plan, AgentStage::Implement, snapshot, overlay)?
             }
             LaunchIntent::CiRepair { candidate, checkout, harness, model, effort } => {
@@ -245,8 +253,9 @@ impl Executor<'_> {
                     head_ref: &candidate.head_ref,
                     worktree,
                 };
+                let demiurge = demiurge_presence(snapshot, overlay);
                 self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
-                    format_ci_repair_prompt(candidate, worktree, marker)
+                    format_ci_repair_prompt(candidate, worktree, marker, demiurge)
                 })?
             }
             LaunchIntent::Comments { batch, checkout, harness, model, effort } => {
@@ -261,6 +270,7 @@ impl Executor<'_> {
                         Servitor::for_pull_request(*number, &batch.title, &taken),
                     ),
                 };
+                let demiurge = demiurge_presence(snapshot, overlay);
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
@@ -270,7 +280,7 @@ impl Executor<'_> {
                     model: model.clone(),
                     effort: effort.clone(),
                     work,
-                    prompt: format_comment_prompt(batch, checkout),
+                    prompt: format_comment_prompt(batch, checkout, demiurge),
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
                     cargo_target_dir: self.cargo_target_dir(project),
@@ -284,8 +294,9 @@ impl Executor<'_> {
                     head_ref: &conflict.head_ref,
                     worktree: checkout.clone(),
                 };
+                let demiurge = demiurge_presence(snapshot, overlay);
                 self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
-                    format_conflict_prompt(conflict, worktree, marker)
+                    format_conflict_prompt(conflict, worktree, marker, demiurge)
                 })?
             }
         };
@@ -310,7 +321,7 @@ impl Executor<'_> {
                 })?;
                 self.record_issue_run(plan, &spec, terminal_address, overlay, summary)?;
             }
-            LaunchIntent::HandOver { plan, spec_agents } => {
+            LaunchIntent::HandOver { plan, spec_agents, .. } => {
                 self.log(&DaemonEvent::SpecHandedOver {
                     repo: &plan.issue.repo,
                     issue_id: &plan.issue.issue_id,
@@ -360,12 +371,20 @@ impl Executor<'_> {
         let branch = issue.branch();
         let worktree = self.open_worktree(project, &issue.issue_id.worktree_slug(), &branch)?;
         let description = attempt("read issue", project.tracker.get_issue(&issue.issue_id))?.body.unwrap_or_default();
+        let review_passes = self
+            .config
+            .demiurge
+            .as_ref()
+            .map(|d| d.effective_review_passes(issue.priority, &issue.labels))
+            .unwrap_or_default();
         let kickoff = IssueKickoff {
             issue,
             description: &description,
             worktree: &worktree,
             branch: &branch,
             default_branch: &project.config.default_branch,
+            demiurge_live: is_demiurge_live(snapshot, overlay),
+            review_passes,
         };
         let (work, prompt) = match stage {
             AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), kickoff.spec_prompt()),
@@ -410,11 +429,16 @@ impl Executor<'_> {
         terminal: &str,
         message: &str,
         purpose: &MessagePurpose,
+        snapshot: &WorldSnapshot,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
-        attempt("send message to agent", self.deps.launcher.send(terminal, message))?;
-        overlay.message_terminal(terminal);
+        let demiurge = demiurge_presence(snapshot, overlay);
+        let outgoing = message_with_demiurge_instruction(message, purpose, demiurge);
+        attempt("send message to agent", self.deps.launcher.send(terminal, &outgoing))?;
+        if !matches!(purpose, MessagePurpose::SpecReview(_)) {
+            overlay.message_terminal(terminal);
+        }
         match purpose {
             MessagePurpose::CiRepair(candidate) => {
                 self.record_repair_attempt(candidate)?;
@@ -453,6 +477,14 @@ impl Executor<'_> {
             }
             MessagePurpose::Conflict(conflict) => {
                 self.log(&DaemonEvent::ConflictMessaged { conflict, terminal })?;
+            }
+            MessagePurpose::SpecReview(req) => {
+                self.log(&DaemonEvent::SpecReviewRequested {
+                    repo: &req.repo,
+                    issue_id: &req.issue_id,
+                    episode: req.episode,
+                    terminal,
+                })?;
             }
         }
         Ok(Applied::Done)
@@ -745,8 +777,46 @@ fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: 
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
 }
 
-fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path, marker: &AgentMarker) -> String {
-    CI_REPAIR_PROMPT_TEMPLATE
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DemiurgePresence {
+    Live,
+    Absent,
+}
+
+fn demiurge_presence(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> DemiurgePresence {
+    if is_demiurge_live(snapshot, overlay) { DemiurgePresence::Live } else { DemiurgePresence::Absent }
+}
+
+fn is_demiurge_live(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> bool {
+    snapshot
+        .terminals
+        .iter()
+        .chain(overlay.launched_agents.iter())
+        .filter(|t| !overlay.killed_terminals.contains(&t.address))
+        .any(is_demiurge_terminal)
+}
+
+fn message_with_demiurge_instruction(message: &str, purpose: &MessagePurpose, demiurge: DemiurgePresence) -> String {
+    if demiurge == DemiurgePresence::Absent {
+        return message.to_owned();
+    }
+    match purpose {
+        MessagePurpose::CiRepair(_)
+        | MessagePurpose::StackSettled(_)
+        | MessagePurpose::BranchUpdated(_)
+        | MessagePurpose::Conflict(_) => format!("{message} {DEMIURGE_REPORT_INSTRUCTION}"),
+        MessagePurpose::Comments(_) => format!("{message}\n\n{DEMIURGE_REPORT_INSTRUCTION}"),
+        MessagePurpose::Nudge(_) | MessagePurpose::SpecReview(_) => message.to_owned(),
+    }
+}
+
+fn format_ci_repair_prompt(
+    candidate: &CiRepairCandidate,
+    worktree: &Path,
+    marker: &AgentMarker,
+    demiurge: DemiurgePresence,
+) -> String {
+    let mut rendered = CI_REPAIR_PROMPT_TEMPLATE
         .replace("{{agent_marker}}", &marker.to_string())
         .replace("{{pr_number}}", &candidate.pr_number.to_string())
         .replace("{{repo}}", &candidate.repo.to_string())
@@ -754,11 +824,21 @@ fn format_ci_repair_prompt(candidate: &CiRepairCandidate, worktree: &Path, marke
         .replace("{{branch}}", &candidate.head_ref)
         .replace("{{head_sha}}", &candidate.head_sha)
         .replace("{{workflow_name}}", &candidate.workflow_name)
-        .replace("{{run_url}}", &candidate.run_url)
+        .replace("{{run_url}}", &candidate.run_url);
+    if demiurge == DemiurgePresence::Live {
+        rendered.push_str("\n\n");
+        rendered.push_str(DEMIURGE_REPORT_INSTRUCTION);
+    }
+    rendered
 }
 
-fn format_conflict_prompt(conflict: &ConflictRepair, worktree: &Path, marker: &AgentMarker) -> String {
-    CONFLICT_REPAIR_PROMPT_TEMPLATE
+fn format_conflict_prompt(
+    conflict: &ConflictRepair,
+    worktree: &Path,
+    marker: &AgentMarker,
+    demiurge: DemiurgePresence,
+) -> String {
+    let mut rendered = CONFLICT_REPAIR_PROMPT_TEMPLATE
         .replace("{{agent_marker}}", &marker.to_string())
         .replace("{{pr_number}}", &conflict.pr_number.to_string())
         .replace("{{repo}}", &conflict.repo.to_string())
@@ -766,16 +846,78 @@ fn format_conflict_prompt(conflict: &ConflictRepair, worktree: &Path, marker: &A
         .replace("{{branch}}", &conflict.head_ref)
         .replace("{{head_sha}}", &conflict.head_sha)
         .replace("{{default_branch}}", &conflict.default_branch)
-        .replace("{{default_tip}}", &conflict.default_tip)
+        .replace("{{default_tip}}", &conflict.default_tip);
+    if demiurge == DemiurgePresence::Live {
+        rendered.push_str("\n\n");
+        rendered.push_str(DEMIURGE_REPORT_INSTRUCTION);
+    }
+    rendered
 }
 
 /// Fills the comments in last, so placeholder-like text a commenter wrote stays as written.
-fn format_comment_prompt(batch: &CommentBatch, worktree: &Path) -> String {
-    COMMENT_HANDOVER_PROMPT_TEMPLATE
+fn format_comment_prompt(batch: &CommentBatch, worktree: &Path, demiurge: DemiurgePresence) -> String {
+    let mut rendered = COMMENT_HANDOVER_PROMPT_TEMPLATE
         .replace("{{target}}", &batch.work.describe())
         .replace("{{repo}}", &batch.repo.to_string())
         .replace("{{worktree}}", &worktree.display().to_string())
         .replace("{{branch}}", &batch.branch)
         .replace("{{agent_marker}}", &batch.work.marker().to_string())
-        .replace("{{comments}}", &format_comment_entries(&batch.comments))
+        .replace("{{comments}}", &format_comment_entries(&batch.comments));
+    if demiurge == DemiurgePresence::Live {
+        rendered.push_str("\n\n");
+        rendered.push_str(DEMIURGE_REPORT_INSTRUCTION);
+    }
+    rendered
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use egregore_domain::daemon::CiRepairCandidate;
+    use egregore_domain::daemon::comment_handover::AgentMarker;
+    use egregore_domain::ports::{IssueId, RepoId};
+
+    use super::{DemiurgePresence, format_ci_repair_prompt};
+
+    #[test]
+    fn ci_repair_prompt_carries_all_decision_instructions() {
+        let candidate = CiRepairCandidate {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number: 42,
+            title: "Fix".to_owned(),
+            head_sha: "abc123".to_owned(),
+            head_ref: "egregore/issue-12".to_owned(),
+            workflow_name: "CI".to_owned(),
+            run_url: "https://ci.example/1".to_owned(),
+            failed_at_epoch_secs: 1_700_000_000,
+            attempt: 1,
+        };
+
+        let prompt = format_ci_repair_prompt(
+            &candidate,
+            Path::new("/wt/issue-12"),
+            &AgentMarker::for_issue(&IssueId::GitHub(12)),
+            DemiurgePresence::Absent,
+        );
+        assert!(!prompt.contains("hc send egregore-demiurge"), "{prompt}");
+
+        let with_demiurge = format_ci_repair_prompt(
+            &candidate,
+            Path::new("/wt/issue-12"),
+            &AgentMarker::for_issue(&IssueId::GitHub(12)),
+            DemiurgePresence::Live,
+        );
+        assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
+
+        assert!(prompt.contains("ask about every decision it leaves open before writing code"), "{prompt}");
+        assert!(prompt.contains("`egregore ask <issue>"), "{prompt}");
+        assert!(prompt.contains("the moment a new decision comes up during the work, not at the end"), "{prompt}");
+        assert!(
+            prompt.contains("Keep working on parts the pending decision does not touch, and leave the part under decision alone until the answer arrives."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Record choices made on your own in the pull request description."), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
 }

@@ -7,3 +7,10 @@ Failed run: {{run_url}}
 Inspect the workflow failure and repository checks locally, fix the root cause on branch `{{branch}}`, run verification until passing, and push commits to update PR #{{pr_number}}. Do not open a duplicate PR.
 Once you have pushed, end your turn. egregore tells you when CI fails again or a new comment arrives.
 End every comment you post on the forge with `{{agent_marker}}`.
+
+## Decisions
+
+Read the issue and ask about every decision it leaves open before writing code for that part.
+Ask at once with `egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...` the moment a new decision comes up during the work, not at the end.
+Keep working on parts the pending decision does not touch, and leave the part under decision alone until the answer arrives.
+Record choices made on your own in the pull request description.

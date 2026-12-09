@@ -16,8 +16,8 @@ use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
-    PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
+    AgentLaunchSpec, ClassifierBackend, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
+    NamedTab, PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
@@ -605,6 +605,10 @@ impl HarnessLauncher for MockWaitLauncher {
     }
 
     fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+        Ok(LaunchOutcome::Launched { terminal_address: "unused".into(), tab: TabNaming::Named })
+    }
+
+    fn launch_demiurge(&self, _spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
         Ok(LaunchOutcome::Launched { terminal_address: "unused".into(), tab: TabNaming::Named })
     }
 

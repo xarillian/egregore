@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use crate::daemon::comment_handover::CommentHandover;
 use crate::daemon::conflict_handover::ConflictHandover;
-use crate::daemon::effect::{Intent, LaunchIntent, MessagePurpose, StackOutcome, StackSettlement};
+use crate::daemon::effect::{
+    Intent, LaunchIntent, MessagePurpose, SpecReviewBypass, SpecReviewRequest, StackOutcome, StackSettlement,
+};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::Slots;
@@ -449,6 +451,33 @@ impl Reconciler for SpecHandover {
             if spec_agents.iter().any(|t| world.is_terminal_busy(t)) {
                 continue;
             }
+            let bypass = match (&world.config.demiurge, world.is_spec_reviewed(&issue.repo, &issue.issue_id, episode)) {
+                (Some(demiurge_cfg), false) => match world.active_demiurge() {
+                    Some(demiurge) => match world.spec_review_requested_at(&issue.repo, &issue.issue_id, episode) {
+                        None => {
+                            intents.push(Intent::request_spec_review(
+                                SpecReviewRequest {
+                                    repo: issue.repo.clone(),
+                                    issue_id: issue.issue_id.clone(),
+                                    title: issue.title.clone(),
+                                    episode,
+                                },
+                                demiurge.address.clone(),
+                            ));
+                            continue;
+                        }
+                        Some(requested_at) => {
+                            let wait_secs = demiurge_cfg.spec_review_minutes.saturating_mul(60);
+                            if world.snapshot.now_epoch_secs.saturating_sub(requested_at) < wait_secs {
+                                continue;
+                            }
+                            Some(SpecReviewBypass::TimedOut { minutes: demiurge_cfg.spec_review_minutes })
+                        }
+                    },
+                    None => Some(SpecReviewBypass::NoDemiurge),
+                },
+                _ => None,
+            };
             let picked = select_issue_harness(
                 world.config,
                 &slots.harnesses,
@@ -462,7 +491,7 @@ impl Reconciler for SpecHandover {
             slots.occupy(&harness, &issue.repo);
             let plan = DispatchPlan { issue: issue.clone(), harness, model, effort };
             let addresses = spec_agents.iter().map(|t| t.address.clone()).collect();
-            intents.push(Intent::hand_over_spec(plan, addresses, episode));
+            intents.push(Intent::hand_over_spec_with_bypass(plan, addresses, episode, bypass));
         }
         intents
     }
@@ -1277,7 +1306,7 @@ default_effort = "high"
         assert_eq!(intents.len(), 1);
         let key = intents[0].key.as_ref().expect("keyed");
         assert_eq!((key.kind, key.event.as_str()), ("handover", "episode 3"));
-        let [LaunchIntent::HandOver { plan, spec_agents }] = launches(&intents)[..] else {
+        let [LaunchIntent::HandOver { plan, spec_agents, .. }] = launches(&intents)[..] else {
             panic!("expected a handover, got {intents:?}");
         };
         assert_eq!(spec_agents, &["t-spec".to_owned()]);
@@ -1307,7 +1336,7 @@ default_effort = "high"
 
         let intents = SpecHandover.reconcile(&view);
 
-        let [LaunchIntent::HandOver { plan, spec_agents }] = launches(&intents)[..] else {
+        let [LaunchIntent::HandOver { plan, spec_agents, .. }] = launches(&intents)[..] else {
             panic!("expected one handover, got {intents:?}");
         };
         assert_eq!(plan.issue.issue_id, IssueId::GitHub(5), "#6 has no submitted spec");
@@ -2130,5 +2159,88 @@ default_effort = "high"
         assert_eq!(pass(1), ["message t5"]);
         assert_eq!(pass(2), ["message t5", "hand over #6"]);
         assert_eq!(pass(3), ["message t5", "hand over #6", "launch #8"]);
+    }
+
+    #[test]
+    fn spec_handover_gates_on_demiurge_review_and_bypasses_when_absent_or_timed_out() {
+        use crate::daemon::effect::SpecReviewBypass;
+        use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
+
+        let green = repo("acme/green");
+        let cfg = DaemonConfig::parse(
+            r#"
+[demiurge]
+spec_review_minutes = 15
+
+[[harnesses]]
+name = "claude"
+daytime_slots = 1
+nighttime_slots = 1
+default_model = "sonnet"
+default_effort = "high"
+"#,
+        )
+        .expect("cfg");
+        let demiurge = TerminalInfo {
+            address: "t-demiurge".to_owned(),
+            name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+            cwd: PathBuf::from("/repo"),
+            status_state: "working".to_owned(),
+            labels: BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]),
+            activity: TerminalActivity::default(),
+        };
+        let spec_done = agent_on("t-spec", &green, "#5", "spec", "done");
+        let make_snapshot = |terminals, now_epoch_secs| WorldSnapshot {
+            projects: vec![specced_project(&green, vec![issue_at(&green, 5, IssueStage::InProgress)])],
+            terminals,
+            current_hour: 14,
+            now_epoch_secs,
+        };
+        let diff = WorldDiff::default();
+        let overlay = PassOverlay::default();
+
+        // 1. Live demiurge, unreviewed, not yet requested -> requests spec review and waits.
+        let mut ledger = LedgerSnapshot::default();
+        ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
+        let snap1 = make_snapshot(vec![spec_done.clone(), demiurge.clone()], 1_000);
+        let view1 = WorldView { config: &cfg, snapshot: &snap1, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents1 = SpecHandover.reconcile(&view1);
+        assert_eq!(intents1.len(), 1);
+        assert!(matches!(intents1[0].effect, Effect::MessageAgent { ref terminal, .. } if terminal == "t-demiurge"));
+
+        // 2. Requested at t=1_000, now=1_600 (< 15 min) -> waits silently.
+        ledger.spec_review_requested_at.insert((green.clone(), IssueId::GitHub(5), 2), 1_000);
+        let snap2 = make_snapshot(vec![spec_done.clone(), demiurge.clone()], 1_600);
+        let view2 = WorldView { config: &cfg, snapshot: &snap2, diff: &diff, ledger: &ledger, overlay: &overlay };
+        assert!(SpecHandover.reconcile(&view2).is_empty());
+
+        // 3. Timed out at t=1_900 (15 min elapsed) -> hands over with TimedOut bypass.
+        let snap3 = make_snapshot(vec![spec_done.clone(), demiurge.clone()], 1_900);
+        let view3 = WorldView { config: &cfg, snapshot: &snap3, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents3 = SpecHandover.reconcile(&view3);
+        let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents3)[..] else {
+            panic!("expected handover with timeout bypass: {intents3:?}");
+        };
+        assert_eq!(*bypass, Some(SpecReviewBypass::TimedOut { minutes: 15 }));
+
+        // 4. Reviewed -> hands over with bypass = None.
+        ledger.spec_reviewed.insert((green.clone(), IssueId::GitHub(5), 2));
+        let view4 = WorldView { config: &cfg, snapshot: &snap2, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents4 = SpecHandover.reconcile(&view4);
+        let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents4)[..] else {
+            panic!("expected reviewed handover: {intents4:?}");
+        };
+        assert_eq!(*bypass, None);
+
+        // 5. No live demiurge -> hands over immediately with NoDemiurge bypass.
+        ledger.spec_reviewed.clear();
+        ledger.spec_review_requested_at.clear();
+        let snap5 = make_snapshot(vec![spec_done], 1_000);
+        let view5 = WorldView { config: &cfg, snapshot: &snap5, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let intents5 = SpecHandover.reconcile(&view5);
+        let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents5)[..] else {
+            panic!("expected handover with no-demiurge bypass: {intents5:?}");
+        };
+        assert_eq!(*bypass, Some(SpecReviewBypass::NoDemiurge));
     }
 }

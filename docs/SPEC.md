@@ -65,6 +65,7 @@ Every command that calls GitHub takes its token from `GH_TOKEN`, then `GITHUB_TO
 | `egregore:review` | Pull request | Maintainer requests review triage on an external PR or current head commit |
 | `egregore:bypass` | Issue, pull request | Maintainer skips issue triage on an issue, or signs off the current head commit to bypass review triage on a pull request |
 | `egregore:duplicate` | Issue | An implementing agent found the issue already solved on the default branch and closed it without new work. See [Already-solved issues](#already-solved-issues) |
+| `egregore:awaiting-decision` | Issue | Issue has a pending decision waiting for the maintainer |
 | `p0`, `p1`, `p2`, `p3` | Issue | Priority from urgent (`p0`) to low (`p3`). Unlabelled issues sort last |
 
 ### Native GitHub metadata
@@ -289,7 +290,7 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
    After the observed changes, each agent launch, spec submission or block, issue resolve, spec handover, stall nudge, stalled agent stopped, CI repair, verdict handed to an agent, comments handed to an agent, skipped comment, pull request base change, stacked hand-over, merge, branch update, merge or update left for the next pass, branch-update notice, conflict hand-over, worktree removal, issue claim, issue release, issue relabel after a pull request closes or reopens, red-branch pause, rate limit, skipped reconciler or verdict handover, message held for a slot, waiting issue, Herdr tab left unnamed at launch or named on a later pass, and best-effort source failure gets a line naming what it acted on and why. The pass closes with `Pass complete` or `Pass failed`. `Pass complete` gives the counts and the duration, then each project's outlook, then the next pass time. The outlook lists the ready issues in queue order with their dispatch outlook or wait reason, the agents by stage (spec, implement, then repair) with the issue or pull request each works on and its state, and the open factory pull requests with their CI and `Review triage` state. A project with none of these gets a sentence saying that nothing is queued or in flight. `Pass failed` ends with `Next pass by <time>.` in loop mode and `Stopping.` with `--once`.
 
-   **`egregore status [--all] [--config <path>] [--ledger <path>]`** chooses its projects by the same rules as `egregore run`, then refreshes the central mirrors with `ResourceSet::STATUS` (skipping closed issues, comments, and closed pull requests) without advancing mirror cursors or touching `daemon.log`. It prints each harness's slots with the agents holding them and whether the harness cools down. For each project it prints the default branch CI status, live agent terminals with model, elapsed activity, and whether each holds a slot or what it waits on (an agent the stall watch judges stalled ends its line with `stalled:` or `nudged <time> ago:` and what the daemon saw), the messages held for a slot with how long each has waited, stalled claims with unpushed local commits, queued issues with dispatch outlooks or wait reasons, and open factory pull requests with CI and `Review triage` verdicts. An issue whose spec agent runs shows as being specced, and a CI repair agent shows the pull request it works on. Failed calls print to stderr.
+   **`egregore status [--all] [--config <path>] [--ledger <path>]`** chooses its projects by the same rules as `egregore run`, then refreshes the central mirrors with `ResourceSet::STATUS` (skipping closed issues, comments, and closed pull requests) without advancing mirror cursors or touching `daemon.log`. It prints each harness's slots with the agents holding them and whether the harness cools down. For each project it prints the default branch CI status, live agent terminals with model, elapsed activity, and whether each holds a slot or what it waits on (an agent the stall watch judges stalled ends its line with `stalled:` or `nudged <time> ago:` and what the daemon saw), the messages held for a slot with how long each has waited, issues awaiting a decision, stalled claims with unpushed local commits, queued issues with dispatch outlooks or wait reasons, and open factory pull requests with CI and `Review triage` verdicts. An issue whose spec agent runs shows as being specced, and a CI repair agent shows the pull request it works on. Failed calls print to stderr.
 
    Agent terminals carry `egregore.repo`, `egregore.harness`, `egregore.model`, and `egregore.stage` labels. `egregore.stage` is `spec`, `implement`, or `repair`. Spec and implementing agents also carry `egregore.issue` with the issue they work on. A repair agent carries `egregore.pull_request` with its pull request number instead. On GitLab, where merge requests and issues share numbers, a repair agent on !47 is never taken for the agent of #47.
 
@@ -332,7 +333,16 @@ A file is generated when `.gitattributes` marks it `gitlab-generated` or `lingui
 
    It refuses an empty comment and an issue the daemon never claimed. It records the resolution in the ledger against the repository, the issue, its current claim episode, and the worktree's branch, and writes a line to `daemon.log`.
 
-11. **`egregore update`**
+11. **`egregore ask`, `egregore decisions`, and `egregore answer`**
+   Agents ask the maintainer for decisions through `egregore ask <issue> --question <text> --option <text> --option <text>... --recommendation <text> [--context <text>] [--repo-path <path>] [--ledger <path>]`. It requires `HC_TERMINAL_ID`, records the pending decision in the ledger with the project, issue, asking terminal, and timestamp, prints the decision ID, and returns immediately without waiting. Running outside an `hc` terminal fails.
+
+   `egregore decisions [--all] [--ledger <path>]` lists pending decisions oldest first, one line each with ID, project, issue, age, and question (`--all` includes answered decisions and their answers). `egregore decisions show <id> [--ledger <path>]` prints one decision in full.
+
+   `egregore answer <id> <text> [--repo-path <path>] [--config <path>] [--ledger <path>]` records the answer and its timestamp, then sends one message with the decision ID, question, and answer to the asking terminal with `hc send`. If that terminal is gone, the command keeps the answer, marks the decision undelivered, and reports that outcome. Answering an already-answered decision fails and names when it was answered.
+
+   While an issue has at least one pending decision, its tracker carries `egregore:awaiting-decision`. The first pending decision adds the label and the last answered decision removes it on GitHub, GitLab, and Linear (where the adapter creates the team label on first use without changing workflow state).
+
+12. **`egregore update`**
    Queries `origin/main` in `xarillian/egregore` via `git ls-remote`, compares it against the commit embedded in `egregore --version`, and runs `cargo install --locked --force --git ... --rev <commit> --root <root> egregore` over the running binary when a newer commit exists. Requires the running binary to live under a `bin/` directory.
 
 ### Merge rule
@@ -443,7 +453,50 @@ A project opts in with `[spec] enabled = true` in its manifest. Without the tabl
 2. The spec agent runs `egregore spec submit`. The spec goes into the issue description, so the maintainer reads it where the issue lives. On GitHub and GitLab it sits in a `<details><summary>Spec</summary>` block, and on Linear in a `+++ Spec` block. Submitting again rewrites that section and leaves the rest of the description as it was. Both forms start with a line that ends issue triage's `## Open` section, so the spec never reads as open questions.
 3. Once the spec agent goes idle or done, the spec handover reconciler closes its terminal and launches an implementing agent in the same worktree, labelled `egregore.stage=implement`. Its kickoff prompt carries the issue title and the description as the tracker holds it, Spec section included. The handover's effect key names the claim episode, so each episode hands over once, across daemon restarts too.
 
-An agent that cannot write a spec runs `egregore spec submit --blocked` instead, which sends the issue back to the maintainer. A spec agent that stops without doing either is a stall. See [Stall watch](#stall-watch). The spec and the implementation run as separate sessions with no approval step between them, on the same harness routing.
+When `[demiurge]` is configured, spec hand-over gates on a demiurge review before launching the implementing agent. See [Demiurge](#demiurge).
+
+An agent that cannot write a spec runs `egregore spec submit --blocked` instead, which sends the issue back to the maintainer. A spec agent that stops without doing either is a stall. See [Stall watch](#stall-watch).
+
+## Demiurge
+
+The demiurge is one long-lived agent (`egregore-demiurge`) that sits between the maintainer and the servitors across all projects in the machine configuration. It runs in the directory `egregore run` started in, with no worktree and no branch, and carries `egregore.role=demiurge` instead of `egregore.harness` so it takes no harness slot and does not hold the OS sleep block.
+
+### Duties in priority order
+
+1. **Answer the maintainer.** Maintainer questions come before everything else and get answers, not changes.
+2. **Decide what servitors report.** Servitors report with `hc send egregore-demiurge` when a demiurge is live. The demiurge verifies reports against the issue, maintainer decisions, and code before relaying them or raising a decision.
+3. **Gate the work.** It reviews specs before hand-over with `egregore spec review`, confirms configured `review_passes` ran on open pull requests, and reads core diff changes before telling the maintainer a pull request is ready.
+4. **Watch the factory.** Every `watch_minutes` (default `15`), it compares `daemon.log` since its last watch with `hc ls`, `egregore status`, and recent forge activity, searches open issues first, and files each real gap with `egregore file` (no `--triage`) or adds evidence to an existing issue. Repeated mechanical tasks become daemon issues. It unsticks servitors only for mechanical faults and never edits a servitor's worktree.
+5. **Shape issues.** It drafts issues requested by the maintainer in the repository's template, files them with `egregore file`, and iterates `egregore:triage` feedback until ready or blocked on a decision.
+
+### Configuration (`[demiurge]`) and model fallback
+
+When `[demiurge]` is set in `~/.config/egregore/config.toml`, each daemon pass launches `egregore-demiurge` if none is live. When `[demiurge].harness` is omitted, the fallback chain defaults to `antigravity` (`gemini-pro-orchestrator-neon`), then `claude` (`fable`, `opus`). When `harness` is set explicitly, `claude` defaults to `["fable", "opus"]`, `antigravity` defaults to `["gemini-pro-orchestrator-neon"]`, and `pi` or any other harness must declare `[demiurge.models.<harness>]` or `egregore diagnose` fails.
+
+Model entries may be a model string or `{ model = "...", mode = "..." }`. Only a real rate-limit or usage-allowance refusal cools a model down in `model_cooldowns` and falls back to the next candidate. A start timeout fails without cooling the model down.
+
+```toml
+[demiurge]
+effort = "high"
+review_passes = ["/simplify", "/code-review medium"]
+thorough_priorities = ["p0"]
+spec_review_minutes = 15
+watch_minutes = 15
+```
+
+### Spec review gate and review passes
+
+- **Spec review:** After `egregore spec submit`, `SpecHandover` sends one review request to `egregore-demiurge` and waits until `egregore spec review <issue> --approve` or `--revise <file>` runs. `--revise` replaces the issue's spec section before hand-over. When no demiurge is live, or none answers within `spec_review_minutes`, hand-over proceeds and logs why.
+- **Review passes:** Implementing prompts carry `[demiurge].review_passes`. Any issue whose priority or label matches `thorough_priorities` swaps the `/code-review` level for `xhigh`.
+
+### Notifications (`[notify]`) and conversational decisions
+
+`[notify]` configures one or more `Notifier` adapters triggered by `egregore ask` (in addition to a one-line `hc send` notice to `egregore-demiurge` when live):
+
+- `[notify.discord]`: sets `user_id` to DM the maintainer using `DISCORD_BOT_TOKEN` (from env or system keyring `service="egregore"`, `key="DISCORD_BOT_TOKEN"`). On each daemon pass, `egregore run` polls that DM channel read-only (`GET`) for replies matching a pending decision by reply reference, `#<id>` prefix, or sole pending decision, and routes them through `egregore answer`.
+- `[notify.herdr]`: resolves `egregore-demiurge` via `hc get --json` and runs `herdr-app do agent.focus` (`action = "focus"`, default) or `herdr-app do terminal.peek` (`action = "peek"`).
+
+Notification failures are logged without failing `egregore ask`. Conversational decisions made outside `egregore ask` are recorded as delivered answers with `egregore decisions record <issue> --question ... --answer ...`.
 
 ## Stall watch
 
@@ -506,6 +559,11 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 - `stacked_pull_requests`: open factory pull requests stacked on another pull request's branch, one row per repository, pull request, and base it was recorded on.
 - `spec_submissions`: specs submitted with `egregore spec submit`, one row per repository, issue, and claim episode, with the default-branch commit the spec was written against.
 - `resolutions`: issues closed with `egregore resolve`, one row per repository, issue, and claim episode, with the worktree branch the agent ran on. The daemon reads the stored issue with the project's configured tracker.
+- `decisions`: agent questions asked with `egregore ask` (and conversational answers recorded with `egregore decisions record`), with the project, tracker kind, issue, asking terminal, question, options, recommendation, context, timestamps, answer, and delivery status.
+- `model_cooldowns`: per-`(harness, model)` cooldown deadlines and error reasons for demiurge model fallback.
+- `spec_reviews`: demiurge spec review verdicts (`approved` or `revised`) per repository, issue, and claim episode.
+- `decision_notifications`: external channel and message IDs for decision notifications sent by `[notify]` adapters.
+- `notification_cursors`: latest external message ID processed per notification channel during read-only reply polling.
 - `digests`: timestamp and cursor of sent morning digests.
 
 `egregore tally` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak routing tiers are visible in data.

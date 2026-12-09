@@ -6,7 +6,7 @@ use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::comment_handover::{comment_key, watched_targets};
 use egregore_domain::daemon::conflict_handover::conflicts_with_default_branch;
 use egregore_domain::daemon::effect::{
-    CLAIM, CONFLICT, RETURN, conflict_subject, handover_key, issue_subject, pr_subject,
+    CLAIM, CONFLICT, RETURN, SPEC_REVIEW_REQUEST, conflict_subject, handover_key, issue_subject, pr_subject,
 };
 use egregore_domain::daemon::merge_queue::{is_merge_candidate, notice_key};
 use egregore_domain::daemon::stall::{LabelledAgent, NUDGE, advance_activity};
@@ -442,6 +442,8 @@ fn load_ledger_snapshot(
     let mut conflict_repair_attempts = BTreeMap::new();
     let mut pending_branch_updates = BTreeMap::new();
     let mut returns = BTreeMap::new();
+    let mut spec_reviewed = BTreeSet::new();
+    let mut spec_review_requested_at = BTreeMap::new();
     for project in &snapshot.projects {
         for comment in project.comments.as_ref().into_iter().flatten() {
             let key = comment_key(&project.repo, comment);
@@ -497,7 +499,27 @@ fn load_ledger_snapshot(
                             unspecced.insert(key, episode);
                         }
                         SpecProgress::AwaitingHandover(episode) => {
-                            awaiting_handover.insert(key, episode);
+                            awaiting_handover.insert(key.clone(), episode);
+                            if deps.check(
+                                Some(&project.repo),
+                                "read spec review",
+                                deps.ledger.spec_reviewed(&project.repo, &issue.issue_id, episode),
+                            )? {
+                                spec_reviewed.insert((project.repo.clone(), issue.issue_id.clone(), episode));
+                            }
+                            let requested = deps.check(
+                                Some(&project.repo),
+                                "read spec review request",
+                                deps.ledger.applied_effects(
+                                    SPEC_REVIEW_REQUEST,
+                                    &issue_subject(&project.repo, &issue.issue_id),
+                                ),
+                            )?;
+                            let event_name = format!("episode {episode}");
+                            if let Some(effect) = requested.into_iter().find(|e| e.event == event_name) {
+                                spec_review_requested_at
+                                    .insert((project.repo.clone(), issue.issue_id.clone(), episode), effect.applied_at);
+                            }
                         }
                         SpecProgress::HandedOver | SpecProgress::Unclaimed => {}
                     }
@@ -520,6 +542,8 @@ fn load_ledger_snapshot(
         unspecced,
         activity: load_activity(deps, snapshot)?,
         nudges: load_nudges(deps, &snapshot.terminals)?,
+        spec_reviewed,
+        spec_review_requested_at,
     })
 }
 

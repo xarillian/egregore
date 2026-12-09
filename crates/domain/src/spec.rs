@@ -64,6 +64,135 @@ fn linear_section(lines: &[&str]) -> Option<(usize, usize)> {
     Some((opening, closing))
 }
 
+/// Extracts the trimmed spec body from `description`, if a spec section is present.
+#[must_use]
+pub fn extract_spec(description: &str) -> Option<String> {
+    if let Some((_, rest)) = description.rsplit_once(SPEC_START)
+        && let Some((body, _)) = rest.split_once(SPEC_END)
+    {
+        let trimmed = body.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    let lines: Vec<&str> = description.split_inclusive('\n').collect();
+    let (opening, closing) = linear_section(&lines)?;
+    let body: String = lines[opening + 1..closing].concat();
+    let trimmed = body.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Result of checking a spec against the issue's acceptance criteria and `## Decided` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpecCheckReport {
+    pub acceptance_criteria: Vec<String>,
+    pub missing_criteria: Vec<String>,
+    pub decided_items: Vec<String>,
+}
+
+/// Checks `spec` against the acceptance criteria identifiers (`AC<n>[a-z]`) and `## Decided` bullets in
+/// `issue_body` (excluding the spec section itself).
+#[must_use]
+pub fn check_spec_alignment(issue_body: &str, spec: &str) -> SpecCheckReport {
+    let body_without_spec = strip_spec_section(issue_body);
+    let acceptance_criteria = extract_ac_ids(&body_without_spec);
+    let missing_criteria = acceptance_criteria.iter().filter(|ac| !contains_token_ci(spec, ac)).cloned().collect();
+    let decided_items = extract_decided_items(&body_without_spec);
+    SpecCheckReport { acceptance_criteria, missing_criteria, decided_items }
+}
+
+fn strip_spec_section(description: &str) -> String {
+    if let Some((before, rest)) = description.rsplit_once("<details><summary>Spec</summary>")
+        && let Some((_, after)) = rest.split_once("</details>")
+    {
+        return format!("{before}\n{after}");
+    }
+    if let Some((before, rest)) = description.rsplit_once(SPEC_START)
+        && let Some((_, after)) = rest.split_once(SPEC_END)
+    {
+        return format!("{before}\n{after}");
+    }
+    let lines: Vec<&str> = description.split_inclusive('\n').collect();
+    if let Some((opening, closing)) = linear_section(&lines) {
+        let before: String = lines.iter().take(opening).copied().collect();
+        let after: String = lines.iter().skip(closing + 1).copied().collect();
+        return format!("{before}\n{after}");
+    }
+    description.to_owned()
+}
+
+fn extract_ac_ids(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if at_boundary && bytes.get(i..i + 2) == Some(b"AC") {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 2 {
+                if j < bytes.len() && bytes[j].is_ascii_lowercase() {
+                    j += 1;
+                }
+                let end_boundary = j == bytes.len() || !bytes[j].is_ascii_alphanumeric();
+                if end_boundary && let Some(id) = text.get(i..j) {
+                    let owned = id.to_owned();
+                    if !ids.contains(&owned) {
+                        ids.push(owned);
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    ids
+}
+
+fn contains_token_ci(haystack: &str, token: &str) -> bool {
+    let hay_lower = haystack.to_ascii_lowercase();
+    let tok_lower = token.to_ascii_lowercase();
+    let hbytes = hay_lower.as_bytes();
+    let tlen = tok_lower.len();
+    let mut offset = 0usize;
+    while let Some(pos) = hay_lower.get(offset..).and_then(|slice| slice.find(&tok_lower)) {
+        let start = offset + pos;
+        let end = start + tlen;
+        let left_ok = start == 0 || !hbytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == hbytes.len() || !hbytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+fn extract_decided_items(text: &str) -> Vec<String> {
+    let mut in_decided = false;
+    let mut items = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("## ") {
+            in_decided = trimmed.eq_ignore_ascii_case("## Decided");
+            continue;
+        }
+        if !in_decided {
+            continue;
+        }
+        if let Some(item) =
+            trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("• "))
+        {
+            let clean = item.trim();
+            if !clean.is_empty() {
+                items.push(clean.to_owned());
+            }
+        }
+    }
+    items
+}
+
 fn append(description: &str, section: &str) -> String {
     let body = description.trim_end();
     if body.is_empty() { section.to_owned() } else { format!("{body}\n\n{section}") }
@@ -71,7 +200,7 @@ fn append(description: &str, section: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Collapsible, with_spec};
+    use super::{Collapsible, check_spec_alignment, extract_spec, with_spec};
     use crate::triage::issue_rules::open_entries;
 
     const DESCRIPTION: &str = "# Description\n\nAdd a flag.\n\n## Open\n";
@@ -127,5 +256,36 @@ mod tests {
     #[test]
     fn an_empty_description_holds_only_the_spec_section() {
         assert_eq!(with_spec("  \n", "Plan.", Collapsible::Linear), "+++ Spec\n\nPlan.\n\n+++\n");
+    }
+
+    #[test]
+    fn extracts_spec_from_details_and_linear_sections() {
+        let details = with_spec("Issue body", "1. Step one.", Collapsible::Details);
+        assert_eq!(extract_spec(&details).as_deref(), Some("1. Step one."));
+
+        let linear = with_spec("Issue body", "2. Step two.", Collapsible::Linear);
+        assert_eq!(extract_spec(&linear).as_deref(), Some("2. Step two."));
+
+        assert_eq!(extract_spec("No spec here"), None);
+    }
+
+    #[test]
+    fn check_spec_alignment_finds_missing_ac_ids_and_decided_bullets() {
+        let body = "\
+## Acceptance Criteria
+AC1. Do first thing.
+AC1a. Fallback model.
+AC2. Do second thing.
+
+## Decided
+- Use SQLite.
+- Keep it simple.
+";
+        let full_body = with_spec(body, "Covers AC1 and AC2.", Collapsible::Details);
+        let spec = extract_spec(&full_body).expect("spec");
+        let report = check_spec_alignment(&full_body, &spec);
+        assert_eq!(report.acceptance_criteria, vec!["AC1", "AC1a", "AC2"]);
+        assert_eq!(report.missing_criteria, vec!["AC1a"]);
+        assert_eq!(report.decided_items, vec!["Use SQLite.", "Keep it simple."]);
     }
 }

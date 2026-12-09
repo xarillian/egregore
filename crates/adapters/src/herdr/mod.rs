@@ -10,9 +10,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use egregore_domain::daemon::world::HARNESS_LABEL;
+use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TabNaming, TerminalActivity, TerminalInfo,
+    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TabNaming, TerminalActivity,
+    TerminalInfo,
 };
 
 use app::{AppTab, HerdrApp};
@@ -121,9 +123,9 @@ impl HerdrPlace {
     }
 }
 
-/// Returns the tab id and sigil of an agent terminal whose tab still has Herdr's positional name.
+/// Returns the tab id and sigil of an agent or demiurge terminal whose tab still has Herdr's positional name.
 fn unnamed_agent_tab<'a>(terminal: &'a TerminalInfo, tabs: &[AppTab]) -> Option<(&'a str, &'a str)> {
-    if !terminal.labels.contains_key(HARNESS_LABEL) {
+    if !terminal.labels.contains_key(HARNESS_LABEL) && !is_demiurge_terminal(terminal) {
         return None;
     }
     let tab_id = terminal.labels.get(TAB_LABEL)?;
@@ -239,11 +241,70 @@ impl HarnessLauncher for HerdrAdapter {
         })
     }
 
+    fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+        let agent_cmd = harness::demiurge_command(spec)?;
+        let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
+        let mut cmd = Command::new(&self.hc_bin);
+        cmd.args([
+            "run",
+            "--bg",
+            "--no-parent",
+            "--name",
+            &spec.name,
+            "--cwd",
+            &spec.cwd.display().to_string(),
+            "--label",
+            &format!("{DEMIURGE_ROLE_LABEL}={DEMIURGE_ROLE_VALUE}"),
+            "--label",
+            &format!("egregore.title={}", spec.name),
+        ]);
+        if !spec.model.trim().is_empty() {
+            cmd.args(["--label", &format!("egregore.model={}", spec.model)]);
+        }
+        if let Some(place) = &place {
+            cmd.args(["--label", &format!("{SPACE_LABEL}={}", place.space)]);
+            cmd.args(["--label", &format!("{TAB_LABEL}={}", place.tab)]);
+        }
+        cmd.arg("--").args(&agent_cmd);
+
+        let output = cmd.output()?;
+        if !output.status.success() {
+            let combined =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            if looks_rate_limited(&combined) {
+                return Ok(LaunchOutcome::RateLimited { reason: combined.trim().to_owned() });
+            }
+            return Err(Error::Config(format!("`hc run` failed for {}: {}", spec.name, combined.trim())));
+        }
+
+        let start = Instant::now();
+        while start.elapsed() < self.start_timeout {
+            if let Some(detail) = self.get_terminal_detail(&spec.name) {
+                let state = detail.status.as_ref().map_or("", HcStatusField::state);
+                let msg = detail.status.as_ref().and_then(HcStatusField::msg).unwrap_or("");
+                if matches!(state, "working" | "idle") {
+                    let tab = self.name_tab(place.as_ref(), &spec.name);
+                    return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
+                }
+                if state == "error" {
+                    drop(self.kill_and_remove(&detail.address));
+                    if looks_rate_limited(msg) {
+                        return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
+                    }
+                    return Err(Error::Config(format!("demiurge terminal {} failed to start: {msg}", spec.name)));
+                }
+            }
+            thread::sleep(self.poll_interval);
+        }
+
+        drop(self.kill_and_remove(&spec.name));
+        Err(Error::Config(format!("terminal {} did not start within {:?}", spec.name, self.start_timeout)))
+    }
+
     fn send(&self, address: &str, text: &str) -> Result<()> {
         let output = Command::new(&self.hc_bin).args(["send", address, text]).output()?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Config(format!("`hc send {address}` failed: {}", stderr.trim())));
+            return Err(classify_send_failure(address, output.status.code(), &output.stderr));
         }
         Ok(())
     }
@@ -279,7 +340,39 @@ impl HarnessLauncher for HerdrAdapter {
 
 fn looks_rate_limited(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("rate limit") || lower.contains("429") || lower.contains("quota") || lower.contains("usage limit")
+    lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("429")
+        || lower.contains("quota")
+        || lower.contains("usage limit")
+        || lower.contains("usage allowance")
+        || lower.contains("overloaded")
+        || lower.contains("hit your limit")
+        || lower.contains("out of extra usage")
+        || lower.contains("resource_exhausted")
+}
+
+/// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
+fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
+    let stderr = String::from_utf8_lossy(stderr_bytes);
+    let trimmed = stderr.trim();
+    let json_gone = serde_json::from_slice::<HcErrorEnvelope>(stderr_bytes)
+        .ok()
+        .is_some_and(|env| matches!(env.error.kind.as_str(), "not_found" | "finished"));
+    if matches!(exit_code, Some(3 | 11)) || json_gone {
+        return Error::TerminalGone(format!("terminal {address} is gone: {trimmed}"));
+    }
+    Error::Config(format!("`hc send {address}` failed: {trimmed}"))
+}
+
+#[derive(Debug, Deserialize)]
+struct HcErrorEnvelope {
+    error: HcErrorBody,
+}
+
+#[derive(Debug, Deserialize)]
+struct HcErrorBody {
+    kind: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -431,5 +524,24 @@ mod tests {
         assert_eq!(command(with_argv).as_deref(), Some("cargo test --workspace"));
         assert_eq!(command(name_only).as_deref(), Some("2.1.339"));
         assert_eq!(command(absent), None);
+    }
+
+    #[test]
+    fn classify_send_failure_marks_not_found_and_finished_as_terminal_gone() {
+        use egregore_domain::error::Error;
+
+        use super::classify_send_failure;
+
+        assert!(matches!(classify_send_failure("t11", Some(3), b"not found"), Error::TerminalGone(_)));
+        assert!(matches!(classify_send_failure("t11", Some(11), b"finished"), Error::TerminalGone(_)));
+        assert!(matches!(
+            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"not_found","message":"no such"}}"#),
+            Error::TerminalGone(_)
+        ));
+        assert!(matches!(
+            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"finished","message":"done"}}"#),
+            Error::TerminalGone(_)
+        ));
+        assert!(matches!(classify_send_failure("t11", Some(9), b"blocked"), Error::Config(_)));
     }
 }
