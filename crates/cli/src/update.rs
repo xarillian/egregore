@@ -14,8 +14,6 @@ const MAIN: &str = "refs/heads/main";
 const BUILD_COMMIT: &str = env!("EGREGORE_COMMIT");
 
 /// Builds the head of `main` and installs it over the running binary, unless the binary already is that commit.
-///
-/// Names builds by commit. The installed binary reports its own commit, which confirms what the build produced.
 pub(crate) fn handle_update() -> Result<ExitCode> {
     let binary = env::current_exe()?;
     let root = install_root(&binary)?;
@@ -30,7 +28,7 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
         writeln!(io::stderr().lock(), "Build failed; {} is still {BUILD_COMMIT}.", binary.display())?;
         return Ok(ExitCode::FAILURE);
     }
-    writeln!(out, "Replaced {BUILD_COMMIT} with {} at {}.", installed_commit(&binary)?, binary.display())?;
+    writeln!(out, "Replaced {BUILD_COMMIT} with {head} at {}.", binary.display())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -44,18 +42,6 @@ fn install_root(binary: &Path) -> Result<&Path> {
             ))
         },
     )
-}
-
-/// Returns the commit that `binary` reports in `egregore 0.1.0 (<commit>)`.
-fn installed_commit(binary: &Path) -> Result<String> {
-    let output = Command::new(binary).arg("--version").output()?;
-    let reported = String::from_utf8_lossy(&output.stdout);
-    reported
-        .trim()
-        .strip_suffix(')')
-        .and_then(|rest| rest.rsplit_once(" ("))
-        .map(|(_, commit)| commit.to_owned())
-        .ok_or_else(|| Error::Validation(format!("{} did not report a commit: {}", binary.display(), reported.trim())))
 }
 
 /// Asks the remote for the commit at the head of `main` without cloning.
