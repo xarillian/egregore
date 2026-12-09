@@ -18,6 +18,7 @@ use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SleepIn
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_engine::spec::SpecDesk;
 use egregore_engine::status::collect_status;
+use jiff::tz::{self, TimeZone};
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
@@ -27,8 +28,8 @@ const T0: u64 = 1_700_000_000;
 const MINUTE: u64 = 60;
 
 /// Fake `hc`: lists the terminals in `terminals.json`, answers `get` for an address from `get-<address>.json` (or as
-/// a freshly launched working agent), and records each run, send, and closed terminal. Removing a terminal empties
-/// the list.
+/// a freshly launched working agent) and `read` from `read-<address>.json` (or with nothing), and records each run,
+/// send, and closed terminal. Removing a terminal empties the list.
 const FAKE_HC: &str = r#"#!/usr/bin/env sh
 set -eu
 dir=$(dirname "$0")
@@ -39,6 +40,9 @@ case "$cmd" in
   get)
     for arg in "$@"; do id=$arg; done
     if [ -f "$dir/get-$id.json" ]; then cat "$dir/get-$id.json"; else echo '{"address":"t-new","parent":null,"status":{"state":"working","msg":"active"},"labels":{}}'; fi ;;
+  read)
+    for arg in "$@"; do id=$arg; done
+    if [ -f "$dir/read-$id.json" ]; then cat "$dir/read-$id.json"; fi ;;
   run) printf '%s\n' "$@" end-of-run >> "$dir/hc_runs" ;;
   send) printf '%s\n' "$@" end-of-send >> "$dir/hc_sends" ;;
   kill) echo "kill $1" >> "$dir/hc_closed" ;;
@@ -84,6 +88,13 @@ impl Factory {
             Duration::from_secs(2),
             Duration::from_millis(20),
         )
+        .in_time_zone(TimeZone::fixed(tz::offset(-6)))
+    }
+
+    /// Shows `text` on the screen of terminal `address`.
+    fn show_screen(&self, address: &str, text: &str) -> std::io::Result<()> {
+        self.work
+            .write(&format!("read-{address}.json"), &serde_json::json!({ "complete": true, "text": text }).to_string())
     }
 
     /// Shows one agent on issue #21 in its worktree, in `state` with `message` and `argv` in its foreground.
@@ -432,6 +443,77 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
 
     assert!(after.launched.is_empty(), "{after:?}");
     assert!(factory.runs().expect("runs").is_empty());
+}
+
+/// The screen of implementing agent t14j on #171, waiting out Claude's usage limit.
+const PAUSED_SCREEN: &str = "\
+∷ Usage limit reached · set to continue automatically at 7pm
+
+✻ Crunched for 35s · done 5:21 PM
+───────────── (#21) Add a flag ─
+❯
+─────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent
+  ▰▱▱▱▱▱▱▱▱▱ 8%  $1.04  ◈ 91%  ◆ 99% 72%    ~/dev/app/.agents/worktrees/issue-21 · egregore/issue-21 · opus-5-5
+";
+
+#[test]
+fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_down_until_the_reset() {
+    let factory = Factory::new("stall-usage-limit", "default_branch = \"main\"\n").expect("factory");
+    let issue = Issue::claimed("");
+    let server = github(&issue).expect("github mock");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo,
+        path: factory.work.path.clone(),
+        config: ProjectConfig::load_from_repo(&factory.work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let (config, launcher) = (factory.daemon_config().expect("daemon config"), factory.launcher());
+    let log = daemon_log_in(&factory.work.path).expect("daemon log");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let pass = |at: u64| run_pass(&config, &projects, &deps, 14, at).expect("pass");
+    let pause_lines = || -> usize {
+        let paused = "Agent in terminal t-impl (implement, #21) is paused at claude's usage limit until ";
+        factory.daemon_messages().expect("daemon log").iter().filter(|m| m.starts_with(paused)).count()
+    };
+    // T0 is 16:13 at -06:00, and the agent rested an hour before, so "at 7pm" is 19:00 that day.
+    let reset = T0 + 10_000;
+    factory
+        .show_agent("t-impl", "implement", "done", "Waiting", &["claude", "--permission-mode", "auto"])
+        .expect("agent");
+    factory.show_screen("t-impl", PAUSED_SCREEN).expect("screen");
+
+    // The daemon first sees the agent paused: one log line, and its harness cools down until the reset.
+    let first = pass(T0);
+
+    assert_eq!(pause_lines(), 1);
+    assert_eq!(first.rate_limited_harnesses, ["claude"]);
+    assert!(ledger.is_harness_in_cooldown("claude", reset - 1).expect("cooldown"));
+    assert!(!ledger.is_harness_in_cooldown("claude", reset).expect("cooldown"));
+
+    // Past its stall window with no pull request, the agent still waits out the limit, and the line is not repeated.
+    let waiting = pass(T0 + 31 * MINUTE);
+
+    assert_eq!((pause_lines(), waiting.rate_limited_harnesses.as_slice()), (1, &["claude".to_owned()][..]));
+    assert!(waiting.nudged.is_empty() && waiting.held_messages.is_empty() && waiting.stopped.is_empty(), "{waiting:?}");
+    assert!(factory.sends().expect("sends").is_empty());
+    assert!(factory.closed().expect("closed").is_empty());
+    let status = collect_status(&config, &projects, &deps, 14, T0 + 31 * MINUTE).expect("status");
+    let line = status.lines().into_iter().find(|line| line.contains("in t-impl")).expect("agent line");
+    assert!(line.contains("paused at usage limit"), "{line}");
+
+    // Once the reset time passes and the agent still rests without a pull request, it is judged as stalled again.
+    let after_reset = pass(reset + MINUTE);
+
+    assert_eq!(after_reset.nudged, ["t-impl"]);
+    let sends = factory.sends().expect("sends");
+    let [nudge] = sends.as_slice() else { panic!("one nudge: {sends:?}") };
+    assert!(nudge.contains("with no open pull request"), "{nudge}");
 }
 
 fn note_body(req: &RecordedRequest) -> Option<String> {

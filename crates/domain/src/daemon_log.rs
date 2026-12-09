@@ -8,7 +8,7 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
 use crate::daemon::merge_queue::BranchUpdateNotice;
-use crate::daemon::stall::{StallNotice, StallReport};
+use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, Work};
 use crate::daemon::triage_runs::RunSubject;
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
@@ -93,6 +93,11 @@ pub enum DaemonEvent<'a> {
     },
     AgentStopped {
         report: &'a StallReport,
+    },
+    AgentPausedAtUsageLimit {
+        pause: &'a UsageLimitPause,
+        /// When the harness's cooldown ends: the reset time, or the default cooldown when the screen shows none.
+        cooldown_ends_at: u64,
     },
     TabNotNamed {
         agent: &'a AgentTerminal,
@@ -438,6 +443,9 @@ impl DaemonEvent<'_> {
             ),
             Self::AgentNudged { notice } => notice.summary(),
             Self::AgentStopped { report } => report.summary(&local_time(report.nudged_at)),
+            Self::AgentPausedAtUsageLimit { pause, cooldown_ends_at } => {
+                describe_usage_limit_pause(pause, *cooldown_ends_at, local_time)
+            }
             Self::TabNotNamed { agent, reason } => {
                 format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
             }
@@ -779,6 +787,32 @@ fn describe_agent_change(change: &AgentStatusChange) -> String {
     }
 }
 
+fn describe_usage_limit_pause(
+    pause: &UsageLimitPause,
+    cooldown_ends_at: u64,
+    local_time: &dyn Fn(u64) -> String,
+) -> String {
+    let agent = &pause.agent;
+    let work = match &agent.work {
+        Work::Issue(issue) => issue.clone(),
+        Work::PullRequest(number) => format!("pull request #{number}"),
+    };
+    let paused = format!(
+        "Agent in terminal {} ({}, {work}) is paused at {}'s usage limit",
+        agent.terminal,
+        agent.stage.as_str(),
+        agent.harness
+    );
+    match pause.limit.resets_at {
+        Some(at) => format!("{paused} until {}.", local_time(at)),
+        None => format!(
+            "{paused} and shows no reset time, so {} cools down until {}.",
+            agent.harness,
+            local_time(cooldown_ends_at)
+        ),
+    }
+}
+
 fn describe_failed_triage_run(
     repo: &RepoId,
     run: &FailedTriageRun,
@@ -834,6 +868,7 @@ mod tests {
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::effect::PullRequestEvent;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
     use crate::daemon::triage_runs::RunSubject;
     use crate::daemon::world::{
         AgentStatusChange, CiBaseline, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened,
@@ -842,7 +877,7 @@ mod tests {
     use crate::labels::Priority;
     use crate::ports::{
         AgentStage, CiFailure, CommentKind, CommentTarget, FailedTriageRun, ForgeComment, HeadCi, HeldMessage, IssueId,
-        IssueTransition, LabelChangeKind, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
+        IssueTransition, LabelChangeKind, Mergeability, OpenPullRequest, RepoId, StatusVerdict, UsageLimit,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -1616,6 +1651,34 @@ mod tests {
              https://ci.example/runs/8."
         );
         assert_eq!(limited, "Rate-limited claude until <1800>: 429 Too Many Requests retry later");
+    }
+
+    #[test]
+    fn a_usage_limit_pause_names_the_agent_its_harness_and_the_reset_or_the_cooldown() {
+        let pause = |resets_at: Option<u64>| UsageLimitPause {
+            agent: LabelledAgent {
+                terminal: "t14j".to_owned(),
+                repo: repo("acme/app"),
+                harness: "claude".to_owned(),
+                stage: AgentStage::Implement,
+                work: Work::Issue("#171".to_owned()),
+            },
+            limit: UsageLimit { notice: "∷ Usage limit reached".to_owned(), resets_at },
+            rested_at: 1_000,
+        };
+        let line = |pause: &UsageLimitPause, cooldown_ends_at: u64| {
+            describe(&DaemonEvent::AgentPausedAtUsageLimit { pause, cooldown_ends_at })
+        };
+
+        assert_eq!(
+            line(&pause(Some(7_000)), 7_000),
+            "Agent in terminal t14j (implement, #171) is paused at claude's usage limit until <7000>."
+        );
+        assert_eq!(
+            line(&pause(None), 2_800),
+            "Agent in terminal t14j (implement, #171) is paused at claude's usage limit and shows no reset time, so \
+             claude cools down until <2800>."
+        );
     }
 
     #[test]
