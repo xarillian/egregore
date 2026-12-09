@@ -927,24 +927,15 @@ mod tests {
         assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
 
         let decide = prompt
-            .find("Decide yourself every choice that meets the acceptance criteria without changing what the user gets")
+            .find("Decide implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
         let ask = prompt
-            .find("`egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...`")
+            .find("`egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...` only when")
             .expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
-        assert!(
-            prompt.contains("Record each non-obvious choice and its reason in the pull request description."),
-            "{prompt}"
-        );
-        assert!(prompt.contains("need no permission"), "{prompt}");
-        assert!(prompt.contains("ask only about a genuine ambiguity"), "{prompt}");
-        assert!(
-            prompt
-                .contains("a requirement or review comment that admits two readings, where the readings produce different user-facing behavior"),
-            "{prompt}"
-        );
-        assert!(prompt.contains("keep working on the parts it does not touch"), "{prompt}");
+        assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
+        assert!(prompt.contains("leave a genuine product or behavioral ambiguity"), "{prompt}");
+        assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
         assert!(!prompt.contains("ask about every decision"), "{prompt}");
         assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
