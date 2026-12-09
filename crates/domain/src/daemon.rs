@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, Priority};
 use crate::notify::NotifyConfig;
 use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
+use crate::strata::{StrataModel, validate_entries};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
 
@@ -142,6 +143,9 @@ pub struct DaemonConfig {
     pub decision: Option<DecisionConfig>,
     pub demiurge: Option<DemiurgeConfig>,
     pub notify: Option<NotifyConfig>,
+    /// Local Strata servers that egregore starts before a pi agent runs on their model.
+    #[serde(default)]
+    pub strata: Vec<StrataModel>,
 }
 
 impl DaemonConfig {
@@ -206,6 +210,7 @@ impl DaemonConfig {
         if let Some(notify) = &config.notify {
             notify.validate()?;
         }
+        validate_entries(&config.strata)?;
         Ok(config)
     }
 

@@ -23,6 +23,7 @@ pub mod ledger;
 pub mod linear;
 pub mod notify;
 pub mod sleep;
+pub mod strata;
 pub mod worktree;
 
 /// Parses an RFC 3339 timestamp with UTC `Z` or numeric offset into Unix epoch seconds.

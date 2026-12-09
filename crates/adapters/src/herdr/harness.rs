@@ -80,21 +80,7 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
 }
 
 fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path) -> Vec<String> {
-    let mut cmd = vec![
-        "pi".to_owned(),
-        "-e".to_owned(),
-        heading_extension.display().to_string(),
-        "--egregore-heading".to_owned(),
-        spec.heading.clone(),
-    ];
-    if !spec.model.trim().is_empty() {
-        cmd.extend(["--model".to_owned(), spec.model.clone()]);
-    }
-    if !spec.effort.trim().is_empty() {
-        cmd.extend(["--thinking".to_owned(), spec.effort.clone()]);
-    }
-    cmd.push(spec.prompt.clone());
-    cmd
+    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &spec.prompt)
 }
 
 fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
@@ -125,14 +111,27 @@ fn antigravity_command(spec: &AgentLaunchSpec) -> Vec<String> {
 }
 
 fn pi_command(spec: &AgentLaunchSpec, heading_extension: &Path) -> Vec<String> {
-    vec![
+    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &spec.prompt)
+}
+
+/// Returns the pi argv, passing `--model` and `--thinking` only when `model` and `effort` are set, so a blank one
+/// leaves pi on its own default.
+fn pi_argv(heading_extension: &Path, heading: &str, model: &str, effort: &str, prompt: &str) -> Vec<String> {
+    let mut cmd = vec![
         "pi".to_owned(),
         "-e".to_owned(),
         heading_extension.display().to_string(),
         "--egregore-heading".to_owned(),
-        spec.heading.clone(),
-        spec.prompt.clone(),
-    ]
+        heading.to_owned(),
+    ];
+    if !model.trim().is_empty() {
+        cmd.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if !effort.trim().is_empty() {
+        cmd.extend(["--thinking".to_owned(), effort.to_owned()]);
+    }
+    cmd.push(prompt.to_owned());
+    cmd
 }
 
 /// Writes the pi heading extension under the state directory, unless the copy there already matches.
@@ -200,8 +199,31 @@ mod tests {
     }
 
     #[test]
-    fn pi_loads_the_heading_extension_and_passes_it_the_heading() {
-        let cmd = pi_command(&spec("pi", ""), Path::new("/state/egregore/pi/heading.ts"));
+    fn pi_loads_the_heading_extension_and_passes_it_the_heading_model_and_thinking() {
+        let cmd = pi_command(&spec("pi", "llama.cpp/qwen"), Path::new("/state/egregore/pi/heading.ts"));
+
+        assert_eq!(
+            cmd,
+            [
+                "pi",
+                "-e",
+                "/state/egregore/pi/heading.ts",
+                "--egregore-heading",
+                "(#86) Title",
+                "--model",
+                "llama.cpp/qwen",
+                "--thinking",
+                "high",
+                "Implement #86",
+            ]
+        );
+    }
+
+    #[test]
+    fn pi_leaves_a_blank_model_and_effort_to_its_own_defaults() {
+        let blank = AgentLaunchSpec { effort: " ".to_owned(), ..spec("pi", "") };
+
+        let cmd = pi_command(&blank, Path::new("/state/egregore/pi/heading.ts"));
 
         assert_eq!(
             cmd,
