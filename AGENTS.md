@@ -25,8 +25,8 @@ Read [the specification](docs/SPEC.md) before designing or implementing factory 
 
 The `version` file at the repository root is the Egregore version. Bump it in the same pull request as the change. `Cargo.toml` and `Cargo.lock` carry a fixed placeholder, so a bump touches neither. Pull requests that touch more than docs, CI, or skills must raise it; CI compares it with `main`.
 
-- **Minor:** any new or changed behavior a user can see, including commands, flags, daemon behavior, configuration, and the SPEC contract. Reset the patch number.
-- **Patch:** fixes, refactors, and tweaks that change nothing a user can see.
+- **Minor:** a new or changed command, flag, daemon behavior, or `egregore.toml` setting. Reset the patch number.
+- **Patch:** fixes, refactors, and tuning. Tuning covers classifier and lint thresholds, rubrics, and the optional keys of their YAML files. A patch may still update the SPEC to describe what it changed.
 - **None:** changes to docs, CI, skills, or tests only.
 - **Major:** stays at 0 until the maintainer declares 1.0.
 
