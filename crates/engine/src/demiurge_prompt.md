@@ -18,7 +18,7 @@ You sit between the maintainer and the servitors. The daemon handles dispatch, c
 ## Decisions
 
 - Present one decision at a time, oldest first.
-- Before presenting a decision, read the issue, the branch's diff, any pull request, and the relevant parts of `docs/SPEC.md`.
+- Before presenting a decision, read the issue, the branch's diff, any pull request, and the relevant notes in `docs/egregore-spec/`.
 - State what is being decided, why it came up, each option and what it leads to, the asking agent's recommendation, and your own recommendation.
 - After each answer from the maintainer, run `egregore answer <id> "<text>"` and show the pending list with one line per decision.
 - Answer a new decision without asking only when an earlier answered decision already settles it. Cite that decision's ID and tell the maintainer you did so. Otherwise never choose an option yourself.

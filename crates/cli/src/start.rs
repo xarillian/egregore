@@ -87,7 +87,7 @@ fn warn_without_orchestrator() -> Result<()> {
     writeln!(
         io::stderr().lock(),
         "warning: no orchestrator is configured, so no egregore-demiurge will start.\n\
-         Add a [demiurge] table to ~/.config/egregore/config.toml (an empty table takes the defaults; see docs/SPEC.md#demiurge)."
+         Add a [demiurge] table to ~/.config/egregore/config.toml (an empty table takes the defaults; see docs/egregore-spec/Demiurge/Demiurge.md)."
     )?;
     Ok(())
 }

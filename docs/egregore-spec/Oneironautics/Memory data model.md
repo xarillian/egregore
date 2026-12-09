@@ -1,0 +1,50 @@
+---
+summary: Every table in memory.db, what it holds, and how the tables relate.
+tags: [egregore/oneironautics]
+---
+# Memory data model
+
+The database is one SQLite file in WAL mode with foreign keys on. `open_log` creates every table if it is missing and adds late columns (`sessions.title`, `facts.superseded_by`) to older files, so no separate migration step exists.
+
+## Sessions and events
+
+| Table | Holds |
+|---|---|
+| `sessions` | One row per session: id, harness (`claude`, `pi`, or `antigravity`), project, working directory, title, parent session id for a subagent, start and end times |
+| `events` | One row per transcript event: session, `seq` (unique within the session), time, `kind`, `tool`, `call_id`, and masked `content` |
+| `events_fts` | FTS5 index over event content, with the `porter unicode61` tokenizer, kept current by an insert trigger |
+| `watermarks` | The byte offset ingested so far in each transcript file |
+
+Event kinds are `user`, `assistant`, `thinking`, `tool_call`, `tool_result`, `skill`, and `harness`. See [[Harness transcripts]].
+
+## Facts
+
+| Table | Holds |
+|---|---|
+| `facts` | One row per fact: project (or `everywhere`), text, write time, and `superseded_by` |
+| `fact_sources` | The events each fact cites |
+| `facts_fts` | FTS5 index over fact text, kept current by insert, update, and delete triggers |
+| `pins` | Pinned facts with a pin time and an optional expiry |
+| `accesses` | Which sessions looked up which fact, and when. This drives hot facts |
+| `event_reads` | Which sessions read which event, and when |
+| `fact_changes` | A log of fact updates and deletes, fed by triggers |
+
+## Vectors
+
+| Table | Holds |
+|---|---|
+| `event_vectors` | One vector per event chunk, per embedding model |
+| `fact_vectors` | One vector per fact, per embedding model |
+
+## Rules the schema enforces
+
+- `events` is append-only in practice: ingestion only inserts.
+- `facts` is append-only by convention. `memory query` may insert facts and set `superseded_by`, and nothing else, so a fact is replaced by a newer one and never edited. See [[memory CLI]].
+- Deleting a fact cascades to its sources, accesses, pin, and vector.
+
+## See also
+
+- [[oneironautics]]
+- [[Session ingestion]]
+- [[Facts and pins]]
+- [[Search and recall]]
