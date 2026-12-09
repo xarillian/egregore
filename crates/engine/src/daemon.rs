@@ -779,6 +779,8 @@ pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: u
     if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
 }
 
+/// `## Decisions` section shared by the kickoff and CI repair prompts; `{{issue_arg}}` is left for the caller to fill.
+pub(crate) const DECISIONS_PROMPT: &str = include_str!("decisions_prompt.md").trim_ascii_end();
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");
 const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("daemon_spec_prompt.md");
 
@@ -839,6 +841,7 @@ impl IssueKickoff<'_> {
     fn fill(&self, template: &str) -> String {
         let issue_id = self.issue.issue_id.to_string();
         template
+            .replace("{{decisions}}", DECISIONS_PROMPT)
             .replace("{{agent_marker}}", &AgentMarker::for_issue(&self.issue.issue_id).to_string())
             .replace("{{issue_id}}", &issue_id)
             .replace("{{issue_arg}}", issue_id.trim_start_matches('#'))

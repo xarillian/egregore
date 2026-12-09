@@ -24,7 +24,7 @@ use egregore_domain::ports::{
 };
 use egregore_domain::servitor::Servitor;
 
-use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
+use super::{DECISIONS_PROMPT, DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
@@ -899,6 +899,7 @@ fn format_ci_repair_prompt(
     demiurge: DemiurgePresence,
 ) -> String {
     let mut rendered = CI_REPAIR_PROMPT_TEMPLATE
+        .replace("{{decisions}}", &DECISIONS_PROMPT.replace("{{issue_arg}}", "<issue>"))
         .replace("{{agent_marker}}", &marker.to_string())
         .replace("{{pr_number}}", &candidate.pr_number.to_string())
         .replace("{{repo}}", &candidate.repo.to_string())
