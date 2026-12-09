@@ -529,6 +529,7 @@ mod tests {
             | Effect::UpdatePullRequestBranch { .. }
             | Effect::NotifyReapprovalNeeded { .. }
             | Effect::RevertReadyStage { .. }
+            | Effect::RecordUsageLimit(_)
             | Effect::HoldMessage(_)
             | Effect::LaunchWaiting { .. }
             | Effect::StopAgent(_) => None,

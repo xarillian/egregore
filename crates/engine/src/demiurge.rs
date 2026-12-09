@@ -123,8 +123,7 @@ pub fn ensure_demiurge_running(
                 return Ok(());
             }
             Ok(LaunchOutcome::RateLimited { reason }) => {
-                let cooldown_ends_at =
-                    now_epoch_secs.saturating_add(config.default_cooldown_minutes.saturating_mul(60));
+                let cooldown_ends_at = config.default_cooldown_end(now_epoch_secs);
                 deps.check(
                     None,
                     "record demiurge model cooldown",

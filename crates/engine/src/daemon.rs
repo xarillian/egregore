@@ -107,6 +107,21 @@ impl PassSummary {
             active: self.active_runs,
         }
     }
+
+    fn note_rate_limited(&mut self, harness: &str) {
+        if !self.rate_limited_harnesses.iter().any(|listed| listed == harness) {
+            self.rate_limited_harnesses.push(harness.to_owned());
+        }
+    }
+
+    /// Counts the harness of each agent paused at a usage limit, in every pass it stays paused and its harness cools.
+    fn note_paused_harnesses(&mut self, view: &WorldView<'_>) {
+        let paused = view.active_terminals().filter(|terminal| terminal.activity.usage_limit.is_some());
+        let harnesses = paused.filter_map(|terminal| terminal.labels.get(HARNESS_LABEL));
+        for harness in harnesses.filter(|harness| view.is_harness_cooling(harness)) {
+            self.note_rate_limited(harness);
+        }
+    }
 }
 
 /// Optional runtime context passed into [`run_pass_with_context`].
@@ -276,6 +291,7 @@ pub fn run_pass_with_context(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
+    summary.note_paused_harnesses(&view);
     mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     mirror::commit_activity(deps, &observed.ledger, &overlay)?;
     for project in &observed.snapshot.projects {

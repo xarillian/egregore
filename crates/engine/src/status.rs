@@ -285,13 +285,21 @@ fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent 
         terminal: terminal.address.clone(),
         harness: label(HARNESS_LABEL).unwrap_or_else(|| "?".to_owned()),
         model: label(MODEL_LABEL),
-        state: terminal.status_state.clone(),
+        state: shown_state(terminal),
         running_secs: since(terminal.activity.started_at_epoch_secs),
         state_secs: since(terminal.activity.status_since_epoch_secs),
         message: terminal.activity.status_message.clone(),
         slot,
         stall: assess(view, terminal).and_then(|assessment| assessment.stall_note(view)),
     }
+}
+
+/// Returns the agent's `hc` state, or `paused at usage limit` while its screen shows its harness's limit.
+fn shown_state(terminal: &TerminalInfo) -> String {
+    if terminal.activity.usage_limit.is_some() {
+        return "paused at usage limit".to_owned();
+    }
+    terminal.status_state.clone()
 }
 
 fn stalled_issues(
@@ -489,13 +497,18 @@ fn pull_request_line(pr: &OpenPullRequest) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use egregore_domain::daemon::roles::{PoolEntry, Role};
     use egregore_domain::daemon::slots::{HarnessSlots, RoleSlots};
     use egregore_domain::daemon::{DispatchForecast, DispatchPlan, QueuedIssue, Stage, WaitReason, WaitingIssue};
     use egregore_domain::labels::Priority;
-    use egregore_domain::ports::{HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+    use egregore_domain::ports::{
+        HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
+        UsageLimit,
+    };
 
-    use super::{AgentSlot, FactoryStatus, ProjectOutlook, RunningAgent};
+    use super::{AgentSlot, FactoryStatus, ProjectOutlook, RunningAgent, shown_state};
 
     #[test]
     fn status_lists_each_role_entry_with_its_holders_and_the_demiurge_beside_the_harness_slots() {
@@ -656,5 +669,28 @@ mod tests {
 
         assert_eq!(agents_only.summary(), ["Agents for acme/green: implement #3 in t1 (working)."]);
         assert_eq!(outlook().summary(), ["Nothing queued or in flight for acme/green."]);
+    }
+
+    #[test]
+    fn an_agent_paused_at_its_usage_limit_shows_as_paused_rather_than_done() {
+        let mut terminal = TerminalInfo {
+            address: "t-agent".to_owned(),
+            name: None,
+            cwd: PathBuf::from("/wt"),
+            status_state: "done".to_owned(),
+            labels: Default::default(),
+            activity: TerminalActivity::default(),
+        };
+        assert_eq!(shown_state(&terminal), "done");
+
+        terminal.activity.usage_limit =
+            Some(UsageLimit { notice: "∷ Usage limit reached".to_owned(), resets_at: None });
+        let mut paused = outlook();
+        paused.agents = vec![RunningAgent {
+            state: shown_state(&terminal),
+            ..agent("t-agent", Some("implement"), Some("#21"), None)
+        }];
+
+        assert_eq!(paused.summary(), ["Agents for acme/green: implement #21 in t-agent (paused at usage limit)."]);
     }
 }

@@ -194,6 +194,12 @@ pub struct DaemonConfig {
 }
 
 impl DaemonConfig {
+    /// Returns when a harness cooldown that starts at `now` (Unix epoch seconds) ends, when no reset time is known.
+    #[must_use]
+    pub const fn default_cooldown_end(&self, now: u64) -> u64 {
+        now.saturating_add(self.default_cooldown_minutes.saturating_mul(60))
+    }
+
     /// Returns the configured morning digest hour (`0..24`), preferring `[digest].hour` over `digest_hour`.
     #[must_use]
     pub fn effective_digest_hour(&self) -> Option<u8> {
