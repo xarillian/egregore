@@ -11,7 +11,6 @@ End every comment you post on the forge with `{{agent_marker}}`.
 
 ## Decisions
 
-Read the issue and ask about every decision it leaves open before writing code for that part.
-Ask at once with `egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...` the moment a new decision comes up during the work, not at the end.
-Keep working on parts the pending decision does not touch, and leave the part under decision alone until the answer arrives.
-Record choices made on your own in the pull request description.
+Decide implementation, tooling, and verification choices yourself and note non-obvious ones in the pull request description.
+
+Call `egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...` only when the issue, `## Decided`, and spec leave a genuine product or behavioral ambiguity where guessing wrong builds the wrong thing. Keep working on unrelated parts while waiting.
