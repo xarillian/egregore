@@ -45,7 +45,15 @@ impl MockServer {
     where
         F: Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static,
     {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+        Self::start_on("127.0.0.1:0", handler)
+    }
+
+    /// Starts the server on `addr`, such as a port a test reserved for a server that starts later.
+    pub(crate) fn start_on<F>(addr: &str, handler: F) -> io::Result<Self>
+    where
+        F: Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let base_url = format!("http://{addr}");

@@ -10,6 +10,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
+use egregore_domain::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
 
 use crate::merge_rule::check_merge_rule;
@@ -255,6 +256,66 @@ fn command_found(program: &str, search_path: Option<&OsStr>) -> bool {
     search_path.is_some_and(|paths| env::split_paths(paths).any(|dir| dir.join(program).is_file()))
 }
 
+/// Checks each `[[strata]]` entry: its `serve` program must resolve on `search_path`, and the finding reports what
+/// `probe` finds at the server and host RAM (`available_ram_gib`, or why it is unknown) against the entry's floor.
+#[must_use]
+pub fn check_strata(
+    entries: &[StrataModel],
+    search_path: Option<&OsStr>,
+    available_ram_gib: std::result::Result<u64, &str>,
+    probe: impl Fn(&StrataModel) -> ServerAnswer,
+) -> Vec<DoctorFinding> {
+    entries.iter().map(|entry| check_strata_entry(entry, search_path, available_ram_gib, &probe)).collect()
+}
+
+fn check_strata_entry(
+    entry: &StrataModel,
+    search_path: Option<&OsStr>,
+    available_ram_gib: std::result::Result<u64, &str>,
+    probe: &impl Fn(&StrataModel) -> ServerAnswer,
+) -> DoctorFinding {
+    let program = entry.serve.first().map_or("", String::as_str);
+    if !command_found(program, search_path) {
+        return DoctorFinding::fail("strata", format!("{}: serve program `{program}` is not on PATH", entry.model));
+    }
+    let readiness = entry.judge(&probe(entry));
+    let server = describe_readiness(entry, &readiness);
+    let ram = describe_ram(entry, available_ram_gib, &readiness);
+    DoctorFinding::pass("strata", format!("{}: {server}; {ram}", entry.model))
+}
+
+fn describe_readiness(entry: &StrataModel, readiness: &Readiness) -> String {
+    let url = entry.models_url();
+    match readiness {
+        Readiness::Serving => format!("{url} serves {}", entry.served_id()),
+        Readiness::Stopped => format!("nothing listens at {url} (starts on demand)"),
+        Readiness::Loading => format!("{url} is loading"),
+        Readiness::ServesOther(ids) => {
+            format!(
+                "{url} serves {} instead of {}, so pi launches on it are refused",
+                ids.join(", "),
+                entry.served_id()
+            )
+        }
+    }
+}
+
+/// Reports host RAM against the floor, warning only when a launch would have to start the server.
+fn describe_ram(
+    entry: &StrataModel,
+    available_ram_gib: std::result::Result<u64, &str>,
+    readiness: &Readiness,
+) -> String {
+    let floor = entry.min_free_ram_gib;
+    match available_ram_gib {
+        Ok(gib) if gib < floor && *readiness == Readiness::Stopped => {
+            format!("MemAvailable {gib} GiB is below the {floor} GiB floor, so starting the server would be refused")
+        }
+        Ok(gib) => format!("MemAvailable {gib} GiB (floor {floor} GiB)"),
+        Err(reason) => format!("MemAvailable unknown ({reason}; floor {floor} GiB)"),
+    }
+}
+
 /// Whether a required credential is available in env or system keyring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialStatus {
@@ -337,9 +398,58 @@ fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn 
 
 #[cfg(test)]
 mod tests {
-    use egregore_domain::daemon::DaemonConfig;
+    use std::ffi::OsStr;
 
-    use super::{CheckStatus, CredentialStatus, check_demiurge_config};
+    use egregore_domain::daemon::DaemonConfig;
+    use egregore_domain::strata::{ServerAnswer, StrataModel};
+
+    use super::{CheckStatus, CredentialStatus, check_demiurge_config, check_strata};
+
+    fn strata_entries(serve: &str) -> Vec<StrataModel> {
+        DaemonConfig::parse(&format!("[[strata]]\nmodel = \"llama.cpp/qwen\"\nserve = [\"{serve}\", \"launch\"]\n"))
+            .expect("cfg")
+            .strata
+    }
+
+    #[test]
+    fn a_strata_serve_program_missing_from_path_fails() {
+        let findings = check_strata(&strata_entries("no-such-strata"), Some(OsStr::new("/bin")), Ok(20), |_| {
+            ServerAnswer::NotListening
+        });
+
+        assert_eq!(findings[0].check, "strata");
+        assert_eq!(findings[0].status, CheckStatus::Fail);
+        assert!(findings[0].detail.contains("`no-such-strata` is not on PATH"), "{}", findings[0].detail);
+    }
+
+    #[test]
+    fn a_stopped_strata_server_reports_it_starts_on_demand_and_warns_below_the_ram_floor() {
+        let findings = check_strata(&strata_entries("/bin/sh"), None, Ok(8), |_| ServerAnswer::NotListening);
+
+        assert_eq!(findings[0].status, CheckStatus::Pass);
+        assert!(findings[0].detail.contains("starts on demand"), "{}", findings[0].detail);
+        assert!(findings[0].detail.contains("8 GiB is below the 12 GiB floor"), "{}", findings[0].detail);
+    }
+
+    #[test]
+    fn a_serving_strata_server_reports_its_model_and_ram_without_a_warning() {
+        let findings =
+            check_strata(&strata_entries("/bin/sh"), None, Ok(8), |_| ServerAnswer::Models(vec!["qwen".to_owned()]));
+
+        assert_eq!(findings[0].status, CheckStatus::Pass);
+        assert!(findings[0].detail.contains("/v1/models serves qwen"), "{}", findings[0].detail);
+        assert!(findings[0].detail.contains("MemAvailable 8 GiB (floor 12 GiB)"), "{}", findings[0].detail);
+    }
+
+    #[test]
+    fn a_strata_server_on_another_model_is_reported() {
+        let findings = check_strata(&strata_entries("/bin/sh"), None, Err("no /proc"), |_| {
+            ServerAnswer::Models(vec!["other".to_owned()])
+        });
+
+        assert!(findings[0].detail.contains("serves other instead of qwen"), "{}", findings[0].detail);
+        assert!(findings[0].detail.contains("MemAvailable unknown (no /proc"), "{}", findings[0].detail);
+    }
 
     #[test]
     fn check_demiurge_config_fails_when_custom_harness_omits_models_and_when_discord_token_missing() {

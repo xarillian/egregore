@@ -17,4 +17,5 @@ pub mod notify;
 pub mod ports;
 pub mod servitor;
 pub mod spec;
+pub mod strata;
 pub mod triage;
