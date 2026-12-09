@@ -18,6 +18,7 @@ Create a PR.
 - Do not write PRs in first person.
 - Assign the PR to the repository maintainer.
 - Bump the `version` file as `AGENTS.md` describes, and state the bump and its reason in `# Description`.
+- Review triage size limits, `max_diff_lines` and the decision model's context, are hold reasons for the maintainer, not targets. Never split, trim, compress, or restack a change to fit them, and never propose doing so. A size hold means the maintainer reviews the change as it is, so leave the pull request alone.
 
 Template:
 
