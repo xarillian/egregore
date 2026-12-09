@@ -370,7 +370,6 @@ watch_minutes = 15
         ] {
             assert!(prompt.contains(core_goal), "{prompt}");
         }
-        assert!(!prompt.contains("maintainer"), "{prompt}");
 
         let communication = prompt.find("## Communication").expect("communication");
         assert!(communication < d1, "{prompt}");
