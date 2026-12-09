@@ -138,3 +138,70 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::path::PathBuf;
+
+    use proptest::prelude::*;
+
+    use super::covers;
+
+    /// A path component without wildcards that is never `.` or `..`.
+    fn component() -> impl Strategy<Value = String> {
+        "[a-z][a-z0-9_.-]{0,8}"
+    }
+
+    fn components(range: std::ops::Range<usize>) -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(component(), range)
+    }
+
+    fn path(parts: &[String]) -> PathBuf {
+        parts.iter().collect()
+    }
+
+    proptest! {
+        #[test]
+        fn an_exact_path_covers_itself(parts in components(1..5)) {
+            prop_assert!(covers(&parts.join("/"), &path(&parts)));
+        }
+
+        #[test]
+        fn a_directory_pattern_covers_every_path_under_it(dir in components(1..3), rest in components(1..3)) {
+            let pattern = format!("{}/", dir.join("/"));
+
+            prop_assert!(covers(&pattern, &path(&[dir, rest].concat())));
+        }
+
+        #[test]
+        fn a_directory_pattern_never_covers_a_sibling_sharing_its_prefix(
+            dir in components(1..3),
+            rest in components(1..3),
+        ) {
+            let pattern = format!("{}/", dir.join("/"));
+            let mut sibling = dir;
+            if let Some(last) = sibling.last_mut() {
+                last.push_str("-backup");
+            }
+
+            prop_assert!(!covers(&pattern, &path(&[sibling, rest].concat())));
+        }
+
+        #[test]
+        fn a_recursive_name_pattern_covers_the_name_under_any_directory(
+            parents in components(0..4),
+            name in component(),
+        ) {
+            let pattern = format!("**/{name}");
+            let mut parts = parents;
+            parts.push(name);
+
+            prop_assert!(covers(&pattern, &path(&parts)));
+        }
+
+        #[test]
+        fn a_lone_star_covers_exactly_one_component(parts in components(1..4)) {
+            prop_assert_eq!(covers("*", &path(&parts)), parts.len() == 1);
+        }
+    }
+}
