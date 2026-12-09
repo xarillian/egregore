@@ -165,6 +165,7 @@ mod tests {
             comments: Observed::Fresh(Vec::new()),
             stacked_prs: Observed::Skipped,
             merge_state: Observed::Fresh(MergeState { default_tip: "tip-sha".to_owned(), current: Default::default() }),
+            failed_runs: Observed::Skipped,
         }
     }
 

@@ -3,6 +3,7 @@
 use egregore_domain::daemon::reconciler::forecast_dispatch;
 use egregore_domain::daemon::slots::{HarnessSlots, WaitingOn, harness_slots, waiting_on};
 use egregore_domain::daemon::stall::{assess, format_duration, pull_request_state};
+use egregore_domain::daemon::triage_runs::failed_review_runs;
 use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
     STAGE_LABEL, WorldView, is_agent_of, work_label,
@@ -11,7 +12,8 @@ use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, Stage
 use egregore_domain::error::Result;
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
-    AgentStage, CommitMessage, DecisionFilter, DecisionRecord, HeldMessage, OpenPullRequest, RepoId, TerminalInfo,
+    AgentStage, CommitMessage, DecisionFilter, DecisionRecord, FailedTriageRun, HeldMessage, OpenPullRequest, RepoId,
+    TerminalInfo,
 };
 
 /// Order of agents in the pass summary; agents without a stage come after these.
@@ -33,6 +35,8 @@ pub struct ProjectStatus {
     pub stalled: Vec<StalledIssue>,
     pub held: Vec<WaitingMessage>,
     pub awaiting_decision: Vec<AwaitingDecisionIssue>,
+    /// The repository's failed Egregore workflow runs, newest first.
+    pub failed_runs: Vec<FailedTriageRun>,
     pub outlook: ProjectOutlook,
 }
 
@@ -157,6 +161,7 @@ fn project_status(
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         awaiting_decision: awaiting_decision_issues(project, pending_decisions, view.snapshot.now_epoch_secs),
+        failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, forecast),
     })
 }
@@ -352,8 +357,15 @@ impl ProjectStatus {
         section(&mut lines, "Awaiting decision", self.awaiting_decision.iter().map(|awaiting| vec![awaiting.line()]));
         section(&mut lines, "Stalled", self.stalled.iter().map(StalledIssue::lines));
         section(&mut lines, "Queue", self.outlook.queue_lines().into_iter().map(|line| vec![line]));
-        section(&mut lines, "Pull requests", pull_requests.iter().map(|pr| vec![pull_request_line(pr)]));
+        section(&mut lines, "Pull requests", pull_requests.iter().map(|pr| self.pull_request_lines(pr)));
         lines
+    }
+
+    /// Returns `pr`'s line, followed by one nested line per failed review triage run on its head.
+    fn pull_request_lines(&self, pr: &OpenPullRequest) -> Vec<String> {
+        let failed =
+            failed_review_runs(pr, &self.failed_runs).map(|run| format!("  review triage failed in {}", run.url));
+        std::iter::once(pull_request_line(pr)).chain(failed).collect()
     }
 }
 

@@ -20,6 +20,14 @@ Agents, whether the daemon launched them or the maintainer started them, write t
 
 Linear client-credentials tokens last 30 days and come with no refresh token. The Linear adapter caches the token in `$XDG_CACHE_HOME/egregore/linear-app-token.json` and fetches a new one when Linear answers HTTP 401. `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` take precedence over `LINEAR_API_KEY`. The `agent-identity` check in `egregore diagnose` fails when a Linear project still uses `LINEAR_API_KEY`.
 
+## Workflow runs
+
+The daemon and `egregore status` read the failed runs of the `Egregore` workflow (see [[Daemon log and console]]). On GitHub, they list `GET /repos/{owner}/{repo}/actions/workflows/egregore.yml/runs?status=failure&per_page=100` and keep the runs whose conclusion is `failure`. A repository without the workflow has no runs. For a run's first error line, the daemon lists `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs`, reads the log of the first failed job from `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs`, and takes the first line that starts with `Error:` once the timestamp and colour codes are removed.
+
+GitHub links a pull request only to `pull_request_review` runs. `workflow_run` and `pull_request_target` runs carry the pull request's head in `head_sha`. `issues` runs carry no issue number, only the issue's title as `display_title`.
+
+GitLab runs triage in `.gitlab-ci.yml` pipelines, and Egregore does not read their jobs yet, so the GitLab adapter lists no failed triage runs.
+
 ## Stage
 
 Each issue has exactly one stage: `Triage`, `UnderSpecified`, `Ready`, `InProgress`, or `Closed`. GitHub and GitLab store the stage as one of the mutually exclusive labels `egregore:triage`, `egregore:under-specified`, `egregore:implementation`, and `egregore:in-progress`, and store `Closed` as the closed issue. Linear stores the stage as the workflow state that `[tracker]` names for it (see [[Project manifest]]). Every tracker reports the stage together with the actor who last set it and the stage before it. GitHub reads both from the issue's label events, GitLab from `resource_label_events`, and Linear from the issue history.

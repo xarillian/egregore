@@ -110,6 +110,7 @@ pub fn observe_world(
                         stacked_prs: Observed::Skipped,
                         comments: Observed::Skipped,
                         merge_state: Observed::Skipped,
+                        failed_runs: Observed::Skipped,
                     },
                     errors: vec![("refresh project mirror", err)],
                 }
@@ -243,6 +244,11 @@ fn read_project(
         Some(open) if resources.includes(Resource::MergeState) => read_merge_state(project, open, &mut errors),
         Some(_) | None => Observed::Skipped,
     };
+    let failed_runs = if resources.includes(Resource::FailedRuns) {
+        record_slice("list failed triage runs", project.forge.list_failed_triage_runs(), &mut errors)
+    } else {
+        Observed::Skipped
+    };
 
     ProjectReadResult {
         world: ProjectWorld {
@@ -263,6 +269,7 @@ fn read_project(
             stacked_prs,
             comments,
             merge_state,
+            failed_runs,
         },
         errors,
     }

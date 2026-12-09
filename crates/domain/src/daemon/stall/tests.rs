@@ -76,6 +76,7 @@ impl Scene {
             comments: Observed::Fresh(Vec::new()),
             stacked_prs: Observed::Fresh(Vec::new()),
             merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
         };
         let terminal = TerminalInfo {
             address: "t-agent".to_owned(),

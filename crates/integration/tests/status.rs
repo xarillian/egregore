@@ -103,6 +103,26 @@ esac
                 .to_string(),
         ),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/app/actions/workflows/egregore.yml/runs?status=failure&per_page=100") => {
+            let run = |id: u64, event: &str, head_sha: &str| {
+                serde_json::json!({
+                    "id": id,
+                    "html_url": format!("https://github.com/xarillian/app/actions/runs/{id}"),
+                    "head_sha": head_sha,
+                    "event": event,
+                    "display_title": "Add five",
+                    "conclusion": "failure",
+                    "pull_requests": [],
+                })
+            };
+            let runs = [
+                run(33, "workflow_run", "sha-20"),
+                run(32, "issues", "sha-20"),
+                run(31, "pull_request_target", "sha-21"),
+                run(30, "workflow_run", "sha-19"),
+            ];
+            (200, serde_json::json!({ "workflow_runs": runs }).to_string())
+        }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
             serde_json::json!({
@@ -224,6 +244,7 @@ esac
             "    #11 Ready work: no free harness slot".to_owned(),
             "  Pull requests".to_owned(),
             "    #20 (egregore/issue-5): CI passed, review triage failure: Classifier held scope".to_owned(),
+            "      review triage failed in https://github.com/xarillian/app/actions/runs/33".to_owned(),
         ]
     );
     assert_eq!(ledger.load_project_mirror(&repo).expect("mirror"), ProjectMirrorState::default());

@@ -27,6 +27,9 @@ pub const CONFLICT: &str = "conflict";
 /// Effect kind used to record when the daemon asked the demiurge to review an issue's submitted spec.
 pub const SPEC_REVIEW_REQUEST: &str = "spec-review-request";
 
+/// Effect kind recording that the daemon logged a failed triage workflow run, or that it cannot read a repository's runs.
+pub const TRIAGE_RUN: &str = "triage-run";
+
 /// Reason spec hand-over went ahead without a demiurge spec review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecReviewBypass {
@@ -663,6 +666,18 @@ impl Intent {
 #[must_use]
 pub fn handover_key(repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKey {
     EffectKey { kind: "handover", subject: issue_subject(repo, issue_id), event: format!("episode {episode}") }
+}
+
+/// Returns the key recording that the daemon logged failed triage run `run_id` in `repo`.
+#[must_use]
+pub fn triage_run_key(repo: &RepoId, run_id: u64) -> EffectKey {
+    EffectKey { kind: TRIAGE_RUN, subject: repo.to_string(), event: format!("run {run_id}") }
+}
+
+/// Returns the key recording that the daemon logged that it cannot report failed triage runs in `repo`.
+#[must_use]
+pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
+    EffectKey { kind: TRIAGE_RUN, subject: repo.to_string(), event: "unsupported".to_owned() }
 }
 
 /// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.

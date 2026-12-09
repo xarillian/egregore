@@ -351,6 +351,7 @@ mod tests {
                 comments: Observed::Fresh(Vec::new()),
                 stacked_prs: Observed::Skipped,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
             };
             Self {
                 config,
