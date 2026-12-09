@@ -3,6 +3,7 @@
 //! CLI entry point wiring `egregore-domain`, `egregore-engine`, and `egregore-adapters`.
 
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -64,6 +65,7 @@ mod resolve;
 mod review;
 mod snag;
 mod spec;
+mod start;
 mod update;
 
 use decisions::{AnswerArgs, AskArgs, DecisionsArgs, handle_answer, handle_ask, handle_decisions};
@@ -153,6 +155,12 @@ enum Commands {
         /// Target repository checkout path.
         #[arg(long, default_value = ".")]
         repo_path: PathBuf,
+    },
+    /// Start the demiurge in Herdr with the daemon running as a terminal under it (the default with no subcommand).
+    Start {
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Run the dispatch and cleanup daemon on the project checkout it starts in, or on the machine config's projects.
     Run {
@@ -342,8 +350,16 @@ enum TriageTarget {
     Review(ReviewArgs),
 }
 
+/// Treats a bare `egregore` as `egregore start`.
+fn parse_cli(mut args: Vec<OsString>) -> Cli {
+    if args.len() == 1 {
+        args.push("start".into());
+    }
+    Cli::parse_from(args)
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse_cli(env::args_os().collect());
     match dispatch(cli) {
         Ok(code) => code,
         Err(err) => {
@@ -374,6 +390,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Open { repo, title, body_file, head, base, repo_path } => {
             handle_open(&repo, title, &body_file, head, base, &repo_path)
         }
+        Commands::Start { config } => start::handle_start(config.as_deref()),
         Commands::Run { config, scope, once, interval_secs, ledger } => {
             let mode = if once { RunMode::Once } else { RunMode::Loop(interval_secs.map(Duration::from_secs)) };
             handle_run(config.as_deref(), &scope.scope()?, mode, ledger.as_deref())
@@ -875,7 +892,7 @@ fn extract_already_sent_back(harness: HarnessKind, payload: &serde_json::Value) 
 }
 
 #[derive(Clone, Copy)]
-enum RunMode {
+pub(crate) enum RunMode {
     Once,
     Loop(Option<Duration>),
 }
@@ -900,7 +917,7 @@ impl OwnedProject {
     }
 }
 
-fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
+pub(crate) fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonConfig> {
     let cfg_path = match config_path {
         Some(p) => p.to_path_buf(),
         None => DaemonConfig::default_path()?,
@@ -939,7 +956,7 @@ fn handle_status(config_path: Option<&Path>, scope: &ProjectScope, ledger_path: 
     Ok(ExitCode::SUCCESS)
 }
 
-fn handle_run(
+pub(crate) fn handle_run(
     config_path: Option<&Path>,
     scope: &ProjectScope,
     mode: RunMode,
@@ -1224,4 +1241,23 @@ fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
         return None;
     };
     Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_invocation_starts_the_demiurge_and_daemon() {
+        let cli = parse_cli(vec!["egregore".into()]);
+
+        assert!(matches!(cli.command, Commands::Start { config: None }));
+    }
+
+    #[test]
+    fn an_explicit_subcommand_is_left_alone() {
+        let cli = parse_cli(vec!["egregore".into(), "status".into()]);
+
+        assert!(matches!(cli.command, Commands::Status { .. }));
+    }
 }

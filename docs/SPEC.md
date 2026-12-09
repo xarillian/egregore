@@ -459,7 +459,9 @@ An agent that cannot write a spec runs `egregore spec submit --blocked` instead,
 
 ## Demiurge
 
-The demiurge is one long-lived agent (`egregore-demiurge`) that sits between the maintainer and the servitors across all projects in the machine configuration. It runs in the directory `egregore run` started in, with no worktree and no branch, and carries `egregore.role=demiurge` instead of `egregore.harness` so it takes no harness slot and does not hold the OS sleep block.
+The demiurge is one long-lived agent (`egregore-demiurge`) that sits between the maintainer and the servitors across all projects in the machine configuration. It runs in the directory `egregore run` or `egregore start` started in, with no worktree and no branch, and carries `egregore.role=demiurge` instead of `egregore.harness` so it takes no harness slot and does not hold the OS sleep block.
+
+`egregore start [--config <path>]`, which a bare `egregore` runs, starts the factory so the maintainer can see the demiurge. It launches `egregore-demiurge` in the Herdr space of the terminal it started in, then starts `egregore run` as a terminal named `egregore` whose parent is the demiurge. The daemon appears as its own terminal and ends when the demiurge's program ends. A live demiurge or daemon is left alone. The command then attaches the terminal to the demiurge with `hc attach`, unless it already runs inside an `hc` terminal. Without `[demiurge]`, it warns on stderr that no orchestrator is configured and runs the daemon in the foreground instead.
 
 ### Duties in priority order
 
