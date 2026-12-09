@@ -234,6 +234,9 @@ esac
         vec![
             "Harness slots".to_owned(),
             "  claude: 1 of 1 held (t1)".to_owned(),
+            "Role slots".to_owned(),
+            "  spec: claude 0 of 1 held, from harness pools".to_owned(),
+            "  implementation: claude 0 of 1 held, from harness pools".to_owned(),
             "xarillian/app (default branch green)".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
@@ -247,7 +250,7 @@ esac
             "    #8 Never started: claimed, but no agent runs it, no worktree".to_owned(),
             "  Queue".to_owned(),
             "    #10 Blocked work: blocked by #99, xarillian/lib#4".to_owned(),
-            "    #11 Ready work: no free harness slot".to_owned(),
+            "    #11 Ready work: no free implementation slot: claude (no free claude slot (1 of 1 held))".to_owned(),
             "  Pull requests".to_owned(),
             "    #20 (egregore/issue-5): CI passed, review triage failure: Classifier held scope".to_owned(),
             "      review triage failed in https://github.com/xarillian/app/actions/runs/33".to_owned(),
@@ -347,6 +350,9 @@ esac
         vec![
             "Harness slots".to_owned(),
             "  claude: 2 of 2 held (t-fix, t-spec)".to_owned(),
+            "Role slots".to_owned(),
+            "  spec: claude 1 of 2 held (t-spec), from harness pools".to_owned(),
+            "  implementation: claude 1 of 2 held (t-fix), from harness pools".to_owned(),
             "acme/app (default branch green)".to_owned(),
             "  Agents".to_owned(),
             "    pull request #47 in t-fix: claude, default model, working; holds a claude slot".to_owned(),
@@ -506,6 +512,9 @@ esac
         vec![
             "Harness slots".to_owned(),
             "  claude: 1 of 1 held (t1)".to_owned(),
+            "Role slots".to_owned(),
+            "  spec: claude 0 of 1 held, from harness pools".to_owned(),
+            "  implementation: claude 1 of 1 held (t1), from harness pools".to_owned(),
             "acme/app (default branch green)".to_owned(),
             "  Agents".to_owned(),
             "    #5 in t1: claude, default model, working; holds a claude slot".to_owned(),

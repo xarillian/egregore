@@ -281,6 +281,52 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
 }
 
 #[test]
+fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model() {
+    let temp = TempRepo::new("demiurge-role").expect("temp");
+    let runs_log = temp.path.join("runs.log");
+    create_executable_script(
+        &temp.path,
+        "fake_hc.sh",
+        &format!(
+            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[]}}' ;;\n  run) printf '%s\\n' \"$*\" >> '{}' ;;\n  get) echo '{{\"address\":\"t-d\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ok\"}},\"labels\":{{\"egregore.role\":\"demiurge\"}}}}' ;;\n  kill|rm) exit 0 ;;\nesac\n",
+            runs_log.display()
+        ),
+    )
+    .expect("fake hc");
+    let cfg = DaemonConfig::parse(
+        "[demiurge]\neffort = \"high\"\n\n\
+         [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+         [[harnesses]]\nname = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"qwen\"\n\n\
+         [[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 0\nnighttime_slots = 1\n\n\
+         [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+    )
+    .expect("cfg");
+    let launcher = HerdrAdapter::with_bin(
+        temp.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(10),
+    );
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&temp.path).expect("log");
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+
+    run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("daytime pass");
+
+    let runs = fs::read_to_string(&runs_log).expect("runs");
+    assert_eq!(runs.matches("--name egregore-demiurge").count(), 1, "{runs}");
+    assert!(runs.contains("--model qwen"), "the daytime entry on pi runs the demiurge: {runs}");
+    assert!(!runs.contains("fable"), "the claude entry has no daytime slot: {runs}");
+    assert!(!runs.contains(HARNESS_LABEL), "the demiurge still holds no harness slot: {runs}");
+}
+
+#[test]
 fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     let (_bare, work) = setup_repo("demiurge-spec-gate").expect("repo");
     let daemon_dir = work.path.parent().expect("parent").join("daemon-cwd");

@@ -26,7 +26,7 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 - `notification_cursors`: latest external message ID processed per notification channel during read-only reply polling.
 - `digests`: timestamp and cursor of sent morning digests.
 
-`egregore tally` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak routing tiers are visible in data.
+`egregore tally` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak harness and model choices are visible in data.
 
 ## See also
 

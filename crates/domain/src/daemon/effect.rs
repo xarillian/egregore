@@ -6,9 +6,10 @@ use crate::config::MergeMethod;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
+use crate::daemon::roles::PoolEntry;
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, USAGE_LIMIT, UsageLimitPause, stall_key};
-use crate::daemon::{CiRepairCandidate, DispatchPlan};
+use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
     ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, RepoId, Stage,
@@ -84,15 +85,13 @@ pub enum LaunchIntent {
         candidate: CiRepairCandidate,
         /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
         checkout: Option<PathBuf>,
-        harness: String,
-        model: String,
-        effort: String,
+        entry: PoolEntry,
     },
     /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
-    Comments { batch: CommentBatch, checkout: PathBuf, harness: String, model: String, effort: String },
+    Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
     /// Agent resolving a pull request's conflicts with the default branch, started in the existing checkout of its
     /// branch.
-    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, harness: String, model: String, effort: String },
+    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry },
 }
 
 /// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
@@ -252,6 +251,11 @@ pub enum Effect {
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
+    /// A launch for work with no live agent that waits for a slot in its role's pool.
+    LaunchWaiting {
+        work: String,
+        reason: WaitReason,
+    },
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
     /// Cools an agent's harness down until its usage limit resets, and logs the pause.
@@ -309,25 +313,13 @@ impl Intent {
 
     /// Constructs a CI-repair launch intent keyed by pull request, head SHA, and attempt number.
     #[must_use]
-    pub fn repair_ci(
-        candidate: CiRepairCandidate,
-        checkout: Option<PathBuf>,
-        harness: String,
-        model: String,
-        effort: String,
-    ) -> Self {
+    pub fn repair_ci(candidate: CiRepairCandidate, checkout: Option<PathBuf>, entry: PoolEntry) -> Self {
         let repo = candidate.repo.clone();
         let key = repair_effect_key(&candidate);
         Self {
             repo,
             key: Some(key),
-            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair {
-                candidate,
-                checkout,
-                harness,
-                model,
-                effort,
-            })),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair { candidate, checkout, entry })),
         }
     }
 
@@ -568,15 +560,9 @@ impl Intent {
     /// Constructs the intent launching an agent for `conflict` in the existing `checkout` of its branch, keyed as
     /// [`Intent::message_conflict`] is.
     #[must_use]
-    pub fn repair_conflict(
-        conflict: ConflictRepair,
-        checkout: PathBuf,
-        harness: String,
-        model: String,
-        effort: String,
-    ) -> Self {
+    pub fn repair_conflict(conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry) -> Self {
         let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
-        let launch = LaunchIntent::ConflictRepair { conflict, checkout, harness, model, effort };
+        let launch = LaunchIntent::ConflictRepair { conflict, checkout, entry };
         Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
@@ -594,15 +580,9 @@ impl Intent {
     ///
     /// It carries no key because the executor records one key per comment.
     #[must_use]
-    pub fn launch_for_comments(
-        batch: CommentBatch,
-        checkout: PathBuf,
-        harness: String,
-        model: String,
-        effort: String,
-    ) -> Self {
+    pub fn launch_for_comments(batch: CommentBatch, checkout: PathBuf, entry: PoolEntry) -> Self {
         let repo = batch.repo.clone();
-        let launch = LaunchIntent::Comments { batch, checkout, harness, model, effort };
+        let launch = LaunchIntent::Comments { batch, checkout, entry };
         Self { repo, key: None, effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
@@ -613,6 +593,14 @@ impl Intent {
     pub fn hold_message(repo: RepoId, terminal: &str, purpose: &MessagePurpose, reason: &HoldReason) -> Self {
         let held = HeldMessage { terminal: terminal.to_owned(), about: purpose.describe(), reason: reason.to_string() };
         Self { repo, key: None, effect: Effect::HoldMessage(held) }
+    }
+
+    /// Constructs the intent logging that a launch for `work` waits for a slot in its role's pool.
+    ///
+    /// It carries no key, so each pass logs the wait again until the launch goes ahead.
+    #[must_use]
+    pub fn launch_waiting(repo: RepoId, work: String, reason: WaitReason) -> Self {
+        Self { repo, key: None, effect: Effect::LaunchWaiting { work, reason } }
     }
 
     /// Constructs the intent logging a skipped comment, keyed by the comment so it is logged once.
@@ -800,10 +788,11 @@ mod tests {
         Intent, MessagePurpose, StackOutcome, StackSettlement, format_ci_repair_message, format_stack_message,
     };
     use crate::config::ForgeKind;
-    use crate::daemon::CiRepairCandidate;
     use crate::daemon::comment_handover::{BranchWork, CommentBatch};
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::roles::Role;
+    use crate::daemon::{CiRepairCandidate, DaemonConfig};
     use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     fn settlement(outcome: StackOutcome) -> StackSettlement {
@@ -871,7 +860,11 @@ mod tests {
     #[test]
     fn repair_ci_and_message_ci_repair_share_the_same_effect_key() {
         let c = candidate("https://ci.example/runs/9");
-        let launched = Intent::repair_ci(c.clone(), None, "claude".to_owned(), "sonnet".to_owned(), "high".to_owned());
+        let entry = DaemonConfig::parse("[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n")
+            .expect("config")
+            .role_pool(Role::Implementation)
+            .remove(0);
+        let launched = Intent::repair_ci(c.clone(), None, entry);
         let messaged = Intent::message_ci_repair(c, "t1".to_owned());
         assert_eq!(launched.key, messaged.key);
     }

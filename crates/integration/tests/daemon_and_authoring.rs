@@ -333,7 +333,7 @@ default_effort = "high"
     assert_eq!(summary.launched.len(), 1);
     assert_eq!(summary.active_runs, 1);
     assert_eq!(summary.launched[0].issue.issue_id, IssueId::GitHub(11));
-    assert_eq!(summary.launched[0].harness, "antigravity");
+    assert_eq!(summary.launched[0].entry.harness, "antigravity");
 
     // The rate-limited claude terminal may still hold `lgbp`, so the antigravity retry takes the next name.
     let runs = std::fs::read_to_string(work_green.path.join("hc_runs")).expect("hc runs");

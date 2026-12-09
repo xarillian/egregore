@@ -1,20 +1,33 @@
-//! Harness slots: which daemon agents hold one, which wait on something outside their control, and the grant a
-//! message needs before it wakes an idle agent.
+//! Harness and role pool slots: which daemon agents hold one, which wait on something outside their control, and the
+//! grant a message needs before it wakes an idle agent.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
 use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
+use crate::daemon::roles::{PoolEntry, Role};
+use crate::daemon::world::MODEL_LABEL;
 use crate::daemon::world::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, WorldView};
-use crate::daemon::{ActiveHarnessState, full_project_limit, harness_hold, select_repair_harness};
+use crate::daemon::{ActiveHarnessState, DaemonConfig, WaitReason, full_project_limit, harness_hold};
+use crate::demiurge::is_demiurge_terminal;
 use crate::ports::{AgentStage, HeadCi, OpenPullRequest, RepoId, TerminalInfo};
 
-/// Harness slots and per-project runs held now, updated as a reconciler grants slots and plans launches.
+/// Harness slots, role pool entry slots, and per-project runs held now, updated as a reconciler grants slots and plans
+/// launches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slots {
     pub(crate) harnesses: Vec<ActiveHarnessState>,
+    entries: Vec<EntryUse>,
     pub(crate) repo_counts: BTreeMap<RepoId, usize>,
+}
+
+/// Live use of one role pool entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntryUse {
+    entry: PoolEntry,
+    busy: usize,
+    model_cooling: bool,
 }
 
 impl Slots {
@@ -31,22 +44,30 @@ impl Slots {
                 cooldown_active: world.is_harness_cooling(&pool.name),
             })
             .collect();
-        Self { harnesses, repo_counts: world.active_runs_by_repo() }
+        let entries = Role::SLOT_HOLDING
+            .into_iter()
+            .flat_map(|role| world.config.role_pool(role))
+            .map(|entry| EntryUse {
+                busy: entry_holders(world, &entry).count(),
+                model_cooling: world.is_model_cooling(&entry.harness, &entry.model),
+                entry,
+            })
+            .collect();
+        Self { harnesses, entries, repo_counts: world.active_runs_by_repo() }
     }
 
-    /// Gives `terminal` a slot on its own harness before the daemon messages it.
+    /// Gives `terminal` a slot on its own harness and its own role pool entry before the daemon messages it.
     ///
     /// A terminal the daemon did not launch, or one whose harness has left the config, takes no slot and is always
-    /// granted.
+    /// granted. One whose entry has left its role's pool is granted on the harness alone. A grant never moves an agent
+    /// to another entry, because the message wakes the same process on the same harness and model.
     ///
     /// # Errors
     ///
-    /// Returns why the message has to wait: the project already runs its `max_concurrent`, or the harness is full or
-    /// cooling down. Nothing is taken then.
+    /// Returns why the message has to wait: the project already runs its `max_concurrent`, the harness is full or
+    /// cooling down, or the agent's entry is full or its model is cooling down. Nothing is taken then.
     pub fn grant(&mut self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Result<(), HoldReason> {
-        let Some(pool) =
-            terminal.labels.get(HARNESS_LABEL).and_then(|h| world.config.harnesses.iter().find(|p| &p.name == h))
-        else {
+        let Some(pool) = terminal.labels.get(HARNESS_LABEL).and_then(|h| world.config.harness(h)) else {
             return Ok(());
         };
         let repo = terminal.labels.get(REPO_LABEL).and_then(|slug| RepoId::parse(slug).ok());
@@ -56,16 +77,19 @@ impl Slots {
         if let Some(reason) = harness_hold(world.config, &self.harnesses, pool, world.snapshot.current_hour) {
             return Err(reason);
         }
-        self.take_harness_slot(&pool.name);
-        if let Some(repo) = &repo {
-            self.count_run(repo);
+        let entry = self.entries.iter().position(|used| used.entry.runs(terminal));
+        if let Some(reason) =
+            entry.and_then(|index| self.entries[index].hold(world.config, world.snapshot.current_hour))
+        {
+            return Err(reason);
         }
+        self.hold(&pool.name, entry, repo.as_ref());
         Ok(())
     }
 
     /// Decides how work on `branch` reaches its implementing agent: a message to a ready agent granted a slot, a held
-    /// message when it gets none, a launch in the branch's checkout on a free repair harness when no agent is alive, or
-    /// nothing while the agent is busy.
+    /// message when it gets none, a launch in the branch's checkout on a free `implementation` entry when no agent is
+    /// alive, a wait when no entry is free, or nothing while the agent is busy.
     pub(crate) fn hand_over_on_branch(
         &mut self,
         world: &WorldView<'_>,
@@ -79,39 +103,89 @@ impl Slots {
             }),
             ImplementingAgent::Absent => {
                 let checkout = world.checkout_for_branch(repo, branch)?.path.clone();
-                let (harness, model, effort) = self.take_repair_harness(world, repo)?;
-                Some(BranchHandover::Launch(checkout, harness, model, effort))
+                Some(match self.take(world, Role::Implementation, repo) {
+                    Ok(entry) => BranchHandover::Launch(checkout, entry),
+                    Err(reason) => BranchHandover::Wait(reason),
+                })
             }
             ImplementingAgent::Busy => None,
         }
     }
 
-    /// Picks the harness a repair-style launch in `repo` runs on, and holds one of its slots.
-    pub(crate) fn take_repair_harness(
-        &mut self,
-        world: &WorldView<'_>,
-        repo: &RepoId,
-    ) -> Option<(String, String, String)> {
-        let picked =
-            select_repair_harness(world.config, &self.harnesses, &self.repo_counts, repo, world.snapshot.current_hour)?;
-        self.occupy(&picked.0, repo);
-        Some(picked)
+    /// Picks the first entry in `role`'s pool that can take work in `repo` now, and holds its slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the work waits: the project already runs its `max_concurrent`, or every entry was skipped.
+    pub(crate) fn take(&mut self, world: &WorldView<'_>, role: Role, repo: &RepoId) -> Result<PoolEntry, WaitReason> {
+        if let Some(limit) = full_project_limit(world.config, &self.repo_counts, repo) {
+            return Err(WaitReason::ProjectFull { limit });
+        }
+        let index = self.pick_index(world.config, role, world.snapshot.current_hour)?;
+        let entry = self.entries[index].entry.clone();
+        self.hold(&entry.harness, Some(index), Some(repo));
+        Ok(entry)
     }
 
-    /// Holds a slot on `harness` and a run in `repo` for an agent this pass plans to launch.
-    pub(crate) fn occupy(&mut self, harness: &str, repo: &RepoId) {
-        self.take_harness_slot(harness);
-        self.count_run(repo);
+    /// Returns the first entry in `role`'s pool that can take work at `hour`, holding nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WaitReason::NoFreeSlot`] naming every entry, in pool order, and why it was skipped.
+    pub(crate) fn pick(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<PoolEntry, WaitReason> {
+        self.pick_index(config, role, hour).map(|index| self.entries[index].entry.clone())
     }
 
-    fn take_harness_slot(&mut self, harness: &str) {
+    /// Holds a slot on `entry`, its harness, and a run in `repo` for an agent this pass plans to launch.
+    pub(crate) fn occupy(&mut self, entry: &PoolEntry, repo: &RepoId) {
+        let index = self.entries.iter().position(|used| &used.entry == entry);
+        self.hold(&entry.harness, index, Some(repo));
+    }
+
+    fn pick_index(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<usize, WaitReason> {
+        let mut skipped = Vec::new();
+        for (index, used) in self.entries.iter().enumerate().filter(|(_, used)| used.entry.role == role) {
+            match self.entry_hold(config, used, hour) {
+                None => return Ok(index),
+                Some(reason) => skipped.push(SkippedEntry { entry: used.entry.label(), reason }),
+            }
+        }
+        Err(WaitReason::NoFreeSlot { role, skipped })
+    }
+
+    fn entry_hold(&self, config: &DaemonConfig, used: &EntryUse, hour: u8) -> Option<HoldReason> {
+        config
+            .harness(&used.entry.harness)
+            .and_then(|pool| harness_hold(config, &self.harnesses, pool, hour))
+            .or_else(|| used.hold(config, hour))
+    }
+
+    /// Counts one more agent on `harness`, on the entry at `entry`, and in `repo`.
+    fn hold(&mut self, harness: &str, entry: Option<usize>, repo: Option<&RepoId>) {
         if let Some(state) = self.harnesses.iter_mut().find(|state| state.name == harness) {
             state.busy_slots += 1;
         }
+        if let Some(used) = entry.and_then(|index| self.entries.get_mut(index)) {
+            used.busy += 1;
+        }
+        if let Some(repo) = repo {
+            *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
+        }
     }
+}
 
-    fn count_run(&mut self, repo: &RepoId) {
-        *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
+impl EntryUse {
+    /// Returns why this entry takes no more work at `hour`: its model cools down, or its slots are all held.
+    fn hold(&self, config: &DaemonConfig, hour: u8) -> Option<HoldReason> {
+        let entry = &self.entry;
+        let limit = entry.slot_limit(config.schedule, hour);
+        if self.model_cooling {
+            Some(HoldReason::ModelCooling { harness: entry.harness.clone(), model: entry.model.clone() })
+        } else if self.busy >= limit {
+            Some(HoldReason::RoleFull { role: entry.role, entry: entry.label(), held: self.busy, limit })
+        } else {
+            None
+        }
     }
 }
 
@@ -121,15 +195,19 @@ pub(crate) enum BranchHandover {
     Message(String),
     /// Hold the message for the ready agent in this terminal, which got no slot.
     Hold(String, HoldReason),
-    /// Launch an agent in this checkout on this harness, model, and effort.
-    Launch(PathBuf, String, String, String),
+    /// Launch an agent in this checkout on this `implementation` entry.
+    Launch(PathBuf, PoolEntry),
+    /// Wait for a later pass, since no agent is alive and no `implementation` entry is free.
+    Wait(WaitReason),
 }
 
-/// Why a message to an idle agent waits for a later pass.
+/// Why a message to an idle agent, or a launch on one role pool entry, waits for a later pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldReason {
     HarnessFull { harness: String, held: usize, limit: usize },
     HarnessCooling { harness: String },
+    RoleFull { role: Role, entry: String, held: usize, limit: usize },
+    ModelCooling { harness: String, model: String },
     ProjectFull { limit: usize },
 }
 
@@ -138,7 +216,31 @@ impl fmt::Display for HoldReason {
         match self {
             Self::HarnessFull { harness, held, limit } => write!(f, "no free {harness} slot ({held} of {limit} held)"),
             Self::HarnessCooling { harness } => write!(f, "{harness} is cooling down after a rate limit"),
+            Self::RoleFull { role, entry, held, limit } => {
+                write!(f, "no free {role} slot on {entry} ({held} of {limit} held)")
+            }
+            Self::ModelCooling { harness, model } => write!(f, "{harness}/{model} is cooling down after a rate limit"),
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
+        }
+    }
+}
+
+/// A role pool entry passed over while picking a slot, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedEntry {
+    /// The entry's `harness/model` label.
+    pub entry: String,
+    pub reason: HoldReason,
+}
+
+impl fmt::Display for SkippedEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.reason {
+            HoldReason::RoleFull { held, limit, .. } => write!(f, "{} ({held} of {limit} held)", self.entry),
+            reason @ (HoldReason::HarnessFull { .. }
+            | HoldReason::HarnessCooling { .. }
+            | HoldReason::ModelCooling { .. }
+            | HoldReason::ProjectFull { .. }) => write!(f, "{} ({reason})", self.entry),
         }
     }
 }
@@ -226,10 +328,55 @@ pub fn harness_slots(world: &WorldView<'_>) -> Vec<HarnessSlots> {
         .collect()
 }
 
+/// One line of role slot use: a pool entry's limit at this hour and the agents holding it, or the live demiurge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleSlots {
+    Entry {
+        role: Role,
+        /// The entry's `harness/model` label.
+        entry: String,
+        limit: usize,
+        /// Terminal addresses of the agents holding a slot on the entry.
+        holders: Vec<String>,
+        /// Whether the entry's harness or model is cooling down.
+        cooling: bool,
+        /// Whether the entry stands in for a harness pool because the role has no `[[role_slots]]`.
+        implicit: bool,
+    },
+    /// The live demiurge, which holds no harness slot.
+    Demiurge { terminal: String, model: Option<String> },
+}
+
+/// Returns slot use per role: every `spec` and `implementation` entry in pool order, then the live demiurge, if any.
+#[must_use]
+pub fn role_slots(world: &WorldView<'_>) -> Vec<RoleSlots> {
+    let entries =
+        Role::SLOT_HOLDING.into_iter().flat_map(|role| world.config.role_pool(role)).map(|entry| RoleSlots::Entry {
+            role: entry.role,
+            entry: entry.label(),
+            limit: entry.slot_limit(world.config.schedule, world.snapshot.current_hour),
+            holders: entry_holders(world, &entry).map(|t| t.address.clone()).collect(),
+            cooling: world.is_harness_cooling(&entry.harness) || world.is_model_cooling(&entry.harness, &entry.model),
+            implicit: entry.implicit,
+        });
+    let demiurge = world
+        .active_terminals()
+        .find(|t| is_demiurge_terminal(t))
+        .map(|t| RoleSlots::Demiurge { terminal: t.address.clone(), model: t.labels.get(MODEL_LABEL).cloned() });
+    entries.chain(demiurge).collect()
+}
+
 fn holders<'w, 'a>(world: &'w WorldView<'a>, harness: &'w str) -> impl Iterator<Item = &'a TerminalInfo> + 'w {
     world
         .active_terminals()
         .filter(move |t| world.holds_slot(t) && t.labels.get(HARNESS_LABEL).is_some_and(|h| h == harness))
+}
+
+fn entry_holders<'w, 'a>(
+    world: &'w WorldView<'a>,
+    entry: &'w PoolEntry,
+) -> impl Iterator<Item = &'a TerminalInfo> + 'w {
+    world.active_terminals().filter(move |t| world.holds_slot(t) && entry.runs(t))
 }
 
 #[cfg(test)]
@@ -237,16 +384,22 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{HarnessSlots, HoldReason, Slots, WaitingOn, harness_slots, waiting_on};
-    use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
-    use crate::daemon::DaemonConfig;
-    use crate::daemon::world::{
-        HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldDiff,
-        WorldSnapshot, WorldView,
+    use super::{
+        HarnessSlots, HoldReason, RoleSlots, SkippedEntry, Slots, WaitingOn, harness_slots, role_slots, waiting_on,
     };
+    use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
+    use crate::daemon::reconciler::forecast_dispatch;
+    use crate::daemon::roles::Role;
+    use crate::daemon::world::{
+        HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
+        WorldDiff, WorldSnapshot, WorldView,
+    };
+    use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitReason};
+    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE};
+    use crate::labels::Priority;
     use crate::ports::Mergeability;
     use crate::ports::{
-        Checkout, CiFailure, HeadCi, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
+        Checkout, CiFailure, HeadCi, IssueId, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     const BRANCH: &str = "egregore/issue-5";
@@ -543,5 +696,333 @@ mod tests {
                 cooling: true,
             }]
         );
+    }
+
+    const CLAUDE_POOLS: &str = r#"
+[[harnesses]]
+name = "claude"
+daytime_slots = 3
+nighttime_slots = 3
+default_model = "sonnet"
+
+[[harnesses]]
+name = "pi"
+daytime_slots = 1
+nighttime_slots = 1
+default_model = "qwen"
+
+[[role_slots]]
+role = "spec"
+harness = "claude"
+model = "fable"
+daytime_slots = 1
+nighttime_slots = 1
+
+[[role_slots]]
+role = "implementation"
+harness = "claude"
+daytime_slots = 1
+nighttime_slots = 1
+
+[[role_slots]]
+role = "implementation"
+harness = "pi"
+daytime_slots = 1
+nighttime_slots = 1
+"#;
+
+    const PI_ONLY: &str = r#"
+[[harnesses]]
+name = "pi"
+daytime_slots = 1
+nighttime_slots = 2
+default_model = "qwen"
+
+[[role_slots]]
+role = "implementation"
+harness = "pi"
+daytime_slots = 2
+nighttime_slots = 2
+
+[[role_slots]]
+role = "spec"
+harness = "pi"
+daytime_slots = 1
+nighttime_slots = 1
+"#;
+
+    fn pools(toml: &str) -> DaemonConfig {
+        DaemonConfig::parse(toml).expect("config")
+    }
+
+    fn on_entry(address: &str, stage: &str, harness: &str, model: &str, status: &str) -> TerminalInfo {
+        let mut terminal = agent(address, stage, status);
+        terminal.labels.insert(HARNESS_LABEL.to_owned(), harness.to_owned());
+        terminal.labels.insert(MODEL_LABEL.to_owned(), model.to_owned());
+        terminal
+    }
+
+    fn ready(number: u64) -> QueuedIssue {
+        QueuedIssue {
+            repo: green(),
+            issue_id: IssueId::GitHub(number),
+            stage: TrackerKind::GitHub.pickup_stage(),
+            title: format!("Issue {number}"),
+            priority: Priority::P2,
+            issue_type: None,
+            labels: Vec::new(),
+            created_at: "2026-12-07T00:00:00Z".to_owned(),
+            branch_hint: None,
+            open_blockers: Vec::new(),
+            stage_actor: None,
+            previous_stage: None,
+            label_actors: Vec::new(),
+        }
+    }
+
+    impl World {
+        fn with_ready_issue(mut self, number: u64) -> Self {
+            self.snapshot.projects[0].issues = Observed::Fresh(vec![ready(number)]);
+            self
+        }
+
+        fn with_spec_stage(mut self) -> Self {
+            self.snapshot.projects[0].spec_enabled = true;
+            self
+        }
+
+        fn forecast(&self) -> DispatchForecast {
+            forecast_dispatch(&self.view())
+        }
+
+        fn grant(&self, address: &str) -> Result<(), HoldReason> {
+            Slots::from_world(&self.view()).grant(&self.view(), self.terminal(address))
+        }
+    }
+
+    fn only_wait(forecast: &DispatchForecast) -> &WaitReason {
+        assert!(forecast.dispatched.is_empty(), "{forecast:?}");
+        let [waiting] = forecast.waiting.as_slice() else {
+            panic!("expected one waiting issue, got {forecast:?}");
+        };
+        &waiting.reason
+    }
+
+    fn skipped(entry: &str, reason: HoldReason) -> SkippedEntry {
+        SkippedEntry { entry: entry.to_owned(), reason }
+    }
+
+    fn role_full(role: Role, entry: &str, held: usize, limit: usize) -> HoldReason {
+        HoldReason::RoleFull { role, entry: entry.to_owned(), held, limit }
+    }
+
+    fn pi_full() -> HoldReason {
+        HoldReason::HarnessFull { harness: "pi".to_owned(), held: 1, limit: 1 }
+    }
+
+    #[test]
+    fn a_ready_issue_waits_for_a_full_implementation_pool_while_the_spec_pool_has_a_slot_on_the_same_harness() {
+        let mut world = World::new(
+            pools(CLAUDE_POOLS),
+            Vec::new(),
+            vec![on_entry("t1", "implement", "claude", "sonnet", "working")],
+        )
+        .with_ready_issue(8);
+        world.ledger.cooling_harnesses.insert("pi".to_owned());
+
+        let forecast = world.forecast();
+
+        assert_eq!(
+            only_wait(&forecast),
+            &WaitReason::NoFreeSlot {
+                role: Role::Implementation,
+                skipped: vec![
+                    skipped("claude/sonnet", role_full(Role::Implementation, "claude/sonnet", 1, 1)),
+                    skipped("pi/qwen", HoldReason::HarnessCooling { harness: "pi".to_owned() }),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn a_ready_issue_in_a_spec_project_launches_on_the_spec_pool() {
+        let world = World::new(
+            pools(CLAUDE_POOLS),
+            Vec::new(),
+            vec![on_entry("t1", "implement", "claude", "sonnet", "working")],
+        )
+        .with_ready_issue(8)
+        .with_spec_stage();
+
+        let forecast = world.forecast();
+
+        let launched: Vec<(Role, String)> =
+            forecast.dispatched.iter().map(|plan| (plan.entry.role, plan.entry.label())).collect();
+        assert_eq!(launched, [(Role::Spec, "claude/fable".to_owned())]);
+    }
+
+    #[test]
+    fn a_harness_with_one_slot_runs_one_agent_whatever_its_role_pools_add_up_to() {
+        let busy = || {
+            vec![
+                on_entry("t1", "implement", "pi", "qwen", "working"),
+                on_entry("t2", "implement", "pi", "qwen", "idle"),
+            ]
+        };
+        let implementation = World::new(pools(PI_ONLY), Vec::new(), busy()).with_ready_issue(8);
+        let spec = World::new(pools(PI_ONLY), Vec::new(), busy()).with_ready_issue(9).with_spec_stage();
+
+        assert_eq!(
+            only_wait(&implementation.forecast()),
+            &WaitReason::NoFreeSlot { role: Role::Implementation, skipped: vec![skipped("pi/qwen", pi_full())] }
+        );
+        assert_eq!(
+            only_wait(&spec.forecast()),
+            &WaitReason::NoFreeSlot { role: Role::Spec, skipped: vec![skipped("pi/qwen", pi_full())] }
+        );
+        assert_eq!(implementation.grant("t2"), Err(pi_full()), "a message waits on the harness ceiling too");
+    }
+
+    #[test]
+    fn a_message_needs_room_on_the_agents_own_role_entry_while_another_roles_entry_has_some() {
+        let world = World::new(
+            pools(CLAUDE_POOLS),
+            Vec::new(),
+            vec![
+                on_entry("t1", "repair", "claude", "sonnet", "working"),
+                on_entry("t2", "implement", "claude", "sonnet", "idle"),
+            ],
+        );
+
+        let held = world.grant("t2");
+
+        assert_eq!(held, Err(role_full(Role::Implementation, "claude/sonnet", 1, 1)));
+    }
+
+    #[test]
+    fn a_spec_agents_message_needs_room_on_its_spec_entry() {
+        let world = World::new(
+            pools(CLAUDE_POOLS),
+            Vec::new(),
+            vec![
+                on_entry("t1", "spec", "claude", "fable", "working"),
+                on_entry("t2", "spec", "claude", "fable", "idle"),
+            ],
+        );
+
+        let held = world.grant("t2");
+
+        assert_eq!(held, Err(role_full(Role::Spec, "claude/fable", 1, 1)));
+    }
+
+    #[test]
+    fn a_message_to_an_agent_whose_model_cools_down_waits() {
+        let mut world =
+            World::new(pools(CLAUDE_POOLS), Vec::new(), vec![on_entry("t1", "implement", "claude", "sonnet", "idle")]);
+        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()));
+
+        let held = world.grant("t1");
+
+        assert_eq!(held, Err(HoldReason::ModelCooling { harness: "claude".to_owned(), model: "sonnet".to_owned() }));
+    }
+
+    #[test]
+    fn an_agent_whose_entry_left_its_role_pool_is_granted_on_the_harness_alone() {
+        let world = World::new(
+            pools(CLAUDE_POOLS),
+            Vec::new(),
+            vec![
+                on_entry("t1", "implement", "claude", "sonnet", "working"),
+                on_entry("t2", "implement", "claude", "opus", "idle"),
+            ],
+        );
+
+        assert_eq!(world.grant("t2"), Ok(()));
+    }
+
+    #[test]
+    fn a_cooling_preferred_harness_falls_back_to_the_next_entry_in_the_pool() {
+        let mut world = World::new(pools(CLAUDE_POOLS), Vec::new(), Vec::new()).with_ready_issue(8);
+        world.ledger.cooling_harnesses.insert("claude".to_owned());
+
+        let forecast = world.forecast();
+
+        let launched: Vec<String> = forecast.dispatched.iter().map(|plan| plan.entry.label()).collect();
+        assert_eq!(launched, ["pi/qwen"]);
+    }
+
+    #[test]
+    fn a_cooling_preferred_model_falls_back_to_the_next_entry_in_the_pool() {
+        let mut world = World::new(pools(CLAUDE_POOLS), Vec::new(), Vec::new()).with_ready_issue(8);
+        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()));
+
+        let forecast = world.forecast();
+
+        let launched: Vec<String> = forecast.dispatched.iter().map(|plan| plan.entry.label()).collect();
+        assert_eq!(launched, ["pi/qwen"]);
+    }
+
+    #[test]
+    fn a_wait_names_every_skipped_entry_and_why_in_pool_order() {
+        let mut world =
+            World::new(pools(CLAUDE_POOLS), Vec::new(), vec![on_entry("t1", "implement", "pi", "qwen", "working")])
+                .with_ready_issue(8);
+        world.ledger.cooling_models.insert(("claude".to_owned(), "sonnet".to_owned()));
+
+        let reason = only_wait(&world.forecast()).to_string();
+
+        assert_eq!(
+            reason,
+            "no free implementation slot: claude/sonnet (claude/sonnet is cooling down after a rate limit); \
+             pi/qwen (no free pi slot (1 of 1 held))"
+        );
+    }
+
+    #[test]
+    fn role_slots_list_each_entry_with_its_holders_and_the_live_demiurge() {
+        let mut demiurge = on_harness("t-demiurge", None, "working");
+        demiurge.labels = BTreeMap::from([
+            (DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned()),
+            (MODEL_LABEL.to_owned(), "fable".to_owned()),
+        ]);
+        let mut world = World::new(
+            config(2),
+            Vec::new(),
+            vec![
+                on_entry("t1", "spec", "claude", "", "working"),
+                on_entry("t2", "implement", "claude", "", "idle"),
+                demiurge,
+            ],
+        );
+        world.ledger.cooling_harnesses.insert("claude".to_owned());
+
+        let slots = role_slots(&world.view());
+
+        let entry = |role, holders: &[&str]| RoleSlots::Entry {
+            role,
+            entry: "claude".to_owned(),
+            limit: 2,
+            holders: holders.iter().map(|holder| (*holder).to_owned()).collect(),
+            cooling: true,
+            implicit: true,
+        };
+        assert_eq!(
+            slots,
+            [
+                entry(Role::Spec, &["t1"]),
+                entry(Role::Implementation, &[]),
+                RoleSlots::Demiurge { terminal: "t-demiurge".to_owned(), model: Some("fable".to_owned()) },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_role_full_entry_reads_as_its_role_entry_and_count() {
+        let full = role_full(Role::Implementation, "claude/sonnet", 2, 2);
+        let cooling = HoldReason::ModelCooling { harness: "claude".to_owned(), model: "fable".to_owned() };
+
+        assert_eq!(full.to_string(), "no free implementation slot on claude/sonnet (2 of 2 held)");
+        assert_eq!(skipped("claude/sonnet", full).to_string(), "claude/sonnet (2 of 2 held)");
+        assert_eq!(cooling.to_string(), "claude/fable is cooling down after a rate limit");
     }
 }

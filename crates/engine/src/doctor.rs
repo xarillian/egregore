@@ -486,8 +486,8 @@ pub fn check_demiurge_config(
         return Vec::new();
     };
     let mut findings = Vec::new();
-    if let Some(demiurge) = &cfg.demiurge {
-        match demiurge.candidates() {
+    if cfg.demiurge.is_some() {
+        match cfg.demiurge_chain() {
             Ok(candidates) => {
                 let names: Vec<String> = candidates.iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
                 findings.push(DoctorFinding::pass("demiurge", format!("models: {}", names.join(", "))));

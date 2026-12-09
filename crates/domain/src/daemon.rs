@@ -1,4 +1,4 @@
-//! Multi-project daemon configuration and quota/complexity-aware dispatch scheduling.
+//! Multi-project daemon configuration and quota-aware dispatch scheduling.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::daemon::slots::HoldReason;
+use crate::daemon::roles::{PoolEntry, Role, RoleSlotEntry, reject_routing, validate_role_slots};
+use crate::daemon::slots::{HoldReason, SkippedEntry, Slots};
 use crate::decision::DecisionConfig;
 use crate::demiurge::DemiurgeConfig;
 use crate::error::{Error, Result};
@@ -26,6 +27,7 @@ pub mod effect;
 pub mod issue_triage;
 pub mod merge_queue;
 pub mod reconciler;
+pub mod roles;
 pub mod slots;
 pub mod stall;
 pub mod triage_runs;
@@ -58,6 +60,12 @@ impl ScheduleConfig {
             hour >= self.daytime_start_hour || hour < self.daytime_end_hour
         }
     }
+
+    /// Returns `daytime` when `hour` is in daytime hours, otherwise `nighttime`.
+    #[must_use]
+    pub fn slots_at(self, hour: u8, daytime: usize, nighttime: usize) -> usize {
+        if self.is_daytime(hour) { daytime } else { nighttime }
+    }
 }
 
 /// Registered repository managed by `egregore run`.
@@ -87,21 +95,8 @@ impl HarnessPoolEntry {
     /// Returns the slot capacity allowed at `hour`.
     #[must_use]
     pub fn slot_limit(&self, schedule: ScheduleConfig, hour: u8) -> usize {
-        if schedule.is_daytime(hour) { self.daytime_slots } else { self.nighttime_slots }
+        schedule.slots_at(hour, self.daytime_slots, self.nighttime_slots)
     }
-}
-
-/// Complexity-tiered model/effort routing rule.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct RoutingRule {
-    pub repo: Option<String>,
-    pub issue_type: Option<String>,
-    pub label: Option<String>,
-    pub harness: String,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub effort: String,
 }
 
 /// Morning digest delivery settings configured under `[digest]` in `~/.config/egregore/config.toml`.
@@ -172,8 +167,9 @@ pub struct DaemonConfig {
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub harnesses: Vec<HarnessPoolEntry>,
+    /// Slot pools per role. A role without entries draws from the harness pools.
     #[serde(default)]
-    pub routing: Vec<RoutingRule>,
+    pub role_slots: Vec<RoleSlotEntry>,
     #[serde(default)]
     pub schedule: ScheduleConfig,
     #[serde(default = "default_poll_interval_secs")]
@@ -227,8 +223,11 @@ impl DaemonConfig {
     ///
     /// Returns [`Error::Config`] if TOML syntax or validation checks fail.
     pub fn parse(toml_str: &str) -> Result<Self> {
-        let config: Self =
-            toml::from_str(toml_str).map_err(|err| Error::Config(format!("invalid daemon config: {err}")))?;
+        let invalid = |err: toml::de::Error| Error::Config(format!("invalid daemon config: {err}"));
+        let table: toml::Table = toml::from_str(toml_str).map_err(invalid)?;
+        reject_routing(&table)?;
+        // Deserialize from the text, not the table, so errors keep their line and column.
+        let config: Self = toml::from_str(toml_str).map_err(invalid)?;
         for project in &config.projects {
             let _repo = RepoId::parse(&project.repo)?;
         }
@@ -269,6 +268,7 @@ impl DaemonConfig {
             github_app.validate()?;
         }
         validate_entries(&config.strata)?;
+        validate_role_slots(&config)?;
         Ok(config)
     }
 
@@ -342,13 +342,11 @@ pub struct ActiveHarnessState {
     pub cooldown_active: bool,
 }
 
-/// Chosen dispatch assignment produced by [`select_next_dispatch`].
+/// Chosen dispatch assignment produced by [`select_next_dispatch`]: the issue and the role pool entry it runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchPlan {
     pub issue: QueuedIssue,
-    pub harness: String,
-    pub model: String,
-    pub effort: String,
+    pub entry: PoolEntry,
 }
 
 /// Reason a ready issue waits instead of being dispatched in a pass.
@@ -356,8 +354,14 @@ pub struct DispatchPlan {
 pub enum WaitReason {
     DefaultBranchRed,
     OpenBlockers(Vec<String>),
-    ProjectFull { limit: usize },
-    NoFreeHarness,
+    ProjectFull {
+        limit: usize,
+    },
+    /// Every entry in the role's pool was skipped, each for the reason given, in pool order.
+    NoFreeSlot {
+        role: Role,
+        skipped: Vec<SkippedEntry>,
+    },
 }
 
 impl fmt::Display for WaitReason {
@@ -366,7 +370,13 @@ impl fmt::Display for WaitReason {
             Self::DefaultBranchRed => f.write_str("default branch CI is red"),
             Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
-            Self::NoFreeHarness => f.write_str("no free harness slot"),
+            Self::NoFreeSlot { role, skipped } => {
+                if skipped.is_empty() {
+                    return write!(f, "no free {role} slot: its pool has no entries");
+                }
+                let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
+                write!(f, "no free {role} slot: {}", skipped.join("; "))
+            }
         }
     }
 }
@@ -437,87 +447,51 @@ pub fn select_ci_repairs(
     selected
 }
 
-/// Selects the first available harness with capacity for `repo` at `current_hour`.
+/// Returns the role a newly claimed issue in `repo` launches for: `spec` when its project runs the spec stage.
 #[must_use]
-pub fn select_repair_harness(
-    config: &DaemonConfig,
-    active_harnesses: &[ActiveHarnessState],
-    active_repo_counts: &BTreeMap<RepoId, usize>,
-    repo: &RepoId,
-    current_hour: u8,
-) -> Option<(String, String, String)> {
-    if project_full(config, active_repo_counts, repo).is_some() {
-        return None;
-    }
-    for pool in &config.harnesses {
-        if harness_has_capacity(config, active_harnesses, &pool.name, current_hour) {
-            return Some((pool.name.clone(), pool.default_model.clone(), pool.default_effort.clone()));
-        }
-    }
-    None
+pub fn launch_role(spec_repos: &BTreeSet<RepoId>, repo: &RepoId) -> Role {
+    if spec_repos.contains(repo) { Role::Spec } else { Role::Implementation }
 }
 
-/// Routes `issue` to `(harness, model, effort)` as dispatch does, or `None` when its project or every routed harness
-/// is full.
-#[must_use]
-pub fn select_issue_harness(
-    config: &DaemonConfig,
-    active_harnesses: &[ActiveHarnessState],
-    active_repo_counts: &BTreeMap<RepoId, usize>,
-    issue: &QueuedIssue,
-    current_hour: u8,
-) -> Option<(String, String, String)> {
-    if project_full(config, active_repo_counts, &issue.repo).is_some() {
-        return None;
-    }
-    pick_harness_for_issue(config, active_harnesses, issue, current_hour)
-}
-
-/// Selects the highest-priority eligible issue and best available `(harness, model, effort)`.
+/// Selects the highest-priority eligible issue and the first free entry in its role's pool.
 #[must_use]
 pub fn select_next_dispatch(
     config: &DaemonConfig,
-    active_harnesses: &[ActiveHarnessState],
-    active_repo_counts: &BTreeMap<RepoId, usize>,
+    slots: &Slots,
     green_repos: &BTreeSet<RepoId>,
+    spec_repos: &BTreeSet<RepoId>,
     queued_issues: &[QueuedIssue],
     current_hour: u8,
 ) -> Option<DispatchPlan> {
     let mut eligible: Vec<&QueuedIssue> = queued_issues
         .iter()
         .filter(|issue| green_repos.contains(&issue.repo) && issue.open_blockers.is_empty())
-        .filter(|issue| project_full(config, active_repo_counts, &issue.repo).is_none())
+        .filter(|issue| project_full(config, &slots.repo_counts, &issue.repo).is_none())
         .collect();
 
     eligible.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.created_at.cmp(&b.created_at)));
 
-    for issue in eligible {
-        if let Some((harness, model, effort)) = pick_harness_for_issue(config, active_harnesses, issue, current_hour) {
-            return Some(DispatchPlan { issue: issue.clone(), harness, model, effort });
-        }
-    }
-
-    None
+    eligible.into_iter().find_map(|issue| {
+        let entry = slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).ok()?;
+        Some(DispatchPlan { issue: issue.clone(), entry })
+    })
 }
 
 /// Explains why each remaining ready issue in `queued_issues` is not dispatched right now.
 #[must_use]
 pub fn waiting_issues(
     config: &DaemonConfig,
-    active_harnesses: &[ActiveHarnessState],
-    active_repo_counts: &BTreeMap<RepoId, usize>,
+    slots: &Slots,
     green_repos: &BTreeSet<RepoId>,
+    spec_repos: &BTreeSet<RepoId>,
     queued_issues: &[QueuedIssue],
     current_hour: u8,
 ) -> Vec<WaitingIssue> {
     queued_issues
         .iter()
         .filter_map(|issue| {
-            let reason = project_hold(config, active_repo_counts, green_repos, issue).or_else(|| {
-                pick_harness_for_issue(config, active_harnesses, issue, current_hour)
-                    .is_none()
-                    .then_some(WaitReason::NoFreeHarness)
-            })?;
+            let reason = project_hold(config, &slots.repo_counts, green_repos, issue)
+                .or_else(|| slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).err())?;
             Some(WaitingIssue { issue: issue.clone(), reason })
         })
         .collect()
@@ -538,7 +512,7 @@ fn project_hold(
     project_full(config, active_repo_counts, &issue.repo)
 }
 
-fn project_full(
+pub(crate) fn project_full(
     config: &DaemonConfig,
     active_repo_counts: &BTreeMap<RepoId, usize>,
     repo: &RepoId,
@@ -554,60 +528,6 @@ pub(crate) fn full_project_limit(
 ) -> Option<usize> {
     let limit = config.projects.iter().find(|p| p.repo == repo.to_string()).and_then(|p| p.max_concurrent)?;
     (active_repo_counts.get(repo).copied().unwrap_or(0) >= limit.get()).then_some(limit.get())
-}
-
-fn pick_harness_for_issue(
-    config: &DaemonConfig,
-    active_harnesses: &[ActiveHarnessState],
-    issue: &QueuedIssue,
-    current_hour: u8,
-) -> Option<(String, String, String)> {
-    for rule in &config.routing {
-        if rule_matches(rule, issue) && harness_has_capacity(config, active_harnesses, &rule.harness, current_hour) {
-            return Some((rule.harness.clone(), rule.model.clone(), rule.effort.clone()));
-        }
-    }
-
-    for pool in &config.harnesses {
-        if harness_has_capacity(config, active_harnesses, &pool.name, current_hour) {
-            return Some((pool.name.clone(), pool.default_model.clone(), pool.default_effort.clone()));
-        }
-    }
-
-    None
-}
-
-fn rule_matches(rule: &RoutingRule, issue: &QueuedIssue) -> bool {
-    if let Some(repo) = &rule.repo
-        && repo != &issue.repo.to_string()
-    {
-        return false;
-    }
-    if let Some(target_type) = &rule.issue_type {
-        let actual = issue.issue_type.as_ref().map(IssueType::as_str);
-        if !actual.is_some_and(|t| t.eq_ignore_ascii_case(target_type)) {
-            return false;
-        }
-    }
-    if let Some(label) = &rule.label
-        && !issue.labels.iter().any(|l| l == label)
-    {
-        return false;
-    }
-    true
-}
-
-fn harness_has_capacity(
-    config: &DaemonConfig,
-    active_harnesses: &[ActiveHarnessState],
-    name: &str,
-    current_hour: u8,
-) -> bool {
-    config
-        .harnesses
-        .iter()
-        .find(|h| h.name == name)
-        .is_some_and(|pool| harness_hold(config, active_harnesses, pool, current_hour).is_none())
 }
 
 /// Returns why `pool` has no slot to give at `current_hour`, or `None` when it has one.
@@ -666,9 +586,11 @@ const fn default_digest_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
-    use super::{ActiveHarnessState, DaemonConfig, QueuedIssue, Stage, select_next_dispatch};
+    use super::{DaemonConfig, QueuedIssue, Stage, select_next_dispatch};
+    use crate::daemon::slots::Slots;
+    use crate::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
     use crate::labels::Priority;
     use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
     use crate::triage::issue_rules::IssueType;
@@ -755,12 +677,6 @@ daytime_slots = 2
 nighttime_slots = 2
 default_model = "gemini-4-neon"
 default_effort = "high"
-
-[[routing]]
-issue_type = "Docs"
-harness = "antigravity"
-model = "gemini-flash"
-effort = "low"
 "#,
         )
         .expect("valid daemon config")
@@ -836,28 +752,29 @@ effort = "low"
         ];
 
         let green = BTreeSet::from([chorus]);
-        let counts = BTreeMap::new();
+        let no_spec = BTreeSet::new();
 
         // Daytime (hour 14): claude has 1 slot free, picks P1 issue #4.
-        let daytime_active = vec![ActiveHarnessState { name: "claude".into(), busy_slots: 0, cooldown_active: false }];
-        let plan = select_next_dispatch(&cfg, &daytime_active, &counts, &green, &issues, 14).expect("plan");
+        let plan = select_next_dispatch(&cfg, &idle_slots(&cfg, &[]), &green, &no_spec, &issues, 14).expect("plan");
         assert_eq!(plan.issue.issue_id, IssueId::GitHub(4));
-        assert_eq!(plan.harness, "claude");
+        assert_eq!(plan.entry.harness, "claude");
 
         // Claude in cooldown -> fails over to antigravity.
-        let cooldown_active = vec![
-            ActiveHarnessState { name: "claude".into(), busy_slots: 0, cooldown_active: true },
-            ActiveHarnessState { name: "antigravity".into(), busy_slots: 0, cooldown_active: false },
-        ];
-        let failover = select_next_dispatch(&cfg, &cooldown_active, &counts, &green, &issues, 14).expect("failover");
-        assert_eq!(failover.harness, "antigravity");
+        let cooling = idle_slots(&cfg, &["claude"]);
+        let failover = select_next_dispatch(&cfg, &cooling, &green, &no_spec, &issues, 14).expect("failover");
+        assert_eq!(failover.entry.harness, "antigravity");
+    }
 
-        // Docs issue hits routing rule -> routes to antigravity/gemini-flash/low.
-        let docs_only = vec![issues[2].clone()];
-        let routed = select_next_dispatch(&cfg, &daytime_active, &counts, &green, &docs_only, 14).expect("routed");
-        assert_eq!(routed.harness, "antigravity");
-        assert_eq!(routed.model, "gemini-flash");
-        assert_eq!(routed.effort, "low");
+    /// Slots of a pass with no live agents, where each harness in `cooling` cools down.
+    fn idle_slots(config: &DaemonConfig, cooling: &[&str]) -> Slots {
+        let snapshot =
+            WorldSnapshot { projects: Vec::new(), terminals: Vec::new(), current_hour: 14, now_epoch_secs: 0 };
+        let ledger = LedgerSnapshot {
+            cooling_harnesses: cooling.iter().map(|harness| (*harness).to_owned()).collect(),
+            ..LedgerSnapshot::default()
+        };
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        Slots::from_world(&WorldView { config, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay })
     }
 
     #[test]

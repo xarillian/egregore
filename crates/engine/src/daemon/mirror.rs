@@ -9,6 +9,7 @@ use egregore_domain::daemon::effect::{
     CLAIM, CONFLICT, RETURN, SPEC_REVIEW_REQUEST, conflict_subject, handover_key, issue_subject, pr_subject,
 };
 use egregore_domain::daemon::merge_queue::{is_merge_candidate, notice_key};
+use egregore_domain::daemon::roles::Role;
 use egregore_domain::daemon::stall::{LabelledAgent, NUDGE, advance_activity};
 use egregore_domain::daemon::world::{
     LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
@@ -431,6 +432,28 @@ fn resolve_branch_pr_state(
     None
 }
 
+/// Reads the cooldown of every `(harness, model)` that a `spec` or `implementation` pool entry runs on.
+fn cooling_models(
+    config: &DaemonConfig,
+    deps: &DaemonDeps<'_>,
+    now_epoch_secs: u64,
+) -> Result<BTreeSet<(String, String)>> {
+    let models: BTreeSet<(String, String)> = Role::SLOT_HOLDING
+        .into_iter()
+        .flat_map(|role| config.role_pool(role))
+        .filter(|entry| !entry.model.trim().is_empty())
+        .map(|entry| (entry.harness, entry.model))
+        .collect();
+    let mut cooling = BTreeSet::new();
+    for (harness, model) in models {
+        let cooldown = deps.ledger.is_model_in_cooldown(&harness, &model, now_epoch_secs);
+        if deps.check(None, "read model cooldown", cooldown)? {
+            cooling.insert((harness, model));
+        }
+    }
+    Ok(cooling)
+}
+
 fn load_ledger_snapshot(
     config: &DaemonConfig,
     snapshot: &WorldSnapshot,
@@ -445,6 +468,7 @@ fn load_ledger_snapshot(
         }
     }
 
+    let cooling_models = cooling_models(config, deps, now_epoch_secs)?;
     let mut ci_repair_attempts = BTreeMap::new();
     let mut claim_episodes = BTreeMap::new();
     let mut awaiting_handover = BTreeMap::new();
@@ -542,6 +566,7 @@ fn load_ledger_snapshot(
     let resolved_branches = resolved_branches(snapshot, deps);
     Ok(LedgerSnapshot {
         cooling_harnesses,
+        cooling_models,
         ci_repair_attempts,
         claim_episodes,
         awaiting_handover,

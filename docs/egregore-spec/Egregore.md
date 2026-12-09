@@ -101,7 +101,7 @@ The `egregore run` loop, its slots, and its logs.
 - [[Daemon reconcilers]]: The eleven reconcilers a pass runs in order, and what each decides.
 - [[Daemon log and console]]: The daemon.log format, the per-pass console layout, and every event a pass reports.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
-- [[Usage optimization]]: Circuit breakers, schedule windows, routing tiers, dispatch gating, stall windows, and the shared build cache.
+- [[Usage optimization]]: Circuit breakers, schedule windows, role pools, dispatch gating, stall windows, and the shared build cache.
 - [[Harness slots]]: Which agents hold a slot on their harness, and the order slots go to messages and launches.
 
 ### Workflows

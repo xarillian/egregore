@@ -16,6 +16,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::ports::{HeldMessage, IssueId, LedgerStore, RepoId, SpecSubmission};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
+use egregore_engine::status::collect_status;
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const NOW: u64 = 1_796_385_600;
@@ -67,11 +68,21 @@ impl Factory {
     }
 
     fn pass(&self, ledger: &SqliteLedger) -> TestResult<PassSummary> {
+        let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
+                       default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n";
+        self.with(ledger, harness, |config, projects, deps| run_pass(config, projects, deps, 14, NOW))
+    }
+
+    /// Runs `act` against acme/app with the machine config's harness and role pool tables set to `slots`.
+    fn with<T>(
+        &self,
+        ledger: &SqliteLedger,
+        slots: &str,
+        act: impl FnOnce(&DaemonConfig, &[ProjectHandle<'_>], &DaemonDeps<'_>) -> egregore_domain::error::Result<T>,
+    ) -> TestResult<T> {
         let config = DaemonConfig::parse(&format!(
             "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n\
-             [[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
-             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
-             default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
+             [[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n{slots}",
             self.repo.path.display()
         ))?;
         let repo_id = RepoId::parse("acme/app")?;
@@ -101,7 +112,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        Ok(run_pass(&config, &projects, &deps, 14, NOW)?)
+        Ok(act(&config, &projects, &deps)?)
     }
 
     fn sends(&self) -> TestResult<Vec<String>> {
@@ -115,6 +126,13 @@ impl Factory {
     fn log_messages(&self) -> TestResult<Vec<String>> {
         Ok(logged_messages(&self.repo.path)?)
     }
+}
+
+/// An agent terminal the daemon launched on `claude/model` for acme/app.
+fn agent_on(address: &str, cwd: &Path, status: &str, stage: &str, model: &str) -> serde_json::Value {
+    let mut terminal = agent(address, cwd, status, stage, "#9");
+    terminal["labels"]["egregore.model"] = serde_json::json!(model);
+    terminal
 }
 
 /// An agent terminal the daemon launched on `claude` for acme/app.
@@ -304,6 +322,79 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     assert_eq!(factory.launches()?, Vec::<String>::new());
     assert!(summary.launched.is_empty(), "{:?}", summary.launched);
     let messages = factory.log_messages()?;
-    assert!(messages.iter().any(|m| m == "Waiting: acme/app#8 \"Ready work\": no free harness slot."), "{messages:?}");
+    assert!(
+        messages.iter().any(|m| m
+            == "Waiting: acme/app#8 \"Ready work\": no free spec slot: claude/claude-sonnet (no free claude slot (1 of \
+                1 held))."),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m
+            == "Waiting: spec hand-over for #6 on acme/app: no free implementation slot: claude/claude-sonnet (no free \
+                claude slot (1 of 1 held))."),
+        "{messages:?}"
+    );
+    Ok(())
+}
+
+const ROLE_POOLS: &str = r#"
+[[harnesses]]
+name = "claude"
+daytime_slots = 3
+nighttime_slots = 3
+default_model = "claude-sonnet"
+default_effort = "high"
+
+[[role_slots]]
+role = "spec"
+harness = "claude"
+model = "fable"
+daytime_slots = 1
+nighttime_slots = 1
+
+[[role_slots]]
+role = "implementation"
+harness = "claude"
+daytime_slots = 1
+nighttime_slots = 1
+"#;
+
+#[test]
+fn work_waits_for_a_full_implementation_pool_on_a_harness_with_free_slots_and_status_shows_each_pool() -> TestResult {
+    let issues = serde_json::json!([issue_node(8, "Ready work", "Todo")]);
+    let factory = Factory::new("slots-roles", issues, "default_branch = \"main\"\n")?;
+    let implementing = factory.add_worktree("issue-9", "egregore/issue-9")?;
+    let speccing = factory.add_worktree("issue-6", "egregore/issue-6")?;
+    let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
+    factory.set_terminals(&[
+        agent_on("t9", &implementing, "working", "implement", "claude-sonnet"),
+        agent_on("t6", &speccing, "working", "spec", "fable"),
+    ])?;
+
+    let summary =
+        factory.with(&ledger, ROLE_POOLS, |config, projects, deps| run_pass(config, projects, deps, 14, NOW))?;
+    let status =
+        factory.with(&ledger, ROLE_POOLS, |config, projects, deps| collect_status(config, projects, deps, 14, NOW))?;
+
+    assert!(summary.launched.is_empty(), "{:?}", summary.launched);
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    let full = "no free implementation slot: claude/claude-sonnet (1 of 1 held)";
+    let messages = factory.log_messages()?;
+    assert!(messages.contains(&format!("Waiting: acme/app#8 \"Ready work\": {full}.")), "{messages:?}");
+    assert!(
+        messages.contains(&format!("Waiting: CI repair for pull request #22 on acme/app: {full}.")),
+        "{messages:?}"
+    );
+    let lines = status.lines();
+    let role_block: Vec<&str> =
+        lines.iter().skip_while(|line| *line != "Role slots").take(3).map(String::as_str).collect();
+    assert_eq!(
+        role_block,
+        [
+            "Role slots",
+            "  spec: claude/fable 1 of 1 held (t6)",
+            "  implementation: claude/claude-sonnet 1 of 1 held (t9)"
+        ]
+    );
     Ok(())
 }

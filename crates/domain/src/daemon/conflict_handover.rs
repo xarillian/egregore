@@ -90,8 +90,10 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair)
             let repo = conflict.repo.clone();
             Intent::hold_message(repo, &terminal, &MessagePurpose::Conflict(Box::new(conflict)), &reason)
         }
-        BranchHandover::Launch(checkout, harness, model, effort) => {
-            Intent::repair_conflict(conflict, checkout, harness, model, effort)
+        BranchHandover::Launch(checkout, entry) => Intent::repair_conflict(conflict, checkout, entry),
+        BranchHandover::Wait(reason) => {
+            let (repo, work) = (conflict.repo.clone(), MessagePurpose::Conflict(Box::new(conflict)).describe());
+            Intent::launch_waiting(repo, work, reason)
         }
     })
 }
@@ -244,11 +246,11 @@ default_effort = \"high\"
         let Effect::LaunchAgent(launch) = &intents[0].effect else {
             panic!("expected a launch: {intents:?}");
         };
-        let LaunchIntent::ConflictRepair { conflict, checkout, harness, .. } = launch.as_ref() else {
+        let LaunchIntent::ConflictRepair { conflict, checkout, entry } = launch.as_ref() else {
             panic!("expected a conflict repair launch: {launch:?}");
         };
         assert_eq!(
-            (conflict, checkout.as_path(), harness.as_str()),
+            (conflict, checkout.as_path(), entry.harness.as_str()),
             (&repair(1), PathBuf::from(WORKTREE).as_path(), "claude")
         );
         assert_eq!(intents[0].key, Intent::message_conflict(repair(1), "t7".to_owned()).key);

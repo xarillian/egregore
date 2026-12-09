@@ -539,6 +539,8 @@ pub fn watched_state<'a>(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LedgerSnapshot {
     pub cooling_harnesses: BTreeSet<String>,
+    /// `(harness, model)` pairs of role pool entries cooling down after a rate limit.
+    pub cooling_models: BTreeSet<(String, String)>,
     pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
     pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
     /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
@@ -799,6 +801,12 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn is_harness_cooling(&self, harness: &str) -> bool {
         self.ledger.cooling_harnesses.contains(harness) || self.overlay.cooling_harnesses.contains(harness)
+    }
+
+    /// Returns whether `model` on `harness` is cooling down in persisted ledger state.
+    #[must_use]
+    pub fn is_model_cooling(&self, harness: &str, model: &str) -> bool {
+        self.ledger.cooling_models.iter().any(|(h, m)| h == harness && m == model)
     }
 
     /// Collects all terminal names currently in use or reserved during this pass.
