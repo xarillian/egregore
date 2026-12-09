@@ -6,7 +6,7 @@ tags: [egregore/home]
 
 Egregore is a software factory for agent-driven development across multiple repositories on GitHub or GitLab. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
-This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbours. Read the note for the area you are changing, then follow its links. When behaviour changes, edit the note that describes it in the same pull request.
+This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbours. Read the note for the area you are changing, then follow its links. When behaviour changes, edit the note that describes it in the same pull request. CI enforces this for a minor or major version bump.
 
 ## Start here by task
 
@@ -21,7 +21,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Specs before implementation | [[Spec stage]], [[Spec review gate]] |
 | Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]] |
 | Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
-| How agents remember across sessions | [[oneironautics]] |
+| How agents remember across sessions | [[oneironautics]], [[memory CLI]], [[Facts and pins]] |
 | What a term means | [[Glossary]] |
 | Which model judges a classifier, and its docs | [[Jev]], [[Local decision models]] |
 | A command's flags or exit codes | [[CLI reference]] |
@@ -34,7 +34,6 @@ How Egregore is built and where its boundaries sit.
 
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
 - [[Workspace and distribution]]: The five-crate workspace, the public repository, and the caller stub each GitHub repository carries.
-- [[oneironautics]]: The standalone memory binary that logs agent sessions to SQLite, recalls them by keyword or meaning, and keeps pinned facts.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
 
 ### Forge
@@ -117,6 +116,21 @@ The orchestrator agent.
 - [[Demiurge configuration]]: The [demiurge] table and the model fallback chain.
 - [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
 - [[Notifications and decisions]]: The [notify] adapters triggered by egregore ask and how conversational decisions are recorded.
+
+### Oneironautics
+
+The memory binary that gives agents recall across sessions.
+
+- [[oneironautics]]: The standalone memory binary: what it stores, how it works, and a map of its notes.
+- [[Memory data model]]: Every table in memory.db, what it holds, and how the tables relate.
+- [[Session ingestion]]: How hooks feed transcripts into the database incrementally, safely, and without ever failing the agent.
+- [[Harness transcripts]]: How each supported harness names its hook fields and how its transcript records become events.
+- [[Secret masking]]: The fail-closed scan that redacts secrets before anything is written to the database.
+- [[Search and recall]]: How memory search ranks facts and events by keyword and meaning, and which project it searches.
+- [[Embeddings]]: How memory computes and stores embeddings with chorus-embed so search can match by meaning.
+- [[Facts and pins]]: How facts are recorded, superseded, pinned, and ranked hot, and what a new session is told.
+- [[memory CLI]]: Every memory subcommand with its flags, and the rules of the guarded query command.
+- [[Memory setup]]: Where oneironautics installs, which tools it needs, the environment it reads, and how it is tested.
 
 ### Ledger
 

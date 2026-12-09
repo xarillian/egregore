@@ -86,7 +86,7 @@ A repository's `.agents/egregore.toml`. See [[Project manifest]].
 
 ## oneironautics
 
-The separate memory binary. See [[oneironautics]].
+The separate memory binary and its `memory` command. See [[oneironautics]].
 
 ## Open section
 
