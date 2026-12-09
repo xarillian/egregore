@@ -955,3 +955,37 @@ from = "egregore@example.com"
         assert!(zero.to_string().contains("harness pi must have stall_minutes greater than zero"), "{zero}");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::ScheduleConfig;
+
+    fn window() -> impl Strategy<Value = (u8, u8)> {
+        (0_u8..24, 0_u8..24).prop_filter("a window needs distinct ends", |(start, end)| start != end)
+    }
+
+    proptest! {
+        #[test]
+        fn an_inverted_window_is_daytime_exactly_when_the_window_is_not(
+            (start, end) in window(),
+            hour in 0_u8..24,
+        ) {
+            let window = ScheduleConfig { daytime_start_hour: start, daytime_end_hour: end };
+            let inverted = ScheduleConfig { daytime_start_hour: end, daytime_end_hour: start };
+
+            prop_assert_ne!(window.is_daytime(hour), inverted.is_daytime(hour));
+        }
+
+        #[test]
+        fn a_window_holds_the_hours_from_its_start_to_its_end((start, end) in window()) {
+            let window = ScheduleConfig { daytime_start_hour: start, daytime_end_hour: end };
+            let expected = (u16::from(end) + 24 - u16::from(start)) % 24;
+
+            let daytime = (0_u8..24).filter(|hour| window.is_daytime(*hour)).count();
+
+            prop_assert_eq!(u16::try_from(daytime).ok(), Some(expected));
+        }
+    }
+}
