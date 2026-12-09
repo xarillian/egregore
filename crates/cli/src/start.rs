@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use egregore_adapters::daemon_log::DaemonLogWriter;
 use egregore_adapters::herdr::{ChildSpec, HerdrAdapter};
+use egregore_adapters::strata::{StrataLauncher, StrataServer};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, DEMIURGE_TERMINAL_NAME, is_demiurge_terminal};
@@ -43,7 +44,8 @@ fn ensure_demiurge(
     let worktrees = LocalWorktreeManager;
     let ledger = open_ledger(None)?;
     let log = DaemonLogWriter::console_only(io::stderr());
-    let deps = DaemonDeps { worktrees: &worktrees, launcher, ledger: &ledger, log: &log };
+    let strata = StrataLauncher::new(launcher, daemon_cfg.strata.clone(), StrataServer::for_machine()?);
+    let deps = DaemonDeps { worktrees: &worktrees, launcher: &strata, ledger: &ledger, log: &log };
     let terminals = launcher.list_terminals()?;
     let mut overlay = PassOverlay::default();
     ensure_demiurge_running(daemon_cfg, &deps, &terminals, cwd, now_epoch_secs(), &mut overlay, ReadPolicy::Strict)?;

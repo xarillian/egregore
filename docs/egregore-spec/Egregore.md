@@ -63,6 +63,7 @@ The files that configure a project and a machine.
 
 - [[Project manifest]]: Every key of .agents/egregore.toml, with defaults and allowed values.
 - [[Local decision models]]: Running triage on a machine-local decision model instead of Jev, and how a classifier is chosen.
+- [[Local coding model]]: The local model the pi harness runs, the Strata launch that serves it, and what it costs the desktop.
 
 ### Classification
 
