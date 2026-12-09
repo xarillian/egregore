@@ -180,7 +180,7 @@ enum DemiurgePresence {
 }
 
 fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus, demiurge: DemiurgePresence) -> String {
-    let CommitStatus { verdict, target_url } = status;
+    let CommitStatus { verdict, target_url, .. } = status;
     let run = if target_url.is_empty() { String::new() } else { format!(" Triage run: {target_url}") };
     let base = format!(
         "Review triage on {repo} pull request #{} at {} is now {}: {}.{run} Act on this verdict as your instructions \
@@ -204,6 +204,7 @@ mod tests {
                 creator: Some("github-actions[bot]".to_owned()),
             },
             target_url: target_url.to_owned(),
+            created_at_epoch_secs: 0,
         }
     }
 
