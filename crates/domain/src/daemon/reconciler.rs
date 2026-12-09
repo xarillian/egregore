@@ -368,10 +368,15 @@ fn review_intents(
     open_prs: &[OpenPullRequest],
     moved: &BTreeSet<IssueId>,
 ) -> Vec<Intent> {
+    let mut reviewed = BTreeSet::new();
     open_prs
         .iter()
         .filter_map(|pr| Some((pr.number, linked_issue(issues, &pr.body, &pr.head_ref)?)))
-        .filter(|(_, issue)| issue.stage == Stage::InProgress && !moved.contains(&issue.issue_id))
+        .filter(|(_, issue)| {
+            issue.stage == Stage::InProgress
+                && !moved.contains(&issue.issue_id)
+                && reviewed.insert(issue.issue_id.clone())
+        })
         .map(|(pr_number, issue)| Intent::review_issue(repo.clone(), issue.issue_id.clone(), pr_number))
         .collect()
 }
@@ -1090,6 +1095,12 @@ default_effort = "high"
         let in_review =
             ReturnWorld::new(vec![github_issue(53, Stage::InReview)], Vec::new(), vec![reopened(74, "Closes #53")])
                 .on_github();
+        let stacked = ReturnWorld::new(
+            vec![github_issue(53, Stage::InProgress)],
+            Vec::new(),
+            vec![reopened(74, "Closes #53"), reopened(75, "Closes #53")],
+        )
+        .on_github();
         let on_gitlab = ReturnWorld::new(
             vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
             Vec::new(),
@@ -1100,6 +1111,7 @@ default_effort = "high"
 
         assert_eq!(intents, vec![Intent::review_issue(repo("acme/app"), IssueId::GitHub(53), 74)]);
         assert_eq!(intents[0].key, None);
+        assert_eq!(stacked.reconcile(), intents);
         assert_eq!(in_review.reconcile(), Vec::new());
         assert_eq!(on_gitlab.reconcile(), Vec::new());
     }

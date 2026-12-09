@@ -41,10 +41,7 @@ fn reply(req: &RecordedRequest, repository: &Mutex<Repository>) -> (u16, String)
         return (500, "{}".to_owned());
     };
     match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") if req.body.contains("states: OPEN") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": repository.issues } } } }).to_string(),
-        ),
+        ("POST", "/graphql") if req.body.contains("states: OPEN") => (200, issue_page(&req.body, &repository.issues)),
         ("GET", "/repos/acme/app/labels?per_page=100") => {
             let labels: Vec<_> = repository
                 .labels
@@ -56,6 +53,18 @@ fn reply(req: &RecordedRequest, repository: &Mutex<Repository>) -> (u16, String)
         ("DELETE", path) if path.starts_with("/repos/acme/app/labels/") => (204, String::new()),
         _ => (404, "{}".to_owned()),
     }
+}
+
+/// Serves one issue per page, so retiring has to read every page.
+fn issue_page(body: &str, issues: &[serde_json::Value]) -> String {
+    let after = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|body| body["variables"]["after"].as_str().and_then(|cursor| cursor.parse::<usize>().ok()));
+    let start = after.unwrap_or(0);
+    let page: Vec<_> = issues.iter().skip(start).take(1).collect();
+    let page_info =
+        serde_json::json!({ "hasNextPage": start + 1 < issues.len(), "endCursor": (start + 1).to_string() });
+    serde_json::json!({ "data": { "repository": { "issues": { "pageInfo": page_info, "nodes": page } } } }).to_string()
 }
 
 fn adapter(server: &MockServer) -> TestResult<GitHubAdapter> {

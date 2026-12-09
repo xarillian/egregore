@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{CodeForge, Stage};
@@ -27,8 +27,8 @@ impl GitHubAdapter {
     ///
     /// # Errors
     ///
-    /// Returns [`egregore_domain::error::Error::Forge`] or [`egregore_domain::error::Error::Http`] if an issue, status,
-    /// or label cannot be read or written.
+    /// Returns [`Error::Tracker`] if the repository cannot be found, and [`Error::Forge`] or [`Error::Http`] if an issue,
+    /// status, or label cannot be read or written.
     pub fn retire_stage_labels(&self) -> Result<RetireReport> {
         let mut report = RetireReport::default();
         for issue in self.open_issues_with_retired_labels()? {
@@ -52,18 +52,28 @@ impl GitHubAdapter {
 
     fn open_issues_with_retired_labels(&self) -> Result<Vec<RetiringIssue>> {
         let query = r"
-            query($owner: String!, $name: String!, $labels: [String!]) {
+            query($owner: String!, $name: String!, $labels: [String!], $after: String) {
               repository(owner: $owner, name: $name) {
-                issues(first: 100, states: OPEN, labels: $labels) {
+                issues(first: 100, after: $after, states: OPEN, labels: $labels) {
+                  pageInfo { hasNextPage endCursor }
                   nodes { id number labels(first: 20) { nodes { name } } status { name } }
                 }
               }
             }
         ";
         let labels: Vec<&str> = EgregoreLabel::RETIRED_ON_GITHUB.iter().map(|label| label.name()).collect();
-        let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name, "labels": labels });
-        let data: RetiringData = self.graphql(query, &variables)?;
-        Ok(data.repository.map(|repository| repository.issues.nodes).unwrap_or_default())
+        let mut issues = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let variables = serde_json::json!({ "owner": self.repo.owner, "name": self.repo.name, "labels": labels, "after": after });
+            let data: RetiringData = self.graphql(query, &variables)?;
+            let page = data.repository.ok_or_else(|| Error::Tracker(format!("{} was not found", self.repo)))?.issues;
+            issues.extend(page.nodes);
+            match page.page_info.end_cursor.filter(|_| page.page_info.has_next_page) {
+                Some(cursor) => after = Some(cursor),
+                None => return Ok(issues),
+            }
+        }
     }
 }
 
@@ -90,7 +100,22 @@ struct RetiringData {
 
 #[derive(Debug, Deserialize)]
 struct RetiringRepository {
-    issues: Nodes<RetiringIssue>,
+    issues: RetiringPage,
+}
+
+#[derive(Debug, Deserialize)]
+struct RetiringPage {
+    #[serde(rename = "pageInfo")]
+    page_info: PageInfo,
+    nodes: Vec<RetiringIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PageInfo {
+    #[serde(rename = "hasNextPage")]
+    has_next_page: bool,
+    #[serde(rename = "endCursor")]
+    end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
