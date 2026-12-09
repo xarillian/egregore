@@ -30,9 +30,6 @@ struct EntryUse {
     model_cooling: bool,
 }
 
-/// Roles whose agents hold slots. The demiurge holds none, so its pool only orders its model chain.
-const SLOT_ROLES: [Role; 2] = [Role::Spec, Role::Implementation];
-
 impl Slots {
     /// Counts the slots that the agents in `world` hold.
     #[must_use]
@@ -47,7 +44,7 @@ impl Slots {
                 cooldown_active: world.is_harness_cooling(&pool.name),
             })
             .collect();
-        let entries = SLOT_ROLES
+        let entries = Role::SLOT_HOLDING
             .into_iter()
             .flat_map(|role| world.config.role_pool(role))
             .map(|entry| EntryUse {
@@ -70,9 +67,7 @@ impl Slots {
     /// Returns why the message has to wait: the project already runs its `max_concurrent`, the harness is full or
     /// cooling down, or the agent's entry is full or its model is cooling down. Nothing is taken then.
     pub fn grant(&mut self, world: &WorldView<'_>, terminal: &TerminalInfo) -> Result<(), HoldReason> {
-        let Some(pool) =
-            terminal.labels.get(HARNESS_LABEL).and_then(|h| world.config.harnesses.iter().find(|p| &p.name == h))
-        else {
+        let Some(pool) = terminal.labels.get(HARNESS_LABEL).and_then(|h| world.config.harness(h)) else {
             return Ok(());
         };
         let repo = terminal.labels.get(REPO_LABEL).and_then(|slug| RepoId::parse(slug).ok());
@@ -88,13 +83,7 @@ impl Slots {
         {
             return Err(reason);
         }
-        self.take_harness_slot(&pool.name);
-        if let Some(index) = entry {
-            self.entries[index].busy += 1;
-        }
-        if let Some(repo) = &repo {
-            self.count_run(repo);
-        }
+        self.hold(&pool.name, entry, repo.as_ref());
         Ok(())
     }
 
@@ -132,8 +121,9 @@ impl Slots {
         if let Some(limit) = full_project_limit(world.config, &self.repo_counts, repo) {
             return Err(WaitReason::ProjectFull { limit });
         }
-        let entry = self.pick(world.config, role, world.snapshot.current_hour)?;
-        self.occupy(&entry, repo);
+        let index = self.pick_index(world.config, role, world.snapshot.current_hour)?;
+        let entry = self.entries[index].entry.clone();
+        self.hold(&entry.harness, Some(index), Some(repo));
         Ok(entry)
     }
 
@@ -143,40 +133,44 @@ impl Slots {
     ///
     /// Returns [`WaitReason::NoFreeSlot`] naming every entry, in pool order, and why it was skipped.
     pub(crate) fn pick(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<PoolEntry, WaitReason> {
+        self.pick_index(config, role, hour).map(|index| self.entries[index].entry.clone())
+    }
+
+    /// Holds a slot on `entry`, its harness, and a run in `repo` for an agent this pass plans to launch.
+    pub(crate) fn occupy(&mut self, entry: &PoolEntry, repo: &RepoId) {
+        let index = self.entries.iter().position(|used| &used.entry == entry);
+        self.hold(&entry.harness, index, Some(repo));
+    }
+
+    fn pick_index(&self, config: &DaemonConfig, role: Role, hour: u8) -> Result<usize, WaitReason> {
         let mut skipped = Vec::new();
-        for entry in config.role_pool(role) {
-            match self.entry_hold(config, &entry, hour) {
-                None => return Ok(entry),
-                Some(reason) => skipped.push(SkippedEntry { entry: entry.label(), reason }),
+        for (index, used) in self.entries.iter().enumerate().filter(|(_, used)| used.entry.role == role) {
+            match self.entry_hold(config, used, hour) {
+                None => return Ok(index),
+                Some(reason) => skipped.push(SkippedEntry { entry: used.entry.label(), reason }),
             }
         }
         Err(WaitReason::NoFreeSlot { role, skipped })
     }
 
-    /// Holds a slot on `entry`, its harness, and a run in `repo` for an agent this pass plans to launch.
-    pub(crate) fn occupy(&mut self, entry: &PoolEntry, repo: &RepoId) {
-        self.take_harness_slot(&entry.harness);
-        if let Some(used) = self.entries.iter_mut().find(|used| &used.entry == entry) {
-            used.busy += 1;
-        }
-        self.count_run(repo);
-    }
-
-    fn entry_hold(&self, config: &DaemonConfig, entry: &PoolEntry, hour: u8) -> Option<HoldReason> {
-        let harness = config.harnesses.iter().find(|pool| pool.name == entry.harness);
-        harness
+    fn entry_hold(&self, config: &DaemonConfig, used: &EntryUse, hour: u8) -> Option<HoldReason> {
+        config
+            .harness(&used.entry.harness)
             .and_then(|pool| harness_hold(config, &self.harnesses, pool, hour))
-            .or_else(|| self.entries.iter().find(|used| &used.entry == entry)?.hold(config, hour))
+            .or_else(|| used.hold(config, hour))
     }
 
-    fn take_harness_slot(&mut self, harness: &str) {
+    /// Counts one more agent on `harness`, on the entry at `entry`, and in `repo`.
+    fn hold(&mut self, harness: &str, entry: Option<usize>, repo: Option<&RepoId>) {
         if let Some(state) = self.harnesses.iter_mut().find(|state| state.name == harness) {
             state.busy_slots += 1;
         }
-    }
-
-    fn count_run(&mut self, repo: &RepoId) {
-        *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
+        if let Some(used) = entry.and_then(|index| self.entries.get_mut(index)) {
+            used.busy += 1;
+        }
+        if let Some(repo) = repo {
+            *self.repo_counts.entry(repo.clone()).or_insert(0) += 1;
+        }
     }
 }
 
@@ -356,14 +350,15 @@ pub enum RoleSlots {
 /// Returns slot use per role: every `spec` and `implementation` entry in pool order, then the live demiurge, if any.
 #[must_use]
 pub fn role_slots(world: &WorldView<'_>) -> Vec<RoleSlots> {
-    let entries = SLOT_ROLES.into_iter().flat_map(|role| world.config.role_pool(role)).map(|entry| RoleSlots::Entry {
-        role: entry.role,
-        entry: entry.label(),
-        limit: entry.slot_limit(world.config.schedule, world.snapshot.current_hour),
-        holders: entry_holders(world, &entry).map(|t| t.address.clone()).collect(),
-        cooling: world.is_harness_cooling(&entry.harness) || world.is_model_cooling(&entry.harness, &entry.model),
-        implicit: entry.implicit,
-    });
+    let entries =
+        Role::SLOT_HOLDING.into_iter().flat_map(|role| world.config.role_pool(role)).map(|entry| RoleSlots::Entry {
+            role: entry.role,
+            entry: entry.label(),
+            limit: entry.slot_limit(world.config.schedule, world.snapshot.current_hour),
+            holders: entry_holders(world, &entry).map(|t| t.address.clone()).collect(),
+            cooling: world.is_harness_cooling(&entry.harness) || world.is_model_cooling(&entry.harness, &entry.model),
+            implicit: entry.implicit,
+        });
     let demiurge = world
         .active_terminals()
         .find(|t| is_demiurge_terminal(t))

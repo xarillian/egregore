@@ -688,11 +688,11 @@ mod tests {
         let Effect::LaunchAgent(launch) = &intents[0].effect else {
             panic!("expected a launch, got {:?}", intents[0].effect);
         };
-        let LaunchIntent::Comments { batch, checkout, harness, .. } = launch.as_ref() else {
+        let LaunchIntent::Comments { batch, checkout, entry } = launch.as_ref() else {
             panic!("expected a comment launch, got {launch:?}");
         };
         assert_eq!(checkout, &PathBuf::from(ISSUE_86_PATH));
-        assert_eq!(harness, "claude");
+        assert_eq!(entry.harness, "claude");
         assert_eq!(batch.work, BranchWork::Issue { issue: IssueId::GitHub(86), pull_request: None });
     }
 

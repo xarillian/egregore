@@ -246,11 +246,11 @@ default_effort = \"high\"
         let Effect::LaunchAgent(launch) = &intents[0].effect else {
             panic!("expected a launch: {intents:?}");
         };
-        let LaunchIntent::ConflictRepair { conflict, checkout, harness, .. } = launch.as_ref() else {
+        let LaunchIntent::ConflictRepair { conflict, checkout, entry } = launch.as_ref() else {
             panic!("expected a conflict repair launch: {launch:?}");
         };
         assert_eq!(
-            (conflict, checkout.as_path(), harness.as_str()),
+            (conflict, checkout.as_path(), entry.harness.as_str()),
             (&repair(1), PathBuf::from(WORKTREE).as_path(), "claude")
         );
         assert_eq!(intents[0].key, Intent::message_conflict(repair(1), "t7".to_owned()).key);

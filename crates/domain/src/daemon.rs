@@ -60,6 +60,12 @@ impl ScheduleConfig {
             hour >= self.daytime_start_hour || hour < self.daytime_end_hour
         }
     }
+
+    /// Returns `daytime` when `hour` is in daytime hours, otherwise `nighttime`.
+    #[must_use]
+    pub fn slots_at(self, hour: u8, daytime: usize, nighttime: usize) -> usize {
+        if self.is_daytime(hour) { daytime } else { nighttime }
+    }
 }
 
 /// Registered repository managed by `egregore run`.
@@ -89,7 +95,7 @@ impl HarnessPoolEntry {
     /// Returns the slot capacity allowed at `hour`.
     #[must_use]
     pub fn slot_limit(&self, schedule: ScheduleConfig, hour: u8) -> usize {
-        if schedule.is_daytime(hour) { self.daytime_slots } else { self.nighttime_slots }
+        schedule.slots_at(hour, self.daytime_slots, self.nighttime_slots)
     }
 }
 

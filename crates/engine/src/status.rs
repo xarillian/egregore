@@ -349,18 +349,22 @@ impl FactoryStatus {
 
 fn harness_slots_line(slots: &HarnessSlots) -> String {
     let HarnessSlots { harness, limit, holders, cooling } = slots;
-    let held = if holders.is_empty() { String::new() } else { format!(" ({})", holders.join(", ")) };
     let cooling = if *cooling { ", cooling down" } else { "" };
-    format!("{harness}: {} of {limit} held{held}{cooling}", holders.len())
+    format!("{harness}: {}{cooling}", held(*limit, holders))
+}
+
+/// Returns `n of limit held`, followed by the holders' addresses when there are any.
+fn held(limit: usize, holders: &[String]) -> String {
+    let addresses = if holders.is_empty() { String::new() } else { format!(" ({})", holders.join(", ")) };
+    format!("{} of {limit} held{addresses}", holders.len())
 }
 
 fn role_slots_line(slots: &RoleSlots) -> String {
     match slots {
         RoleSlots::Entry { role, entry, limit, holders, cooling, implicit } => {
-            let held = if holders.is_empty() { String::new() } else { format!(" ({})", holders.join(", ")) };
             let implicit = if *implicit { ", from harness pools" } else { "" };
             let cooling = if *cooling { ", cooling down" } else { "" };
-            format!("{role}: {entry} {} of {limit} held{held}{implicit}{cooling}", holders.len())
+            format!("{role}: {entry} {}{implicit}{cooling}", held(*limit, holders))
         }
         RoleSlots::Demiurge { terminal, model } => {
             let model = model.as_deref().unwrap_or("default model");

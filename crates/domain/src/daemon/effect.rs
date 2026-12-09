@@ -86,15 +86,13 @@ pub enum LaunchIntent {
         candidate: CiRepairCandidate,
         /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
         checkout: Option<PathBuf>,
-        harness: String,
-        model: String,
-        effort: String,
+        entry: PoolEntry,
     },
     /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
-    Comments { batch: CommentBatch, checkout: PathBuf, harness: String, model: String, effort: String },
+    Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
     /// Agent resolving a pull request's conflicts with the default branch, started in the existing checkout of its
     /// branch.
-    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, harness: String, model: String, effort: String },
+    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry },
 }
 
 /// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
@@ -312,17 +310,10 @@ impl Intent {
     pub fn repair_ci(candidate: CiRepairCandidate, checkout: Option<PathBuf>, entry: PoolEntry) -> Self {
         let repo = candidate.repo.clone();
         let key = repair_effect_key(&candidate);
-        let PoolEntry { harness, model, effort, .. } = entry;
         Self {
             repo,
             key: Some(key),
-            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair {
-                candidate,
-                checkout,
-                harness,
-                model,
-                effort,
-            })),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair { candidate, checkout, entry })),
         }
     }
 
@@ -558,8 +549,7 @@ impl Intent {
     #[must_use]
     pub fn repair_conflict(conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry) -> Self {
         let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
-        let PoolEntry { harness, model, effort, .. } = entry;
-        let launch = LaunchIntent::ConflictRepair { conflict, checkout, harness, model, effort };
+        let launch = LaunchIntent::ConflictRepair { conflict, checkout, entry };
         Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 
@@ -579,8 +569,7 @@ impl Intent {
     #[must_use]
     pub fn launch_for_comments(batch: CommentBatch, checkout: PathBuf, entry: PoolEntry) -> Self {
         let repo = batch.repo.clone();
-        let PoolEntry { harness, model, effort, .. } = entry;
-        let launch = LaunchIntent::Comments { batch, checkout, harness, model, effort };
+        let launch = LaunchIntent::Comments { batch, checkout, entry };
         Self { repo, key: None, effect: Effect::LaunchAgent(Box::new(launch)) }
     }
 

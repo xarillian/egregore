@@ -792,7 +792,7 @@ impl<'a> WorldView<'a> {
     /// Returns whether `model` on `harness` is cooling down in persisted ledger state.
     #[must_use]
     pub fn is_model_cooling(&self, harness: &str, model: &str) -> bool {
-        self.ledger.cooling_models.contains(&(harness.to_owned(), model.to_owned()))
+        self.ledger.cooling_models.iter().any(|(h, m)| h == harness && m == model)
     }
 
     /// Collects all terminal names currently in use or reserved during this pass.

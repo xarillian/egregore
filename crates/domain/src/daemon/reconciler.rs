@@ -1152,11 +1152,11 @@ default_effort = "high"
         let Effect::LaunchAgent(launch) = &intents[0].effect else {
             panic!("expected CI repair launch intent, got {:?}", intents[0].effect);
         };
-        let LaunchIntent::CiRepair { candidate, harness, .. } = launch.as_ref() else {
+        let LaunchIntent::CiRepair { candidate, entry, .. } = launch.as_ref() else {
             panic!("expected CI repair launch intent, got {:?}", intents[0].effect);
         };
         assert_eq!(candidate.attempt, 2);
-        assert_eq!(harness, "antigravity");
+        assert_eq!(entry.harness, "antigravity");
     }
 
     #[test]

@@ -25,6 +25,9 @@ impl Role {
     /// Every role, in the order `egregore status` lists them.
     pub const ALL: [Self; 3] = [Self::Spec, Self::Implementation, Self::Demiurge];
 
+    /// Roles whose agents hold slots. The demiurge holds none, so its pool only orders its model chain.
+    pub const SLOT_HOLDING: [Self; 2] = [Self::Spec, Self::Implementation];
+
     /// Returns the role's name as `[[role_slots]]` spells it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -116,7 +119,7 @@ impl PoolEntry {
     /// Returns the entry's slot capacity at `hour`.
     #[must_use]
     pub fn slot_limit(&self, schedule: ScheduleConfig, hour: u8) -> usize {
-        if schedule.is_daytime(hour) { self.daytime_slots } else { self.nighttime_slots }
+        schedule.slots_at(hour, self.daytime_slots, self.nighttime_slots)
     }
 
     /// Returns `harness/model`, or the harness alone when the model is blank.
@@ -197,7 +200,8 @@ impl DaemonConfig {
         Ok(pool.iter().filter(|entry| open(entry)).map(PoolEntry::demiurge_candidate).collect())
     }
 
-    fn harness(&self, name: &str) -> Option<&HarnessPoolEntry> {
+    /// Returns the `[[harnesses]]` entry named `name`.
+    pub(crate) fn harness(&self, name: &str) -> Option<&HarnessPoolEntry> {
         self.harnesses.iter().find(|harness| harness.name == name)
     }
 }

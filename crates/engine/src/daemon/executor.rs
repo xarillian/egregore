@@ -12,6 +12,7 @@ use egregore_domain::daemon::effect::{
     Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PriorApproval, PullRequestEvent, StackOutcome,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
+use egregore_domain::daemon::roles::PoolEntry;
 use egregore_domain::daemon::stall::StallReport;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
@@ -265,7 +266,7 @@ impl Executor<'_> {
                 }
                 self.issue_agent(plan, AgentStage::Implement, snapshot, overlay)?
             }
-            LaunchIntent::CiRepair { candidate, checkout, harness, model, effort } => {
+            LaunchIntent::CiRepair { candidate, checkout, entry } => {
                 let worktree = match checkout {
                     Some(existing) => existing.clone(),
                     None => {
@@ -281,11 +282,11 @@ impl Executor<'_> {
                     worktree,
                 };
                 let demiurge = demiurge_presence(snapshot, overlay);
-                self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
+                self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
                     format_ci_repair_prompt(candidate, worktree, marker, demiurge)
                 })?
             }
-            LaunchIntent::Comments { batch, checkout, harness, model, effort } => {
+            LaunchIntent::Comments { batch, checkout, entry } => {
                 let project = self.project(&batch.repo)?;
                 let taken = self.taken_names(snapshot, overlay);
                 let (work, servitor) = match &batch.work {
@@ -303,9 +304,9 @@ impl Executor<'_> {
                     title: servitor.title,
                     heading: servitor.heading,
                     repo: batch.repo.clone(),
-                    harness: harness.clone(),
-                    model: model.clone(),
-                    effort: effort.clone(),
+                    harness: entry.harness.clone(),
+                    model: entry.model.clone(),
+                    effort: entry.effort.clone(),
                     work,
                     prompt: format_comment_prompt(batch, checkout, demiurge),
                     worktree: checkout.clone(),
@@ -313,7 +314,7 @@ impl Executor<'_> {
                     cargo_target_dir: self.cargo_target_dir(project),
                 }
             }
-            LaunchIntent::ConflictRepair { conflict, checkout, harness, model, effort } => {
+            LaunchIntent::ConflictRepair { conflict, checkout, entry } => {
                 let target = RepairTarget {
                     repo: &conflict.repo,
                     pr_number: conflict.pr_number,
@@ -322,7 +323,7 @@ impl Executor<'_> {
                     worktree: checkout.clone(),
                 };
                 let demiurge = demiurge_presence(snapshot, overlay);
-                self.repair_spec(target, [harness, model, effort], snapshot, overlay, |worktree, marker| {
+                self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
                     format_conflict_prompt(conflict, worktree, marker, demiurge)
                 })?
             }
@@ -746,7 +747,7 @@ impl Executor<'_> {
     fn repair_spec(
         &self,
         target: RepairTarget<'_>,
-        [harness, model, effort]: [&String; 3],
+        entry: &PoolEntry,
         snapshot: &WorldSnapshot,
         overlay: &PassOverlay,
         prompt: impl FnOnce(&Path, &AgentMarker) -> String,
@@ -760,9 +761,9 @@ impl Executor<'_> {
             title: servitor.title,
             heading: servitor.heading,
             repo: target.repo.clone(),
-            harness: harness.clone(),
-            model: model.clone(),
-            effort: effort.clone(),
+            harness: entry.harness.clone(),
+            model: entry.model.clone(),
+            effort: entry.effort.clone(),
             work: AgentWork::Repair { pr_number: target.pr_number },
             prompt: prompt(&target.worktree, &marker),
             worktree: target.worktree,
