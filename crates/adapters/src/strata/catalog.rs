@@ -1,35 +1,39 @@
-//! Checks that pi's model catalog lists a Strata model, refreshing the catalog once when it does not.
+//! Checks that pi's model catalog lists a Strata model, registering it in pi's `models.json` when it does not.
+//!
+//! `pi update --models` cannot do this: it refreshes catalogs without loading extensions, and pi's `llama.cpp`
+//! provider is a built-in extension, so its stored catalog only changes inside an interactive or RPC session, after
+//! `--model` has already been resolved.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use egregore_domain::error::{Error, Result};
 use egregore_domain::strata::StrataModel;
 
-use super::process::{Exit, run_logged};
+use super::pi_models;
+use super::probe::served_model;
 
-/// Time `pi update --models` gets to refresh the catalog.
-const REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Makes sure `pi_bin --list-models` lists `entry`, running `pi_bin update --models` once if it does not.
-pub(super) fn ensure_listed(pi_bin: &str, entry: &StrataModel, refresh_log: &Path, poll: Duration) -> Result<()> {
-    if is_listed(pi_bin, entry)? {
+/// Makes sure `pi_bin --list-models` lists `entry`, adding it to `<pi_agent_dir>/models.json` once if it does not.
+pub(super) fn ensure_listed(pi_bin: &str, pi_agent_dir: &Path, entry: &StrataModel) -> Result<()> {
+    if is_listed(pi_bin, pi_agent_dir, entry)? {
         return Ok(());
     }
-    let refresh = [pi_bin.to_owned(), "update".to_owned(), "--models".to_owned()];
-    if let Exit::Failed(reason) = run_logged(&refresh, refresh_log, Instant::now() + REFRESH_TIMEOUT, poll)? {
-        return Err(Error::Config(format!("strata {}: pi update --models failed: {reason}", entry.model)));
-    }
-    if is_listed(pi_bin, entry)? {
+    let models_json = pi_agent_dir.join("models.json");
+    pi_models::register(&models_json, entry, served_model(entry)?)?;
+    if is_listed(pi_bin, pi_agent_dir, entry)? {
         return Ok(());
     }
-    Err(Error::Config(format!("strata {}: pi does not list the model even after pi update --models", entry.model)))
+    Err(Error::Config(format!(
+        "strata {}: pi does not list the model even after egregore added it to {}",
+        entry.model,
+        models_json.display()
+    )))
 }
 
-fn is_listed(pi_bin: &str, entry: &StrataModel) -> Result<bool> {
+fn is_listed(pi_bin: &str, pi_agent_dir: &Path, entry: &StrataModel) -> Result<bool> {
     let output = Command::new(pi_bin)
         .args(["--list-models", entry.served_id()])
+        .env("PI_CODING_AGENT_DIR", pi_agent_dir)
         .stdin(Stdio::null())
         .output()
         .map_err(|err| Error::Config(format!("strata {}: cannot run `{pi_bin}`: {err}", entry.model)))?;

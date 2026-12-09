@@ -30,7 +30,8 @@ const SERVED_ID: &str = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// A scratch directory with a fake `serve` that counts its runs and a fake `pi` whose catalog is a file.
+/// A scratch directory with a fake `serve` that counts its runs, a fake `pi` that lists a catalog file plus what its
+/// agent directory's `models.json` names, and a blind `pi` that lists only the catalog file.
 struct Machine {
     dir: TempRepo,
 }
@@ -48,10 +49,15 @@ impl Machine {
             &dir.path,
             "pi.sh",
             &format!(
-                "#!/bin/sh\ncase \"$1\" in\n  --list-models) cat '{root}/catalog' 2>/dev/null || true ;;\n  \
-                 update) echo run >> '{root}/update.calls'\n          \
-                 if [ -f '{root}/catalog.fresh' ]; then cp '{root}/catalog.fresh' '{root}/catalog'; fi ;;\nesac\n"
+                "#!/bin/sh\ncat '{root}/catalog' 2>/dev/null\n\
+                 if grep -q '\"{SERVED_ID}\"' \"$PI_CODING_AGENT_DIR/models.json\" 2>/dev/null; then \
+                 echo 'llama.cpp  {SERVED_ID}  262.1K'; fi\nexit 0\n"
             ),
+        )?;
+        create_executable_script(
+            &dir.path,
+            "pi-blind.sh",
+            &format!("#!/bin/sh\ncat '{root}/catalog' 2>/dev/null\nexit 0\n"),
         )?;
         Ok(Self { dir })
     }
@@ -80,12 +86,21 @@ impl Machine {
     }
 
     fn server(&self, mem_available_gib: fn() -> Result<u64>) -> StrataServer {
+        self.server_with_pi("pi.sh", mem_available_gib)
+    }
+
+    fn server_with_pi(&self, pi: &str, mem_available_gib: fn() -> Result<u64>) -> StrataServer {
         StrataServer::new(
             self.path("state/strata"),
-            self.path("pi.sh").display().to_string(),
+            self.path(pi).display().to_string(),
+            self.path("pi-agent"),
             Duration::from_millis(20),
             mem_available_gib,
         )
+    }
+
+    fn registered_models(&self) -> TestResult<serde_json::Value> {
+        Ok(serde_json::from_str(&fs::read_to_string(self.path("pi-agent/models.json"))?)?)
     }
 }
 
@@ -103,13 +118,17 @@ fn closed_port() -> TestResult<(String, String)> {
     Ok((format!("http://{addr}"), addr))
 }
 
+/// Answers like Strata: `/props` with a thinking chat template, anything else with `ids` at a 256k context.
 fn serving(ids: &'static [&'static str]) -> impl Fn(&support::RecordedRequest) -> (u16, String) + Send + Sync {
-    move |_| {
-        (
-            200,
-            serde_json::json!({ "data": ids.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>() })
-                .to_string(),
-        )
+    move |req| {
+        if req.path.starts_with("/props") {
+            return (
+                200,
+                serde_json::json!({ "chat_template": "{% if enable_thinking %}<think>{% endif %}" }).to_string(),
+            );
+        }
+        let data: Vec<_> = ids.iter().map(|id| serde_json::json!({ "id": id, "max_model_len": 262_144 })).collect();
+        (200, serde_json::json!({ "data": data }).to_string())
     }
 }
 
@@ -268,9 +287,8 @@ fn launches_on_other_models_and_harnesses_skip_the_check() -> TestResult {
 }
 
 #[test]
-fn a_model_missing_from_the_catalog_is_refreshed_once() -> TestResult {
+fn a_model_missing_from_the_catalog_is_registered_in_pi_models_json() -> TestResult {
     let machine = Machine::new("strata-catalog")?;
-    machine.list_in_catalog("catalog.fresh")?;
     let strata = MockServer::start(serving(&[SERVED_ID]))?;
     let inner = RecordingLauncher::default();
     let launcher =
@@ -278,23 +296,43 @@ fn a_model_missing_from_the_catalog_is_refreshed_once() -> TestResult {
 
     launcher.launch(&pi_agent(MODEL)?)?;
 
-    assert_eq!(machine.calls("update.calls"), 1);
+    let model = &machine.registered_models()?["providers"]["llama.cpp"]["models"][0];
+    assert_eq!(model["id"], SERVED_ID);
+    assert_eq!(model["contextWindow"], 262_144);
+    assert_eq!(model["reasoning"], true);
     assert_eq!(inner.launches(), 1);
     Ok(())
 }
 
 #[test]
-fn a_model_still_missing_after_the_refresh_refuses_the_launch() -> TestResult {
-    let machine = Machine::new("strata-catalog-missing")?;
+fn a_model_already_in_the_catalog_leaves_pi_models_json_alone() -> TestResult {
+    let machine = Machine::new("strata-catalog-listed")?;
+    machine.list_in_catalog("catalog")?;
     let strata = MockServer::start(serving(&[SERVED_ID]))?;
     let inner = RecordingLauncher::default();
     let launcher =
         StrataLauncher::new(&inner, vec![machine.entry(&strata.base_url, 10)], machine.server(plenty_of_ram));
 
+    launcher.launch(&pi_agent(MODEL)?)?;
+
+    assert!(!machine.path("pi-agent/models.json").exists());
+    Ok(())
+}
+
+#[test]
+fn a_model_pi_still_does_not_list_after_registering_refuses_the_launch() -> TestResult {
+    let machine = Machine::new("strata-catalog-missing")?;
+    let strata = MockServer::start(serving(&[SERVED_ID]))?;
+    let inner = RecordingLauncher::default();
+    let launcher = StrataLauncher::new(
+        &inner,
+        vec![machine.entry(&strata.base_url, 10)],
+        machine.server_with_pi("pi-blind.sh", plenty_of_ram),
+    );
+
     let refusal = launcher.launch(&pi_agent(MODEL)?).expect_err("refused").to_string();
 
-    assert!(refusal.contains("pi does not list the model"), "{refusal}");
-    assert_eq!(machine.calls("update.calls"), 1);
+    assert!(refusal.contains("pi does not list the model") && refusal.contains("models.json"), "{refusal}");
     assert_eq!(inner.launches(), 0);
     Ok(())
 }
