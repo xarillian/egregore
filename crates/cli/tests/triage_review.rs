@@ -1,5 +1,6 @@
 //! Runs `egregore triage review` where no forge answers: dry runs on a working tree, and runs that cannot reach one.
 
+mod isolated;
 mod support;
 
 use std::fs;
@@ -82,16 +83,13 @@ impl Checkout {
     /// machine config.
     fn triage_review(&self) -> io::Result<Command> {
         let path = support::gh_on_path(&self.root.join("fake-bin"), "exit 1")?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        let mut command = isolated::egregore(&self.root);
         command
             .args(["triage", "review", "xarillian/demo", "--repo-path"])
             .arg(self.root.join("repo"))
             .arg("--config")
             .arg(self.root.join("config.toml"))
-            .env("XDG_CONFIG_HOME", self.root.join("xdg"))
-            .env("HOME", &self.root)
             .env("PATH", path)
-            .env_remove("XDG_STATE_HOME")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .env_remove("LINEAR_API_KEY")
