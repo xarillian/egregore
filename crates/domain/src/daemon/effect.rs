@@ -22,6 +22,36 @@ pub const RETURN: &str = "return";
 /// Effect kind used to count the conflict hand-overs on a pull request's head, apart from its CI repairs.
 pub const CONFLICT: &str = "conflict";
 
+/// Effect kind used to record when the daemon asked the demiurge to review an issue's submitted spec.
+pub const SPEC_REVIEW_REQUEST: &str = "spec-review-request";
+
+/// Reason spec hand-over went ahead without a demiurge spec review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecReviewBypass {
+    NoDemiurge,
+    TimedOut { minutes: u64 },
+}
+
+impl SpecReviewBypass {
+    /// Returns a human-readable explanation for daemon logs.
+    #[must_use]
+    pub fn describe(self) -> String {
+        match self {
+            Self::NoDemiurge => "no live demiurge".to_owned(),
+            Self::TimedOut { minutes } => format!("spec review timed out after {minutes} minutes"),
+        }
+    }
+}
+
+/// Request sent to the demiurge asking it to review a submitted spec before hand-over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecReviewRequest {
+    pub repo: RepoId,
+    pub issue_id: IssueId,
+    pub title: String,
+    pub episode: u64,
+}
+
 /// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectKey {
@@ -45,7 +75,7 @@ pub enum LaunchIntent {
     /// Implementing agent for a newly claimed issue.
     Implement(DispatchPlan),
     /// Implementing agent for a specced issue, started after closing its finished spec agents' terminals.
-    HandOver { plan: DispatchPlan, spec_agents: Vec<String> },
+    HandOver { plan: DispatchPlan, spec_agents: Vec<String>, bypass: Option<SpecReviewBypass> },
     CiRepair {
         candidate: CiRepairCandidate,
         /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
@@ -70,6 +100,7 @@ pub enum MessagePurpose {
     StackSettled(Box<StackSettlement>),
     BranchUpdated(Box<BranchUpdateNotice>),
     Conflict(Box<ConflictRepair>),
+    SpecReview(Box<SpecReviewRequest>),
 }
 
 impl MessagePurpose {
@@ -99,6 +130,9 @@ impl MessagePurpose {
             }
             Self::Conflict(conflict) => {
                 format!("the conflict of pull request #{} with {}", conflict.pr_number, conflict.default_branch)
+            }
+            Self::SpecReview(req) => {
+                format!("spec review for {} {}", req.repo, req.issue_id)
             }
         }
     }
@@ -304,12 +338,40 @@ impl Intent {
     /// Constructs the intent handing a specced issue to an implementing agent, once per claim episode.
     #[must_use]
     pub fn hand_over_spec(plan: DispatchPlan, spec_agents: Vec<String>, episode: u64) -> Self {
+        Self::hand_over_spec_with_bypass(plan, spec_agents, episode, None)
+    }
+
+    /// Constructs the intent handing a specced issue to an implementing agent, recording an optional review bypass.
+    #[must_use]
+    pub fn hand_over_spec_with_bypass(
+        plan: DispatchPlan,
+        spec_agents: Vec<String>,
+        episode: u64,
+        bypass: Option<SpecReviewBypass>,
+    ) -> Self {
         let repo = plan.issue.repo.clone();
         let key = handover_key(&repo, &plan.issue.issue_id, episode);
         Self {
             repo,
             key: Some(key),
-            effect: Effect::LaunchAgent(Box::new(LaunchIntent::HandOver { plan, spec_agents })),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::HandOver { plan, spec_agents, bypass })),
+        }
+    }
+
+    /// Constructs the intent asking the live demiurge terminal to review a submitted spec before hand-over.
+    #[must_use]
+    pub fn request_spec_review(request: SpecReviewRequest, terminal: String) -> Self {
+        let repo = request.repo.clone();
+        let key = EffectKey {
+            kind: SPEC_REVIEW_REQUEST,
+            subject: issue_subject(&repo, &request.issue_id),
+            event: format!("episode {}", request.episode),
+        };
+        let message = format_spec_review_request_message(&request);
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::SpecReview(Box::new(request)) },
         }
     }
 
@@ -572,6 +634,19 @@ pub fn format_stack_message(settlement: &StackSettlement) -> String {
             format!("{lead} closed without merging. Pull request #{pr_number} still targets `{recorded_base}`.")
         }
     }
+}
+
+/// Formats the single-line message asking the demiurge to review a submitted spec.
+#[must_use]
+pub fn format_spec_review_request_message(request: &SpecReviewRequest) -> String {
+    let issue_arg = request.issue_id.to_string();
+    let issue_arg = issue_arg.trim_start_matches('#');
+    format!(
+        "Spec submitted for {} {} ({}, episode {}). Check the spec against the acceptance criteria and Decided \
+         section, then run `egregore spec review {issue_arg} --approve` or `egregore spec review {issue_arg} --revise \
+         <file>`.",
+        request.repo, request.issue_id, request.title, request.episode
+    )
 }
 
 /// Names the event, not only the base, so a pull request underneath that closes and later merges hands over twice.

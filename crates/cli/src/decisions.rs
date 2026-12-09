@@ -7,17 +7,20 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 
+use egregore_adapters::daemon_log::{self, DaemonLogWriter};
 use egregore_adapters::git::{checkout_root, origin_url};
 use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::notify::{discord::DiscordNotifier, herdr::HerdrNotifier};
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{DecisionFilter, DeliveryStatus, IssueId, LedgerStore, RepoId};
+use egregore_domain::ports::{DecisionFilter, DeliveryStatus, IssueId, LedgerStore, Notifier, RepoId};
 use egregore_engine::decisions::{
-    AskRequest, answer_decision, ask_decision, ensure_pending, format_decision_detail, format_decision_list,
+    AskRequest, RecordDecisionRequest, answer_decision, ask_decision_and_notify, ensure_pending,
+    format_decision_detail, format_decision_list, record_answered_decision,
 };
 
-use crate::{build_tracker, load_optional_daemon_config, now_epoch_secs, open_ledger};
+use crate::{build_tracker, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_secret};
 
 #[derive(Args)]
 pub(crate) struct AskArgs {
@@ -38,6 +41,9 @@ pub(crate) struct AskArgs {
     /// Checkout of the project the issue belongs to.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) for `[notify]`.
+    #[arg(long)]
+    config: Option<PathBuf>,
     /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
@@ -62,6 +68,29 @@ enum DecisionsAction {
         /// Decision ID.
         id: u64,
     },
+    /// Record an already-answered decision made in conversation outside `egregore ask`.
+    Record(RecordArgs),
+}
+
+#[derive(Args)]
+struct RecordArgs {
+    /// Issue number, or a Linear identifier like `ENG-123`.
+    issue: String,
+    /// Question that was decided.
+    #[arg(long)]
+    question: String,
+    /// Maintainer's decision.
+    #[arg(long)]
+    answer: String,
+    /// Optional context explaining what was decided.
+    #[arg(long, default_value = "")]
+    context: String,
+    /// Checkout of the project the issue belongs to.
+    #[arg(long, default_value = ".")]
+    repo_path: PathBuf,
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    #[arg(long)]
+    ledger: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -95,10 +124,45 @@ pub(crate) fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
     let issue = IssueId::parse_for_tracker(&args.issue, config.tracker.kind)?;
     let tracker = build_tracker(&repo, &config)?;
     let ledger = open_ledger(args.ledger.as_deref())?;
+    let daemon_cfg = load_optional_daemon_config(args.config.as_deref())?;
+    let launcher = HerdrAdapter::default();
+    let log = daemon_log::default_path().ok().and_then(|p| DaemonLogWriter::new(io::stderr(), p).ok());
 
-    let id = ask_decision(
+    let mut discord_notifier = None;
+    let mut herdr_notifier = None;
+    if let Some(notify) = daemon_cfg.as_ref().and_then(|cfg| cfg.notify.as_ref()) {
+        if let Some(discord) = &notify.discord {
+            if let Some(token) = resolve_secret("DISCORD_BOT_TOKEN") {
+                discord_notifier = Some(DiscordNotifier::new(token, discord.user_id.clone()));
+            } else {
+                drop(writeln!(
+                    io::stderr().lock(),
+                    "Warning: [notify.discord] configured, but DISCORD_BOT_TOKEN is missing."
+                ));
+            }
+        }
+        if let Some(herdr) = &notify.herdr {
+            herdr_notifier = Some(HerdrNotifier::new(herdr.action));
+        }
+    }
+    let mut notifiers: Vec<&dyn Notifier> = Vec::new();
+    if let Some(d) = &discord_notifier {
+        notifiers.push(d);
+    }
+    if let Some(h) = &herdr_notifier {
+        notifiers.push(h);
+    }
+
+    let log_ref: Option<&dyn egregore_domain::ports::DaemonLog> = match &log {
+        Some(w) => Some(w),
+        None => None,
+    };
+    let outcome = ask_decision_and_notify(
         tracker.as_ref(),
         &ledger,
+        Some(&launcher),
+        &notifiers,
+        log_ref,
         &AskRequest {
             repo: &repo,
             issue: &issue,
@@ -110,7 +174,10 @@ pub(crate) fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
             now_epoch_secs: now_epoch_secs(),
         },
     )?;
-    writeln!(io::stdout().lock(), "{id}")?;
+    for (channel, err) in &outcome.notification_errors {
+        drop(writeln!(io::stderr().lock(), "Warning: {channel} notification failed: {err}"));
+    }
+    writeln!(io::stdout().lock(), "{}", outcome.id)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -119,11 +186,35 @@ pub(crate) fn handle_decisions(args: &DecisionsArgs) -> Result<ExitCode> {
     let now = now_epoch_secs();
     let mut out = io::stdout().lock();
 
-    if let Some(DecisionsAction::Show { id }) = args.action {
-        let decision =
-            ledger.get_decision(id)?.ok_or_else(|| Error::Validation(format!("decision #{id} was not found")))?;
-        writeln!(out, "{}", format_decision_detail(&decision, now))?;
-        return Ok(ExitCode::SUCCESS);
+    if let Some(action) = &args.action {
+        match action {
+            DecisionsAction::Show { id } => {
+                let decision = ledger
+                    .get_decision(*id)?
+                    .ok_or_else(|| Error::Validation(format!("decision #{id} was not found")))?;
+                writeln!(out, "{}", format_decision_detail(&decision, now))?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            DecisionsAction::Record(rec_args) => {
+                let root = checkout_root(&rec_args.repo_path)?;
+                let repo = RepoId::from_remote_url(&origin_url(&root)?)?;
+                let config = ProjectConfig::load_from_repo(&root)?;
+                let issue = IssueId::parse_for_tracker(&rec_args.issue, config.tracker.kind)?;
+                let decision = record_answered_decision(
+                    &ledger,
+                    &RecordDecisionRequest {
+                        repo: &repo,
+                        issue: &issue,
+                        question: &rec_args.question,
+                        answer: &rec_args.answer,
+                        context: &rec_args.context,
+                        now_epoch_secs: now,
+                    },
+                )?;
+                writeln!(out, "Recorded decision #{} for {repo} {issue}.", decision.id)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
     }
 
     let filter = if args.all { DecisionFilter::All } else { DecisionFilter::PendingOnly };

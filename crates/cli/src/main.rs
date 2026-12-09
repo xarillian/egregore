@@ -23,6 +23,7 @@ use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_adapters::notify::discord::DiscordNotifier;
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
@@ -34,13 +35,19 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
-    ClassifierBackend, CodeForge, IssueDraft, IssueId, IssueTracker, LedgerStore, PullRequestDraft, RepoId,
+    ClassifierBackend, CodeForge, DecisionReplyReader, IssueDraft, IssueId, IssueTracker, LedgerStore,
+    PullRequestDraft, RepoId,
 };
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
-use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
+use egregore_engine::daemon::{
+    DaemonDeps, LoopOptions, PassContext, ProjectHandle, regina_hour, run_loop_with_context, run_once_with_context,
+};
 use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
-use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, check_github_token, run_doctor};
+use egregore_engine::doctor::{
+    CheckStatus, CredentialStatus, DoctorFinding, check_decision_models, check_demiurge_config, check_github_token,
+    run_doctor,
+};
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
@@ -585,7 +592,7 @@ fn handle_brief(
             let recipient = recipient.filter(|addr| addr != "dry-run@localhost").ok_or_else(|| {
                 Error::Config("--to, [digest].to, or EGREGORE_DIGEST_TO must be set with --send".to_owned())
             })?;
-            let api_key = resolve_resend_api_key().ok_or_else(|| {
+            let api_key = resolve_secret("RESEND_API_KEY").ok_or_else(|| {
                 Error::Config(
                     "RESEND_API_KEY must be set in env or system keyring (`service egregore key RESEND_API_KEY`) with --send"
                         .to_owned(),
@@ -944,19 +951,36 @@ fn handle_run(
     let worktrees = LocalWorktreeManager;
     let launcher = HerdrAdapter::default();
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
+    let start_dir = env::current_dir()?;
+    let discord_reader = daemon_cfg
+        .notify
+        .as_ref()
+        .and_then(|n| n.discord.as_ref())
+        .and_then(|d| resolve_secret("DISCORD_BOT_TOKEN").map(|tok| DiscordNotifier::new(tok, d.user_id.clone())));
+    let reply_reader: Option<&dyn DecisionReplyReader> = match &discord_reader {
+        Some(d) => Some(d),
+        None => None,
+    };
+    let context = PassContext { daemon_cwd: Some(&start_dir), reply_reader, ..PassContext::default() };
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
     let mut inhibitor = SystemSleepInhibitor::default();
     match mode {
         RunMode::Once => {
-            let _summary = run_once(&daemon_cfg, &handles, &deps, &mut inhibitor, now_epoch_secs, || {
-                digest_delivery(&daemon_cfg)
-            })?;
+            let _summary = run_once_with_context(
+                &daemon_cfg,
+                &handles,
+                &deps,
+                &mut inhibitor,
+                now_epoch_secs,
+                || digest_delivery(&daemon_cfg),
+                &context,
+            )?;
         }
         RunMode::Loop(interval_override) => {
             let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
-            run_loop(
+            run_loop_with_context(
                 &daemon_cfg,
                 &handles,
                 &deps,
@@ -970,6 +994,7 @@ fn handle_run(
                     keep_running: || true,
                     stderr: io::stderr(),
                 },
+                &context,
             );
         }
     }
@@ -1052,11 +1077,23 @@ fn diagnose_decision_models(machine_config: Option<&Path>, project: Option<&Proj
     // run_doctor already reports a manifest that fails to load, so here it only leaves no backend to check.
     let backend = project.map(|cfg| cfg.classifier.backend);
     match load_optional_daemon_config(machine_config) {
-        Ok(machine) => check_decision_models(
-            Ok(machine.as_ref().and_then(|m| m.decision.as_ref())),
-            backend,
-            search_path.as_deref(),
-        ),
+        Ok(machine) => {
+            let mut findings = check_decision_models(
+                Ok(machine.as_ref().and_then(|m| m.decision.as_ref())),
+                backend,
+                search_path.as_deref(),
+            );
+            let discord_status =
+                if machine.as_ref().and_then(|m| m.notify.as_ref()).and_then(|n| n.discord.as_ref()).is_some()
+                    && resolve_secret("DISCORD_BOT_TOKEN").is_some()
+                {
+                    CredentialStatus::Present
+                } else {
+                    CredentialStatus::Missing
+                };
+            findings.extend(check_demiurge_config(Ok(machine.as_ref()), discord_status));
+            findings
+        }
         Err(err) => check_decision_models(Err(&err.to_string()), backend, search_path.as_deref()),
     }
 }
@@ -1145,20 +1182,17 @@ pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<
     Ok(None)
 }
 
-fn resolve_resend_api_key() -> Option<String> {
-    if let Some(val) = env::var("RESEND_API_KEY").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+pub(crate) fn resolve_secret(key: &str) -> Option<String> {
+    if let Some(val) = env::var(key).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
         return Some(val);
     }
 
     #[cfg(target_os = "macos")]
-    let output = Command::new("security")
-        .args(["find-generic-password", "-s", "egregore", "-a", "RESEND_API_KEY", "-w"])
-        .output()
-        .ok()?;
+    let output =
+        Command::new("security").args(["find-generic-password", "-s", "egregore", "-a", key, "-w"]).output().ok()?;
 
     #[cfg(not(target_os = "macos"))]
-    let output =
-        Command::new("secret-tool").args(["lookup", "service", "egregore", "key", "RESEND_API_KEY"]).output().ok()?;
+    let output = Command::new("secret-tool").args(["lookup", "service", "egregore", "key", key]).output().ok()?;
 
     if !output.status.success() {
         return None;
@@ -1185,7 +1219,7 @@ fn digest_addresses(
 }
 
 fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
-    let api_key = resolve_resend_api_key()?;
+    let api_key = resolve_secret("RESEND_API_KEY")?;
     let (Some(to), from) = digest_addresses(Some(daemon_cfg), None, None) else {
         return None;
     };

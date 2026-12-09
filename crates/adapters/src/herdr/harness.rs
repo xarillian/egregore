@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::AgentLaunchSpec;
+use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
 
 use crate::xdg_path;
 
@@ -19,6 +19,82 @@ pub(super) fn agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
         "pi" => Ok(pi_command(spec, &install_pi_heading_extension()?)),
         other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
     }
+}
+
+/// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`.
+pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec) -> Result<Vec<String>> {
+    match spec.harness.as_str() {
+        "claude" => Ok(claude_demiurge_command(spec)),
+        "antigravity" => Ok(antigravity_demiurge_command(spec)),
+        "pi" => Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?)),
+        other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
+    }
+}
+
+fn claude_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
+    let mode = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("auto");
+    let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), mode.to_owned()];
+    if !spec.model.trim().is_empty() {
+        cmd.extend(["--model".to_owned(), spec.model.clone()]);
+    }
+    if !spec.effort.trim().is_empty() {
+        cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
+    }
+    cmd.extend(["--name".to_owned(), spec.heading.clone(), spec.prompt.clone()]);
+    cmd
+}
+
+fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
+    let (cli_model, cli_mode) = resolve_antigravity_model_and_mode(&spec.model, spec.mode.as_deref());
+    let settings = serde_json::json!({
+        "trustedWorkspaces": [spec.cwd.display().to_string()],
+        "title": { "type": "command", "command": format!("printf '%s' {}", shell_quote(&spec.heading)) },
+    })
+    .to_string();
+    let mut cmd = vec!["agy".to_owned(), "--mode".to_owned(), cli_mode];
+    if !cli_model.trim().is_empty() {
+        cmd.extend(["--model".to_owned(), cli_model]);
+    }
+    if !spec.effort.trim().is_empty() {
+        cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
+    }
+    cmd.extend(["--settings".to_owned(), settings, "--prompt-interactive".to_owned(), spec.prompt.clone()]);
+    cmd
+}
+
+fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (String, String) {
+    let trimmed_model = model.trim();
+    match mode.map(str::trim).filter(|m| !m.is_empty()) {
+        Some("orchestrator") => {
+            let mapped = match trimmed_model {
+                "gemini-neon" | "neon" => "gemini-pro-orchestrator-neon",
+                "gemini-carbon" | "carbon" => "gemini-pro-orchestrator",
+                "gemini-argon" | "argon" => "gemini-pro-orchestrator-argon",
+                other => other,
+            };
+            (mapped.to_owned(), "auto".to_owned())
+        }
+        Some(other) => (trimmed_model.to_owned(), other.to_owned()),
+        None => (trimmed_model.to_owned(), "auto".to_owned()),
+    }
+}
+
+fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path) -> Vec<String> {
+    let mut cmd = vec![
+        "pi".to_owned(),
+        "-e".to_owned(),
+        heading_extension.display().to_string(),
+        "--egregore-heading".to_owned(),
+        spec.heading.clone(),
+    ];
+    if !spec.model.trim().is_empty() {
+        cmd.extend(["--model".to_owned(), spec.model.clone()]);
+    }
+    if !spec.effort.trim().is_empty() {
+        cmd.extend(["--thinking".to_owned(), spec.effort.clone()]);
+    }
+    cmd.push(spec.prompt.clone());
+    cmd
 }
 
 fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
@@ -89,9 +165,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use egregore_domain::ports::{AgentLaunchSpec, AgentWork, IssueId, RepoId};
+    use egregore_domain::ports::{AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, IssueId, RepoId};
 
-    use super::{agent_command, antigravity_command, claude_command, pi_command, shell_quote, write_if_changed};
+    use super::{
+        agent_command, antigravity_command, antigravity_demiurge_command, claude_command, claude_demiurge_command,
+        pi_command, pi_demiurge_command, shell_quote, write_if_changed,
+    };
 
     fn spec(harness: &str, model: &str) -> AgentLaunchSpec {
         AgentLaunchSpec {
@@ -166,5 +245,60 @@ mod tests {
     #[test]
     fn an_unknown_harness_is_refused() {
         assert!(agent_command(&spec("vim", "")).is_err());
+    }
+
+    #[test]
+    fn demiurge_commands_map_claude_antigravity_orchestrator_and_pi() {
+        let base = |harness: &str, model: &str, mode: Option<&str>, effort: &str| DemiurgeLaunchSpec {
+            name: "egregore-demiurge".to_owned(),
+            heading: "egregore-demiurge".to_owned(),
+            harness: harness.to_owned(),
+            model: model.to_owned(),
+            mode: mode.map(str::to_owned),
+            effort: effort.to_owned(),
+            cwd: PathBuf::from("/workspace"),
+            prompt: "Run the factory".to_owned(),
+        };
+
+        let claude = claude_demiurge_command(&base("claude", "fable", None, "high"));
+        assert_eq!(
+            claude,
+            [
+                "claude",
+                "--permission-mode",
+                "auto",
+                "--model",
+                "fable",
+                "--effort",
+                "high",
+                "--name",
+                "egregore-demiurge",
+                "Run the factory",
+            ]
+        );
+
+        let agy_orch = antigravity_demiurge_command(&base("antigravity", "gemini-neon", Some("orchestrator"), "high"));
+        assert_eq!(agy_orch[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
+        assert_eq!(agy_orch[5..7], ["--effort", "high"]);
+
+        let agy_direct = antigravity_demiurge_command(&base("antigravity", "gemini-pro-orchestrator-neon", None, ""));
+        assert_eq!(agy_direct[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
+
+        let pi = pi_demiurge_command(&base("pi", "qwen-32b", None, "medium"), Path::new("/state/heading.ts"));
+        assert_eq!(
+            pi,
+            [
+                "pi",
+                "-e",
+                "/state/heading.ts",
+                "--egregore-heading",
+                "egregore-demiurge",
+                "--model",
+                "qwen-32b",
+                "--thinking",
+                "medium",
+                "Run the factory",
+            ]
+        );
     }
 }

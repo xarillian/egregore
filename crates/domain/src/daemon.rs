@@ -10,8 +10,10 @@ use serde::Deserialize;
 
 use crate::daemon::slots::HoldReason;
 use crate::decision::DecisionConfig;
+use crate::demiurge::DemiurgeConfig;
 use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, Priority};
+use crate::notify::NotifyConfig;
 use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::label_gate::may_mark_ready;
@@ -138,6 +140,8 @@ pub struct DaemonConfig {
     pub digest: DigestConfig,
     pub worktree_base_dir: Option<PathBuf>,
     pub decision: Option<DecisionConfig>,
+    pub demiurge: Option<DemiurgeConfig>,
+    pub notify: Option<NotifyConfig>,
 }
 
 impl DaemonConfig {
@@ -195,6 +199,12 @@ impl DaemonConfig {
         }
         if let Some(decision) = &config.decision {
             decision.validate()?;
+        }
+        if let Some(demiurge) = &config.demiurge {
+            demiurge.validate_bounds()?;
+        }
+        if let Some(notify) = &config.notify {
+            notify.validate()?;
         }
         Ok(config)
     }

@@ -5,6 +5,7 @@ use egregore_domain::daemon::implementing_agent::ImplementingAgent;
 use egregore_domain::daemon::slots::Slots;
 use egregore_domain::daemon::world::WorldView;
 use egregore_domain::daemon_log::DaemonEvent;
+use egregore_domain::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{CommitStatus, HeldMessage, OpenPullRequest, RepoId};
 
@@ -123,7 +124,8 @@ fn hand_over_review_verdict(
         attempt("write daemon log", deps.log.record(&DaemonEvent::MessageHeld { repo: &project.repo, held: &held }))?;
         return Ok(Some(Delivery::Held(held)));
     }
-    let message = verdict_message(&project.repo, pr, &status);
+    let demiurge = if view.is_demiurge_live() { DemiurgePresence::Live } else { DemiurgePresence::Absent };
+    let message = verdict_message(&project.repo, pr, &status, demiurge);
     attempt("send verdict to agent", deps.launcher.send(&agent.address, &message))?;
     attempt(
         "record handed-over verdict",
@@ -141,21 +143,28 @@ fn hand_over_review_verdict(
     Ok(Some(Delivery::Sent(agent.address.clone())))
 }
 
-fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DemiurgePresence {
+    Live,
+    Absent,
+}
+
+fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus, demiurge: DemiurgePresence) -> String {
     let CommitStatus { verdict, target_url } = status;
     let run = if target_url.is_empty() { String::new() } else { format!(" Triage run: {target_url}") };
-    format!(
+    let base = format!(
         "Review triage on {repo} pull request #{} at {} is now {}: {}.{run} Act on this verdict as your instructions \
          say.",
         pr.number, pr.head_sha, verdict.state, verdict.description
-    )
+    );
+    if demiurge == DemiurgePresence::Live { format!("{base} {DEMIURGE_REPORT_INSTRUCTION}") } else { base }
 }
 
 #[cfg(test)]
 mod tests {
     use egregore_domain::ports::{CommitStatus, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
-    use super::verdict_message;
+    use super::{DemiurgePresence, verdict_message};
 
     fn succeeded(description: &str, target_url: &str) -> CommitStatus {
         CommitStatus {
@@ -190,8 +199,9 @@ mod tests {
         let repo = RepoId::parse("acme/app").expect("slug");
         let pr = pull_request();
 
-        let linked = verdict_message(&repo, &pr, &bypassed("https://ci.example/runs/9"));
-        let unlinked = verdict_message(&repo, &pr, &bypassed(""));
+        let linked = verdict_message(&repo, &pr, &bypassed("https://ci.example/runs/9"), DemiurgePresence::Absent);
+        let unlinked = verdict_message(&repo, &pr, &bypassed(""), DemiurgePresence::Absent);
+        let with_demiurge = verdict_message(&repo, &pr, &bypassed(""), DemiurgePresence::Live);
 
         assert_eq!(
             linked,
@@ -199,6 +209,8 @@ mod tests {
              run: https://ci.example/runs/9 Act on this verdict as your instructions say."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
+        assert!(!unlinked.contains("hc send egregore-demiurge"), "{unlinked}");
+        assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
     }
 
     #[test]
@@ -207,7 +219,7 @@ mod tests {
         let status =
             succeeded("May merge on its own; lint:comments failed (restates; passing choices 0.57, needs 0.60)", "");
 
-        let message = verdict_message(&repo, &pull_request(), &status);
+        let message = verdict_message(&repo, &pull_request(), &status, DemiurgePresence::Absent);
 
         assert!(
             message.contains(

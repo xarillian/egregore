@@ -18,11 +18,12 @@ use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DecisionFilter, DecisionRecord,
-    DeliveryStatus, DigestEmail, DigestSnapshot, EmailSender, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome,
-    LedgerStore, NamedTab, NewDecision, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord,
-    SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity,
-    TerminalInfo, TriageVerdictRecord,
+    ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DecisionFilter,
+    DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DemiurgeLaunchSpec, DigestEmail, DigestSnapshot,
+    EmailSender, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, NewDecision,
+    OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord,
+    SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity, TerminalInfo,
+    TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -225,6 +226,10 @@ impl HarnessLauncher for FaultyLauncher {
         Ok(LaunchOutcome::Launched { terminal_address: "t1".to_owned(), tab: TabNaming::Named })
     }
 
+    fn launch_demiurge(&self, _spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+        Ok(LaunchOutcome::Launched { terminal_address: "t-demiurge".to_owned(), tab: TabNaming::Named })
+    }
+
     fn send(&self, _address: &str, _text: &str) -> Result<()> {
         Ok(())
     }
@@ -409,6 +414,37 @@ impl LedgerStore for FaultyLedger {
     }
     fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()> {
         self.inner.set_decision_delivery(id, delivery)
+    }
+    fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool> {
+        self.inner.is_model_in_cooldown(harness, model, now_epoch_secs)
+    }
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
+        self.inner.set_model_cooldown(harness, model, until_epoch_secs, reason)
+    }
+    fn record_spec_review(
+        &self,
+        repo: &RepoId,
+        issue: &IssueId,
+        episode: u64,
+        outcome: SpecReviewOutcome,
+        reviewed_at_epoch_secs: u64,
+    ) -> Result<()> {
+        self.inner.record_spec_review(repo, issue, episode, outcome, reviewed_at_epoch_secs)
+    }
+    fn spec_reviewed(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
+        self.inner.spec_reviewed(repo, issue, episode)
+    }
+    fn record_decision_notification(&self, record: &DecisionNotificationRecord) -> Result<()> {
+        self.inner.record_decision_notification(record)
+    }
+    fn list_decision_notifications(&self, channel: &str) -> Result<Vec<DecisionNotificationRecord>> {
+        self.inner.list_decision_notifications(channel)
+    }
+    fn notification_cursor(&self, channel: &str, external_channel_id: &str) -> Result<Option<String>> {
+        self.inner.notification_cursor(channel, external_channel_id)
+    }
+    fn set_notification_cursor(&self, channel: &str, external_channel_id: &str, cursor: &str) -> Result<()> {
+        self.inner.set_notification_cursor(channel, external_channel_id, cursor)
     }
 }
 

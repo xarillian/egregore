@@ -17,12 +17,14 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
+use egregore_domain::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    CodeForge, DaemonLog, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore, NamedTab, RepoId,
-    SleepInhibitor, TerminalInfo, WorktreeManager,
+    CodeForge, DaemonLog, DecisionReplyReader, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
+    NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
+use crate::demiurge::{ensure_demiurge_running, poll_decision_replies};
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
 
@@ -106,6 +108,26 @@ impl PassSummary {
     }
 }
 
+/// Optional runtime context passed into [`run_pass_with_context`].
+pub struct PassContext<'a> {
+    pub reconcilers: &'a [&'a dyn Reconciler],
+    pub policy: ReadPolicy,
+    pub daemon_cwd: Option<&'a Path>,
+    pub reply_reader: Option<&'a dyn DecisionReplyReader>,
+}
+
+impl Default for PassContext<'_> {
+    fn default() -> Self {
+        Self { reconcilers: &DEFAULT_RECONCILERS, policy: ReadPolicy::Strict, daemon_cwd: None, reply_reader: None }
+    }
+}
+
+impl fmt::Debug for PassContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PassContext").field("daemon_cwd", &self.daemon_cwd).finish_non_exhaustive()
+    }
+}
+
 /// Executes one complete daemon scheduling and cleanup pass across `projects` using [`DEFAULT_RECONCILERS`].
 ///
 /// # Errors
@@ -136,11 +158,43 @@ pub fn run_pass_with(
     current_hour: u8,
     now_epoch_secs: u64,
 ) -> Result<PassSummary> {
+    run_pass_with_context(
+        config,
+        projects,
+        deps,
+        current_hour,
+        now_epoch_secs,
+        &PassContext { reconcilers, policy, ..PassContext::default() },
+    )
+}
+
+/// Executes one daemon pass across `projects` with explicit reconciler, demiurge working directory, and reply reader
+/// context.
+///
+/// # Errors
+///
+/// Returns an error when mirror observation fails under [`ReadPolicy::Strict`], ledger reads or writes fail, or writing
+/// the daemon log fails.
+pub fn run_pass_with_context(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    current_hour: u8,
+    now_epoch_secs: u64,
+    context: &PassContext<'_>,
+) -> Result<PassSummary> {
     let repos: Vec<RepoId> = projects.iter().map(|project| project.repo.clone()).collect();
     deps.log.record(&DaemonEvent::PassStarted { projects: &repos })?;
 
-    let observed =
-        mirror::observe_world(config, projects, deps, ResourceSet::DAEMON_PASS, policy, current_hour, now_epoch_secs)?;
+    let observed = mirror::observe_world(
+        config,
+        projects,
+        deps,
+        ResourceSet::DAEMON_PASS,
+        context.policy,
+        current_hour,
+        now_epoch_secs,
+    )?;
     observations::log_observations(deps.log, &observed.diff)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
@@ -149,20 +203,47 @@ pub fn run_pass_with(
         }
     }
     let mut initial_overlay = PassOverlay::default();
+    let fallback_cwd;
+    let daemon_cwd = match context.daemon_cwd {
+        Some(path) => path,
+        None => {
+            fallback_cwd = std::env::current_dir()?;
+            &fallback_cwd
+        }
+    };
+    ensure_demiurge_running(
+        config,
+        deps,
+        &observed.snapshot.terminals,
+        daemon_cwd,
+        now_epoch_secs,
+        &mut initial_overlay,
+        context.policy,
+    )?;
     let mut handover_skipped = BTreeSet::new();
-    let no_overlay = PassOverlay::default();
+    let start_overlay = initial_overlay.clone();
     let start_view = WorldView {
         config,
         snapshot: &observed.snapshot,
         diff: &observed.diff,
         ledger: &observed.ledger,
-        overlay: &no_overlay,
+        overlay: &start_overlay,
     };
+    if let Some(reader) = context.reply_reader {
+        let demiurge_addr = start_view.active_demiurge().map(|t| t.address.as_str());
+        poll_decision_replies(projects, deps, reader, now_epoch_secs, demiurge_addr)?;
+    }
     let mut slots = Slots::from_world(&start_view);
     for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
         if let (Observed::Fresh(open_prs), Observed::Fresh(_)) = (&world.open_prs, &world.checkouts) {
-            match verdict_handover::hand_over_review_verdicts(deps, project, open_prs, &start_view, &mut slots, policy)?
-            {
+            match verdict_handover::hand_over_review_verdicts(
+                deps,
+                project,
+                open_prs,
+                &start_view,
+                &mut slots,
+                context.policy,
+            )? {
                 verdict_handover::Handover::Done { messaged, held } => {
                     for address in messaged {
                         initial_overlay.message_terminal(address);
@@ -177,7 +258,7 @@ pub fn run_pass_with(
     }
 
     let (overlay, mut skipped_repos) = executor::Executor { config, projects, deps, now_epoch_secs }.run(
-        reconcilers,
+        context.reconcilers,
         &observed.snapshot,
         &observed.diff,
         &observed.ledger,
@@ -339,8 +420,30 @@ pub fn run_once<N, D>(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
+    now_epoch_secs: N,
+    connect_digest: D,
+) -> Result<PassSummary>
+where
+    N: FnMut() -> u64,
+    D: FnOnce() -> Option<DigestDelivery>,
+{
+    run_once_with_context(config, projects, deps, inhibitor, now_epoch_secs, connect_digest, &PassContext::default())
+}
+
+/// Executes a single strict daemon pass with explicit demiurge/reply context, updates the sleep inhibitor, and sends
+/// a due digest.
+///
+/// # Errors
+///
+/// Returns an error on any pass, sleep inhibitor, digest, or daemon log failure after logging `PassFailed`.
+pub fn run_once_with_context<N, D>(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    inhibitor: &mut dyn SleepInhibitor,
     mut now_epoch_secs: N,
     connect_digest: D,
+    context: &PassContext<'_>,
 ) -> Result<PassSummary>
 where
     N: FnMut() -> u64,
@@ -349,7 +452,7 @@ where
     let started_at = now_epoch_secs();
     let hour = regina_hour(started_at);
     let outcome = (|| -> Result<PassSummary> {
-        let summary = run_pass(config, projects, deps, hour, started_at)?;
+        let summary = run_pass_with_context(config, projects, deps, hour, started_at, context)?;
         log_failure(deps.log, None, "hold sleep inhibitor", update_sleep_inhibitor(inhibitor, summary.active_runs))?;
         let digest = send_due_digest(config, deps.ledger, hour, started_at, connect_digest);
         log_failure(deps.log, None, "send digest", digest)?;
@@ -379,7 +482,26 @@ pub fn run_loop<N, S, D, C, W>(
     projects: &[ProjectHandle<'_>],
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
+    options: LoopOptions<N, S, D, C, W>,
+) where
+    N: FnMut() -> u64,
+    S: FnMut(Duration),
+    D: FnMut() -> Option<DigestDelivery>,
+    C: FnMut() -> bool,
+    W: Write,
+{
+    run_loop_with_context(config, projects, deps, inhibitor, options, &PassContext::default());
+}
+
+/// Runs continuous best-effort daemon passes with explicit demiurge/reply context until `options.keep_running` returns
+/// `false`.
+pub fn run_loop_with_context<N, S, D, C, W>(
+    config: &DaemonConfig,
+    projects: &[ProjectHandle<'_>],
+    deps: &DaemonDeps<'_>,
+    inhibitor: &mut dyn SleepInhibitor,
     mut options: LoopOptions<N, S, D, C, W>,
+    context: &PassContext<'_>,
 ) where
     N: FnMut() -> u64,
     S: FnMut(Duration),
@@ -393,8 +515,8 @@ pub fn run_loop<N, S, D, C, W>(
         let pass_log = PassLog::new(deps.log);
         let pass_deps =
             DaemonDeps { worktrees: deps.worktrees, launcher: deps.launcher, ledger: deps.ledger, log: &pass_log };
-        let pass_result =
-            run_pass_with(config, projects, &pass_deps, &DEFAULT_RECONCILERS, ReadPolicy::BestEffort, hour, started_at);
+        let loop_context = PassContext { policy: ReadPolicy::BestEffort, ..*context };
+        let pass_result = run_pass_with_context(config, projects, &pass_deps, hour, started_at, &loop_context);
         let initial_active_runs = match pass_result {
             Ok(summary) => {
                 if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
@@ -647,15 +769,47 @@ struct IssueKickoff<'a> {
     worktree: &'a Path,
     branch: &'a str,
     default_branch: &'a str,
+    demiurge_live: bool,
+    review_passes: Vec<String>,
 }
 
 impl IssueKickoff<'_> {
     fn implement_prompt(&self) -> String {
-        self.fill(DAEMON_KICKOFF_PROMPT_TEMPLATE)
+        let mut rendered = self.fill(DAEMON_KICKOFF_PROMPT_TEMPLATE);
+        let mut extras = Vec::new();
+        if !self.review_passes.is_empty() {
+            let list = self.review_passes.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n");
+            extras.push(format!(
+                "## Review passes\n\nOnce the pull request is open and CI is green, run these review passes in order:\n{list}"
+            ));
+        }
+        if self.demiurge_live {
+            extras.push(format!("## Reporting\n\n{DEMIURGE_REPORT_INSTRUCTION}"));
+        }
+        if !extras.is_empty() {
+            let section = extras.join("\n\n");
+            if let Some((before, after)) = rendered.split_once("## Issue description") {
+                rendered = format!("{}{section}\n\n## Issue description{after}", before);
+            } else {
+                rendered.push_str("\n\n");
+                rendered.push_str(&section);
+            }
+        }
+        rendered
     }
 
     fn spec_prompt(&self) -> String {
-        self.fill(DAEMON_SPEC_PROMPT_TEMPLATE)
+        let mut rendered = self.fill(DAEMON_SPEC_PROMPT_TEMPLATE);
+        if self.demiurge_live {
+            let section = format!("## Reporting\n\n{DEMIURGE_REPORT_INSTRUCTION}");
+            if let Some((before, after)) = rendered.split_once("## Issue description") {
+                rendered = format!("{}{section}\n\n## Issue description{after}", before);
+            } else {
+                rendered.push_str("\n\n");
+                rendered.push_str(&section);
+            }
+        }
+        rendered
     }
 
     /// Fills the description in last, so placeholder-like text a maintainer wrote in it stays as written.
@@ -708,6 +862,8 @@ mod tests {
             worktree: Path::new("/work/acme-12"),
             branch: "egregore/12-flag",
             default_branch: "trunk",
+            demiurge_live: false,
+            review_passes: Vec::new(),
         }
     }
 
@@ -798,6 +954,28 @@ mod tests {
             ),
             "{prompt}"
         );
+    }
+
+    #[test]
+    fn kickoff_and_spec_prompts_carry_report_line_only_when_demiurge_is_live_and_include_review_passes() {
+        let issue = issue();
+        let mut live = kickoff(&issue, "Add flag.");
+        live.demiurge_live = true;
+        live.review_passes = vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()];
+
+        let impl_live = live.implement_prompt();
+        assert!(impl_live.contains("hc send egregore-demiurge"), "{impl_live}");
+        assert!(impl_live.contains("## Review passes"), "{impl_live}");
+        assert!(impl_live.contains("- `/simplify`"), "{impl_live}");
+        assert!(impl_live.contains("- `/code-review xhigh`"), "{impl_live}");
+
+        let spec_live = live.spec_prompt();
+        assert!(spec_live.contains("hc send egregore-demiurge"), "{spec_live}");
+
+        let quiet = kickoff(&issue, "Add flag.");
+        assert!(!quiet.implement_prompt().contains("hc send egregore-demiurge"));
+        assert!(!quiet.implement_prompt().contains("## Review passes"));
+        assert!(!quiet.spec_prompt().contains("hc send egregore-demiurge"));
     }
 
     #[test]

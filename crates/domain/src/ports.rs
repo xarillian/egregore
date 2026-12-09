@@ -522,6 +522,88 @@ pub struct AgentLaunchSpec {
     pub cargo_target_dir: Option<PathBuf>,
 }
 
+/// Parameters required to spawn the long-lived demiurge terminal without a worktree or branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DemiurgeLaunchSpec {
+    pub name: String,
+    pub heading: String,
+    pub harness: String,
+    pub model: String,
+    pub mode: Option<String>,
+    pub effort: String,
+    pub cwd: PathBuf,
+    pub prompt: String,
+}
+
+/// Outcome recorded when the demiurge reviews a submitted spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecReviewOutcome {
+    Approved,
+    Revised,
+}
+
+impl SpecReviewOutcome {
+    /// Returns the persisted string representation of this review outcome.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Revised => "revised",
+        }
+    }
+
+    /// Parses a persisted spec review outcome.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] if `raw` is not a known outcome.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "approved" => Ok(Self::Approved),
+            "revised" => Ok(Self::Revised),
+            other => Err(Error::Database(format!("unknown spec review outcome `{other}`"))),
+        }
+    }
+}
+
+/// Notification sent to the maintainer when a new decision is recorded via `egregore ask`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionNotification {
+    pub decision_id: u64,
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub question: String,
+    pub options: Vec<String>,
+    pub recommendation: String,
+    pub context: String,
+}
+
+/// External channel/message identifiers returned by a [`Notifier`], if any.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotificationReceipt {
+    pub external_channel_id: Option<String>,
+    pub external_message_id: Option<String>,
+}
+
+/// Persisted mapping between a decision ID and the external notification message sent for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionNotificationRecord {
+    pub decision_id: u64,
+    pub channel: String,
+    pub external_channel_id: String,
+    pub external_message_id: String,
+}
+
+/// Reply read back from an external notification channel during read-only polling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundDecisionMessage {
+    pub message_id: String,
+    pub channel_id: String,
+    pub author_id: String,
+    pub content: String,
+    pub reply_to_message_id: Option<String>,
+}
+
 /// Outcome of launching an agent via [`HarnessLauncher`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchOutcome {
@@ -1534,6 +1616,14 @@ pub trait HarnessLauncher: Sync {
     /// Returns [`Error::Io`] or [`Error::Validation`] if launching fails unexpectedly.
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome>;
 
+    /// Spawns the long-lived demiurge terminal in `spec.cwd` without `egregore.harness`, returning `RateLimited` only
+    /// on a real rate-limit or usage-limit refusal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`], [`Error::Validation`], or [`Error::Config`] if launching fails or times out.
+    fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome>;
+
     /// Submits `text` to the terminal at `address` as if typed.
     ///
     /// # Errors
@@ -1555,6 +1645,39 @@ pub trait HarnessLauncher: Sync {
     ///
     /// Returns [`Error::Io`] or [`Error::Config`] when the Herdr app answers with something unreadable.
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>>;
+}
+
+/// Port for notifying the maintainer when an agent records a new decision.
+pub trait Notifier: Sync {
+    /// Returns the adapter channel name (for example `"discord"` or `"herdr"`).
+    fn name(&self) -> &'static str;
+
+    /// Sends one notification for `notification`, returning external channel/message IDs when applicable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if delivery fails.
+    fn notify(&self, notification: &DecisionNotification) -> Result<NotificationReceipt>;
+}
+
+/// Read-only port for polling maintainer replies from an external notification channel.
+pub trait DecisionReplyReader: Sync {
+    /// Returns the channel name matching [`Notifier::name`] (for example `"discord"`).
+    fn channel_name(&self) -> &'static str;
+
+    /// Returns the maintainer's external author ID expected on valid replies.
+    fn expected_author_id(&self) -> &str;
+
+    /// Reads messages from `external_channel_id` strictly newer than `after_message_id`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Http`] if polling the external channel fails.
+    fn read_replies(
+        &self,
+        external_channel_id: &str,
+        after_message_id: Option<&str>,
+    ) -> Result<Vec<InboundDecisionMessage>>;
 }
 
 /// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.
@@ -1906,6 +2029,69 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] if the row is missing, unanswered, or cannot be updated.
     fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()>;
+
+    /// Returns whether `(harness, model)` is currently under an active rate-limit cooldown at `now_epoch_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool>;
+
+    /// Records a per-model cooldown deadline (Unix epoch seconds) and error summary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
+
+    /// Records that the demiurge reviewed the spec for `(repo, issue, episode)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_spec_review(
+        &self,
+        repo: &RepoId,
+        issue: &IssueId,
+        episode: u64,
+        outcome: SpecReviewOutcome,
+        reviewed_at_epoch_secs: u64,
+    ) -> Result<()>;
+
+    /// Returns whether the spec for `(repo, issue, episode)` has been reviewed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn spec_reviewed(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
+
+    /// Records external notification metadata for a decision so replies can be matched back to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn record_decision_notification(&self, record: &DecisionNotificationRecord) -> Result<()>;
+
+    /// Lists recorded notifications for `channel`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn list_decision_notifications(&self, channel: &str) -> Result<Vec<DecisionNotificationRecord>>;
+
+    /// Returns the last processed message cursor for `(channel, external_channel_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn notification_cursor(&self, channel: &str, external_channel_id: &str) -> Result<Option<String>>;
+
+    /// Persists the last processed message cursor for `(channel, external_channel_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on write failure.
+    fn set_notification_cursor(&self, channel: &str, external_channel_id: &str, cursor: &str) -> Result<()>;
 }
 
 #[cfg(test)]
