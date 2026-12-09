@@ -76,16 +76,23 @@ pub fn report_snag(
 }
 
 fn render_snag_issue_body(record: &SnagRecord) -> String {
-    let hypothesis =
-        record.hypothesis.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("No hypothesis provided yet.");
+    let hypothesis = suspected_cause(record.hypothesis.as_deref());
     SNAG_ISSUE_TEMPLATE
         .replace("{{summary}}", &record.summary)
         .replace("{{repo}}", &record.repo)
         .replace("{{model}}", &record.model)
         .replace("{{kind}}", record.kind.as_str())
-        .replace("{{hypothesis}}", hypothesis)
+        .replace("{{hypothesis}}", &hypothesis)
         .replace("{{occurrences}}", &record.occurrences.to_string())
         .replace("{{fingerprint}}", &record.fingerprint)
+}
+
+/// Labels a hypothesis as the reporter's unverified inference, so the maintainer never reads it as a finding.
+fn suspected_cause(hypothesis: Option<&str>) -> String {
+    match hypothesis.filter(|text| !text.trim().is_empty()) {
+        Some(text) => format!("The reporting agent's inference, not verified:\n{text}"),
+        None => "No hypothesis provided yet.".to_owned(),
+    }
 }
 
 fn single_line_summary(summary: &str, max_chars: usize) -> String {
@@ -135,9 +142,10 @@ mod tests {
     }
 
     #[test]
-    fn snag_issue_without_a_hypothesis_says_so() {
+    fn snag_issue_without_a_hypothesis_says_so_without_calling_it_an_inference() {
         let body = render_snag_issue_body(&record(None));
 
-        assert!(body.contains("The reporting agent's inference, not verified:\nNo hypothesis provided yet."), "{body}");
+        assert!(body.contains("# Suspected Cause\nNo hypothesis provided yet."), "{body}");
+        assert!(!body.contains("inference"), "{body}");
     }
 }

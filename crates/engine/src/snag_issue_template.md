@@ -7,7 +7,6 @@ Source repository: `{{repo}}`
 Kind: `{{kind}}`
 
 # Suspected Cause
-The reporting agent's inference, not verified:
 {{hypothesis}}
 
 # Reproduction & Context
