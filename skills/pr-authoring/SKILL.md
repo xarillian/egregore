@@ -28,7 +28,7 @@ Closes #<number>
 [Brief summary of the change and why it exists]
 
 ## Differences from the issue
-[Where the change departs from the GitHub issue, and why; "None." when it does not]
+[Behavior the change adds that no acceptance criterion asks for, and any criterion changed or dropped through `egregore ask`, each with why; "None." when there is none]
 
 # Testing
 ## Suite

@@ -21,11 +21,7 @@ Once the pull request is open, end your turn instead of watching CI or review tr
 End every comment you post on the forge with `{{agent_marker}}`.
 When the description ends in a Spec section, a spec agent wrote it as your pathway. The issue's acceptance criteria still decide what done means.
 
-## Decisions
-
-Decide implementation, tooling, and verification choices yourself and note non-obvious ones in the pull request description.
-
-Call `egregore ask {{issue_arg}} --question ... --option ... --option ... --recommendation ... --context ...` only when the issue, `## Decided`, and spec leave a genuine product or behavioral ambiguity where guessing wrong builds the wrong thing. Keep working on unrelated parts while waiting.
+{{decisions}}
 
 ## Issue description
 

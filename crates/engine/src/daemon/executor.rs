@@ -25,7 +25,7 @@ use egregore_domain::ports::{
 };
 use egregore_domain::servitor::Servitor;
 
-use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
+use super::{DECISIONS_PROMPT, DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
@@ -924,6 +924,7 @@ fn format_ci_repair_prompt(
     demiurge: DemiurgePresence,
 ) -> String {
     let mut rendered = CI_REPAIR_PROMPT_TEMPLATE
+        .replace("{{decisions}}", &DECISIONS_PROMPT.replace("{{issue_arg}}", "<issue>"))
         .replace("{{agent_marker}}", &marker.to_string())
         .replace("{{pr_number}}", &candidate.pr_number.to_string())
         .replace("{{repo}}", &candidate.repo.to_string())
@@ -1030,6 +1031,8 @@ mod tests {
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
         assert!(prompt.contains("leave a genuine product or behavioral ambiguity"), "{prompt}");
+        assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
+        assert!(prompt.contains("Do not ask or message about it; review triage holds it"), "{prompt}");
         assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
         assert!(!prompt.contains("ask about every decision"), "{prompt}");
         assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
