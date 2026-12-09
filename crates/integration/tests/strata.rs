@@ -132,6 +132,11 @@ fn serving(ids: &'static [&'static str]) -> impl Fn(&support::RecordedRequest) -
     }
 }
 
+/// Answers every request the way Strata does while it loads its model.
+fn loading(_req: &support::RecordedRequest) -> (u16, String) {
+    (503, "Loading model".to_owned())
+}
+
 /// Starts a Strata stand-in on `addr` once the fake `serve` has run, as a real launch leaves its engine listening.
 fn listen_after_serve(machine: &Machine, addr: String) -> thread::JoinHandle<Option<MockServer>> {
     let done = machine.path("serve.done");
@@ -364,13 +369,13 @@ fn concurrent_launches_run_serve_once() -> TestResult {
 #[test]
 fn a_server_that_never_serves_refuses_the_demiurge_without_a_cooldown() -> TestResult {
     let machine = Machine::new("strata-timeout")?;
-    machine.list_in_catalog("catalog")?;
-    let (base_url, _addr) = closed_port()?;
+    let strata = MockServer::start(loading)?;
     write_fake_hc(&machine.dir.path)?;
     let config = DaemonConfig::parse(&format!(
         "[demiurge]\nharness = \"pi\"\n[demiurge.models]\npi = [\"{MODEL}\"]\n\n\
          [[strata]]\nmodel = \"{MODEL}\"\nserve = [\"{serve}\"]\nbase_url = \"{base_url}\"\nready_timeout_secs = 1\n",
-        serve = machine.path("serve.sh").display()
+        serve = machine.path("serve.sh").display(),
+        base_url = strata.base_url
     ))?;
     let herdr = HerdrAdapter::with_bin(
         machine.path("fake_hc.sh").display().to_string(),
@@ -388,7 +393,9 @@ fn a_server_that_never_serves_refuses_the_demiurge_without_a_cooldown() -> TestR
     assert!(refusal.contains("did not serve"), "{refusal}");
     let messages = logged_messages(&machine.dir.path)?;
     assert!(messages.iter().any(|m| m.contains("did not serve") && m.contains(MODEL)), "{messages:?}");
-    assert_eq!(machine.calls("serve.calls"), 1);
+    assert_eq!(machine.calls("serve.calls"), 0, "egregore leaves a loading server to finish loading");
+    let probes = strata.requests();
+    assert!(!probes.is_empty() && probes.iter().all(|req| req.method == "GET"), "egregore only probes the server");
     assert!(!machine.path("runs.log").exists(), "pi never launched");
     assert!(!ledger.is_harness_in_cooldown("pi", 10_050)?);
     assert!(!ledger.is_model_in_cooldown("pi", MODEL, 10_050)?);
