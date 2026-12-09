@@ -74,10 +74,38 @@ jobs:
       - name: Verify self-hosting factory config
         run: cargo run --package egregore --locked -- diagnose
 
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Require a version bump unless only docs, CI, or skills changed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          if ! grep -qvE '\.md$|^docs/|^\.github/|^skills/|^LICENSE$' <<<"$changed"; then
+            echo "Only docs, CI, or skills changed; no bump required."
+            exit 0
+          fi
+          current=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          base=$(git show "origin/$BASE_REF:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
+          highest=$(printf '%s\n%s\n' "$base" "$current" | sort -V | tail -1)
+          if [ "$current" = "$base" ] || [ "$highest" != "$current" ]; then
+            echo "::error::Cargo.toml version $current must be greater than $base on $BASE_REF. See Versioning in AGENTS.md."
+            exit 1
+          fi
+
   ci:
     name: CI
     if: always()
-    needs: [lint, test, diagnose]
+    needs: [lint, test, diagnose, version]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
