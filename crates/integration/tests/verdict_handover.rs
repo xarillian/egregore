@@ -57,6 +57,7 @@ impl Factory {
             "description": description,
             "target_url": TRIAGE_RUN,
             "creator": { "login": "github-actions[bot]" },
+            "created_at": "2026-12-04T00:00:00Z",
         });
         match self.status.lock() {
             Ok(mut guard) => *guard = status,
