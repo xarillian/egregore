@@ -8,7 +8,7 @@ Egregore is a software factory for agent-driven development across multiple repo
 
 The repository is a monorepo. Besides the `egregore` binary it holds [[oneironautics]], the memory binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
-This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbours. Read the note for the area you are changing, then follow its links. When behaviour changes, edit the note that describes it in the same pull request. CI enforces this for a minor or major version bump.
+This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbours. Read the note for the area you are changing, then follow its links. When behaviour changes, edit the note that describes it in the same pull request.
 
 ## Start here by task
 
