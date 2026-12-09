@@ -4,7 +4,7 @@ tags: [egregore/configuration]
 ---
 # Local decision models
 
-A machine can run triage with a decision model of its own instead of [[Jev]], TypeSafe's hosted classifier. The models live in the optional `[decision]` table of `~/.config/egregore/config.toml`, so they never reach CI or another machine. Without that table nothing changes.
+A machine can run triage with a decision model of its own instead of [[Jev]], TypeSafe's hosted classifier. The models run on [[Chorus]], the maintainer's local inference runtime. The models live in the optional `[decision]` table of `~/.config/egregore/config.toml`, so they never reach CI or another machine. Without that table nothing changes.
 
 ```toml
 [decision]
@@ -37,6 +37,7 @@ Each `chorus-decide` process loads a whole model, so Egregore runs one at a time
 
 ## See also
 
+- [[Chorus]]
 - [[Jev]]
 - [[Project manifest]]
 - [[Decision-model lints]]

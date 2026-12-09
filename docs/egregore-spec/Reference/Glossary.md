@@ -12,6 +12,10 @@ A coding agent that the daemon launches in a Herdr terminal. Also called a servi
 
 One stretch during which the daemon holds an issue. A reopened and reclaimed issue starts a new episode, so records keyed by episode do not carry over. See [[Daemon pass]].
 
+## Chorus
+
+The maintainer's local inference runtime, in two repositories: `chorus-llm` (C++, shipped) and `chorus-rust` (the Rust rewrite). See [[Chorus]].
+
 ## Classifier
 
 A YAML rubric in `.agents/classifiers/issues/` or `.agents/classifiers/review/` that a [[#Decision model]] scores. See [[triage issue]] and [[triage review]].
@@ -22,7 +26,7 @@ What judges the classifiers: `jev`, `harness`, `local`, or `none`, set by `[clas
 
 ## chorus-decide
 
-The program that loads a local model file and answers one decision request. See [[Local decision models]].
+The program that loads a local model file and answers one decision request. It runs on Chorus. See [[Local decision models]] and [[Chorus]].
 
 ## Decision model
 

@@ -24,6 +24,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]] |
 | Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
 | How agents remember across sessions | [[oneironautics]], [[memory CLI]], [[Facts and pins]] |
+| The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
 | What a term means | [[Glossary]] |
 | Which model judges a classifier, and its docs | [[Jev]], [[Local decision models]] |
 | A command's flags or exit codes | [[CLI reference]] |
@@ -118,6 +119,14 @@ The orchestrator agent.
 - [[Demiurge configuration]]: The [demiurge] table and the model fallback chain.
 - [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
 - [[Notifications and decisions]]: The [notify] adapters triggered by egregore ask and how conversational decisions are recorded.
+
+### Chorus
+
+The local inference runtime behind local decision models and memory embeddings.
+
+- [[Chorus]]: The Chorus family of local inference projects, and where Egregore and oneironautics use them.
+- [[chorus-llm]]: The shipped Chorus runtime: what it does, how it is layered, how to build it, and how Egregore reaches it.
+- [[chorus-rust]]: The Rust rewrite of Chorus: its workspace, architecture rules, decision records, and checks.
 
 ### Oneironautics
 

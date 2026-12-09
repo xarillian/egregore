@@ -10,7 +10,7 @@ Embeddings are optional. Without them, hybrid search falls back to keywords and 
 
 | Part | Role |
 |---|---|
-| `chorus-embed` | A small C program built against `chorus-llm`. It reads NUL-separated texts on stdin and writes one record per text: a 32-bit dimension, then that many 32-bit floats. A text the model rejects gets dimension 0 |
+| `chorus-embed` | A small C program built against [[chorus-llm]]. It reads NUL-separated texts on stdin and writes one record per text: a 32-bit dimension, then that many 32-bit floats. A text the model rejects gets dimension 0 |
 | `embeddinggemma-2-Q8_0.gguf` | The embedding model, stored in `~/.cache/agents/models` |
 | `oneironautics/embed/build.sh` | Clones and builds `chorus-llm` if needed, builds `chorus-embed`, and fetches the model |
 
@@ -31,6 +31,7 @@ Embedding is lazy. A search first embeds every event and fact that has no vector
 
 ## See also
 
+- [[Chorus]]
 - [[Search and recall]]
 - [[Memory setup]]
 - [[Local decision models]]

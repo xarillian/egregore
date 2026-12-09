@@ -10,7 +10,8 @@ tags: [egregore/reference]
 | GitLab | Code forge and issue tracker | Merge requests stand in for pull requests. Labels only; no caller stub |
 | Linear | Issue tracker | Workflow states stand in for stage labels. See [[Project manifest]] |
 | [[Jev]] (TypeSafe) | Hosted decision model | `TYPESAFE_API_KEY` |
-| `chorus-decide` | Local decision model | See [[Local decision models]] |
+| `chorus-decide` | Local decision model | See [[Chorus]] and [[Local decision models]] |
+| [[Chorus]] (`chorus-llm`, `chorus-rust`) | Local inference runtime behind local decision models and memory embeddings | Maintainer's own projects |
 | [[Herdr]] | Terminals the agents run in | `hc` and `herdr-app` |
 | Resend | Sends the [[Morning digest]] | `RESEND_API_KEY` |
 | Discord | Optional channel for maintainer decisions | See [[Notifications and decisions]] |
