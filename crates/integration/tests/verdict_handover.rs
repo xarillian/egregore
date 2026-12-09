@@ -56,6 +56,7 @@ impl Factory {
             "state": state,
             "description": description,
             "target_url": TRIAGE_RUN,
+            "creator": { "login": "github-actions[bot]" },
         });
         match self.status.lock() {
             Ok(mut guard) => *guard = status,
@@ -176,13 +177,13 @@ fn github_with_pull_request_106(status: TriageStatus) -> std::io::Result<MockSer
             serde_json::json!([{ "number": 106, "head": { "sha": HEAD_SHA, "ref": HEAD_BRANCH } }]).to_string(),
         ),
         ("GET", "/repos/acme/app/actions/runs?head_sha=sha-106&per_page=20") => (200, r#"{"workflow_runs":[]}"#.to_owned()),
-        ("GET", "/repos/acme/app/commits/sha-106/status?per_page=100") => {
+        ("GET", "/repos/acme/app/commits/sha-106/statuses?per_page=100") => {
             let current = match status.lock() {
                 Ok(guard) => guard.clone(),
                 Err(poisoned) => poisoned.into_inner().clone(),
             };
             let statuses: Vec<_> = Some(current).filter(|s| !s.is_null()).into_iter().collect();
-            (200, serde_json::json!({ "state": "pending", "statuses": statuses }).to_string())
+            (200, serde_json::json!(statuses).to_string())
         }
         ("GET", p)
             if p.contains("/pulls?state=closed")

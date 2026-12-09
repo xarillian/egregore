@@ -12,13 +12,13 @@ On Linear, a pass moves the issue to `ready_state` and a fail moves it to `not_r
 
 ## Skipping issue triage
 
-`egregore triage issue-label <owner/repo> <number> --label <name> --sender <login>` runs on the other issue label events the caller stub watches. The repository owner is the maintainer.
+The maintainer skips issue triage by moving the issue to ready, which on GitHub means applying `egregore:implementation`. `egregore triage issue-label <owner/repo> <number> --label <name> --sender <login>` runs on the `egregore:implementation` label events that the caller stub watches. The maintainer is `[tracker] maintainer` when set, or the repository owner.
 
-- **The maintainer's `egregore:bypass`:** removes `egregore:bypass`, `egregore:triage`, and `egregore:under-specified`, adds `egregore:implementation`, and comments that the maintainer skipped issue triage.
-- **Anyone else's `egregore:bypass`:** removes that label and comments that only the maintainer skips issue triage. The issue's other labels stay.
-- **Anyone else's `egregore:implementation`:** removes it and comments that the issue goes through `egregore:triage`. The stub skips the maintainer's own `egregore:implementation`. Issue triage applies the label as `github-actions[bot]` with the workflow's `GITHUB_TOKEN`. GitHub starts no workflow for that event, and the gate would allow it anyway. Until the run removes the label, the daemon's [[Usage optimization|dispatch gating]] keeps the issue from an agent.
+- **The maintainer's `egregore:implementation`:** stands. Egregore removes the issue's other stage labels, so the issue carries one stage.
+- **Issue triage's `egregore:implementation`:** stands. Issue triage applies the label as `github-actions[bot]` with the workflow's `GITHUB_TOKEN`, and GitHub starts no workflow for that event.
+- **Anyone else's `egregore:implementation`, the agent identity's included:** egregore moves the issue back to its previous stage, or to `egregore:triage` when the previous stage was not `egregore:under-specified`, and comments with the actor's name and the reason.
 
-Skipping issue triage works on GitHub only for now: the GitLab and Linear trackers refuse `issue-label` with an error.
+On GitLab and Linear, the daemon's stage guard makes the same revert on its next pass. See [[Forge and tracker contract#Stage]]. `egregore:bypass` is retired and skips nothing.
 
 ## See also
 

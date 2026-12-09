@@ -7,7 +7,7 @@ use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
     STAGE_LABEL, WorldView, is_agent_of, work_label,
 };
-use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
+use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, Stage};
 use egregore_domain::error::Result;
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
@@ -298,7 +298,7 @@ fn stalled_issues(
         return Ok(stalled);
     };
     let worktrees = project.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
-    for issue in issues.iter().filter(|issue| issue.stage == IssueStage::InProgress) {
+    for issue in issues.iter().filter(|issue| issue.stage == Stage::InProgress) {
         let issue_key = issue.issue_id.to_string();
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {
             continue;
@@ -451,7 +451,7 @@ fn pull_request_line(pr: &OpenPullRequest) -> String {
 
 #[cfg(test)]
 mod tests {
-    use egregore_domain::daemon::{DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, WaitReason, WaitingIssue};
+    use egregore_domain::daemon::{DispatchForecast, DispatchPlan, QueuedIssue, Stage, WaitReason, WaitingIssue};
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
@@ -482,7 +482,7 @@ mod tests {
         QueuedIssue {
             repo: green(),
             issue_id: IssueId::GitHub(number),
-            stage: IssueStage::Ready,
+            stage: Stage::Ready,
             title: title.to_owned(),
             priority: Priority::Unset,
             issue_type: None,
@@ -490,7 +490,8 @@ mod tests {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
-            marked_ready_by: None,
+            stage_actor: None,
+            previous_stage: None,
             label_actors: Vec::new(),
         }
     }
@@ -533,7 +534,11 @@ mod tests {
             base_ref: "main".to_owned(),
             labels: Vec::new(),
             ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Bypassed.".to_owned() }),
+            review_triage: Some(StatusVerdict {
+                state: "success".to_owned(),
+                description: "Approved by the maintainer.".to_owned(),
+                creator: Some("github-actions[bot]".to_owned()),
+            }),
             body: String::new(),
             label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
@@ -546,7 +551,8 @@ mod tests {
                 "Queue for acme/green: #4 Add a flag: dispatches next pass on claude; #5 Use it: blocked by #4.",
                 "Agents for acme/green: spec #2 in t4 (working); implement #3 in t3 (working); repair pull request #9 \
                  in t2 (working); agent #1 in t1 (working).",
-                "Pull requests for acme/green: #9 (egregore/issue-8): CI passed, review triage success: Bypassed.",
+                "Pull requests for acme/green: #9 (egregore/issue-8): CI passed, review triage success: Approved by the \
+                 maintainer.",
             ]
         );
     }

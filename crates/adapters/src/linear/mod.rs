@@ -1,23 +1,27 @@
 //! Linear GraphQL adapter implementing [`IssueTracker`] for work and Linear-backed repositories.
 
 use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use egregore_domain::config::{AssigneeFilter, LinearStates, TrackerConfig};
-use egregore_domain::daemon::{IssueStage, QueuedIssue};
+use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, RepoId, SentBackBy, TrackerIssue,
+    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueStageState,
+    IssueTracker, IssueTransition, RepoId, SentBackBy, TrackerIssue,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 
 const DEFAULT_GRAPHQL_URL: &str = "https://api.linear.app/graphql";
 const DEFAULT_OAUTH_TOKEN_URL: &str = "https://api.linear.app/oauth/token";
+const OAUTH_CACHE_FILENAME: &str = "linear-app-token.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Authentication credentials supported by the Linear API.
@@ -60,7 +64,10 @@ pub struct LinearAdapter {
     team_key: Option<String>,
     project: Option<String>,
     assignee: AssigneeFilter,
+    maintainer: Option<String>,
     states: LinearStates,
+    oauth_cache_path: Option<PathBuf>,
+    cached_oauth_token: Mutex<Option<String>>,
     agent: ureq::Agent,
 }
 
@@ -72,16 +79,27 @@ impl fmt::Debug for LinearAdapter {
             .field("team_key", &self.team_key)
             .field("project", &self.project)
             .field("assignee", &self.assignee)
+            .field("maintainer", &self.maintainer)
             .field("states", &self.states)
-            .finish()
+            .field("oauth_cache_path", &self.oauth_cache_path)
+            .finish_non_exhaustive()
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedLinearToken {
+    client_id: String,
+    access_token: String,
 }
 
 impl LinearAdapter {
     /// Creates a Linear adapter targeting `api.linear.app/graphql`.
     #[must_use]
     pub fn new(auth: LinearAuth, states: LinearStates) -> Self {
-        Self::with_graphql_url(auth, DEFAULT_GRAPHQL_URL, states)
+        let mut adapter = Self::with_graphql_url(auth, DEFAULT_GRAPHQL_URL, states);
+        adapter.oauth_cache_path =
+            crate::xdg_path("XDG_CACHE_HOME", &[".cache"], OAUTH_CACHE_FILENAME, "the Linear app token cache").ok();
+        adapter
     }
 
     /// Creates a Linear adapter targeting a custom GraphQL endpoint (for integration tests).
@@ -95,17 +113,35 @@ impl LinearAdapter {
             team_key: None,
             project: None,
             assignee: AssigneeFilter::Any,
+            maintainer: None,
             states,
+            oauth_cache_path: None,
+            cached_oauth_token: Mutex::new(None),
             agent: config.into(),
         }
     }
 
-    /// Scopes the adapter to the team, project, and assignee filter that `[tracker]` names.
+    /// Scopes the adapter to the team, project, assignee filter, and maintainer that `[tracker]` names.
     #[must_use]
     pub fn with_tracker(mut self, tracker: &TrackerConfig) -> Self {
         self.team_key.clone_from(&tracker.team_key);
         self.project.clone_from(&tracker.project);
         self.assignee = tracker.assignee;
+        self.maintainer.clone_from(&tracker.maintainer);
+        self
+    }
+
+    /// Sets the maintainer identifier (email, display name, or full name) matched against Linear history actors.
+    #[must_use]
+    pub fn with_maintainer(mut self, maintainer: Option<String>) -> Self {
+        self.maintainer = maintainer;
+        self
+    }
+
+    /// Sets an explicit on-disk cache path for Linear client-credentials OAuth tokens.
+    #[must_use]
+    pub fn with_oauth_cache_path(mut self, path: PathBuf) -> Self {
+        self.oauth_cache_path = Some(path);
         self
     }
 
@@ -151,28 +187,64 @@ impl LinearAdapter {
         match &self.auth {
             LinearAuth::ApiKey(key) => Ok(key.clone()),
             LinearAuth::OAuthClientCredentials { client_id, client_secret, token_url } => {
-                let mut response = self
-                    .agent
-                    .post(token_url)
-                    .send_form([
-                        ("grant_type", "client_credentials"),
-                        ("scope", "read,write"),
-                        ("client_id", client_id.as_str()),
-                        ("client_secret", client_secret.as_str()),
-                    ])
-                    .map_err(|err| Error::Http(err.to_string()))?;
-
-                let status = response.status().as_u16();
-                if !(200..300).contains(&status) {
-                    let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-                    return Err(Error::Tracker(format!("Linear OAuth failed with HTTP {status}: {body}")));
+                let mut guard = self
+                    .cached_oauth_token
+                    .lock()
+                    .map_err(|err| Error::Tracker(format!("Linear OAuth token lock poisoned: {err}")))?;
+                if let Some(token) = guard.as_ref() {
+                    return Ok(format!("Bearer {token}"));
                 }
-                let parsed: OAuthTokenResponse = response
-                    .body_mut()
-                    .read_json()
-                    .map_err(|err| Error::Tracker(format!("invalid Linear OAuth JSON: {err}")))?;
-                Ok(format!("Bearer {}", parsed.access_token))
+                if let Some(path) = &self.oauth_cache_path
+                    && let Some(entry) = read_cached_linear_token(path)
+                    && entry.client_id == *client_id
+                {
+                    let header = format!("Bearer {}", entry.access_token);
+                    *guard = Some(entry.access_token);
+                    return Ok(header);
+                }
+
+                let access_token = self.fetch_oauth_token(token_url, client_id, client_secret)?;
+                if let Some(path) = &self.oauth_cache_path {
+                    let cached = CachedLinearToken { client_id: client_id.clone(), access_token: access_token.clone() };
+                    crate::write_private_json(path, &cached, "Linear OAuth token cache")?;
+                }
+                let header = format!("Bearer {access_token}");
+                *guard = Some(access_token);
+                Ok(header)
             }
+        }
+    }
+
+    fn fetch_oauth_token(&self, token_url: &str, client_id: &str, client_secret: &str) -> Result<String> {
+        let mut response = self
+            .agent
+            .post(token_url)
+            .send_form([
+                ("grant_type", "client_credentials"),
+                ("scope", "read,write"),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+            ])
+            .map_err(|err| Error::Http(err.to_string()))?;
+
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Tracker(format!("Linear OAuth failed with HTTP {status}: {body}")));
+        }
+        let parsed: OAuthTokenResponse = response
+            .body_mut()
+            .read_json()
+            .map_err(|err| Error::Tracker(format!("invalid Linear OAuth JSON: {err}")))?;
+        Ok(parsed.access_token)
+    }
+
+    fn invalidate_oauth_token(&self) {
+        if let Ok(mut guard) = self.cached_oauth_token.lock() {
+            *guard = None;
+        }
+        if let Some(path) = &self.oauth_cache_path {
+            let _removed = fs::remove_file(path);
         }
     }
 
@@ -189,6 +261,15 @@ impl LinearAdapter {
                 labels { nodes { name } }
                 comments { nodes { body createdAt user { name app } } }
                 inverseRelations { nodes { type issue { identifier state { type } } } }
+                history(last: 25) {
+                  nodes {
+                    createdAt
+                    fromState { name }
+                    toState { name }
+                    actor { id name displayName email app }
+                    botActor { name type subType }
+                  }
+                }
                 team { id key states { nodes { id name type } } }
               }
             }
@@ -345,35 +426,44 @@ impl LinearAdapter {
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
-        let auth_header = self.authorization_header()?;
         let payload = serde_json::json!({ "query": query, "variables": variables });
-        let mut response = self
-            .agent
-            .post(&self.graphql_url)
-            .header("Authorization", &auth_header)
-            .header("Content-Type", "application/json")
-            .send_json(&payload)
-            .map_err(|err| Error::Http(err.to_string()))?;
+        for attempt in 0..2_u8 {
+            let auth_header = self.authorization_header()?;
+            let mut response = self
+                .agent
+                .post(&self.graphql_url)
+                .header("Authorization", &auth_header)
+                .header("Content-Type", "application/json")
+                .send_json(&payload)
+                .map_err(|err| Error::Http(err.to_string()))?;
 
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Tracker(format!("Linear GraphQL failed with HTTP {status}: {body}")));
+            let status = response.status().as_u16();
+            if status == 401 && attempt == 0 && matches!(self.auth, LinearAuth::OAuthClientCredentials { .. }) {
+                self.invalidate_oauth_token();
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+                return Err(Error::Tracker(format!("Linear GraphQL failed with HTTP {status}: {body}")));
+            }
+
+            let envelope: GraphQlEnvelope<Resp> = response
+                .body_mut()
+                .read_json()
+                .map_err(|err| Error::Tracker(format!("invalid Linear GraphQL JSON: {err}")))?;
+
+            if let Some(errors) = envelope.errors
+                && !errors.is_empty()
+            {
+                let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
+                return Err(Error::Tracker(format!("Linear GraphQL errors: {}", joined.join("; "))));
+            }
+
+            return envelope
+                .data
+                .ok_or_else(|| Error::Tracker("Linear GraphQL response had no `data` field".to_owned()));
         }
-
-        let envelope: GraphQlEnvelope<Resp> = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Tracker(format!("invalid Linear GraphQL JSON: {err}")))?;
-
-        if let Some(errors) = envelope.errors
-            && !errors.is_empty()
-        {
-            let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
-            return Err(Error::Tracker(format!("Linear GraphQL errors: {}", joined.join("; "))));
-        }
-
-        envelope.data.ok_or_else(|| Error::Tracker("Linear GraphQL response had no `data` field".to_owned()))
+        Err(Error::Tracker("Linear GraphQL request failed after OAuth token refresh".to_owned()))
     }
 }
 
@@ -502,6 +592,15 @@ impl IssueTracker for LinearAdapter {
                   state { name }
                   labels { nodes { name } }
                   inverseRelations { nodes { type issue { identifier state { type } } } }
+                  history(last: 25) {
+                    nodes {
+                      createdAt
+                      fromState { name }
+                      toState { name }
+                      actor { id name displayName email app }
+                      botActor { name type subType }
+                    }
+                  }
                 }
               }
             }
@@ -515,6 +614,8 @@ impl IssueTracker for LinearAdapter {
             .into_iter()
             .filter_map(|node| {
                 let stage = self.stage_for_state(&node.state.name)?;
+                let (stage_actor, previous_stage) =
+                    self.stage_transition_from_history(&node.state.name, &node.history.nodes);
                 let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
                 let priority = match node.priority {
                     1 => Priority::P0,
@@ -541,7 +642,8 @@ impl IssueTracker for LinearAdapter {
                     created_at: node.created_at,
                     branch_hint: Some(node.branch_name),
                     open_blockers,
-                    marked_ready_by: None,
+                    stage_actor,
+                    previous_stage,
                     label_actors: Vec::new(),
                 })
             })
@@ -571,12 +673,49 @@ impl IssueTracker for LinearAdapter {
         Err(Error::Tracker(format!("Linear issue {id} moves by workflow state, not by stage labels")))
     }
 
-    fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
-        Err(Error::Tracker("skipping issue triage is not supported on Linear yet".to_owned()))
+    fn stage(&self, id: &IssueId) -> Result<IssueStageState> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let stage = self.stage_for_state(&raw.state.name).ok_or_else(|| {
+            Error::Tracker(format!("Linear issue `{identifier}` is in unmapped state `{}`", raw.state.name))
+        })?;
+        let (actor, previous_stage) = self.stage_transition_from_history(&raw.state.name, &raw.history.nodes);
+        Ok(IssueStageState { stage, actor, previous_stage })
     }
 
-    fn refuse_label(&self, _id: &IssueId, _label: EgregoreLabel, _note: &str) -> Result<()> {
-        Err(Error::Tracker("refusing issue labels is not supported on Linear yet".to_owned()))
+    fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let target_name = self.state_name_for_stage(stage);
+        if raw.team.states.nodes.iter().any(|state| state.name == target_name) {
+            self.move_to_state(&raw, target_name)?;
+            return Ok(IssueTransition::State { to: target_name.to_owned() });
+        }
+        if stage == Stage::Closed {
+            let completed_id = Self::completed_state(&raw)?;
+            let completed_name = raw
+                .team
+                .states
+                .nodes
+                .iter()
+                .find(|s| s.id == completed_id)
+                .map_or_else(|| self.states.closed.clone(), |s| s.name.clone());
+            let mut input = serde_json::Map::new();
+            input.insert("stateId".to_owned(), completed_id.into());
+            self.send_issue_update(&raw, &input, &format!("moving {} to `{completed_name}`", raw.identifier))?;
+            return Ok(IssueTransition::State { to: completed_name });
+        }
+        self.move_to_state(&raw, target_name)?;
+        Ok(IssueTransition::State { to: target_name.to_owned() })
+    }
+
+    fn revert_stage(&self, id: &IssueId, to: Stage, note: &str) -> Result<IssueTransition> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let target_name = self.state_name_for_stage(to);
+        self.move_to_state(&raw, target_name)?;
+        self.create_comment(&raw, note)?;
+        Ok(IssueTransition::State { to: target_name.to_owned() })
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
@@ -706,12 +845,20 @@ struct RawLinearIssue {
     labels: Nodes<NamedNode>,
     comments: Nodes<RawLinearComment>,
     inverse_relations: Nodes<RawInverseRelation>,
+    #[serde(default)]
+    history: Nodes<RawIssueHistory>,
     team: RawTeam,
 }
 
 #[derive(Debug, Deserialize)]
 struct Nodes<T> {
     nodes: Vec<T>,
+}
+
+impl<T> Default for Nodes<T> {
+    fn default() -> Self {
+        Self { nodes: Vec::new() }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -809,20 +956,105 @@ struct SuccessFlag {
     success: bool,
 }
 
+fn read_cached_linear_token(path: &Path) -> Option<CachedLinearToken> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 impl LinearAdapter {
-    fn stage_for_state(&self, name: &str) -> Option<IssueStage> {
+    fn stage_for_state(&self, name: &str) -> Option<Stage> {
         if name == self.states.triage {
-            Some(IssueStage::Triage)
+            Some(Stage::Triage)
         } else if name == self.states.not_ready {
-            Some(IssueStage::UnderSpecified)
+            Some(Stage::UnderSpecified)
         } else if name == self.states.ready {
-            Some(IssueStage::Ready)
+            Some(Stage::Ready)
         } else if name == self.states.claimed {
-            Some(IssueStage::InProgress)
+            Some(Stage::InProgress)
+        } else if name == self.states.closed {
+            Some(Stage::Closed)
         } else {
             None
         }
     }
+
+    fn state_name_for_stage(&self, stage: Stage) -> &str {
+        match stage {
+            Stage::Triage => &self.states.triage,
+            Stage::UnderSpecified => &self.states.not_ready,
+            Stage::Ready => &self.states.ready,
+            Stage::InProgress => &self.states.claimed,
+            Stage::Closed => &self.states.closed,
+        }
+    }
+
+    fn stage_transition_from_history(
+        &self,
+        current_state: &str,
+        history: &[RawIssueHistory],
+    ) -> (Option<String>, Option<Stage>) {
+        // Pick the latest history entry whose target state is `current_state`, breaking timestamp ties by later index.
+        let latest = history
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.to_state.as_ref().is_some_and(|s| s.name == current_state))
+            .max_by(|(idx_a, a), (idx_b, b)| a.created_at.cmp(&b.created_at).then_with(|| idx_a.cmp(idx_b)))
+            .map(|(_, entry)| entry);
+        let Some(entry) = latest else {
+            return (None, None);
+        };
+        let actor = self.history_actor(entry);
+        let previous = entry.from_state.as_ref().and_then(|s| self.stage_for_state(&s.name));
+        (actor, previous)
+    }
+
+    fn history_actor(&self, entry: &RawIssueHistory) -> Option<String> {
+        if let Some(bot) = &entry.bot_actor {
+            return Some(format!("{}[bot]", bot.name));
+        }
+        let user = entry.actor.as_ref()?;
+        if user.app == Some(true) {
+            return Some(format!("{}[bot]", user.name));
+        }
+        if let Some(expected) = self.maintainer.as_deref() {
+            for candidate in
+                [user.email.as_deref(), user.display_name.as_deref(), Some(user.name.as_str())].into_iter().flatten()
+            {
+                if candidate.eq_ignore_ascii_case(expected) {
+                    return Some(candidate.to_owned());
+                }
+            }
+        }
+        user.display_name
+            .clone()
+            .or_else(|| (!user.name.is_empty()).then(|| user.name.clone()))
+            .or_else(|| user.email.clone())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawIssueHistory {
+    #[serde(default)]
+    created_at: String,
+    from_state: Option<NamedNode>,
+    to_state: Option<NamedNode>,
+    actor: Option<RawHistoryUser>,
+    bot_actor: Option<RawBotActor>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawHistoryUser {
+    name: String,
+    display_name: Option<String>,
+    email: Option<String>,
+    app: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawBotActor {
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -841,6 +1073,8 @@ struct OpenLinearIssueNode {
     state: NamedNode,
     labels: Nodes<NamedNode>,
     inverse_relations: Nodes<RawInverseRelation>,
+    #[serde(default)]
+    history: Nodes<RawIssueHistory>,
 }
 
 #[derive(Debug, Deserialize)]

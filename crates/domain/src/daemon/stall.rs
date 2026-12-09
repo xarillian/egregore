@@ -1,7 +1,7 @@
 //! Stall watch: judges each daemon-launched agent by its stage and what its session shows, nudges a stalled agent
 //! once per stall, and stops it when it is still stalled a stall window after the nudge.
 
-use crate::daemon::IssueStage;
+use crate::daemon::Stage;
 use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
 use crate::daemon::implementing_agent::innermost_checkout;
 use crate::daemon::reconciler::Reconciler;
@@ -57,7 +57,7 @@ pub struct Observation {
     pub quiet_since: u64,
     pub observed_at: u64,
     /// The issue a spec or implementing agent works on and its stage, when the tracker lists it as open at a stage.
-    pub issue: Option<(IssueId, IssueStage)>,
+    pub issue: Option<(IssueId, Stage)>,
     /// The branch checked out where the agent works, or `None` when no checkout holds its working directory.
     pub branch: Option<BranchObservation>,
 }
@@ -290,7 +290,7 @@ impl Observation {
     /// Returns the agent's issue while the tracker shows it claimed.
     #[must_use]
     pub fn claimed_issue(&self) -> Option<&IssueId> {
-        self.issue.as_ref().filter(|(_, stage)| *stage == IssueStage::InProgress).map(|(issue, _)| issue)
+        self.issue.as_ref().filter(|(_, stage)| *stage == Stage::InProgress).map(|(issue, _)| issue)
     }
 }
 

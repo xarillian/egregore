@@ -10,12 +10,12 @@ use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::Intent;
 use egregore_domain::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
 use egregore_domain::daemon::world::{CiBaseline, WorldDiff, WorldView};
-use egregore_domain::daemon::{DaemonConfig, IssueStage};
 use egregore_domain::error::Result;
-use egregore_domain::ports::{CodeForge, HeadCi, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
+use egregore_domain::ports::{CodeForge, HeadCi, IssueId, IssueTracker, LedgerStore, RepoId, Stage, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass, run_pass_with};
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
@@ -479,7 +479,8 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
                                                     "contexts": [{
                                                         "context": "Review triage",
                                                         "state": triage_state,
-                                                        "description": triage_desc
+                                                        "description": triage_desc,
+                                                        "creator": { "__typename": "Bot", "login": "github-actions" }
                                                     }]
                                                 },
                                                 "checkSuites": {
@@ -586,7 +587,7 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             .to_string(),
         ),
         ("GET", p) if p.contains("/issues?state=opened") => (200, "[]".to_owned()),
-        ("GET", p) if p.ends_with("/links") => (200, "[]".to_owned()),
+        ("GET", p) if p.ends_with("/links") || p.contains("/resource_label_events") => (200, "[]".to_owned()),
         (
             "GET",
             "/api/v4/projects/group%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true",
@@ -639,8 +640,8 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
 
     let issues = adapter.list_open_issues().expect("issues");
     assert_eq!(issues.len(), 2);
-    assert_eq!(issues[0].stage, IssueStage::Triage);
-    assert_eq!(issues[1].stage, IssueStage::Ready);
+    assert_eq!(issues[0].stage, Stage::Triage);
+    assert_eq!(issues[1].stage, Stage::Ready);
 
     let open_mrs = adapter.list_open_pull_requests().expect("open MRs");
     assert_eq!(open_mrs.len(), 1);

@@ -219,7 +219,7 @@ fn github(comments: GitHubComments, branch: Branch) -> std::io::Result<MockServe
             (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
         }
         ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
-        ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
     })

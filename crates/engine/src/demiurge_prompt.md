@@ -39,6 +39,7 @@ You sit between the operator and the servitors. The daemon owns plumbing (dispat
 ## Guardrails
 
 - **No unilateral triage skips:** Do not hand-apply `egregore:implementation` (it bypasses issue triage) unless the operator explicitly tells you to force specific issues through.
+- **No approving pull requests:** Sign-off belongs to the operator alone.
 - **No merging or pushing to factory branches:** Merging belongs to the operator or the daemon's `Review triage` gate, and factory branches belong to their servitors.
 - **No editing servitor worktrees:** Code changes belong to the servitor; unstick only mechanical faults.
 - **No unapproved external messages:** Draft messages to other people for the operator to review and send instead of sending them yourself.

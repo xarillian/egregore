@@ -150,6 +150,7 @@ mod tests {
             default_branch: "main".to_owned(),
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
+            maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),

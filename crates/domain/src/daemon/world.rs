@@ -163,6 +163,8 @@ pub struct ProjectWorld {
     pub default_branch: String,
     pub forge: ForgeKind,
     pub tracker: TrackerKind,
+    /// Maintainer login/name for this project (`[tracker].maintainer` or `repo.owner`).
+    pub maintainer: String,
     pub default_branch_failure: Observed<Option<String>>,
     pub issues: Observed<Vec<QueuedIssue>>,
     pub closed_issues: Observed<Vec<ClosedIssue>>,
@@ -566,6 +568,7 @@ pub struct PassOverlay {
     pub launched_branches: BTreeSet<(RepoId, String)>,
     pub messaged_terminals: BTreeSet<String>,
     pub claimed_issues: BTreeSet<(RepoId, IssueId)>,
+    pub reverted_issues: BTreeSet<(RepoId, IssueId)>,
     pub cooling_harnesses: BTreeSet<String>,
     pub taken_terminal_names: BTreeSet<String>,
     pub handled_comments: BTreeSet<EffectKey>,
@@ -630,6 +633,11 @@ impl PassOverlay {
     /// Records that this pass claimed `issue_id` on `repo`.
     pub fn claim_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
         self.claimed_issues.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that this pass reverted an unauthorized move to `Ready` on `issue_id` in `repo`.
+    pub fn revert_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.reverted_issues.insert((repo.clone(), issue_id.clone()));
     }
 
     /// Records that `harness` hit a rate limit and should cool down for the rest of this pass.
@@ -794,6 +802,12 @@ impl<'a> WorldView<'a> {
         self.overlay.claimed_issues.contains(&(repo.clone(), issue_id.clone()))
     }
 
+    /// Returns whether `issue_id` in `repo` had an unauthorized `Ready` stage reverted earlier in this pass.
+    #[must_use]
+    pub fn is_issue_reverted(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.reverted_issues.contains(&(repo.clone(), issue_id.clone()))
+    }
+
     /// Returns prior CI repair attempts recorded for `(repo, pr_number, head_sha)`.
     #[must_use]
     pub fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u32 {
@@ -895,7 +909,7 @@ mod tests {
 
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::implementing_agent::ImplementingAgent;
-    use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+    use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
     use crate::labels::Priority;
     use crate::ports::Mergeability;
     use crate::ports::{
@@ -922,7 +936,7 @@ mod tests {
         QueuedIssue {
             repo: repo("acme/green"),
             issue_id: IssueId::GitHub(number),
-            stage: IssueStage::Triage,
+            stage: Stage::Triage,
             title: "Work".to_owned(),
             priority: Priority::Unset,
             issue_type: None,
@@ -930,7 +944,8 @@ mod tests {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
-            marked_ready_by: None,
+            stage_actor: None,
+            previous_stage: None,
             label_actors,
         }
     }
@@ -959,6 +974,7 @@ mod tests {
             default_branch: "main".to_owned(),
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
+            maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues,
             closed_issues: Observed::Fresh(Vec::new()),
@@ -1159,7 +1175,11 @@ mod tests {
                     head_ref: "feat/x".to_owned(),
                     base_ref: "main".to_owned(),
                     ci_key: "passed".to_owned(),
-                    review_triage: Some(StatusVerdict { state: "pending".to_owned(), description: "Wait".to_owned() }),
+                    review_triage: Some(StatusVerdict {
+                        state: "pending".to_owned(),
+                        description: "Wait".to_owned(),
+                        creator: Some("github-actions[bot]".to_owned()),
+                    }),
                 }],
                 watched: None,
             },
@@ -1170,6 +1190,7 @@ mod tests {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 repo: green.clone(),
+                maintainer: green.owner.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -1193,7 +1214,11 @@ mod tests {
                         failed_at_epoch_secs: 150,
                         has_newer_run: false,
                     }),
-                    review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+                    review_triage: Some(StatusVerdict {
+                        state: "success".to_owned(),
+                        description: "Pass".to_owned(),
+                        creator: Some("github-actions[bot]".to_owned()),
+                    }),
                     body: String::new(),
                     label_actors: Vec::new(),
                 }]),
@@ -1323,6 +1348,7 @@ mod tests {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 repo: green.clone(),
+                maintainer: green.owner.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -1442,6 +1468,7 @@ mod tests {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 repo: green.clone(),
+                maintainer: green.owner.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -1534,6 +1561,7 @@ mod tests {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 repo: green.clone(),
+                maintainer: green.owner.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,

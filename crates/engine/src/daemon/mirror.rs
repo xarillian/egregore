@@ -14,7 +14,7 @@ use egregore_domain::daemon::world::{
     LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
     StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
-use egregore_domain::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+use egregore_domain::daemon::{DaemonConfig, QueuedIssue, Stage};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
@@ -94,6 +94,7 @@ pub fn observe_world(
                 ProjectReadResult {
                     world: ProjectWorld {
                         repo: project.repo.clone(),
+                        maintainer: project.config.tracker.effective_maintainer(&project.repo).to_owned(),
                         spec_enabled: project.config.spec.enabled,
                         auto_merge: project.config.review.auto_merge,
                         default_branch: project.config.default_branch.clone(),
@@ -246,6 +247,7 @@ fn read_project(
     ProjectReadResult {
         world: ProjectWorld {
             repo: project.repo.clone(),
+            maintainer: project.config.tracker.effective_maintainer(&project.repo).to_owned(),
             spec_enabled: project.config.spec.enabled,
             auto_merge: project.config.review.auto_merge,
             default_branch: project.config.default_branch.clone(),
@@ -320,8 +322,10 @@ fn read_merge_state(
 ) -> Observed<MergeState> {
     let default_branch = &project.config.default_branch;
     let merging = project.config.review.auto_merge.merge_method().is_some();
-    let candidates: Vec<&OpenPullRequest> =
-        open_prs.iter().filter(|pr| merging && is_merge_candidate(pr, default_branch)).collect();
+    let candidates: Vec<&OpenPullRequest> = open_prs
+        .iter()
+        .filter(|pr| merging && is_merge_candidate(pr, default_branch, project.config.forge.kind))
+        .collect();
     let conflicting = open_prs.iter().any(|pr| conflicts_with_default_branch(pr, default_branch));
     if candidates.is_empty() && !conflicting {
         return Observed::Skipped;
@@ -483,7 +487,7 @@ fn load_ledger_snapshot(
             }
         }
         if let Some(issues) = project.issues.as_ref() {
-            for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
+            for issue in issues.iter().filter(|issue| issue.stage == Stage::Ready) {
                 let count = deps.check(
                     Some(&project.repo),
                     "count claim effects",
@@ -492,7 +496,7 @@ fn load_ledger_snapshot(
                 claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
             }
             if project.spec_enabled {
-                for issue in issues.iter().filter(|issue| issue.stage == IssueStage::InProgress) {
+                for issue in issues.iter().filter(|issue| issue.stage == Stage::InProgress) {
                     let key = (project.repo.clone(), issue.issue_id.clone());
                     match spec_progress(deps, &project.repo, &issue.issue_id)? {
                         SpecProgress::Unspecced(episode) => {

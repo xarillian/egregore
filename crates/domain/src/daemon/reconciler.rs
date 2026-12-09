@@ -15,8 +15,8 @@ use crate::daemon::world::{
     HARNESS_LABEL, Observed, ProjectWorld, STAGE_LABEL, StackedPullRequest, WorktreeState, WorldView,
 };
 use crate::daemon::{
-    DispatchForecast, DispatchPlan, IssueStage, QueuedIssue, select_ci_repairs, select_issue_harness,
-    select_next_dispatch, waiting_issues,
+    DispatchForecast, DispatchPlan, QueuedIssue, Stage, select_ci_repairs, select_issue_harness, select_next_dispatch,
+    waiting_issues,
 };
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::EgregoreLabel;
@@ -24,6 +24,7 @@ use crate::ports::{
     AgentStage, BranchPullRequestState, ClosedPullRequest, HeadCi, IssueId, OpenPrCiStatus, OpenPullRequest,
     PullRequestBranchState, RepoId, TerminalInfo,
 };
+use crate::triage::label_gate::{StageGate, gate_ready_transition};
 use crate::triage::review_rules::linked_issue_number;
 
 /// Pure policy component deciding which effects a pass should apply given the current [`WorldView`].
@@ -44,7 +45,7 @@ pub trait Reconciler {
 /// Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing agent
 /// instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a reopened
 /// pull request gets no new agent in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 11] = [
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 12] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &StallWatch,
@@ -55,6 +56,7 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 11] = [
     &ConflictHandover,
     &CommentHandover,
     &SpecHandover,
+    &StageGuard,
     &Dispatch,
 ];
 
@@ -83,6 +85,10 @@ pub struct CiRepair;
 /// Hands each specced issue to a fresh implementing agent once its spec agent has stopped working.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpecHandover;
+
+/// Reverts any open issue moved to `Ready` by an unauthorized actor back to its prior stage.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StageGuard;
 
 /// Reconciles red default branches and ready queued issues into agent launches and claims.
 #[derive(Debug, Clone, Copy, Default)]
@@ -333,7 +339,7 @@ fn reclaim_intents(
         let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
             continue;
         };
-        if issue.stage != IssueStage::Ready
+        if issue.stage != Stage::Ready
             || world.is_issue_claimed(repo, &issue.issue_id)
             || !moved.insert(issue.issue_id.clone())
         {
@@ -451,7 +457,7 @@ impl Reconciler for SpecHandover {
         let mut slots = Slots::from_world(world);
         let mut intents = Vec::new();
         let claimed = world.snapshot.projects.iter().filter_map(|project| project.issues.as_ref()).flatten();
-        for issue in claimed.filter(|issue| issue.stage == IssueStage::InProgress) {
+        for issue in claimed.filter(|issue| issue.stage == Stage::InProgress) {
             let Some(episode) = world.awaiting_handover(&issue.repo, &issue.issue_id) else {
                 continue;
             };
@@ -506,6 +512,41 @@ impl Reconciler for SpecHandover {
     }
 }
 
+impl Reconciler for StageGuard {
+    fn name(&self) -> &'static str {
+        "stage guard"
+    }
+
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent> {
+        let mut intents = Vec::new();
+        for project in &world.snapshot.projects {
+            let Observed::Fresh(issues) = &project.issues else {
+                continue;
+            };
+            for issue in issues.iter().filter(|issue| issue.stage == Stage::Ready) {
+                if world.is_issue_reverted(&project.repo, &issue.issue_id) {
+                    continue;
+                }
+                let Some(actor) = issue.stage_actor.as_deref() else {
+                    continue;
+                };
+                if let StageGate::Revert { target, note } =
+                    gate_ready_transition(Some(actor), &project.maintainer, issue.previous_stage, project.tracker)
+                {
+                    intents.push(Intent::revert_ready_stage(
+                        project.repo.clone(),
+                        issue.issue_id.clone(),
+                        actor.to_owned(),
+                        target,
+                        note,
+                    ));
+                }
+            }
+        }
+        intents
+    }
+}
+
 impl Reconciler for Dispatch {
     fn name(&self) -> &'static str {
         "dispatch"
@@ -549,13 +590,16 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
         .snapshot
         .projects
         .iter()
-        .filter_map(|project| project.issues.as_ref())
-        .flatten()
-        .filter(|issue| {
-            issue.stage == IssueStage::Ready
-                && issue.untrusted_ready_marker().is_none()
-                && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+        .filter_map(|project| {
+            let issues = project.issues.as_ref()?;
+            Some(issues.iter().filter(move |issue| {
+                issue.stage == Stage::Ready
+                    && issue.untrusted_ready_marker(&project.maintainer, project.tracker).is_none()
+                    && !world.is_issue_reverted(&project.repo, &issue.issue_id)
+                    && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+            }))
         })
+        .flatten()
         .cloned()
         .collect();
 
@@ -595,7 +639,7 @@ mod tests {
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
-    use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue, WaitReason};
+    use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
     use crate::daemon_log::{CleanupReason, ClosedTerminal};
     use crate::labels::{EgregoreLabel, Priority};
     use crate::ports::Mergeability;
@@ -607,7 +651,7 @@ mod tests {
 
     use super::{
         CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover,
-        StackedPullRequests, WorktreeCleanup, forecast_dispatch,
+        StackedPullRequests, StageGuard, WorktreeCleanup, forecast_dispatch,
     };
     use crate::daemon::slots::{WaitingOn, waiting_on};
 
@@ -665,6 +709,7 @@ default_effort = "high"
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 repo: green.clone(),
+                maintainer: green.owner.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -741,7 +786,7 @@ default_effort = "high"
         QueuedIssue {
             repo: repo("acme/app"),
             issue_id,
-            stage: IssueStage::from_labels(labels.iter().map(String::as_str)).expect("stage label"),
+            stage: Stage::from_labels(labels.iter().map(String::as_str)).expect("stage label"),
             title: "Returned work".to_owned(),
             priority: Priority::P1,
             issue_type: None,
@@ -749,7 +794,8 @@ default_effort = "high"
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
-            marked_ready_by: None,
+            stage_actor: None,
+            previous_stage: None,
             label_actors: Vec::new(),
         }
     }
@@ -984,6 +1030,7 @@ default_effort = "high"
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 repo: green.clone(),
+                maintainer: green.owner.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 forge: crate::config::ForgeKind::GitHub,
@@ -1052,6 +1099,7 @@ default_effort = "high"
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 repo: green.clone(),
+                maintainer: green.owner.clone(),
                 spec_enabled: false,
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -1119,6 +1167,7 @@ default_effort = "high"
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
                     repo: red.clone(),
+                    maintainer: red.owner.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
@@ -1128,7 +1177,7 @@ default_effort = "high"
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red.clone(),
                         issue_id: IssueId::GitHub(1),
-                        stage: IssueStage::Ready,
+                        stage: Stage::Ready,
                         title: "Ignored on red".to_owned(),
                         priority: Priority::P0,
                         issue_type: None,
@@ -1136,7 +1185,8 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: Vec::new(),
-                        marked_ready_by: None,
+                        stage_actor: None,
+                        previous_stage: None,
                         label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
@@ -1150,6 +1200,7 @@ default_effort = "high"
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
                     repo: green.clone(),
+                    maintainer: green.owner.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
@@ -1159,7 +1210,7 @@ default_effort = "high"
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
                         issue_id: IssueId::GitHub(8),
-                        stage: IssueStage::Ready,
+                        stage: Stage::Ready,
                         title: "Ship mirror".to_owned(),
                         priority: Priority::P1,
                         issue_type: None,
@@ -1167,7 +1218,8 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: Vec::new(),
-                        marked_ready_by: None,
+                        stage_actor: None,
+                        previous_stage: None,
                         label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
@@ -1198,7 +1250,7 @@ default_effort = "high"
         assert_eq!(intents[2], Intent::claim_issue(green, IssueId::GitHub(8), 2));
     }
 
-    fn issue_at(repo: &RepoId, number: u64, stage: IssueStage) -> QueuedIssue {
+    fn issue_at(repo: &RepoId, number: u64, stage: Stage) -> QueuedIssue {
         QueuedIssue {
             repo: repo.clone(),
             issue_id: IssueId::GitHub(number),
@@ -1210,7 +1262,8 @@ default_effort = "high"
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
-            marked_ready_by: None,
+            stage_actor: None,
+            previous_stage: None,
             label_actors: Vec::new(),
         }
     }
@@ -1224,6 +1277,7 @@ default_effort = "high"
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             repo: repo.clone(),
+            maintainer: repo.owner.clone(),
             spec_enabled: false,
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
@@ -1271,8 +1325,8 @@ default_effort = "high"
         let plain = repo("acme/plain");
         let snapshot = WorldSnapshot {
             projects: vec![
-                specced_project(&specced, vec![issue_at(&specced, 1, IssueStage::Ready)]),
-                plain_project(&plain, vec![issue_at(&plain, 2, IssueStage::Ready)]),
+                specced_project(&specced, vec![issue_at(&specced, 1, Stage::Ready)]),
+                plain_project(&plain, vec![issue_at(&plain, 2, Stage::Ready)]),
             ],
             terminals: Vec::new(),
             current_hour: 14,
@@ -1305,7 +1359,7 @@ default_effort = "high"
     fn a_submitted_spec_goes_to_an_implementing_agent_once_its_spec_agent_stops_working() {
         let green = repo("acme/green");
         let world = |status: &str| WorldSnapshot {
-            projects: vec![specced_project(&green, vec![issue_at(&green, 5, IssueStage::InProgress)])],
+            projects: vec![specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)])],
             terminals: vec![agent_on("t-spec", &green, "#5", "spec", status)],
             current_hour: 14,
             now_epoch_secs: 1_000,
@@ -1339,7 +1393,7 @@ default_effort = "high"
         let snapshot = WorldSnapshot {
             projects: vec![specced_project(
                 &green,
-                vec![issue_at(&green, 5, IssueStage::InProgress), issue_at(&green, 6, IssueStage::InProgress)],
+                vec![issue_at(&green, 5, Stage::InProgress), issue_at(&green, 6, Stage::InProgress)],
             )],
             terminals: vec![
                 agent_on("t-5", &green, "#5", "spec", "idle"),
@@ -1378,6 +1432,7 @@ default_effort = "high"
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
                     repo: red.clone(),
+                    maintainer: red.owner.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
@@ -1387,7 +1442,7 @@ default_effort = "high"
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red,
                         issue_id: IssueId::GitHub(1),
-                        stage: IssueStage::Ready,
+                        stage: Stage::Ready,
                         title: "Blocked by red".to_owned(),
                         priority: Priority::P0,
                         issue_type: None,
@@ -1395,7 +1450,8 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: Vec::new(),
-                        marked_ready_by: None,
+                        stage_actor: None,
+                        previous_stage: None,
                         label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(vec![closed.clone()]),
@@ -1409,6 +1465,7 @@ default_effort = "high"
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
                     repo: green.clone(),
+                    maintainer: green.owner.clone(),
                     spec_enabled: false,
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
@@ -1418,7 +1475,7 @@ default_effort = "high"
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
                         issue_id: IssueId::GitHub(9),
-                        stage: IssueStage::Ready,
+                        stage: Stage::Ready,
                         title: "Blocked issue".to_owned(),
                         priority: Priority::P1,
                         issue_type: None,
@@ -1426,7 +1483,8 @@ default_effort = "high"
                         created_at: "2026-12-07T00:00:00Z".to_owned(),
                         branch_hint: None,
                         open_blockers: vec!["#2".to_owned()],
-                        marked_ready_by: None,
+                        stage_actor: None,
+                        previous_stage: None,
                         label_actors: Vec::new(),
                     }]),
                     closed_issues: Observed::Fresh(Vec::new()),
@@ -1501,10 +1559,12 @@ default_effort = "high"
     }
 
     fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
+        let maintainer = repo.owner.clone();
         ProjectWorld {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
             repo,
+            maintainer,
             spec_enabled: false,
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
@@ -2080,7 +2140,7 @@ default_effort = "high"
         let green = repo("acme/green");
         let world = SlotWorld::new(
             claude_slots(1),
-            slot_project(HeadCi::Unfinished, vec![issue_at(&green, 8, IssueStage::Ready)]),
+            slot_project(HeadCi::Unfinished, vec![issue_at(&green, 8, Stage::Ready)]),
             vec![daemon_agent("t5", WAITING_PATH, "#5", "implement", "idle")],
         );
 
@@ -2100,7 +2160,7 @@ default_effort = "high"
         let green = repo("acme/green");
         let mut world = SlotWorld::new(
             claude_slots(1),
-            slot_project(failed_ci(), vec![issue_at(&green, 8, IssueStage::Ready)]),
+            slot_project(failed_ci(), vec![issue_at(&green, 8, Stage::Ready)]),
             vec![daemon_agent("t5", WAITING_PATH, "#5", "implement", "idle")],
         );
 
@@ -2163,7 +2223,7 @@ default_effort = "high"
     fn free_slots_go_to_pull_request_work_then_spec_handovers_then_the_queue() {
         let green = repo("acme/green");
         let pass = |slots| {
-            let issues = vec![issue_at(&green, 6, IssueStage::InProgress), issue_at(&green, 8, IssueStage::Ready)];
+            let issues = vec![issue_at(&green, 6, Stage::InProgress), issue_at(&green, 8, Stage::Ready)];
             let mut world = SlotWorld::new(
                 claude_slots(slots),
                 ProjectWorld { spec_enabled: true, ..slot_project(failed_ci(), issues) },
@@ -2211,7 +2271,7 @@ default_effort = "high"
         };
         let spec_done = agent_on("t-spec", &green, "#5", "spec", "done");
         let make_snapshot = |terminals, now_epoch_secs| WorldSnapshot {
-            projects: vec![specced_project(&green, vec![issue_at(&green, 5, IssueStage::InProgress)])],
+            projects: vec![specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)])],
             terminals,
             current_hour: 14,
             now_epoch_secs,
@@ -2262,5 +2322,41 @@ default_effort = "high"
             panic!("expected handover with no-demiurge bypass: {intents5:?}");
         };
         assert_eq!(*bypass, Some(SpecReviewBypass::NoDemiurge));
+    }
+
+    #[test]
+    fn stage_guard_reverts_ready_moves_by_agents_and_allows_maintainer_and_triage_bot() {
+        let green = repo("acme/green");
+        let mut by_agent = issue_at(&green, 10, Stage::Ready);
+        by_agent.stage_actor = Some("egregore-servitor[bot]".to_owned());
+        by_agent.previous_stage = Some(Stage::UnderSpecified);
+
+        let mut by_maintainer = issue_at(&green, 11, Stage::Ready);
+        by_maintainer.stage_actor = Some("acme".to_owned());
+
+        let mut by_triage = issue_at(&green, 12, Stage::Ready);
+        by_triage.stage_actor = Some("github-actions[bot]".to_owned());
+
+        let snapshot = WorldSnapshot {
+            projects: vec![plain_project(&green, vec![by_agent, by_maintainer, by_triage])],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let cfg = base_config();
+        let (diff, ledger, overlay) = (WorldDiff::default(), LedgerSnapshot::default(), PassOverlay::default());
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = StageGuard.reconcile(&view);
+        assert_eq!(intents.len(), 1);
+        assert_eq!(intents[0].repo, green);
+        assert_eq!(intents[0].key, None);
+        let Effect::RevertReadyStage { issue_id, target, actor, note } = &intents[0].effect else {
+            panic!("expected RevertReadyStage, got {:?}", intents[0].effect);
+        };
+        assert_eq!(*issue_id, IssueId::GitHub(10));
+        assert_eq!(*target, Stage::UnderSpecified);
+        assert_eq!(actor, "egregore-servitor[bot]");
+        assert!(note.contains("egregore-servitor[bot]"), "{note}");
     }
 }

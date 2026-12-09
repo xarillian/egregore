@@ -32,6 +32,7 @@ use support::{
 struct PrFixture<'a> {
     number: u64,
     author: &'a str,
+    from_fork: bool,
     body: &'a str,
     base_sha: &'a str,
     head_sha: &'a str,
@@ -41,13 +42,14 @@ struct PrFixture<'a> {
 
 fn pr_payload(pr: &PrFixture<'_>) -> String {
     let label_objs: Vec<serde_json::Value> = pr.labels.iter().map(|n| serde_json::json!({ "name": n })).collect();
+    let head_repo_id = if pr.from_fork { 2 } else { 1 };
     serde_json::json!({
         "node_id": "PR_kwDO123",
         "number": pr.number,
         "title": "Implement feature",
         "body": pr.body,
-        "head": { "sha": pr.head_sha, "ref": pr.head_ref },
-        "base": { "sha": pr.base_sha, "ref": "main" },
+        "head": { "sha": pr.head_sha, "ref": pr.head_ref, "repo": { "id": head_repo_id } },
+        "base": { "sha": pr.base_sha, "ref": "main", "repo": { "id": 1 } },
         "user": { "login": pr.author },
         "labels": label_objs
     })
@@ -81,7 +83,8 @@ fn passing_github_pr_with_auto_merge_publishes_success_and_leaves_merging_to_the
             200,
             pr_payload(&PrFixture {
                 number: 42,
-                author: "xarillian",
+                author: "egregore-servitor[bot]",
+                from_fork: false,
                 body: "Closes #12",
                 base_sha: &base_clone,
                 head_sha: &head_clone,
@@ -216,6 +219,7 @@ fn github_pr_linked_to_linear_issue_passes_review_triage() {
             pr_payload(&PrFixture {
                 number: 7,
                 author: "xarillian",
+                from_fork: false,
                 body: "Implements ENG-197",
                 base_sha: &base_clone,
                 head_sha: &head_clone,
@@ -338,6 +342,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
             pr_payload(&PrFixture {
                 number: 50,
                 author: "xarillian",
+                from_fork: false,
                 body: "Closes #12",
                 base_sha: &base_clone,
                 head_sha,
@@ -415,7 +420,7 @@ fn maintainer_approval_fast_paths_without_jev_and_records_override_in_ledger() {
 }
 
 #[test]
-fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_without_jev() {
+fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_jev() {
     let repo = TempRepo::new("review-fixed-hold").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).expect("classifiers");
     repo.write(
@@ -446,6 +451,7 @@ fn fixed_rules_hold_protected_edits_external_prs_and_project_rule_findings_witho
             pr_payload(&PrFixture {
                 number: 51,
                 author: "contributor",
+                from_fork: true,
                 body: "No issue link",
                 base_sha: &base_clone,
                 head_sha: &head_clone,
@@ -535,6 +541,7 @@ fn bypass_added_by_someone_else_does_not_pass_and_jev_hold_posts_table() {
             pr_payload(&PrFixture {
                 number: 52,
                 author: "xarillian",
+                from_fork: false,
                 body: "Closes #12",
                 base_sha: &base_clone,
                 head_sha: &head_clone,
@@ -719,6 +726,7 @@ fn auto_merging_pr(name: &str, answers: ForgeAnswers) -> io::Result<(TempRepo, S
         ("GET", "/repos/xarillian/egregore/pulls/42") => with_auto_merge(&pr_payload(&PrFixture {
             number: 42,
             author: "xarillian",
+            from_fork: false,
             body,
             base_sha: &base_sha,
             head_sha: &head_clone,

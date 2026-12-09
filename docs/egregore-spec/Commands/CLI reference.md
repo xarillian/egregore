@@ -20,3 +20,4 @@ tags: [egregore/commands]
 | `egregore ask`, `decisions`, `answer` | [[ask, decisions, and answer]] |
 | `egregore start` | [[Demiurge]] |
 | `egregore update` | [[update]] |
+| `egregore token` | [[token]] |

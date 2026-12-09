@@ -58,7 +58,9 @@ auto_merge = "squash"
                 "target_branch": "main",
                 "author": { "username": "xarillian", "bot": false },
                 "labels": [],
-                "diff_refs": { "base_sha": base_sha, "head_sha": head_sha }
+                "diff_refs": { "base_sha": base_sha, "head_sha": head_sha },
+                "source_project_id": 42,
+                "target_project_id": 42
             })
             .to_string(),
         ),
@@ -253,7 +255,7 @@ backend = "none"
     let sync_report = sync_labels(&adapter).expect("sync labels");
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
-    assert_eq!(sync_report.created_labels.len(), 10);
+    assert_eq!(sync_report.created_labels.len(), 9);
     assert!(
         sync_report.created_labels.iter().any(|name| name == "egregore:duplicate"),
         "{:?}",
@@ -298,7 +300,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             200,
             serde_json::json!([
                 { "id": 1, "name": "Review triage", "status": "failed", "description": "Classifier held diff", "target_url": "https://gl.example/jobs/1" },
-                { "id": 2, "name": "Review triage", "status": "success", "description": "Bypassed by the maintainer", "target_url": null }
+                { "id": 2, "name": "Review triage", "status": "success", "description": "Approved by the maintainer", "target_url": null }
             ])
             .to_string(),
         ),
@@ -312,7 +314,11 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
     let latest = forge.commit_status("sha-7", "Review triage").expect("status on sha-7");
     let missing = forge.commit_status("sha-8", "Review triage").expect("status on sha-8");
 
-    let expected = StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() };
+    let expected = StatusVerdict {
+        state: "success".to_owned(),
+        description: "Approved by the maintainer".to_owned(),
+        creator: None,
+    };
     assert_eq!(
         open,
         [OpenPullRequest {

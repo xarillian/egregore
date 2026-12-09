@@ -427,6 +427,7 @@ watch_minutes = 15
             "## Guardrails",
             "**No unilateral triage skips:**",
             "unless the operator explicitly tells you to force specific issues through",
+            "**No approving pull requests:**",
             "**No merging or pushing to factory branches:**",
             "**No editing servitor worktrees:**",
             "**No unapproved external messages:**",

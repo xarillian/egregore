@@ -14,7 +14,7 @@ use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
     AgentStage, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind, RepoId,
-    SpecReviewOutcome, StatusVerdict,
+    SpecReviewOutcome, Stage, StatusVerdict,
 };
 
 /// One action, outcome, or observed change of a daemon pass, written as one line of `daemon.log`.
@@ -205,6 +205,17 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
         marked_ready_by: &'a str,
+    },
+    IssueStageReverted {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        actor: &'a str,
+        target: Stage,
+    },
+    ReapprovalNotified {
+        repo: &'a RepoId,
+        pr_number: u64,
+        new_head_sha: &'a str,
     },
     HarnessRateLimited {
         harness: &'a str,
@@ -497,8 +508,17 @@ impl DaemonEvent<'_> {
                 )
             }
             Self::IssueSkipped { repo, issue_id, marked_ready_by } => format!(
-                "Skipped {} because {marked_ready_by}, not the maintainer or issue triage, applied egregore:implementation.",
+                "Skipped {} because {marked_ready_by}, not the maintainer or issue triage, moved it to ready.",
                 issue_ref(repo, issue_id)
+            ),
+            Self::IssueStageReverted { repo, issue_id, actor, target } => format!(
+                "Reverted {} to {} because {actor}, not the maintainer or issue triage, moved it to ready.",
+                issue_ref(repo, issue_id),
+                target.as_str()
+            ),
+            Self::ReapprovalNotified { repo, pr_number, new_head_sha } => format!(
+                "Commented on {repo} pull request #{pr_number} that {} needs a fresh maintainer approval after branch update.",
+                short_sha(new_head_sha)
             ),
             Self::HarnessRateLimited { harness, cooldown_ends_at, reason } => {
                 format!("Rate-limited {harness} until {}: {reason}", local_time(*cooldown_ends_at))
@@ -953,15 +973,18 @@ mod tests {
     #[test]
     fn a_triage_change_names_the_new_verdict() {
         let green = repo("acme/green");
-        let verdict =
-            StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() };
-        let bare = StatusVerdict { state: "pending".to_owned(), description: String::new() };
+        let verdict = StatusVerdict {
+            state: "success".to_owned(),
+            description: "Approved by the maintainer".to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        };
+        let bare = StatusVerdict { state: "pending".to_owned(), description: String::new(), creator: None };
 
         let triage = |verdict| describe(&DaemonEvent::TriageChanged { repo: &green, pr_number: 9, verdict });
 
         assert_eq!(
             triage(&verdict),
-            "Review triage on acme/green pull request #9 is now success: Bypassed by the maintainer"
+            "Review triage on acme/green pull request #9 is now success: Approved by the maintainer"
         );
         assert_eq!(triage(&bare), "Review triage on acme/green pull request #9 is now pending");
     }
@@ -1183,7 +1206,11 @@ mod tests {
     fn a_verdict_handover_names_the_pull_request_the_terminal_and_the_new_verdict() {
         let (green, verdict) = (
             repo("acme/green"),
-            StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() },
+            StatusVerdict {
+                state: "success".to_owned(),
+                description: "Approved by the maintainer".to_owned(),
+                creator: Some("github-actions[bot]".to_owned()),
+            },
         );
 
         let line = describe(&DaemonEvent::VerdictHandedOver {
@@ -1195,7 +1222,7 @@ mod tests {
 
         assert_eq!(
             line,
-            "Told terminal t10p that review triage on acme/green pull request #106 is now success: Bypassed by the \
+            "Told terminal t10p that review triage on acme/green pull request #106 is now success: Approved by the \
              maintainer"
         );
     }
@@ -1452,7 +1479,34 @@ mod tests {
 
         assert_eq!(
             skipped,
-            "Skipped acme/green#12 because mallory, not the maintainer or issue triage, applied egregore:implementation."
+            "Skipped acme/green#12 because mallory, not the maintainer or issue triage, moved it to ready."
+        );
+    }
+
+    #[test]
+    fn a_reverted_stage_and_reapproval_notice_name_the_issue_actor_and_head() {
+        let green = repo("acme/green");
+
+        let reverted = describe(&DaemonEvent::IssueStageReverted {
+            repo: &green,
+            issue_id: &IssueId::GitHub(12),
+            actor: "egregore-servitor[bot]",
+            target: crate::ports::Stage::Triage,
+        });
+        let reapproval = describe(&DaemonEvent::ReapprovalNotified {
+            repo: &green,
+            pr_number: 44,
+            new_head_sha: "abcdef1234567890",
+        });
+
+        assert_eq!(
+            reverted,
+            "Reverted acme/green#12 to triage because egregore-servitor[bot], not the maintainer or issue triage, \
+             moved it to ready."
+        );
+        assert_eq!(
+            reapproval,
+            "Commented on acme/green pull request #44 that abcdef1 needs a fresh maintainer approval after branch update."
         );
     }
 
