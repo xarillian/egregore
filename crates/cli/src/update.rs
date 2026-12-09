@@ -7,6 +7,8 @@ use std::process::{Command, ExitCode, ExitStatus};
 
 use egregore_domain::error::{Error, Result};
 
+use crate::VERSION;
+
 const REPOSITORY: &str = "https://github.com/xarillian/egregore";
 const MAIN: &str = "refs/heads/main";
 
@@ -14,21 +16,24 @@ const MAIN: &str = "refs/heads/main";
 const BUILD_COMMIT: &str = env!("EGREGORE_COMMIT");
 
 /// Builds the head of `main` and installs it over the running binary, unless the binary already is that commit.
+///
+/// Names versions as `egregore --version` does. The new version is known only after the build, so it comes from asking
+/// the installed binary.
 pub(crate) fn handle_update() -> Result<ExitCode> {
     let binary = env::current_exe()?;
     let root = install_root(&binary)?;
     let head = head_of_main()?;
     let mut out = io::stdout().lock();
     if head == BUILD_COMMIT {
-        writeln!(out, "egregore is already at {head}, the head of main; nothing to build.")?;
+        writeln!(out, "egregore {VERSION} is already at the head of main; nothing to build.")?;
         return Ok(ExitCode::SUCCESS);
     }
-    writeln!(out, "Updating egregore from {BUILD_COMMIT} to {head}.")?;
+    writeln!(out, "Updating egregore from {VERSION} to {head}.")?;
     if !install(root, &head)?.success() {
-        writeln!(io::stderr().lock(), "Build failed; {} is still {BUILD_COMMIT}.", binary.display())?;
+        writeln!(io::stderr().lock(), "Build failed; {} is still {VERSION}.", binary.display())?;
         return Ok(ExitCode::FAILURE);
     }
-    writeln!(out, "Replaced {BUILD_COMMIT} with {head} at {}.", binary.display())?;
+    writeln!(out, "Replaced {VERSION} with {} at {}.", installed_version(&binary)?, binary.display())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -42,6 +47,17 @@ fn install_root(binary: &Path) -> Result<&Path> {
             ))
         },
     )
+}
+
+/// Returns the version and commit that `binary` reports, such as `0.26.0 (0123abc)`.
+fn installed_version(binary: &Path) -> Result<String> {
+    let output = Command::new(binary).arg("--version").output()?;
+    let reported = String::from_utf8_lossy(&output.stdout);
+    reported
+        .trim()
+        .strip_prefix("egregore ")
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Validation(format!("{} did not report a version: {}", binary.display(), reported.trim())))
 }
 
 /// Asks the remote for the commit at the head of `main` without cloning.

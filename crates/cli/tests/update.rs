@@ -15,7 +15,7 @@ static EXEC_LOCK: Mutex<()> = Mutex::new(());
 const HEAD_OF_MAIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// Installs the new commit the way `cargo install --root <root> --rev <rev>` does: it moves a fresh binary into
-/// `<root>/bin`, which here holds only the revision it was built from.
+/// `<root>/bin`, which here holds a script that reports version 9.9.9 and the revision it was built from.
 const CARGO_INSTALLS: &str = r#"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-printf 'egregore %s\n' "$rev" > "$root/bin/egregore.new" && mv "$root/bin/egregore.new" "$root/bin/egregore"
+printf '#!/bin/sh\necho "egregore 9.9.9 (%s)"\n' "$rev" > "$root/bin/egregore.new" && chmod +x "$root/bin/egregore.new" && mv "$root/bin/egregore.new" "$root/bin/egregore"
 "#;
 
 const CARGO_FAILS: &str = "echo 'error[E0425]: cannot find value `queue` in this scope' >&2\nexit 101";
@@ -108,6 +108,16 @@ fn version() -> io::Result<String> {
     Ok(text(&output.stdout))
 }
 
+/// Returns the version and commit the binary under test reports, such as `0.25.1 (0123abc)`.
+fn built_version() -> io::Result<String> {
+    let version = version()?;
+    version
+        .trim()
+        .strip_prefix("egregore ")
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("no version in `{version}`")))
+}
+
 /// Returns the commit the binary under test was built from, as `egregore --version` names it.
 fn built_commit() -> io::Result<String> {
     let version = version()?;
@@ -133,7 +143,7 @@ fn version_names_the_commit_it_was_built_from() {
 
     let version = version().expect("run egregore");
 
-    assert_eq!(version, format!("egregore {} ({commit})\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(version, format!("egregore {} ({commit})\n", env!("EGREGORE_VERSION")));
 }
 
 #[test]
@@ -143,11 +153,12 @@ fn update_installs_the_head_of_main_over_the_running_binary() {
     let output = install.update().expect("run egregore");
 
     assert!(output.status.success(), "{}", text(&output.stderr));
-    assert_eq!(fs::read_to_string(install.binary()).expect("binary"), format!("egregore {HEAD_OF_MAIN}\n"));
+    assert!(fs::read_to_string(install.binary()).expect("binary").contains(HEAD_OF_MAIN));
     let calls = install.cargo_calls().expect("cargo ran");
     assert!(calls.contains(&format!("--git https://github.com/xarillian/egregore --rev {HEAD_OF_MAIN}")), "{}", calls);
     assert!(
-        text(&output.stdout).contains(&format!("Replaced {} with {HEAD_OF_MAIN}", built_commit().expect("version"))),
+        text(&output.stdout)
+            .contains(&format!("Replaced {} with 9.9.9 ({HEAD_OF_MAIN})", built_version().expect("version"))),
         "{}",
         text(&output.stdout)
     );
@@ -160,7 +171,8 @@ fn update_at_the_head_of_main_builds_nothing() {
     let output = install.update().expect("run egregore");
 
     assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(text(&output.stdout).contains("already at"), "{}", text(&output.stdout));
+    let said = text(&output.stdout);
+    assert!(said.contains(&format!("egregore {} is already at", built_version().expect("version"))), "{said}");
     assert!(!install.cargo_log().exists(), "cargo ran");
 }
 

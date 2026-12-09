@@ -3,7 +3,9 @@ resolver = "3"
 members = ["crates/*", "oneironautics"]
 
 [workspace.package]
-version = "0.25.0"
+# The Egregore version lives in the root `version` file. Cargo needs a literal here, and a bump should not touch
+# this protected file.
+version = "0.0.0"
 edition = "2024"
 license = "MIT"
 
