@@ -1,5 +1,6 @@
 //! Runs `egregore report` as a subprocess to check where each project's snags are filed.
 
+mod isolated;
 mod support;
 
 use std::env;
@@ -60,7 +61,7 @@ impl ScratchProject {
     /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
         let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        let mut command = isolated::egregore(&self.path);
         command.args(["report", "--kind", "repair", "--project"]).arg(project).arg("--ledger").arg(self.ledger());
         command.args(extra).arg(SUMMARY).env("PATH", path);
         for var in CREDENTIAL_VARS {

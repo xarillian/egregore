@@ -1,9 +1,11 @@
 //! Runs `egregore run --once` via the compiled CLI binary and verifies non-zero exit and `Pass failed` logging.
 
+mod isolated;
+
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -51,7 +53,7 @@ fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
     let ledger_path = dir.0.join("ledger.db");
     let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_egregore"))
+    let output = isolated::egregore(&dir.0)
         .args(["run", "--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
