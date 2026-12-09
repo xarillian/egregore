@@ -3,13 +3,14 @@
 //! Each run stops before any network call, so the error it stops on shows which classifier was built: Jev needs
 //! `TYPESAFE_API_KEY`, while a local model needs nothing and lets triage go on to ask for a GitHub token.
 
+mod isolated;
 mod support;
 
 use std::env;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 
 const NEEDS_JEV_KEY: &str = "TYPESAFE_API_KEY must be set";
 const NEEDS_GITHUB_TOKEN: &str = "set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`";
@@ -38,7 +39,7 @@ impl ScratchDir {
     /// Runs `egregore triage issue` against this checkout with no credentials in the environment or the `gh` login.
     fn triage_issue(&self, extra: &[&str]) -> io::Result<Output> {
         let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        let mut command = isolated::egregore(&self.path);
         command
             .args(["triage", "issue", "acme/widgets", "7", "--repo-path"])
             .arg(&self.path)
@@ -111,7 +112,7 @@ fn unknown_decision_model_names_the_known_ones() {
 fn doctor_fails_a_local_model_whose_file_is_missing() {
     let dir = ScratchDir::new("decision-doctor", "").expect("scratch dir");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_egregore"))
+    let output = isolated::egregore(&dir.path)
         .args(["diagnose", "--repo-path"])
         .arg(&dir.path)
         .arg("--config")

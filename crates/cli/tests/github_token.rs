@@ -1,12 +1,13 @@
 //! Runs egregore with a stand-in `gh` on `PATH` to check where it gets its GitHub token.
 
+mod isolated;
 mod support;
 
 use std::env;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 
 const STUB_TOKEN: &str = "gho_stubbed";
 const PRINTS_TOKEN: &str = "printf '%s\\n' gho_stubbed";
@@ -35,7 +36,7 @@ impl Scratch {
     fn egregore(&self, gh: &str, vars: &[(&str, &str)], args: &[&str]) -> io::Result<Output> {
         let script = format!("echo \"$*\" >> '{}'\n{gh}", self.gh_log().display());
         let path = support::gh_on_path(&self.path.join("fake-bin"), &script)?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        let mut command = isolated::egregore(&self.path);
         command
             .args(args)
             .env("PATH", path)

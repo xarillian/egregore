@@ -9,6 +9,7 @@ publish = false
 egregore-adapters = { workspace = true }
 egregore-domain = { workspace = true }
 egregore-engine = { workspace = true }
+jiff = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
 
