@@ -453,7 +453,50 @@ A project opts in with `[spec] enabled = true` in its manifest. Without the tabl
 2. The spec agent runs `egregore spec submit`. The spec goes into the issue description, so the maintainer reads it where the issue lives. On GitHub and GitLab it sits in a `<details><summary>Spec</summary>` block, and on Linear in a `+++ Spec` block. Submitting again rewrites that section and leaves the rest of the description as it was. Both forms start with a line that ends issue triage's `## Open` section, so the spec never reads as open questions.
 3. Once the spec agent goes idle or done, the spec handover reconciler closes its terminal and launches an implementing agent in the same worktree, labelled `egregore.stage=implement`. Its kickoff prompt carries the issue title and the description as the tracker holds it, Spec section included. The handover's effect key names the claim episode, so each episode hands over once, across daemon restarts too.
 
-An agent that cannot write a spec runs `egregore spec submit --blocked` instead, which sends the issue back to the maintainer. A spec agent that stops without doing either is a stall. See [Stall watch](#stall-watch). The spec and the implementation run as separate sessions with no approval step between them, on the same harness routing.
+When `[demiurge]` is configured, spec hand-over gates on a demiurge review before launching the implementing agent. See [Demiurge](#demiurge).
+
+An agent that cannot write a spec runs `egregore spec submit --blocked` instead, which sends the issue back to the maintainer. A spec agent that stops without doing either is a stall. See [Stall watch](#stall-watch).
+
+## Demiurge
+
+The demiurge is one long-lived agent (`egregore-demiurge`) that sits between the maintainer and the servitors across all projects in the machine configuration. It runs in the directory `egregore run` started in, with no worktree and no branch, and carries `egregore.role=demiurge` instead of `egregore.harness` so it takes no harness slot and does not hold the OS sleep block.
+
+### Duties in priority order
+
+1. **Answer the maintainer.** Maintainer questions come before everything else and get answers, not changes.
+2. **Decide what servitors report.** Servitors report with `hc send egregore-demiurge` when a demiurge is live. The demiurge verifies reports against the issue, maintainer decisions, and code before relaying them or raising a decision.
+3. **Gate the work.** It reviews specs before hand-over with `egregore spec review`, confirms configured `review_passes` ran on open pull requests, and reads core diff changes before telling the maintainer a pull request is ready.
+4. **Watch the factory.** Every `watch_minutes` (default `15`), it compares `daemon.log` since its last watch with `hc ls`, `egregore status`, and recent forge activity, searches open issues first, and files each real gap with `egregore file` (no `--triage`) or adds evidence to an existing issue. Repeated mechanical tasks become daemon issues. It unsticks servitors only for mechanical faults and never edits a servitor's worktree.
+5. **Shape issues.** It drafts issues requested by the maintainer in the repository's template, files them with `egregore file`, and iterates `egregore:triage` feedback until ready or blocked on a decision.
+
+### Configuration (`[demiurge]`) and model fallback
+
+When `[demiurge]` is set in `~/.config/egregore/config.toml`, each daemon pass launches `egregore-demiurge` if none is live. When `[demiurge].harness` is omitted, the fallback chain defaults to `antigravity` (`gemini-pro-orchestrator-neon`), then `claude` (`fable`, `opus`). When `harness` is set explicitly, `claude` defaults to `["fable", "opus"]`, `antigravity` defaults to `["gemini-pro-orchestrator-neon"]`, and `pi` or any other harness must declare `[demiurge.models.<harness>]` or `egregore diagnose` fails.
+
+Model entries may be a model string or `{ model = "...", mode = "..." }`. Only a real rate-limit or usage-allowance refusal cools a model down in `model_cooldowns` and falls back to the next candidate. A start timeout fails without cooling the model down.
+
+```toml
+[demiurge]
+effort = "high"
+review_passes = ["/simplify", "/code-review medium"]
+thorough_priorities = ["p0"]
+spec_review_minutes = 15
+watch_minutes = 15
+```
+
+### Spec review gate and review passes
+
+- **Spec review:** After `egregore spec submit`, `SpecHandover` sends one review request to `egregore-demiurge` and waits until `egregore spec review <issue> --approve` or `--revise <file>` runs. `--revise` replaces the issue's spec section before hand-over. When no demiurge is live, or none answers within `spec_review_minutes`, hand-over proceeds and logs why.
+- **Review passes:** Implementing prompts carry `[demiurge].review_passes`. Any issue whose priority or label matches `thorough_priorities` swaps the `/code-review` level for `xhigh`.
+
+### Notifications (`[notify]`) and conversational decisions
+
+`[notify]` configures one or more `Notifier` adapters triggered by `egregore ask` (in addition to a one-line `hc send` notice to `egregore-demiurge` when live):
+
+- `[notify.discord]`: sets `user_id` to DM the maintainer using `DISCORD_BOT_TOKEN` (from env or system keyring `service="egregore"`, `key="DISCORD_BOT_TOKEN"`). On each daemon pass, `egregore run` polls that DM channel read-only (`GET`) for replies matching a pending decision by reply reference, `#<id>` prefix, or sole pending decision, and routes them through `egregore answer`.
+- `[notify.herdr]`: resolves `egregore-demiurge` via `hc get --json` and runs `herdr-app do agent.focus` (`action = "focus"`, default) or `herdr-app do terminal.peek` (`action = "peek"`).
+
+Notification failures are logged without failing `egregore ask`. Conversational decisions made outside `egregore ask` are recorded as delivered answers with `egregore decisions record <issue> --question ... --answer ...`.
 
 ## Stall watch
 
@@ -516,7 +559,11 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 - `stacked_pull_requests`: open factory pull requests stacked on another pull request's branch, one row per repository, pull request, and base it was recorded on.
 - `spec_submissions`: specs submitted with `egregore spec submit`, one row per repository, issue, and claim episode, with the default-branch commit the spec was written against.
 - `resolutions`: issues closed with `egregore resolve`, one row per repository, issue, and claim episode, with the worktree branch the agent ran on. The daemon reads the stored issue with the project's configured tracker.
-- `decisions`: agent questions asked with `egregore ask`, with the project, tracker kind, issue, asking terminal, question, options, recommendation, context, timestamps, answer, and delivery status.
+- `decisions`: agent questions asked with `egregore ask` (and conversational answers recorded with `egregore decisions record`), with the project, tracker kind, issue, asking terminal, question, options, recommendation, context, timestamps, answer, and delivery status.
+- `model_cooldowns`: per-`(harness, model)` cooldown deadlines and error reasons for demiurge model fallback.
+- `spec_reviews`: demiurge spec review verdicts (`approved` or `revised`) per repository, issue, and claim episode.
+- `decision_notifications`: external channel and message IDs for decision notifications sent by `[notify]` adapters.
+- `notification_cursors`: latest external message ID processed per notification channel during read-only reply polling.
 - `digests`: timestamp and cursor of sent morning digests.
 
 `egregore tally` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak routing tiers are visible in data.

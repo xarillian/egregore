@@ -9,10 +9,12 @@ use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
 use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
 use crate::daemon::{DaemonConfig, QueuedIssue};
+use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use crate::ports::{
     ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue,
-    ClosedPullRequest, ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind, ManagedWorktree, OpenPullRequest,
-    ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo, WatchedState,
+    ClosedPullRequest, DemiurgeLaunchSpec, ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind, ManagedWorktree,
+    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
+    WatchedState,
 };
 
 /// Terminal label naming the harness of an agent launched by the daemon.
@@ -486,6 +488,10 @@ pub struct LedgerSnapshot {
     pub activity: BTreeMap<String, ActivityMark>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
+    /// Claim episodes whose submitted spec has been reviewed (`approved` or `revised`) by the demiurge.
+    pub spec_reviewed: BTreeSet<(RepoId, IssueId, u64)>,
+    /// When the daemon asked the demiurge to review `(repo, issue, episode)` (Unix epoch seconds).
+    pub spec_review_requested_at: BTreeMap<(RepoId, IssueId, u64), u64>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -540,6 +546,23 @@ impl PassOverlay {
             activity: TerminalActivity::default(),
         });
         self.launched_branches.insert((spec.repo.clone(), spec.branch.clone()));
+    }
+
+    /// Records a demiurge terminal launched in this pass. Leaves `egregore.harness` off so it holds no slot.
+    pub fn add_demiurge(&mut self, spec: &DemiurgeLaunchSpec, address: String) {
+        let mut labels = BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]);
+        if !spec.model.trim().is_empty() {
+            labels.insert(MODEL_LABEL.to_owned(), spec.model.clone());
+        }
+        self.taken_terminal_names.insert(spec.name.clone());
+        self.launched_agents.push(TerminalInfo {
+            address,
+            name: Some(spec.name.clone()),
+            cwd: spec.cwd.clone(),
+            status_state: "working".to_owned(),
+            labels,
+            activity: TerminalActivity::default(),
+        });
     }
 
     /// Records that this pass claimed `issue_id` on `repo`.
@@ -776,6 +799,30 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> u64 {
         self.ledger.claim_episodes.get(&(repo.clone(), issue_id.clone())).copied().unwrap_or(0)
+    }
+
+    /// Returns the live demiurge terminal, if one is running.
+    #[must_use]
+    pub fn active_demiurge(&self) -> Option<&'a TerminalInfo> {
+        self.active_terminals().find(|t| is_demiurge_terminal(t))
+    }
+
+    /// Returns whether a demiurge terminal is currently live.
+    #[must_use]
+    pub fn is_demiurge_live(&self) -> bool {
+        self.active_demiurge().is_some()
+    }
+
+    /// Returns whether `(repo, issue_id, episode)` has already been reviewed by the demiurge.
+    #[must_use]
+    pub fn is_spec_reviewed(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> bool {
+        self.ledger.spec_reviewed.contains(&(repo.clone(), issue_id.clone(), episode))
+    }
+
+    /// Returns when the daemon requested a demiurge spec review for `(repo, issue_id, episode)`, if it did.
+    #[must_use]
+    pub fn spec_review_requested_at(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> Option<u64> {
+        self.ledger.spec_review_requested_at.get(&(repo.clone(), issue_id.clone(), episode)).copied()
     }
 }
 

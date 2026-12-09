@@ -1,9 +1,12 @@
 //! Agent-to-maintainer decision queue: asking, listing, and answering decisions.
 
 use egregore_domain::daemon::stall::format_duration;
+use egregore_domain::daemon_log::DaemonEvent;
+use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    DecisionRecord, DeliveryStatus, HarnessLauncher, IssueId, IssueTracker, LedgerStore, NewDecision, RepoId,
+    DaemonLog, DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus, HarnessLauncher,
+    IssueId, IssueTracker, LedgerStore, NewDecision, Notifier, RepoId,
 };
 
 use crate::digest::epoch_secs_to_iso;
@@ -21,6 +24,24 @@ pub struct AskRequest<'a> {
     pub now_epoch_secs: u64,
 }
 
+/// Outcome of recording a decision and sending optional demiurge and maintainer notifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskOutcome {
+    pub id: u64,
+    pub notified_demiurge: bool,
+    pub notification_errors: Vec<(String, String)>,
+}
+
+/// Input to [`record_answered_decision`] for recording a maintainer decision made in conversation outside `egregore ask`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordDecisionRequest<'a> {
+    pub repo: &'a RepoId,
+    pub issue: &'a IssueId,
+    pub question: &'a str,
+    pub answer: &'a str,
+    pub context: &'a str,
+    pub now_epoch_secs: u64,
+}
 /// Outcome of answering a pending decision via [`answer_decision`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnswerOutcome {
@@ -79,6 +100,136 @@ pub fn ask_decision(tracker: &dyn IssueTracker, ledger: &dyn LedgerStore, req: &
         context: req.context.trim().to_owned(),
         asked_at_epoch_secs: req.now_epoch_secs,
     })
+}
+
+/// Records a decision via [`ask_decision`], notifies a live demiurge if one exists, and sends notifications through
+/// each configured [`Notifier`]. Notification failures are logged and returned in `notification_errors` without
+/// failing `ask`.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`], tracker, or ledger errors from [`ask_decision`] or from recording a notification
+/// receipt.
+pub fn ask_decision_and_notify(
+    tracker: &dyn IssueTracker,
+    ledger: &dyn LedgerStore,
+    launcher: Option<&dyn HarnessLauncher>,
+    notifiers: &[&dyn Notifier],
+    log: Option<&dyn DaemonLog>,
+    req: &AskRequest<'_>,
+) -> Result<AskOutcome> {
+    let id = ask_decision(tracker, ledger, req)?;
+    let notified_demiurge = notify_live_demiurge(launcher, log, req, id);
+    let mut notification_errors = Vec::new();
+    let payload = DecisionNotification {
+        decision_id: id,
+        repo: req.repo.clone(),
+        issue: req.issue.clone(),
+        question: req.question.trim().to_owned(),
+        options: req.options.iter().map(|opt| opt.trim().to_owned()).collect(),
+        recommendation: req.recommendation.trim().to_owned(),
+        context: req.context.trim().to_owned(),
+    };
+    for notifier in notifiers {
+        match notifier.notify(&payload) {
+            Ok(receipt) => {
+                if let (Some(channel_id), Some(message_id)) = (receipt.external_channel_id, receipt.external_message_id)
+                {
+                    ledger.record_decision_notification(&DecisionNotificationRecord {
+                        decision_id: id,
+                        channel: notifier.name().to_owned(),
+                        external_channel_id: channel_id.clone(),
+                        external_message_id: message_id.clone(),
+                    })?;
+                    if ledger.notification_cursor(notifier.name(), &channel_id)?.is_none() {
+                        ledger.set_notification_cursor(notifier.name(), &channel_id, &message_id)?;
+                    }
+                }
+            }
+            Err(err) => {
+                if let Some(log) = log {
+                    drop(log.record(&DaemonEvent::CallFailed {
+                        repo: Some(req.repo),
+                        call: notifier.name(),
+                        error: &err,
+                    }));
+                }
+                notification_errors.push((notifier.name().to_owned(), err.to_string()));
+            }
+        }
+    }
+    Ok(AskOutcome { id, notified_demiurge, notification_errors })
+}
+
+fn notify_live_demiurge(
+    launcher: Option<&dyn HarnessLauncher>,
+    log: Option<&dyn DaemonLog>,
+    req: &AskRequest<'_>,
+    id: u64,
+) -> bool {
+    let Some(launcher) = launcher else {
+        return false;
+    };
+    let terminals = match launcher.list_terminals() {
+        Ok(list) => list,
+        Err(err) => {
+            if let Some(log) = log {
+                drop(log.record(&DaemonEvent::CallFailed {
+                    repo: Some(req.repo),
+                    call: "list terminals for decision notice",
+                    error: &err,
+                }));
+            }
+            return false;
+        }
+    };
+    let Some(demiurge) = terminals.iter().find(|t| is_demiurge_terminal(t)) else {
+        return false;
+    };
+    let question = collapse_whitespace(req.question);
+    let note = format!("Decision #{id} raised for {} {}: {question}", req.repo, req.issue);
+    match launcher.send(&demiurge.address, &note) {
+        Ok(()) => true,
+        Err(err) => {
+            if let Some(log) = log {
+                drop(log.record(&DaemonEvent::CallFailed {
+                    repo: Some(req.repo),
+                    call: "notify demiurge of decision",
+                    error: &err,
+                }));
+            }
+            false
+        }
+    }
+}
+
+/// Records an already-answered decision received in conversation outside `egregore ask` so later sessions and agents
+/// can find it.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] if `question` or `answer` is blank, or [`Error::Database`] on ledger failure.
+pub fn record_answered_decision(ledger: &dyn LedgerStore, req: &RecordDecisionRequest<'_>) -> Result<DecisionRecord> {
+    let question = req.question.trim();
+    if question.is_empty() {
+        return Err(Error::Validation("--question must not be empty".to_owned()));
+    }
+    let answer = req.answer.trim();
+    if answer.is_empty() {
+        return Err(Error::Validation("--answer must not be empty".to_owned()));
+    }
+    let id = ledger.record_decision(&NewDecision {
+        repo: req.repo.clone(),
+        issue: req.issue.clone(),
+        terminal: "demiurge".to_owned(),
+        question: question.to_owned(),
+        options: Vec::new(),
+        recommendation: String::new(),
+        context: req.context.trim().to_owned(),
+        asked_at_epoch_secs: req.now_epoch_secs,
+    })?;
+    ledger.record_decision_answer(id, answer, req.now_epoch_secs, DeliveryStatus::Delivered)?;
+    ledger.get_decision(id)?.ok_or_else(|| Error::Database(format!("decision #{id} disappeared after insert")))
 }
 
 /// Formats the message sent to the asking agent's terminal when a decision is answered.
@@ -188,12 +339,16 @@ pub fn format_decision_detail(decision: &DecisionRecord, now_epoch_secs: u64) ->
         format!("Terminal: {}", decision.terminal),
         format!("Asked: {asked_iso} ({age} ago)"),
         format!("Question: {}", decision.question),
-        "Options:".to_owned(),
     ];
-    for (idx, opt) in decision.options.iter().enumerate() {
-        lines.push(format!("  {}. {opt}", idx + 1));
+    if !decision.options.is_empty() {
+        lines.push("Options:".to_owned());
+        for (idx, opt) in decision.options.iter().enumerate() {
+            lines.push(format!("  {}. {opt}", idx + 1));
+        }
     }
-    lines.push(format!("Recommendation: {}", decision.recommendation));
+    if !decision.recommendation.trim().is_empty() {
+        lines.push(format!("Recommendation: {}", decision.recommendation));
+    }
     if !decision.context.is_empty() {
         lines.push(format!("Context: {}", decision.context));
     }
@@ -217,21 +372,29 @@ mod tests {
     use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::QueuedIssue;
     use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
+    use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
     use egregore_domain::error::{Error, Result};
     use egregore_domain::labels::EgregoreLabel;
     use egregore_domain::ports::{
         ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, ClosedIssue, DecisionAnswer,
-        DecisionFilter, DecisionRecord, DeliveryStatus, DigestSnapshot, HarnessLauncher, HeldMessage, IssueDraft,
-        IssueId, IssueTracker, IssueTransition, LaunchOutcome, LedgerStore, NamedTab, NewDecision, OverrideRecord,
-        ProjectMirrorState, RepoId, Resolution, RunRecord, SentBackBy, SnagInput, SnagRecord, SpecSubmission,
-        StackedBase, StatusVerdict, TerminalInfo, TrackerIssue, TriageVerdictRecord,
+        DecisionFilter, DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus,
+        DemiurgeLaunchSpec, DigestSnapshot, HarnessLauncher, HeldMessage, IssueDraft, IssueId, IssueTracker,
+        IssueTransition, LaunchOutcome, LedgerStore, NamedTab, NewDecision, NotificationReceipt, Notifier,
+        OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SentBackBy, SnagInput, SnagRecord,
+        SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TerminalActivity, TerminalInfo, TrackerIssue,
+        TriageVerdictRecord,
     };
 
-    use super::{AskRequest, answer_decision, ask_decision, format_decision_detail, format_decision_list};
+    use super::{
+        AskRequest, RecordDecisionRequest, answer_decision, ask_decision, ask_decision_and_notify,
+        format_decision_detail, format_decision_list, record_answered_decision,
+    };
 
     #[derive(Default)]
     struct FakeLedger {
         rows: Mutex<Vec<DecisionRecord>>,
+        notifications: Mutex<Vec<DecisionNotificationRecord>>,
+        cursors: Mutex<std::collections::BTreeMap<(String, String), String>>,
     }
 
     impl FakeLedger {
@@ -403,6 +566,44 @@ mod tests {
             }
             Ok(())
         }
+        fn is_model_in_cooldown(&self, _harness: &str, _model: &str, _now: u64) -> Result<bool> {
+            Self::unused()
+        }
+        fn set_model_cooldown(&self, _harness: &str, _model: &str, _until: u64, _reason: &str) -> Result<()> {
+            Self::unused()
+        }
+        fn record_spec_review(
+            &self,
+            _repo: &RepoId,
+            _issue: &IssueId,
+            _episode: u64,
+            _outcome: SpecReviewOutcome,
+            _at: u64,
+        ) -> Result<()> {
+            Self::unused()
+        }
+        fn spec_reviewed(&self, _repo: &RepoId, _issue: &IssueId, _episode: u64) -> Result<bool> {
+            Self::unused()
+        }
+        fn record_decision_notification(&self, record: &DecisionNotificationRecord) -> Result<()> {
+            self.notifications.lock().map_err(|err| Error::Database(err.to_string()))?.push(record.clone());
+            Ok(())
+        }
+        fn list_decision_notifications(&self, channel: &str) -> Result<Vec<DecisionNotificationRecord>> {
+            let list = self.notifications.lock().map_err(|err| Error::Database(err.to_string()))?;
+            Ok(list.iter().filter(|r| r.channel == channel).cloned().collect())
+        }
+        fn notification_cursor(&self, channel: &str, external_channel_id: &str) -> Result<Option<String>> {
+            let cursors = self.cursors.lock().map_err(|err| Error::Database(err.to_string()))?;
+            Ok(cursors.get(&(channel.to_owned(), external_channel_id.to_owned())).cloned())
+        }
+        fn set_notification_cursor(&self, channel: &str, external_channel_id: &str, cursor: &str) -> Result<()> {
+            self.cursors
+                .lock()
+                .map_err(|err| Error::Database(err.to_string()))?
+                .insert((channel.to_owned(), external_channel_id.to_owned()), cursor.to_owned());
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -477,14 +678,18 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakeLauncher {
         sent: Arc<Mutex<Vec<(String, String)>>>,
+        terminals: Vec<TerminalInfo>,
         gone: bool,
     }
 
     impl HarnessLauncher for FakeLauncher {
         fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-            Ok(Vec::new())
+            Ok(self.terminals.clone())
         }
         fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+            Err(Error::Config("unused".to_owned()))
+        }
+        fn launch_demiurge(&self, _spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
             Err(Error::Config("unused".to_owned()))
         }
         fn send(&self, address: &str, text: &str) -> Result<()> {
@@ -652,5 +857,103 @@ mod tests {
         assert!(detail.contains("Decision #1 (answered, undelivered)"), "{detail}");
         assert!(detail.contains("1. Use SQLite"), "{detail}");
         assert!(detail.contains("Delivery: undelivered"), "{detail}");
+    }
+
+    struct StubNotifier {
+        channel: &'static str,
+        fail: bool,
+        sent: Arc<Mutex<Vec<u64>>>,
+    }
+
+    impl Notifier for StubNotifier {
+        fn name(&self) -> &'static str {
+            self.channel
+        }
+        fn notify(&self, notification: &DecisionNotification) -> Result<NotificationReceipt> {
+            if self.fail {
+                return Err(Error::Http("webhook down".to_owned()));
+            }
+            self.sent.lock().map_err(|err| Error::Http(err.to_string()))?.push(notification.decision_id);
+            Ok(NotificationReceipt {
+                external_channel_id: Some("dm-1".to_owned()),
+                external_message_id: Some(format!("msg-{}", notification.decision_id)),
+            })
+        }
+    }
+
+    #[test]
+    fn ask_notifies_demiurge_and_notifiers_and_survives_notifier_failure() {
+        let tracker = FakeTracker::default();
+        let ledger = FakeLedger::open_in_memory().expect("ledger");
+        let launcher = FakeLauncher {
+            terminals: vec![TerminalInfo {
+                address: "t-demiurge".to_owned(),
+                name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+                cwd: std::path::PathBuf::from("/repo"),
+                status_state: "working".to_owned(),
+                labels: std::collections::BTreeMap::from([(
+                    DEMIURGE_ROLE_LABEL.to_owned(),
+                    DEMIURGE_ROLE_VALUE.to_owned(),
+                )]),
+                activity: TerminalActivity::default(),
+            }],
+            ..FakeLauncher::default()
+        };
+        let repo = repo();
+        let opts = options();
+        let sent_ok = Arc::new(Mutex::new(Vec::new()));
+        let ok_notifier = StubNotifier { channel: "discord", fail: false, sent: Arc::clone(&sent_ok) };
+        let bad_notifier = StubNotifier { channel: "herdr", fail: true, sent: Arc::new(Mutex::new(Vec::new())) };
+
+        let outcome = ask_decision_and_notify(
+            &tracker,
+            &ledger,
+            Some(&launcher),
+            &[&ok_notifier, &bad_notifier],
+            None,
+            &AskRequest {
+                repo: &repo,
+                issue: &IssueId::GitHub(12),
+                terminal: Some("t111"),
+                question: "Which store?",
+                options: &opts,
+                recommendation: "Use SQLite",
+                context: "",
+                now_epoch_secs: 100,
+            },
+        )
+        .expect("ask succeeds even when one notifier fails");
+
+        assert!(outcome.notified_demiurge);
+        assert_eq!(outcome.notification_errors.len(), 1);
+        assert_eq!(outcome.notification_errors[0].0, "herdr");
+        assert_eq!(*sent_ok.lock().expect("lock"), [outcome.id]);
+        assert_eq!(ledger.notification_cursor("discord", "dm-1").expect("cursor").as_deref(), Some("msg-1"));
+        let sent = launcher.sent.lock().expect("lock");
+        assert_eq!(sent[0].0, "t-demiurge");
+        assert!(sent[0].1.contains("Decision #1 raised for acme/app #12"));
+    }
+
+    #[test]
+    fn record_answered_decision_stores_conversational_decision_as_delivered() {
+        let ledger = FakeLedger::open_in_memory().expect("ledger");
+        let repo = repo();
+        let rec = record_answered_decision(
+            &ledger,
+            &RecordDecisionRequest {
+                repo: &repo,
+                issue: &IssueId::GitHub(125),
+                question: "DM or channel?",
+                answer: "DM maintainer",
+                context: "In conversation",
+                now_epoch_secs: 500,
+            },
+        )
+        .expect("record");
+
+        assert_eq!(rec.terminal, "demiurge");
+        let ans = rec.answer.expect("answered");
+        assert_eq!(ans.text, "DM maintainer");
+        assert_eq!(ans.delivery, DeliveryStatus::Delivered);
     }
 }

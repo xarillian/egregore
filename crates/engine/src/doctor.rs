@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig};
+use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
@@ -243,6 +244,52 @@ fn command_found(program: &str, search_path: Option<&OsStr>) -> bool {
     search_path.is_some_and(|paths| env::split_paths(paths).any(|dir| dir.join(program).is_file()))
 }
 
+/// Whether a required credential is available in env or system keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialStatus {
+    Present,
+    Missing,
+}
+
+/// Checks `[demiurge]` model resolution and `[notify]` credentials in the machine configuration.
+#[must_use]
+pub fn check_demiurge_config(
+    machine: std::result::Result<Option<&DaemonConfig>, &str>,
+    discord_token: CredentialStatus,
+) -> Vec<DoctorFinding> {
+    let Ok(Some(cfg)) = machine else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    if let Some(demiurge) = &cfg.demiurge {
+        match demiurge.candidates() {
+            Ok(candidates) => {
+                let names: Vec<String> = candidates.iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
+                findings.push(DoctorFinding::pass("demiurge", format!("models: {}", names.join(", "))));
+            }
+            Err(err) => findings.push(DoctorFinding::fail("demiurge", err.to_string())),
+        }
+    }
+    if let Some(notify) = &cfg.notify {
+        if let Some(discord) = &notify.discord {
+            match discord_token {
+                CredentialStatus::Present => findings.push(DoctorFinding::pass(
+                    "notify:discord",
+                    format!("DISCORD_BOT_TOKEN available for user {}", discord.user_id),
+                )),
+                CredentialStatus::Missing => findings.push(DoctorFinding::fail(
+                    "notify:discord",
+                    "DISCORD_BOT_TOKEN is missing from env and system keyring",
+                )),
+            }
+        }
+        if let Some(herdr) = &notify.herdr {
+            findings.push(DoctorFinding::pass("notify:herdr", format!("action: {}", herdr.action.as_str())));
+        }
+    }
+    findings
+}
+
 /// Checks that the triage environment named in the manifest holds every secret the classifier backend needs.
 fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn CodeForge, &str>) -> DoctorFinding {
     let environment = &config.triage.environment;
@@ -274,5 +321,34 @@ fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn 
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::daemon::DaemonConfig;
+
+    use super::{CheckStatus, CredentialStatus, check_demiurge_config};
+
+    #[test]
+    fn check_demiurge_config_fails_when_custom_harness_omits_models_and_when_discord_token_missing() {
+        let pi_cfg = DaemonConfig::parse("[demiurge]\nharness = \"pi\"\n").expect("cfg");
+        let findings = check_demiurge_config(Ok(Some(&pi_cfg)), CredentialStatus::Present);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].check, "demiurge");
+        assert_eq!(findings[0].status, CheckStatus::Fail);
+
+        let ok_cfg =
+            DaemonConfig::parse("[demiurge]\n[notify.discord]\nuser_id = \"149367034700890113\"\n[notify.herdr]\n")
+                .expect("cfg");
+        let missing_tok = check_demiurge_config(Ok(Some(&ok_cfg)), CredentialStatus::Missing);
+        assert_eq!(missing_tok[0].status, CheckStatus::Pass);
+        assert_eq!(missing_tok[1].check, "notify:discord");
+        assert_eq!(missing_tok[1].status, CheckStatus::Fail);
+        assert_eq!(missing_tok[2].check, "notify:herdr");
+        assert_eq!(missing_tok[2].status, CheckStatus::Pass);
+
+        let with_tok = check_demiurge_config(Ok(Some(&ok_cfg)), CredentialStatus::Present);
+        assert!(with_tok.iter().all(|f| f.status == CheckStatus::Pass), "{with_tok:?}");
     }
 }
