@@ -1,5 +1,6 @@
 //! Runs the binary under test with its home and every XDG base directory inside a test's scratch directory, so a test
 //! never reads the machine's egregore config, GitHub App key, or token caches, nor writes its ledger or logs.
+//! Credential variables such as `GH_TOKEN` pass through untouched: each test sets or removes the ones it relies on.
 
 use std::ffi::OsStr;
 use std::path::Path;

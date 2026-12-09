@@ -11,6 +11,9 @@ struct ScratchHome(PathBuf);
 impl ScratchHome {
     fn new(name: &str) -> io::Result<Self> {
         let path = std::env::temp_dir().join(format!("egregore-{name}-{}", std::process::id()));
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
         fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
