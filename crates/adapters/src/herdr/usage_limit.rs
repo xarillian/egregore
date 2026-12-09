@@ -58,7 +58,7 @@ fn last_limit_notice(screen: &str) -> Option<&str> {
     let tail = screen.lines().rev().filter(|line| !line.trim().is_empty()).take(NOTICE_TAIL_LINES);
     for line in tail {
         let words = line.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        if words.starts_with(RESET_LINE) {
+        if words.strip_prefix(RESET_LINE).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)) {
             return None;
         }
         if opens_with_marker(&words) {
@@ -220,6 +220,13 @@ mod tests {
         );
 
         assert_eq!(usage_limit_on_screen(&resumed, on_dec_8(17, 21), &regina()), None);
+    }
+
+    #[test]
+    fn a_notice_that_says_the_limit_resets_is_a_pause_rather_than_a_resume() {
+        let limit = usage_limit_on_screen(&screen("⎿ Usage limit resets at 7pm"), on_dec_8(17, 21), &regina());
+
+        assert_eq!(limit.and_then(|limit| limit.resets_at), Some(on_dec_8(19, 0)));
     }
 
     #[test]

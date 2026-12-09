@@ -142,7 +142,8 @@ impl Reconciler for StallWatch {
         world
             .active_terminals()
             .flat_map(|terminal| {
-                let pause = UsageLimitPause::paused(terminal).map(Intent::record_usage_limit);
+                let pause =
+                    UsageLimitPause::paused(terminal, world.snapshot.now_epoch_secs).map(Intent::record_usage_limit);
                 pause.into_iter().chain(intervene(world, &mut slots, terminal))
             })
             .collect()

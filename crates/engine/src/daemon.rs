@@ -114,10 +114,11 @@ impl PassSummary {
         }
     }
 
-    /// Counts the harness of each agent paused at a usage limit, in every pass it stays paused.
+    /// Counts the harness of each agent paused at a usage limit, in every pass it stays paused and its harness cools.
     fn note_paused_harnesses(&mut self, view: &WorldView<'_>) {
         let paused = view.active_terminals().filter(|terminal| terminal.activity.usage_limit.is_some());
-        for harness in paused.filter_map(|terminal| terminal.labels.get(HARNESS_LABEL)) {
+        let harnesses = paused.filter_map(|terminal| terminal.labels.get(HARNESS_LABEL));
+        for harness in harnesses.filter(|harness| view.is_harness_cooling(harness)) {
             self.note_rate_limited(harness);
         }
     }

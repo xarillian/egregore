@@ -532,8 +532,7 @@ fn an_agent_still_showing_its_limit_after_the_reset_time_is_judged_as_stalled() 
     let intents = scene.intents();
 
     assert_eq!(scene.verdict(), Some(Verdict::Stalled(Stall::NoPullRequest)));
-    let [paused, nudged] = intents.as_slice() else { panic!("the pause and a nudge: {intents:?}") };
-    assert!(recorded_pause(paused).is_some(), "{paused:?}");
+    let [nudged] = intents.as_slice() else { panic!("only a nudge, and no pause past its reset: {intents:?}") };
     assert_eq!(nudge(std::slice::from_ref(nudged)).map(|(_, notice)| notice.stall.clone()), Some(Stall::NoPullRequest));
 }
 
@@ -547,4 +546,14 @@ fn an_agent_paused_with_no_reset_time_is_judged_as_stalled_and_its_pause_names_w
     let (key, _) = intents.first().and_then(recorded_pause).expect("a recorded pause first");
     assert_eq!(key.event, format!("no reset time, resting since {}", minutes_ago(300)));
     assert_eq!(intents.len(), 2, "{intents:?}");
+}
+
+#[test]
+fn an_agent_paused_with_no_rest_time_records_no_pause() {
+    let mut scene = Scene::implementing_agent("done").paused_until(None);
+    scene.terminal.activity.status_since_epoch_secs = None;
+
+    let intents = scene.intents();
+
+    assert!(intents.iter().all(|intent| recorded_pause(intent).is_none()), "{intents:?}");
 }

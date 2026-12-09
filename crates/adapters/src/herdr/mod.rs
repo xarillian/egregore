@@ -107,12 +107,13 @@ impl HerdrAdapter {
     }
 
     /// Returns the usage-limit notice on a resting agent's screen. Working agents and the demiurge are not read,
-    /// which keeps the cost to one `hc read` per resting agent per listing.
+    /// which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
+    /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
     fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
         if !terminal.labels.contains_key(HARNESS_LABEL) || is_busy_status(&terminal.status_state) {
             return None;
         }
-        let rested_at = terminal.activity.status_since_epoch_secs.or_else(now_epoch_secs)?;
+        let rested_at = terminal.activity.status_since_epoch_secs?;
         let screen = self.read_screen(&terminal.address)?;
         usage_limit_on_screen(&screen, rested_at, &self.zone)
     }
@@ -396,10 +397,6 @@ impl HarnessLauncher for HerdrAdapter {
         }
         Ok(named)
     }
-}
-
-fn now_epoch_secs() -> Option<u64> {
-    SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
 }
 
 /// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).

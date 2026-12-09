@@ -511,6 +511,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
     let after_reset = pass(reset + MINUTE);
 
     assert_eq!(after_reset.nudged, ["t-impl"]);
+    assert!(after_reset.rate_limited_harnesses.is_empty(), "{after_reset:?}");
     let sends = factory.sends().expect("sends");
     let [nudge] = sends.as_slice() else { panic!("one nudge: {sends:?}") };
     assert!(nudge.contains("with no open pull request"), "{nudge}");
