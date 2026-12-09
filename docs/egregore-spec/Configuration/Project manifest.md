@@ -1,0 +1,87 @@
+---
+summary: Every key of .agents/egregore.toml, with defaults and allowed values.
+tags: [egregore/configuration]
+---
+# Project manifest
+
+Each managed repository provides `.agents/egregore.toml` alongside `.agents/guardrails`, `.agents/protected`, and `.agents/classifiers/{issues,review}/*.yml`, and optionally `.agents/lints/*.yml`.
+
+```toml
+default_branch = "master"
+verify_cmd = ["cargo", "xtask"]
+
+# Optional deterministic diff rules run from the trusted default branch during review triage.
+# Expected stdout: one JSON object per line, {"reason": "...", "findings": ["..."]}.
+review_rules_cmd = ["cargo", "xtask", "holds"]
+
+# Optional fast check the `guard` hook runs before each agent edit.
+guard_cmd = ["cargo", "xtask", "guard"]
+
+[forge]
+kind = "github" # "github" | "gitlab"
+# When kind = "gitlab", host is optional and defaults to https://gitlab.com:
+# host = "https://gitlab.example.com"
+
+[tracker]
+kind = "github" # "github" | "gitlab" | "linear"
+# When kind = "linear":
+# team_key = "ENG"
+# triage_state = "Queued"       # offered for issue triage
+# ready_state = "Agent Queue"   # passed triage, where the daemon picks issues up
+# claimed_state = "In Progress" # an agent is working on it
+# not_ready_state = "Todo"      # failed triage, with a comment saying why
+# The four states must all differ.
+# project = "Factory"           # optional: only issues in this Linear project, looked up by name
+# assignee = "viewer_or_null"   # optional: "any" (the default) | "viewer_or_null" (assigned to the credentials' user or to nobody)
+
+[classifier]
+# Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.
+backend = "jev" # "jev" | "harness" | "local" | "none"
+model = "jev-1.14.0"
+# When backend = "harness":
+# command = ["claude", "-p", "--output-format", "json"]
+# samples = 3
+
+[review]
+max_diff_lines = 500 # 0 turns the size hold off; generated files and size_exclude paths do not count
+# Optional. Paths whose lines max_diff_lines does not count. A list replaces the default, and [] counts every file.
+# size_exclude = ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"]
+min_probability = 0.8
+auto_merge = "squash" # how the daemon merges passing pull requests: "off" | "merge" | "squash" | "rebase"
+
+[lint]
+# Optional. Validated like [review].min_probability, defaulting to 0.8 whatever [review] says.
+min_probability = 0.8
+# Optional. Model that judges the lints when the project's own cannot be built or fails a call.
+fallback = "none" # "none" (the default) | "local" (the machine's [decision].default)
+
+[worktree]
+shared_target_dir = true
+
+[spec]
+# Optional. When true, a spec agent writes a spec into each issue before an implementing agent starts.
+enabled = false
+
+[triage]
+# GitHub Actions environment in this repository that holds TYPESAFE_API_KEY.
+# `egregore sync` writes it into the caller stub. Defaults to "Triage".
+environment = "Triage"
+
+[snags]
+# Where `egregore report` files issues for snags met in this repository.
+target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github" | "linear"
+# When target = "github":
+# repo = "owner/repo"
+# When target = "linear" (project is optional and names a project by its Linear name):
+# team_key = "ENG"
+# project = "Tech Debt"
+```
+
+## See also
+
+- [[Jev]]
+- [[Project boundary]]
+- [[Local decision models]]
+- [[Decision-model lints]]
+- [[Spec stage]]
+- [[Self-repair loops]]

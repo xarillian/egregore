@@ -1,0 +1,37 @@
+---
+summary: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
+tags: [egregore/commands]
+---
+# triage review
+
+Usage: `egregore triage review <owner/repo> --pr <number> [--dry-run] [--decision-model <name>] [--config <path>]`
+
+Checks out the target repository's default branch so a PR cannot alter the rules, classifiers, lints, or guardrails judging it. Fast-paths to `success` when the maintainer approved the exact head SHA, or when `egregore:bypass` is on the PR and the maintainer added it most recently. The bypass lasts until the label is removed, so later commits merge without review. Otherwise enforces fixed rules (external PR requires post-push `egregore:review`, CI succeeded on head, code lines within `max_diff_lines`, no `.agents/guardrails` or `.agents/protected` edits, no model attribution in its commits or description, linked tracker issue present, and optional `review_rules_cmd` passes), runs the chosen decision model, Jev by default, against `.agents/classifiers/review/*.yml` and the [[Decision-model lints|lints]] in `.agents/lints/*.yml`, posts the `Review triage` commit status on the head commit, and turns off the forge's auto-merge on a pull request it holds. It never turns auto-merge on: the daemon merges passing pull requests (see [[Merge queue|Merging, branch updates, and conflicts]]), and turning it off on a hold keeps a pull request queued for auto-merge earlier from merging around the daemon. The status carries the verdict and its hold reasons in its 140-character description and links to the triage run, whose job summary holds the action-first summary: each hold reason, the classifier and lint scores, and how to override. Unlike a check run, which GitHub files into whichever check suite the commit already has and hides with that suite, a commit status always shows in the merge box.
+
+## Size count
+
+The size rule counts the lines a change adds or removes outside [[Generated files|generated files]] and outside the paths `[review] size_exclude` lists, which by default are test and documentation files: `**/tests/`, `crates/integration/`, `**/*_test.rs`, `**/tests.rs`, and `**/*.md`. Rust's inline `#[cfg(test)]` modules still count as code. A file whose path the diff header does not give plainly, such as a quoted path, counts as code. The patterns use the `.agents/guardrails` syntax: an exact path, a `dir/` prefix, a leading `**/` for any depth, and `*` for any run of characters within one path component. There is no `?`, no `[...]`, and no `**` past the start. The hold gives both counts, such as `changes 1177 code lines (2196 in all), over the limit of 1500`. The classifiers and lints still judge the whole diff, tests included. `max_diff_lines = 0` turns the size hold off: review triage holds no change for its size, `size_exclude` has no effect, and the dry run and job summary say `Size limit off`. A missing key means 500 lines. With the hold off, a very large diff still goes to the classifiers.
+
+## What holds
+
+Review triage holds a pull request for the maintainer when an external author's push lacks `egregore:review`, CI has not passed, its code lines exceed a nonzero `max_diff_lines`, it changes guardrail or protected paths, it carries model attribution, it names no tracked issue, `review_rules_cmd` finds something, a review classifier (`diff`, `guardrail_enforcement`, `runtime_panics`, `secret_handling`, or `untrusted_execution`) holds it, or the classifiers cannot run, as when the diff is too large for the model. A failing lint never holds.
+
+## Stale runs
+
+The `workflow_run` trigger names the commit CI finished on. When that commit is no longer the head of an open pull request, because the pull request merged, closed, or took a newer push while CI ran, review triage posts no status, records nothing, prints `Review triage skipped: commit <sha> is no longer the head of an open pull request`, and exits `0`. The run for the newer head judges the pull request.
+
+## Dry run
+
+`--dry-run` decides the same verdict and prints it in the lint format instead of publishing a commit status, comment, label, auto-merge change, or ledger row. It still fetches the pull request's refs into the checkout. It exits `0` when the change may merge on its own, `1` when triage holds it, and `2` when triage cannot run.
+
+Without `--pr` or `--head-sha`, the dry run reviews the working tree as if a pull request carried its change: everything since the merge base of `--base` (the manifest's `default_branch` by default) and `HEAD`, uncommitted edits to tracked files included, read by the same function `egregore lint` uses. It runs the fixed rules that need no pull request (`max_diff_lines`, guardrail and protected paths, model attribution in the commits and the description, `review_rules_cmd`, a named issue), the review classifiers, and the lints. The issue comes from `--issue`, or from the branch name or `--description <file>`, which stands in for the PR body. The dry run connects to the tracker only when a classifier reads that issue, so a change that names none is held without tracker credentials. Maintainer sign-off, CI, and the external-contributor label need a pull request, so the dry run skips them and says so, and the classifiers see an empty PR title. It chooses the decision model the way published triage does, so a `local` project never reaches Jev.
+
+## See also
+
+- [[Jev]]
+- [[triage issue]]
+- [[Decision-model lints]]
+- [[Generated files]]
+- [[Merge rule]]
+- [[Merge queue]]
+- [[Local decision models]]

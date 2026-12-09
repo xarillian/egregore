@@ -4,7 +4,7 @@ A single Rust binary (`egregore`) that turns tracker issues into merged pull req
 
 Each repo owns its definition of correctness (tests, lints, guardrails, classifiers). Egregore runs the delivery loop around them. Repos stay buildable and testable without Egregore installed. Egregore manages itself through the same pipeline.
 
-See [docs/SPEC.md](docs/SPEC.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
+See [the specification vault](docs/egregore-spec/Egregore.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
 
 ## Pipeline
 

@@ -1,6 +1,6 @@
 # Architecture and specification
 
-Read [the specification](docs/SPEC.md) before designing or implementing factory features.
+Read [the specification](docs/egregore-spec/Egregore.md), an Obsidian vault with one note per topic, before designing or implementing factory features.
 
 ## Crate boundaries
 

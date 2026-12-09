@@ -1,0 +1,129 @@
+---
+summary: Entry point to the Egregore specification vault.
+tags: [egregore/home]
+---
+# Egregore
+
+Egregore is a software factory for agent-driven development across multiple repositories on GitHub or GitLab. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
+
+This vault is the specification. Each note holds one idea, and each note ends with a **See also** list of its neighbours. Read the note for the area you are changing, then follow its links. When behaviour changes, edit the note that describes it in the same pull request.
+
+## Start here by task
+
+| You are changing | Read first |
+|---|---|
+| Which repository checks run, and who owns them | [[Project boundary]], [[Project manifest]] |
+| How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
+| Why a pull request is held or allowed to merge | [[triage review]], [[Decision-model lints]], [[Merge rule]] |
+| What the daemon does each pass | [[Daemon pass]], [[Harness slots]] |
+| Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
+| An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
+| Specs before implementation | [[Spec stage]], [[Spec review gate]] |
+| Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]] |
+| Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
+| What a term means | [[Glossary]] |
+| Which model judges a classifier, and its docs | [[Jev]], [[Local decision models]] |
+| A command's flags or exit codes | [[CLI reference]] |
+
+## Map
+
+### Architecture
+
+How Egregore is built and where its boundaries sit.
+
+- [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
+- [[Workspace and distribution]]: The five-crate workspace, the public repository, and the caller stub each GitHub repository carries.
+- [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
+
+### Forge
+
+How Egregore reads and writes GitHub, GitLab, and Linear.
+
+- [[Forge and tracker contract]]: How Egregore reads GitHub, GitLab, and Linear, and where its GitHub token comes from.
+- [[Labels]]: Every label `egregore sync` creates, with its scope and meaning.
+- [[Native GitHub metadata]]: Issue types, blocking dependencies, collapsible blocks, and pull-request-to-issue linking.
+- [[Merge rule]]: The ruleset that blocks merges until review triage passes, and how sync and diagnose handle it.
+
+### Reference
+
+Terms used across the notes.
+
+- [[Herdr]]: What Herdr, herdr-core, herdr-app, and hc are, how Egregore uses them, and where their documentation lives.
+- [[Harnesses]]: The agent programs Egregore starts, what a harness config holds, and where each program's documentation lives.
+- [[External systems]]: Every outside system Egregore talks to, what it is used for, and where to find its documentation.
+- [[Glossary]]: Definitions of the terms this specification uses, each linked to the note that explains it.
+
+### Configuration
+
+The files that configure a project and a machine.
+
+- [[Project manifest]]: Every key of .agents/egregore.toml, with defaults and allowed values.
+- [[Local decision models]]: Running triage on a machine-local decision model instead of Jev, and how a classifier is chosen.
+
+### Classification
+
+How decision models judge issues, diffs, and lints.
+
+- [[Jev]]: What Jev is, how Egregore calls it, and where TypeSafe's documentation and best-use guidance live.
+- [[Decision-model lints]]: Rubrics a decision model judges against an agent's diff; they advise and never hold a pull request.
+- [[Generated files]]: How files marked generated in .gitattributes stay out of size counts and model input.
+
+### Commands
+
+One note per `egregore` command.
+
+- [[triage issue]]: Scores an issue against fixed rules and classifiers, then moves it to implementation or back to the maintainer.
+- [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
+- [[run]]: Starts the dispatch and cleanup daemon, and decides which projects it polls.
+- [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
+- [[hook]]: The uniform hook handler for Claude, Antigravity, and pi: start, guard, commit-msg, preflight, stop.
+- [[file and open]]: Files an issue in the configured tracker and opens a pull request after local checks.
+- [[report]]: Records tool failures, stale docs, and workflow friction in the ledger and files snag issues.
+- [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks, the digest, and tuning metrics.
+- [[spec submit]]: How a spec agent writes the spec into the issue, or hands the issue back as blocked.
+- [[resolve]]: The command an implementing agent runs to close an issue it found already solved.
+- [[ask, decisions, and answer]]: How agents ask the maintainer for a decision and how the answer returns to them.
+- [[update]]: Reinstalls the running egregore binary from the newest origin/main commit.
+
+### Daemon
+
+The `egregore run` loop, its slots, and its logs.
+
+- [[Daemon pass]]: What one pass reads, which eleven reconcilers run in order, and how effects apply once.
+- [[Daemon log and console]]: The daemon.log format, the per-pass console layout, and every event a pass reports.
+- [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
+- [[Usage optimization]]: Circuit breakers, schedule windows, routing tiers, dispatch gating, stall windows, and the shared build cache.
+- [[Harness slots]]: Which agents hold a slot on their harness, and the order slots go to messages and launches.
+
+### Workflows
+
+What the daemon does for each stage of an agent's work.
+
+- [[CI repair]]: How the daemon repairs a failing pull request without interrupting active runs.
+- [[Merge queue]]: How the daemon merges passing pull requests, updates branches, and hands conflicts to agents.
+- [[Comment hand-over]]: How a new comment on a pull request or issue reaches the agent working on it.
+- [[Stacked pull requests]]: How the daemon moves a pull request stacked on another when the one underneath merges or closes.
+- [[Spec stage]]: The optional stage where a spec agent writes a spec into the issue before implementation starts.
+- [[Stall watch]]: How the daemon spots an agent that stopped doing what its stage expects, nudges it, then stops it.
+- [[Already-solved issues]]: The check an implementing agent makes before changing anything, and what follows when every criterion already holds.
+
+### Demiurge
+
+The orchestrator agent.
+
+- [[Demiurge]]: The long-lived orchestrator agent between the maintainer and the servitors, and its duties.
+- [[Demiurge configuration]]: The [demiurge] table and the model fallback chain.
+- [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
+- [[Notifications and decisions]]: The [notify] adapters triggered by egregore ask and how conversational decisions are recorded.
+
+### Ledger
+
+What Egregore remembers, and how it reports it.
+
+- [[Self-repair loops]]: How agents record snags, how a snag becomes an issue, and how /mend reviews them.
+- [[SQLite ledger]]: Every table in the operational ledger and the tuning metrics computed from it.
+- [[Morning digest]]: The daily email of activity, factory tuning, and recent snags.
+
+### Roadmap
+
+- [[Roadmap]]: The three implementation phases.
