@@ -18,6 +18,9 @@ use crate::decisions::answer_decision;
 
 const DEMIURGE_PROMPT_TEMPLATE: &str = include_str!("demiurge_prompt.md");
 
+/// Instruction appended to servitor prompts and hand-overs while a demiurge terminal is live.
+pub(crate) const DEMIURGE_REPORT_INSTRUCTION: &str = include_str!("demiurge_report_instruction.md").trim_ascii_end();
+
 /// Renders the demiurge kickoff prompt from `config` and `demiurge`.
 #[must_use]
 pub fn render_demiurge_prompt(config: &DaemonConfig, demiurge: &DemiurgeConfig) -> String {
@@ -115,8 +118,7 @@ pub fn ensure_demiurge_running(
                 return Ok(());
             }
             Ok(LaunchOutcome::RateLimited { reason }) => {
-                let cooldown_ends_at =
-                    now_epoch_secs.saturating_add(config.default_cooldown_minutes.saturating_mul(60));
+                let cooldown_ends_at = config.default_cooldown_end(now_epoch_secs);
                 deps.check(
                     None,
                     "record demiurge model cooldown",
@@ -393,8 +395,10 @@ watch_minutes = 15
         let communication = prompt.find("## Communication").expect("communication");
         assert!(communication < d1, "{prompt}");
         for servitor_report_rule in [
-            "Read routine lifecycle state (PR opens, pushes, merges, finishes) from `daemon.log`",
-            "only when stuck or departing from an acceptance criterion",
+            "Read routine lifecycle state (PR opens, pushes, merges, finishes, review triage verdicts) from `daemon.log`",
+            "Find departures from acceptance criteria in the pull request description and the diff",
+            "only when stuck.",
+            "that hold is the maintainer's review, so do not raise it to the operator as a decision",
         ] {
             assert!(prompt.contains(servitor_report_rule), "{prompt}");
         }

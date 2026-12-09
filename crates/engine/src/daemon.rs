@@ -17,14 +17,13 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, Stage, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
-use egregore_domain::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     CodeForge, DaemonLog, DecisionReplyReader, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
     NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
-use crate::demiurge::{ensure_demiurge_running, poll_decision_replies};
+use crate::demiurge::{DEMIURGE_REPORT_INSTRUCTION, ensure_demiurge_running, poll_decision_replies};
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
 
@@ -105,6 +104,21 @@ impl PassSummary {
             paused: self.paused_repos.len(),
             rate_limited: self.rate_limited_harnesses.len(),
             active: self.active_runs,
+        }
+    }
+
+    fn note_rate_limited(&mut self, harness: &str) {
+        if !self.rate_limited_harnesses.iter().any(|listed| listed == harness) {
+            self.rate_limited_harnesses.push(harness.to_owned());
+        }
+    }
+
+    /// Counts the harness of each agent paused at a usage limit, in every pass it stays paused and its harness cools.
+    fn note_paused_harnesses(&mut self, view: &WorldView<'_>) {
+        let paused = view.active_terminals().filter(|terminal| terminal.activity.usage_limit.is_some());
+        let harnesses = paused.filter_map(|terminal| terminal.labels.get(HARNESS_LABEL));
+        for harness in harnesses.filter(|harness| view.is_harness_cooling(harness)) {
+            self.note_rate_limited(harness);
         }
     }
 }
@@ -276,6 +290,7 @@ pub fn run_pass_with_context(
         ledger: &observed.ledger,
         overlay: &overlay,
     };
+    summary.note_paused_harnesses(&view);
     mirror::commit_mirror_state(deps, &view, &observed.previous, &skipped_repos)?;
     mirror::commit_activity(deps, &observed.ledger, &overlay)?;
     for project in &observed.snapshot.projects {

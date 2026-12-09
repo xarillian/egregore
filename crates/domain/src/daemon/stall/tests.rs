@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::{Stall, StallNotice, StallReport, StallWatch, Verdict, assess};
+use super::{Stall, StallNotice, StallReport, StallWatch, UsageLimitPause, Verdict, assess};
 use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
-use crate::daemon::effect::{Effect, Intent, MessagePurpose};
+use crate::daemon::effect::{Effect, EffectKey, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
@@ -13,7 +13,7 @@ use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
     ActivityMark, Checkout, CiFailure, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
-    TerminalActivity, TerminalInfo,
+    TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 const NOW: u64 = 1_000_000;
@@ -94,6 +94,7 @@ impl Scene {
                 status_since_epoch_secs: Some(minutes_ago(300)),
                 status_message: Some("Running tests".to_owned()),
                 foreground: Some("claude --permission-mode auto".to_owned()),
+                usage_limit: None,
             },
         };
         let scene = Self {
@@ -150,6 +151,13 @@ impl Scene {
             "repair" => format!("repair pull request {}", label(PULL_REQUEST_LABEL)),
             stage => format!("{stage} {}", label(ISSUE_LABEL)),
         }
+    }
+
+    /// Shows the agent's harness usage-limit notice on its screen, resetting at `resets_at` when it shows a time.
+    fn paused_until(mut self, resets_at: Option<u64>) -> Self {
+        let notice = "∷ Usage limit reached · set to continue automatically at 7pm".to_owned();
+        self.terminal.activity.usage_limit = Some(UsageLimit { notice, resets_at });
+        self
     }
 
     fn with_open_prs(mut self, prs: Vec<OpenPullRequest>) -> Self {
@@ -226,6 +234,13 @@ fn nudge(intents: &[Intent]) -> Option<(&str, &StallNotice)> {
         [Intent { effect: Effect::MessageAgent { message, purpose: MessagePurpose::Nudge(notice), .. }, .. }] => {
             Some((message.as_str(), notice.as_ref()))
         }
+        _ => None,
+    }
+}
+
+fn recorded_pause(intent: &Intent) -> Option<(&EffectKey, &UsageLimitPause)> {
+    match intent {
+        Intent { key: Some(key), effect: Effect::RecordUsageLimit(pause), .. } => Some((key, pause.as_ref())),
         _ => None,
     }
 }
@@ -491,4 +506,54 @@ fn a_stopped_repair_agent_releases_no_issue_and_names_its_pull_request() {
         line.ends_with("pull request #47, CI failed in https://ci.example/runs/47, review triage not posted."),
         "{line}"
     );
+}
+
+#[test]
+fn an_agent_paused_at_its_usage_limit_waits_for_the_reset_without_a_nudge_or_stop() {
+    let scene = Scene::implementing_agent("done").paused_until(Some(NOW + 3600)).nudged("no pull request", 40);
+
+    let intents = scene.intents();
+
+    assert_eq!(scene.verdict(), Some(Verdict::Waiting));
+    let [paused] = intents.as_slice() else { panic!("only the pause is recorded: {intents:?}") };
+    let (key, pause) = recorded_pause(paused).expect("a recorded pause");
+    let until = format!("until {}", NOW + 3600);
+    assert_eq!(
+        (key.kind, key.subject.as_str(), key.event.as_str()),
+        ("usage-limit", "acme/app implement #21 t-agent", until.as_str())
+    );
+    assert_eq!((pause.agent.harness.as_str(), pause.limit.resets_at), ("claude", Some(NOW + 3600)));
+}
+
+#[test]
+fn an_agent_still_showing_its_limit_after_the_reset_time_is_judged_as_stalled() {
+    let scene = Scene::implementing_agent("done").paused_until(Some(NOW - 60));
+
+    let intents = scene.intents();
+
+    assert_eq!(scene.verdict(), Some(Verdict::Stalled(Stall::NoPullRequest)));
+    let [nudged] = intents.as_slice() else { panic!("only a nudge, and no pause past its reset: {intents:?}") };
+    assert_eq!(nudge(std::slice::from_ref(nudged)).map(|(_, notice)| notice.stall.clone()), Some(Stall::NoPullRequest));
+}
+
+#[test]
+fn an_agent_paused_with_no_reset_time_is_judged_as_stalled_and_its_pause_names_when_it_rested() {
+    let scene = Scene::implementing_agent("done").paused_until(None);
+
+    let intents = scene.intents();
+
+    assert_eq!(scene.verdict(), Some(Verdict::Stalled(Stall::NoPullRequest)));
+    let (key, _) = intents.first().and_then(recorded_pause).expect("a recorded pause first");
+    assert_eq!(key.event, format!("no reset time, resting since {}", minutes_ago(300)));
+    assert_eq!(intents.len(), 2, "{intents:?}");
+}
+
+#[test]
+fn an_agent_paused_with_no_rest_time_records_no_pause() {
+    let mut scene = Scene::implementing_agent("done").paused_until(None);
+    scene.terminal.activity.status_since_epoch_secs = None;
+
+    let intents = scene.intents();
+
+    assert!(intents.iter().all(|intent| recorded_pause(intent).is_none()), "{intents:?}");
 }

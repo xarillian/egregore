@@ -1,6 +1,8 @@
 //! Runs `egregore update` from a copy of the binary in a scratch `bin` directory, with fake `git` and `cargo` first on
 //! `PATH`.
 
+mod isolated;
+
 use std::env;
 use std::fs;
 use std::io;
@@ -58,7 +60,7 @@ impl Install {
 
     fn update(&self) -> io::Result<Output> {
         let path = format!("{}:/usr/bin:/bin", self.root.join("fakes").display());
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = isolated::binary(self.binary(), &self.root);
         cmd.arg("update").env("PATH", path);
         run_command(&mut cmd)
     }
@@ -102,7 +104,9 @@ fn run_command(cmd: &mut Command) -> io::Result<Output> {
 
 /// Returns `egregore --version` from the binary under test.
 fn version() -> io::Result<String> {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_egregore"));
+    // `--version` reads and writes nothing under its home, so the home need not exist.
+    let home = env::temp_dir().join(format!("egregore-cli-version-{}", std::process::id()));
+    let mut cmd = isolated::egregore(&home);
     cmd.arg("--version");
     let output = run_command(&mut cmd)?;
     Ok(text(&output.stdout))

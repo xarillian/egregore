@@ -7,7 +7,7 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, for
 use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
 use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
 use crate::daemon::slots::HoldReason;
-use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
+use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, USAGE_LIMIT, UsageLimitPause, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::EgregoreLabel;
@@ -250,6 +250,8 @@ pub enum Effect {
     HoldMessage(HeldMessage),
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
+    /// Cools an agent's harness down until its usage limit resets, and logs the pause.
+    RecordUsageLimit(Box<UsageLimitPause>),
 }
 
 /// Whether the pull request head being updated already carried a maintainer approval.
@@ -360,6 +362,13 @@ impl Intent {
             key: Some(key),
             effect: Effect::StopAgent(Box::new(report)),
         }
+    }
+
+    /// Constructs the intent recording an agent paused at its harness's usage limit, once per pause.
+    #[must_use]
+    pub fn record_usage_limit(pause: UsageLimitPause) -> Self {
+        let key = EffectKey { kind: USAGE_LIMIT, subject: pause.agent.stall_subject(), event: pause.event() };
+        Self { repo: pause.agent.repo.clone(), key: Some(key), effect: Effect::RecordUsageLimit(Box::new(pause)) }
     }
 
     /// Constructs a launch intent for the first agent of a claim episode, keyed by issue and episode.

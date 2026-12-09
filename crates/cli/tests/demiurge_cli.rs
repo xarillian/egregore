@@ -1,29 +1,67 @@
+mod isolated;
+
 use std::fs;
-use std::process::Command;
+use std::io;
+use std::path::PathBuf;
+use std::process::Output;
+
+/// Holds a scratch home unique to one test, removed on drop even when the test fails.
+struct ScratchHome(PathBuf);
+
+impl ScratchHome {
+    fn new(name: &str) -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("egregore-{name}-{}", std::process::id()));
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
+        fs::create_dir_all(&path)?;
+        Ok(Self(path))
+    }
+
+    fn egregore(&self, args: &[&str]) -> io::Result<Output> {
+        isolated::egregore(&self.0).args(args).current_dir(&self.0).output()
+    }
+}
+
+impl Drop for ScratchHome {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+const PI_WITHOUT_MODELS: &str = "[demiurge]\nharness = \"pi\"\n";
 
 #[test]
 fn cli_exposes_spec_review_decisions_record_and_diagnose_fails_on_pi_without_models() {
-    let bin = env!("CARGO_BIN_EXE_egregore");
+    let home = ScratchHome::new("diagnose-pi").expect("scratch home");
 
-    let spec_help = Command::new(bin).args(["spec", "review", "--help"]).output().expect("spec review help");
+    let spec_help = home.egregore(&["spec", "review", "--help"]).expect("spec review help");
     assert!(spec_help.status.success());
     let spec_out = String::from_utf8_lossy(&spec_help.stdout);
     assert!(spec_out.contains("--approve") && spec_out.contains("--revise"), "{spec_out}");
 
-    let rec_help = Command::new(bin).args(["decisions", "record", "--help"]).output().expect("record help");
+    let rec_help = home.egregore(&["decisions", "record", "--help"]).expect("record help");
     assert!(rec_help.status.success());
     let rec_out = String::from_utf8_lossy(&rec_help.stdout);
     assert!(rec_out.contains("--question") && rec_out.contains("--answer"), "{rec_out}");
 
-    let dir = std::env::temp_dir().join(format!("egregore-diagnose-pi-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("mkdir");
-    let cfg_path = dir.join("daemon.toml");
-    fs::write(&cfg_path, "[demiurge]\nharness = \"pi\"\n").expect("write cfg");
-    let diag =
-        Command::new(bin).args(["diagnose", "--config", &cfg_path.display().to_string()]).output().expect("diagnose");
-    drop(fs::remove_dir_all(&dir));
+    let cfg_path = home.0.join("daemon.toml");
+    fs::write(&cfg_path, PI_WITHOUT_MODELS).expect("write cfg");
+    let diag = home.egregore(&["diagnose", "--config", &cfg_path.display().to_string()]).expect("diagnose");
 
     assert!(!diag.status.success(), "diagnose must fail when pi has no [demiurge.models]");
+    let diag_out = String::from_utf8_lossy(&diag.stdout);
+    assert!(diag_out.contains("[FAIL] demiurge"), "{diag_out}");
+}
+
+#[test]
+fn diagnose_without_config_reads_the_machine_config_in_its_scratch_home() {
+    let home = ScratchHome::new("diagnose-scratch-home").expect("scratch home");
+    fs::create_dir_all(home.0.join(".config/egregore")).expect("config dir");
+    fs::write(home.0.join(".config/egregore/config.toml"), PI_WITHOUT_MODELS).expect("write cfg");
+
+    let diag = home.egregore(&["diagnose"]).expect("diagnose");
+
     let diag_out = String::from_utf8_lossy(&diag.stdout);
     assert!(diag_out.contains("[FAIL] demiurge"), "{diag_out}");
 }
