@@ -227,7 +227,9 @@ fn request_one_token_over_the_context_is_refused_without_starting_the_model() {
     let model = fake_decide(&dir, &format!("echo '{BOUNDED_ANSWER}'")).expect("write fake chorus-decide");
     let tokens = scope_request_tokens().expect("request size");
 
-    let message = classifier_error(decide(&with_context_size(model, tokens - 1))).expect("classifier error");
+    let result = decide(&with_context_size(model, tokens - 1));
+
+    let Err(Error::TooLargeForModel(message)) = result else { panic!("expected a too-large refusal, got {result:?}") };
 
     let expected = format!("the request is about {tokens} tokens, more than the model's {}-token context", tokens - 1);
     assert!(message.contains(&expected), "{message}");

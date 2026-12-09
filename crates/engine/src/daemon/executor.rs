@@ -945,9 +945,8 @@ mod tests {
 
     use super::{DemiurgePresence, format_ci_repair_prompt};
 
-    #[test]
-    fn ci_repair_prompt_carries_all_decision_instructions() {
-        let candidate = CiRepairCandidate {
+    fn candidate() -> CiRepairCandidate {
+        CiRepairCandidate {
             repo: RepoId::parse("acme/app").expect("repo"),
             pr_number: 42,
             title: "Fix".to_owned(),
@@ -957,7 +956,12 @@ mod tests {
             run_url: "https://ci.example/1".to_owned(),
             failed_at_epoch_secs: 1_700_000_000,
             attempt: 1,
-        };
+        }
+    }
+
+    #[test]
+    fn ci_repair_prompt_carries_all_decision_instructions() {
+        let candidate = candidate();
 
         let prompt = format_ci_repair_prompt(
             &candidate,
@@ -984,5 +988,24 @@ mod tests {
         );
         assert!(prompt.contains("Record choices made on your own in the pull request description."), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn ci_repair_prompt_treats_review_size_limits_as_hold_reasons_never_targets() {
+        let prompt = format_ci_repair_prompt(
+            &candidate(),
+            Path::new("/wt/issue-12"),
+            &AgentMarker::for_issue(&IssueId::GitHub(12)),
+            DemiurgePresence::Absent,
+        );
+
+        assert!(
+            prompt.contains(
+                "Review triage size limits, `max_diff_lines` and the decision model's context, are hold reasons for the \
+                 maintainer, not targets. Never split, trim, compress, or restack a change to fit them, and never \
+                 propose doing so."
+            ),
+            "{prompt}"
+        );
     }
 }
