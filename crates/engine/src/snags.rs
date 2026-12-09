@@ -98,3 +98,46 @@ fn single_line_summary(summary: &str, max_chars: usize) -> String {
         format!("{prefix}...")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::ports::{SnagKind, SnagRecord};
+    use egregore_domain::triage::issue_rules::open_entries;
+
+    use super::render_snag_issue_body;
+
+    fn record(hypothesis: Option<&str>) -> SnagRecord {
+        SnagRecord {
+            fingerprint: "0123456789abcdef".into(),
+            kind: SnagKind::Repair,
+            repo: "acme/widgets".into(),
+            model: "claude-sonnet".into(),
+            summary: "cargo is not on PATH in daemon-launched shells".into(),
+            hypothesis: hypothesis.map(str::to_owned),
+            occurrences: 1,
+            github_issue_number: None,
+            updated_at: "2026-12-09T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn snag_issue_marks_the_summary_as_observed_and_the_hypothesis_as_inference() {
+        let body = render_snag_issue_body(&record(Some("rustup installs no proxies")));
+
+        assert!(
+            body.contains(
+                "cargo is not on PATH in daemon-launched shells\n\nObserved by the reporting agent, `claude-sonnet`."
+            ),
+            "{body}"
+        );
+        assert!(body.contains("The reporting agent's inference, not verified:\nrustup installs no proxies"), "{body}");
+        assert!(open_entries(&body).is_empty(), "{body}");
+    }
+
+    #[test]
+    fn snag_issue_without_a_hypothesis_says_so() {
+        let body = render_snag_issue_body(&record(None));
+
+        assert!(body.contains("The reporting agent's inference, not verified:\nNo hypothesis provided yet."), "{body}");
+    }
+}

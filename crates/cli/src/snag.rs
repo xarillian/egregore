@@ -23,6 +23,7 @@ pub(crate) struct ReportArgs {
     kind: CliSnagKind,
     #[arg(long, default_value = "unknown")]
     model: String,
+    /// Your suspected cause, which the issue prints as the reporter's unverified inference. A fix is the maintainer's choice, so do not present one as decided.
     #[arg(long)]
     hypothesis: Option<String>,
     /// Source repository recorded with the snag (defaults to the project's `origin` repository).
@@ -37,6 +38,7 @@ pub(crate) struct ReportArgs {
     /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
+    /// What you observed: the command, its output, or the stale doc line. State facts here, not causes or fixes.
     summary: String,
 }
 

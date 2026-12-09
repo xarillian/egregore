@@ -1,11 +1,13 @@
 # Description
 {{summary}}
 
+Observed by the reporting agent, `{{model}}`. The maintainer has not reviewed this report.
+
 Source repository: `{{repo}}`
-Reported by model: `{{model}}`
 Kind: `{{kind}}`
 
 # Suspected Cause
+The reporting agent's inference, not verified:
 {{hypothesis}}
 
 # Reproduction & Context
