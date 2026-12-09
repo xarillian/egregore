@@ -363,6 +363,9 @@ watch_minutes = 15
         for core_goal in [
             "The daemon owns plumbing",
             "File an issue for every gap or problem you notice in the logs or in how the agents behave",
+            "the servitors' conduct",
+            "when a servitor is broken, misbehaving, or working against its instructions or the guardrails",
+            "Merge conflicts are not yours",
             "file it as a daemon issue",
         ] {
             assert!(prompt.contains(core_goal), "{prompt}");
