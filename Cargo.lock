@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "egregore"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "egregore-adapters",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "egregore-adapters"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "egregore-domain",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "egregore-domain"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "egregore-engine"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "egregore-domain",
  "serde_json",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "egregore-integration"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "egregore-adapters",
  "egregore-domain",
@@ -606,7 +606,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneironautics"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "rusqlite",
