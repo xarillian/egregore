@@ -142,7 +142,6 @@ impl Checkout {
         isolated::egregore(&self.root)
             .args(["hook", "claude", "preflight"])
             .arg(payload.to_string())
-            .env("XDG_STATE_HOME", self.root.join("state"))
             .env_remove("TYPESAFE_API_KEY")
             .output()
     }
@@ -159,7 +158,6 @@ impl Checkout {
             .arg(self.root.join("pr.md"))
             .arg("--repo-path")
             .arg(self.root.join("repo"))
-            .env("XDG_STATE_HOME", self.root.join("state"))
             .env("GITLAB_TOKEN", "gl-tok")
             .env_remove("TYPESAFE_API_KEY")
             .output()

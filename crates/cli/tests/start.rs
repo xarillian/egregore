@@ -58,8 +58,6 @@ impl Setup {
             .args(["start", "--config"])
             .arg(self.0.join("config.toml"))
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
-            .env("XDG_STATE_HOME", self.0.join("state"))
-            .env("XDG_DATA_HOME", self.0.join("data"))
             .env_remove("HC_TERMINAL_ID")
             .current_dir(&self.0)
             .stdin(Stdio::null())
