@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{ProbabilityFloor, ProjectConfig, ReviewConfig};
-use egregore_domain::diff::ChangeDiff;
+use egregore_domain::diff::{ChangeDiff, ChangeSize};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
@@ -101,7 +101,7 @@ pub enum ReviewOutcome {
 pub enum ReviewVerdict {
     /// The maintainer signed off on the head commit, so no rule runs.
     SignedOff(SignOff),
-    /// Fixed rules hold the change, so no classifier or lint runs.
+    /// Fixed rules hold the change, so no classifier or lint runs, or the change is too large for the decision model.
     Held(Vec<HoldReason>),
     /// Fixed rules pass and the project runs no classifier and has no lints.
     FixedRulesOnly,
@@ -320,8 +320,8 @@ fn decide_pull_request(
     };
     let model_diff = diff.for_model();
     let proposal = Proposal { issue_id: &issue_id, title: &pr.title, description: &pr.body, diff: &model_diff };
-    Ok(match judges.judge(deps.tracker, &input.repo_path, config, &proposal) {
-        Ok(judgement) => ReviewDecision::Decided { pr, verdict: ReviewVerdict::Classified(judgement) },
+    Ok(match judges.verdict(deps.tracker, &input.repo_path, config, &proposal, &diff) {
+        Ok(verdict) => ReviewDecision::Decided { pr, verdict },
         Err(failure) => ReviewDecision::Unclassified { pr, failure },
     })
 }
@@ -394,7 +394,7 @@ pub fn review_working_tree(
     let tracker = (deps.tracker)()?;
     let model_diff = diff.for_model();
     let proposal = Proposal { issue_id: &issue_id, title: "", description: review.description, diff: &model_diff };
-    judges.judge(tracker.as_ref(), review.repo_path, config, &proposal).map(ReviewVerdict::Classified)
+    judges.verdict(tracker.as_ref(), review.repo_path, config, &proposal, &diff)
 }
 
 /// The decision model review triage chose, and the lints it judges beside the review classifiers.
@@ -417,6 +417,36 @@ impl<'a> ModelJudges<'a> {
             (Some(model), lints) => Ok(Some(Self { model, lints })),
             (None, None) => Ok(None),
             (None, Some(_)) => Err(lints_need_a_model()),
+        }
+    }
+
+    /// Judges the change, or holds it for the maintainer when it is too large for the model to judge in one request.
+    fn verdict(
+        &self,
+        tracker: &dyn IssueTracker,
+        repo_path: &Path,
+        config: &ProjectConfig,
+        proposal: &Proposal<'_>,
+        diff: &ChangeDiff,
+    ) -> Result<ReviewVerdict> {
+        match self.judge(tracker, repo_path, config, proposal) {
+            Ok(judgement) => Ok(ReviewVerdict::Classified(judgement)),
+            Err(Error::TooLargeForModel(_)) => {
+                let size = diff.size(&config.review.size_exclude);
+                Ok(ReviewVerdict::Held(vec![self.size_hold(size)]))
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn size_hold(&self, size: ChangeSize) -> HoldReason {
+        HoldReason {
+            reason: format!(
+                "{}, more than {} can judge in one request, {MAINTAINER_REVIEWS}",
+                changed_lines(size),
+                self.model.label()
+            ),
+            findings: Vec::new(),
         }
     }
 
@@ -555,12 +585,16 @@ fn size_hold(review: &ReviewConfig, diff: &ChangeDiff) -> Option<HoldReason> {
     }
     let uncounted = diff.generated_files().map_or_else(String::new, |files| format!(" ({files} not counted)"));
     Some(HoldReason {
-        reason: format!(
-            "changes {} code lines ({} in all), over the limit of {max_lines}{uncounted}",
-            size.code, size.all
-        ),
+        reason: format!("{}, over the limit of {max_lines}{uncounted}, {MAINTAINER_REVIEWS}", changed_lines(size)),
         findings: Vec::new(),
     })
+}
+
+/// Ends every size hold, since a size limit routes a change to the maintainer instead of asking its author to shrink it.
+const MAINTAINER_REVIEWS: &str = "so the maintainer reviews it";
+
+fn changed_lines(size: ChangeSize) -> String {
+    format!("changes {} code lines ({} in all)", size.code, size.all)
 }
 
 fn classify_change(

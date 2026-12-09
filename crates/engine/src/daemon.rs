@@ -999,6 +999,23 @@ mod tests {
     }
 
     #[test]
+    fn kickoff_and_spec_prompts_treat_review_size_limits_as_hold_reasons_never_targets() {
+        let issue = issue();
+        let kickoff = kickoff(&issue, "Add a flag.");
+
+        let prompts = [kickoff.implement_prompt(), kickoff.spec_prompt()];
+
+        for prompt in prompts {
+            assert!(prompt.contains(SIZE_LIMITS_ARE_NOT_TARGETS), "{prompt}");
+        }
+    }
+
+    const SIZE_LIMITS_ARE_NOT_TARGETS: &str = "Review triage size limits, `max_diff_lines` and the decision model's \
+        context, are hold reasons for the maintainer, not targets. Never split, trim, compress, or restack a change to \
+        fit them, and never propose doing so. A size hold means the maintainer reviews the change as it is, so leave \
+        the pull request alone.";
+
+    #[test]
     fn the_spec_agent_submits_its_spec_or_a_block_for_the_bare_issue_number() {
         let issue = issue();
 

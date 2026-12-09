@@ -518,7 +518,7 @@ fn fixed_rules_hold_protected_edits_fork_prs_and_project_rule_findings_without_j
     assert!(summary.contains("Adds forbidden call"), "{summary}");
     assert!(summary.contains("Names no tracked issue"), "{summary}");
     assert!(summary.contains("egregore:review"), "{summary}");
-    assert!(summary.contains("over the limit of 10"), "{summary}");
+    assert!(summary.contains("over the limit of 10, so the maintainer reviews it"), "{summary}");
 }
 
 #[test]
@@ -889,9 +889,52 @@ fn rejected_classifier_key_publishes_the_failure_without_the_key() {
     let check = published_check(&github_server).expect("Review triage check published");
     assert_eq!(check["state"], "failure");
     let title = check["description"].as_str().expect("title");
+    assert!(title.starts_with("Review triage could not classify: "), "{title}");
     assert!(title.contains("HTTP 401"), "title names the failure: {title}");
     assert!(!check.to_string().contains(secret), "check leaks the key: {check}");
     assert!(disabled_auto_merge(&github_server), "auto-merge from an earlier push must be turned off");
+}
+
+#[test]
+fn diff_too_large_for_jev_is_held_for_the_maintainer_naming_its_size() {
+    let (repo, head_sha, github_server) = pr_ready_for_classifier("review-too-large").expect("fixture");
+    let jev_server = MockServer::start(|_req| {
+        (400, serde_json::json!({ "detail": { "error_type": "max_tokens_exceeded" } }).to_string())
+    })
+    .expect("jev mock");
+    let github = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore").expect("repo"),
+        &github_server.base_url,
+        format!("{}/graphql", github_server.base_url),
+        "tok",
+    );
+    let jev = JevAdapter::with_endpoint_url(&jev_server.base_url, "key");
+    let git = LocalGit::default();
+    let rules = LocalRuleRunner;
+    let ledger = VerdictLedger::default();
+    let deps = ReviewDeps {
+        forge: &github,
+        tracker: &github,
+        classifier: Ok(Some(&jev)),
+        git: &git,
+        rules: &rules,
+        ledger: Some(&ledger),
+    };
+
+    let outcome = run_review_triage(&deps, &dispatch_input(&repo)).expect("a size hold concludes triage");
+
+    let reason =
+        "changes 2 code lines (2 in all), more than Jev can judge in one request, so the maintainer reviews it";
+    assert_eq!(outcome, ReviewOutcome::Concluded(CheckConclusion::ActionRequired));
+    let check = published_check(&github_server).expect("Review triage check published");
+    assert_eq!(check["state"], "failure");
+    assert_eq!(check["description"], format!("Requires maintainer review: {reason}"));
+    assert!(disabled_auto_merge(&github_server), "auto-merge must not merge a held pull request");
+    let verdicts = ledger.verdicts.borrow();
+    let [verdict] = verdicts.as_slice() else { panic!("expected one verdict, got {verdicts:?}") };
+    assert_eq!(verdict.verdict, "action_required");
+    assert_eq!(verdict.head_sha, head_sha);
+    assert!(verdict.reasons_json.contains(reason), "reason: {}", verdict.reasons_json);
 }
 
 #[test]
@@ -1439,7 +1482,7 @@ fn pull_request_whose_code_lines_pass_the_limit_is_held_naming_both_counts() {
     assert_eq!(
         verdict.lines(),
         [
-            "[FAIL] fixed rules          changes 1501 code lines (2101 in all), over the limit of 1500",
+            "[FAIL] fixed rules          changes 1501 code lines (2101 in all), over the limit of 1500, so the maintainer reviews it",
             "Verdict: Requires maintainer review",
         ]
     );
@@ -1471,7 +1514,7 @@ fn size_exclude_in_the_manifest_replaces_the_default_exclusions() {
     assert_eq!(source_verdict.conclusion(), CheckConclusion::Success, "{:?}", source_verdict.lines());
     assert!(
         tests_verdict.lines().contains(
-            &"[FAIL] fixed rules          changes 1600 code lines (1602 in all), over the limit of 1500".to_owned()
+            &"[FAIL] fixed rules          changes 1600 code lines (1602 in all), over the limit of 1500, so the maintainer reviews it".to_owned()
         ),
         "{:?}",
         tests_verdict.lines()

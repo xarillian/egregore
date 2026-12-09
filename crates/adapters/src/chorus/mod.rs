@@ -99,11 +99,11 @@ impl ChorusDecideAdapter {
         if estimate <= self.context_size {
             return Ok(());
         }
-        Err(self.failure(&format!(
+        Err(Error::TooLargeForModel(self.described(&format!(
             "the request is about {estimate} tokens, more than the model's {}-token context, so egregore did not start \
              the model",
             self.context_size
-        )))
+        ))))
     }
 
     fn run(&self, line: String) -> Result<Finished> {
@@ -185,7 +185,11 @@ impl ChorusDecideAdapter {
     }
 
     fn failure(&self, detail: &str) -> Error {
-        Error::Classifier(format!("local decision model `{}` ({}): {detail}", self.name, self.model_path.display()))
+        Error::Classifier(self.described(detail))
+    }
+
+    fn described(&self, detail: &str) -> String {
+        format!("local decision model `{}` ({}): {detail}", self.name, self.model_path.display())
     }
 }
 

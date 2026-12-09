@@ -11,6 +11,8 @@ If the GitHub issue has open questions, ambiguity, or unexpected complexity, sto
 
 If you are not already in a task worktree, open one under `.agents/worktrees` off the remote default branch (`master` or `main`). When started inside an existing task worktree and branch (such as by `egregore run`), stay in that worktree and on that branch, and open one pull request for the issue rather than splitting and stacking.
 
+Review triage size limits, `max_diff_lines` and the decision model's context, are hold reasons for the maintainer, not targets. Never split, trim, compress, or restack a change to fit them, and never propose doing so. A size hold means the maintainer reviews the change as it is, so leave the pull request alone.
+
 Ensure the GitHub issue carries `egregore:in-progress` while you work on it.
 
 Begin with `branch-standards` (unless a branch already exists), follow `commit-standards` for commits, verify everything locally, and finish with `pr-authoring`.
