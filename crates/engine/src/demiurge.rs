@@ -377,8 +377,10 @@ watch_minutes = 15
         let communication = prompt.find("## Communication").expect("communication");
         assert!(communication < d1, "{prompt}");
         for servitor_report_rule in [
-            "Read routine lifecycle state (PR opens, pushes, merges, finishes) from `daemon.log`",
-            "only when stuck or departing from an acceptance criterion",
+            "Read routine lifecycle state (PR opens, pushes, merges, finishes, review triage verdicts) from `daemon.log`",
+            "Find departures from acceptance criteria in the pull request description and the diff",
+            "only when stuck.",
+            "that hold is the maintainer's review, so do not raise it to the operator as a decision",
         ] {
             assert!(prompt.contains(servitor_report_rule), "{prompt}");
         }
