@@ -9,7 +9,7 @@ use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::stall::{StallNotice, StallReport};
-use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
+use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
@@ -236,10 +236,17 @@ pub enum DaemonEvent<'a> {
         /// The issue's display form, such as `#12` or `OPS-7`.
         issue: &'a str,
     },
+    PrOpened {
+        opened: &'a PrOpened,
+    },
+    PrHeadMoved {
+        moved: &'a PrHeadMoved,
+    },
     CiChanged {
         repo: &'a RepoId,
         change: &'a PrCiChange,
-        previous: &'a str,
+        /// The CI summary key of the same head in the previous pass; `None` when the head moved.
+        previous: Option<&'a str>,
     },
     TriageChanged {
         repo: &'a RepoId,
@@ -511,13 +518,25 @@ impl DaemonEvent<'_> {
             Self::IssueUnlisted { repo, issue } => {
                 format!("{} is no longer listed among open egregore issues.", issue_key_ref(repo, issue))
             }
-            Self::CiChanged { repo, change, previous } => format!(
-                "CI on {repo} pull request #{} at {} is now {} (was {}).",
-                change.pr_number,
-                short_sha(&change.head_sha),
-                change.current.describe(),
-                HeadCi::describe_key(previous)
+            Self::PrOpened { opened } => describe_pr_opened(opened),
+            Self::PrHeadMoved { moved } => format!(
+                "Pull request #{} moved from {} to {}.",
+                moved.pr_number,
+                short_sha(&moved.from),
+                short_sha(&moved.to)
             ),
+            Self::CiChanged { repo, change, previous } => {
+                let now = format!(
+                    "CI on {repo} pull request #{} at {} is now {}",
+                    change.pr_number,
+                    short_sha(&change.head_sha),
+                    change.current.describe()
+                );
+                match previous {
+                    Some(previous) => format!("{now} (was {}).", HeadCi::describe_key(previous)),
+                    None => format!("{now}."),
+                }
+            }
             Self::TriageChanged { repo, pr_number, verdict } => {
                 format!("Review triage on {repo} pull request #{pr_number} is now {}", verdict.describe())
             }
@@ -721,6 +740,15 @@ fn describe_agent_change(change: &AgentStatusChange) -> String {
     }
 }
 
+fn describe_pr_opened(opened: &PrOpened) -> String {
+    let PrOpened { pr_number, head_ref, head_sha, issue } = opened;
+    let head = short_sha(head_sha);
+    match issue {
+        Some(issue) => format!("Pull request #{pr_number} ({head_ref}) opened at {head} for #{issue}."),
+        None => format!("Pull request #{pr_number} ({head_ref}) opened at {head}."),
+    }
+}
+
 fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
@@ -741,7 +769,9 @@ mod tests {
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::effect::PullRequestEvent;
     use crate::daemon::merge_queue::BranchUpdateNotice;
-    use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange};
+    use crate::daemon::world::{
+        AgentStatusChange, CiBaseline, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened,
+    };
     use crate::error::Error;
     use crate::labels::Priority;
     use crate::ports::{
@@ -856,7 +886,7 @@ mod tests {
             pr_number: 9,
             head_sha: "3f2a9c1d00".to_owned(),
             head_ref: "egregore/issue-9".to_owned(),
-            previous: Some("failed:https://ci.example/runs/1".to_owned()),
+            previous: CiBaseline::Head("failed:https://ci.example/runs/1".to_owned()),
             current: HeadCi::Failed(CiFailure {
                 workflow_name: "CI".to_owned(),
                 run_url: "https://ci.example/runs/2".to_owned(),
@@ -864,7 +894,8 @@ mod tests {
                 has_newer_run: false,
             }),
         };
-        let line = |previous| describe(&DaemonEvent::CiChanged { repo: &green, change: &change, previous });
+        let line =
+            |previous| describe(&DaemonEvent::CiChanged { repo: &green, change: &change, previous: Some(previous) });
 
         assert_eq!(
             line("failed:https://ci.example/runs/1"),
@@ -872,6 +903,51 @@ mod tests {
         );
         assert!(line("other:cancelled").ends_with("(was cancelled)."), "{}", line("other:cancelled"));
         assert!(line("unfinished").ends_with("(was unfinished)."), "{}", line("unfinished"));
+    }
+
+    #[test]
+    fn a_ci_change_on_a_moved_head_names_only_the_new_state() {
+        let green = repo("acme/green");
+        let change = PrCiChange {
+            pr_number: 167,
+            head_sha: "b8c019e0aa".to_owned(),
+            head_ref: "egregore/issue-148".to_owned(),
+            previous: CiBaseline::OtherHead,
+            current: HeadCi::Passed,
+        };
+
+        let line = describe(&DaemonEvent::CiChanged { repo: &green, change: &change, previous: None });
+
+        assert_eq!(line, "CI on acme/green pull request #167 at b8c019e is now passed.");
+    }
+
+    #[test]
+    fn an_opened_pull_request_names_its_branch_head_and_the_issue_it_closes() {
+        let opened = |issue| PrOpened {
+            pr_number: 168,
+            head_ref: "egregore/issue-148".to_owned(),
+            head_sha: "1a2b3c4d5e".to_owned(),
+            issue,
+        };
+
+        assert_eq!(
+            describe(&DaemonEvent::PrOpened { opened: &opened(Some(148)) }),
+            "Pull request #168 (egregore/issue-148) opened at 1a2b3c4 for #148."
+        );
+        assert_eq!(
+            describe(&DaemonEvent::PrOpened { opened: &opened(None) }),
+            "Pull request #168 (egregore/issue-148) opened at 1a2b3c4."
+        );
+    }
+
+    #[test]
+    fn a_moved_head_names_the_old_and_new_short_heads() {
+        let moved = PrHeadMoved { pr_number: 167, from: "7d1f6e0aa".to_owned(), to: "b8c019eaa".to_owned() };
+
+        assert_eq!(
+            describe(&DaemonEvent::PrHeadMoved { moved: &moved }),
+            "Pull request #167 moved from 7d1f6e0 to b8c019e."
+        );
     }
 
     #[test]
