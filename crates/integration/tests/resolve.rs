@@ -541,7 +541,7 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
     let hc_closed = std::fs::read_to_string(work.path.join("hc_closed")).expect("closed terminals");
     assert_eq!(hc_closed, "kill t-impl\nrm t-impl\n");
     let logged = logged_messages(&work.path).expect("daemon log").join("\n");
-    assert!(logged.contains("(branch egregore/issue-21) because its issue was closed as already solved."), "{logged}");
+    assert!(logged.contains("(branch egregore/issue-21) because its issue was closed as already solved, closing implement agent terminal t-impl (impl)."), "{logged}");
     let deleted: Vec<String> = github.requests().into_iter().filter(|r| r.method == "DELETE").map(|r| r.path).collect();
     assert_eq!(deleted, ["/repos/acme/app/issues/21/labels/egregore%3Ain-progress"]);
     assert_eq!(status_mentions_21(), Vec::<String>::new());

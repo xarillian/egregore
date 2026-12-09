@@ -15,7 +15,7 @@ use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::stall::StallReport;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
-use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, DaemonEvent, QueueStep};
+use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, QueueStep};
 use egregore_domain::demiurge::{DEMIURGE_REPORT_INSTRUCTION, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
@@ -198,20 +198,36 @@ impl Executor<'_> {
         repo: &RepoId,
         worktree: &ManagedWorktree,
         reason: CleanupReason,
-        terminals: &[String],
+        terminals: &[ClosedTerminal],
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
-        for address in terminals {
-            attempt("remove terminal", self.deps.launcher.kill_and_remove(address))?;
-        }
+        self.close_terminals(&worktree.path, terminals)?;
         let removed = self.deps.worktrees.remove_worktree(&project.path, &worktree.path, &worktree.branch);
         attempt("remove worktree", removed)?;
-        self.log(&DaemonEvent::WorktreeRemoved { worktree: &worktree.path, branch: &worktree.branch, reason })?;
+        self.log(&DaemonEvent::WorktreeRemoved {
+            worktree: &worktree.path,
+            branch: &worktree.branch,
+            reason,
+            closed: terminals,
+        })?;
         overlay.remove_worktree(repo, &worktree.path, terminals);
         summary.cleaned_worktrees.push(worktree.path.clone());
         Ok(Applied::Done)
+    }
+
+    /// Closes each terminal in order. A failure names the terminal and those already closed, then aborts the cleanup.
+    fn close_terminals(&self, worktree: &Path, terminals: &[ClosedTerminal]) -> Outcome<()> {
+        for (index, terminal) in terminals.iter().enumerate() {
+            let closed = self.deps.launcher.kill_and_remove(&terminal.address);
+            if let Err(error) = &closed {
+                let closed = &terminals[..index];
+                self.log(&DaemonEvent::TerminalCloseFailed { terminal, worktree, closed, error })?;
+            }
+            attempt("remove terminal", closed)?;
+        }
+        Ok(())
     }
 
     fn launch_agent(
