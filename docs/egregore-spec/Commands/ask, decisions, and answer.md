@@ -10,13 +10,13 @@ Agents ask the maintainer for decisions through `egregore ask <issue> --question
 
 `egregore decisions [--all] [--ledger <path>]` lists pending decisions oldest first, one line each with ID, project, issue, age, and question (`--all` includes answered decisions and their answers). `egregore decisions show <id> [--ledger <path>]` prints one decision in full.
 
-`egregore answer <id> <text> [--repo-path <path>] [--config <path>] [--ledger <path>]` records the answer and its timestamp, then sends one message with the decision ID, question, and answer to the asking terminal with `hc send`. If that terminal is gone, the command keeps the answer, marks the decision undelivered, and reports that outcome. Answering an already-answered decision fails and names when it was answered.
+`egregore answer <id> <text> [--ledger <path>]` records the answer and its timestamp, then sends one message with the decision ID, question, and answer to the asking terminal with `hc send`. If that terminal is gone, the command keeps the answer, marks the decision undelivered, and reports that outcome. Answering an already-answered decision fails and names when it was answered.
 
-While an issue has at least one pending decision, its tracker carries `egregore:awaiting-decision`. The first pending decision adds the label and the last answered decision removes it on GitHub, GitLab, and Linear (where the adapter creates the team label on first use without changing workflow state).
+The commands touch no tracker. The ledger holds each pending decision, and `egregore status` lists the issues with a pending decision from it.
 
 ## See also
 
 - [[Notifications and decisions]]
 - [[Demiurge]]
-- [[Labels]]
+- [[status]]
 - [[SQLite ledger]]
