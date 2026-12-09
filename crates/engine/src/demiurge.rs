@@ -399,7 +399,7 @@ watch_minutes = 15
             "Find departures in the pull request description and the diff",
             "only when stuck.",
             "would be surprised by what the software does",
-            "without an `egregore ask`, raise it as a decision",
+            "shows no `egregore ask` for it, raise it as a decision",
             "Never raise behavior added beyond the criteria",
         ] {
             assert!(prompt.contains(servitor_report_rule), "{prompt}");
