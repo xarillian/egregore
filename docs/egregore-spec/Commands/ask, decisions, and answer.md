@@ -6,7 +6,7 @@ tags: [egregore/commands]
 
 Commands: `egregore ask`, `egregore decisions`, and `egregore answer`
 
-Agents ask the maintainer for decisions through `egregore ask <issue> --question <text> --option <text> --option <text>... --recommendation <text> [--context <text>] [--repo-path <path>] [--ledger <path>]`. It requires `HC_TERMINAL_ID`, records the pending decision in the ledger with the project, issue, asking terminal, and timestamp, prints the decision ID, and returns immediately without waiting. Running outside an `hc` terminal fails.
+Agents ask the maintainer for decisions through `egregore ask <issue> --question <text> --option <text> --option <text>... --recommendation <text> [--context <text>] [--repo-path <path>] [--ledger <path>]`. It requires `HC_TERMINAL_ID`, records the pending decision in the ledger with the project, issue, asking terminal, and timestamp, prints the decision ID, and returns immediately without waiting. Running outside an `hc` terminal fails. Implementing and CI-repair agents ask only functional or product questions that the issue, its Decided section, and the specification leave open. They decide implementation details themselves and record them in the pull request description.
 
 `egregore decisions [--all] [--ledger <path>]` lists pending decisions oldest first, one line each with ID, project, issue, age, and question (`--all` includes answered decisions and their answers). `egregore decisions show <id> [--ledger <path>]` prints one decision in full.
 

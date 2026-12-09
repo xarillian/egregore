@@ -908,19 +908,29 @@ mod tests {
     }
 
     #[test]
-    fn kickoff_prompt_carries_all_decision_instructions() {
+    fn kickoff_prompt_reserves_egregore_ask_for_functional_questions() {
         let issue = issue();
 
         let prompt = kickoff(&issue, "").implement_prompt();
 
-        assert!(prompt.contains("ask about every decision it leaves open before writing code"), "{prompt}");
-        assert!(prompt.contains("`egregore ask 12"), "{prompt}");
-        assert!(prompt.contains("the moment a new decision comes up during the work, not at the end"), "{prompt}");
+        let decide = prompt.find("Make implementation choices yourself").expect("agent decides by default");
+        let ask = prompt
+            .find("`egregore ask 12 --question ... --option ... --option ... --recommendation ... --context ...`")
+            .expect("ask syntax");
+        assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(
-            prompt.contains("Keep working on parts the pending decision does not touch, and leave the part under decision alone until the answer arrives."),
+            prompt.contains("Record each non-obvious choice and its reason in the pull request description."),
             "{prompt}"
         );
-        assert!(prompt.contains("Record choices made on your own in the pull request description."), "{prompt}");
+        assert!(prompt.contains("ask only functional or product questions"), "{prompt}");
+        assert!(
+            prompt
+                .contains("a choice about user-facing behavior, scope, or a trade-off the maintainer would care about"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("keep working on the parts it does not touch"), "{prompt}");
+        assert!(!prompt.contains("ask about every decision"), "{prompt}");
+        assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
