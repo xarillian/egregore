@@ -77,12 +77,6 @@ enum Supersession {
     Unknown,
 }
 
-impl From<bool> for Supersession {
-    fn from(superseded: bool) -> Self {
-        if superseded { Self::Superseded } else { Self::Standing }
-    }
-}
-
 /// Returns whether a later `Review triage` status covers `run`. A failed status read is logged.
 fn review_status_supersedes(
     deps: &DaemonDeps<'_>,
@@ -91,7 +85,10 @@ fn review_status_supersedes(
     run: &FailedTriageRun,
 ) -> Result<Supersession> {
     match forge.commit_status(&run.head_sha, REVIEW_TRIAGE) {
-        Ok(status) => Ok(status.is_some_and(|status| status_supersedes_run(&status, run)).into()),
+        Ok(status) if status.as_ref().is_some_and(|status| status_supersedes_run(status, run)) => {
+            Ok(Supersession::Superseded)
+        }
+        Ok(_) => Ok(Supersession::Standing),
         Err(error) => {
             deps.log.record(&DaemonEvent::CallFailed {
                 repo: Some(repo),

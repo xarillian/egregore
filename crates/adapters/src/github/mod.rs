@@ -174,17 +174,14 @@ impl GitHubAdapter {
         Ok(())
     }
 
+    /// Removes `label` from the issue. A label the issue does not carry is already removed.
     fn remove_label(&self, number: u64, label: &str) -> Result<()> {
-        let _removed = self.remove_label_if_present(number, label)?;
-        Ok(())
-    }
-
-    fn remove_label_if_present(&self, number: u64, label: &str) -> Result<bool> {
         let encoded = crate::encode_path_segment(label);
         self.delete_if_present(&format!(
             "/repos/{}/{}/issues/{number}/labels/{encoded}",
             self.repo.owner, self.repo.name
         ))
+        .map(drop)
     }
 
     /// Sends a DELETE to `path` and returns whether it found something to delete.
@@ -491,9 +488,7 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
-        let number = Self::require_github_number(id)?;
-        self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
-        self.set_status(number, IssueStatus::Backlog)?;
+        self.set_stage(id, Stage::UnderSpecified)?;
 
         let mut body = String::from(FEEDBACK_MARKER);
         body.push_str(&format!(
@@ -505,7 +500,7 @@ impl IssueTracker for GitHubAdapter {
             body.push_str("\n- ");
             body.push_str(reason);
         }
-        self.upsert_feedback_comment(number, &body)
+        self.upsert_feedback_comment(Self::require_github_number(id)?, &body)
     }
 
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
@@ -524,21 +519,19 @@ impl IssueTracker for GitHubAdapter {
 
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
+        let status = IssueStatus::for_stage(stage).ok_or_else(|| {
+            Error::Tracker("GitHub holds no ready status; the daemon triages Todo issues at pickup".to_owned())
+        })?;
         match stage {
-            Stage::Ready => {
-                Err(Error::Tracker("GitHub holds no ready status; the daemon triages Todo issues at pickup".to_owned()))
-            }
             Stage::Closed => {
                 self.update_issue(number, &serde_json::json!({ "state": "closed" }))?;
-                Ok(IssueTransition::State { to: IssueStatus::Done.name().to_owned() })
+                Ok(IssueTransition::State { to: status.name().to_owned() })
             }
             Stage::UnderSpecified => {
                 self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
-                self.set_status(number, IssueStatus::Backlog)
+                self.set_status(number, status)
             }
-            Stage::Triage => self.set_status(number, IssueStatus::Todo),
-            Stage::InProgress => self.set_status(number, IssueStatus::InProgress),
-            Stage::InReview => self.set_status(number, IssueStatus::InReview),
+            Stage::Ready | Stage::Triage | Stage::InProgress | Stage::InReview => self.set_status(number, status),
         }
     }
 
@@ -579,7 +572,7 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
-        self.set_status(Self::require_github_number(id)?, IssueStatus::InProgress)
+        self.set_stage(id, Stage::InProgress)
     }
 
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {

@@ -86,25 +86,21 @@ mod tests {
         }
     }
 
-    fn pull_request_number(pr: Option<&OpenPullRequest>) -> Option<u64> {
-        pr.map(|pr| pr.number)
-    }
-
     #[test]
     fn a_linked_pull_request_wins_over_a_pull_request_on_the_same_head() {
         let open = [pr(7, "sha-a"), pr(8, "sha-b")];
 
         let found = run_pull_request(&run("pull_request_review", "sha-a", vec![8]), &open);
 
-        assert_eq!(pull_request_number(found), Some(8));
+        assert_eq!(found.map(|pr| pr.number), Some(8));
     }
 
     #[test]
     fn a_run_without_a_link_belongs_to_the_pull_request_on_its_head() {
         let open = [pr(7, "sha-a"), pr(8, "sha-b")];
 
-        assert_eq!(pull_request_number(run_pull_request(&run("workflow_run", "sha-b", Vec::new()), &open)), Some(8));
-        assert_eq!(pull_request_number(run_pull_request(&run("workflow_run", "sha-c", vec![9]), &open)), None);
+        assert_eq!(run_pull_request(&run("workflow_run", "sha-b", Vec::new()), &open).map(|pr| pr.number), Some(8));
+        assert_eq!(run_pull_request(&run("workflow_run", "sha-c", vec![9]), &open).map(|pr| pr.number), None);
     }
 
     #[test]

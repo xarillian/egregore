@@ -283,7 +283,7 @@ impl Reconciler for IssueReturn {
             }
             if let Observed::Fresh(open_prs) = &project.open_prs {
                 intents.extend(reclaim_intents(world, project, issues, open_prs, &mut moved));
-                if project.tracker.triages_at_pickup() {
+                if project.tracker.holds(Stage::InReview) {
                     intents.extend(review_intents(&project.repo, issues, open_prs, &moved));
                 }
             }
@@ -610,7 +610,7 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
 /// Returns whether `issue` in `project` may take a slot: at the stage its tracker picks issues up at, not marked ready
 /// by an untrusted actor, and neither reverted, sent back by issue triage, nor claimed earlier in this pass.
 #[must_use]
-pub fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
     issue.stage == project.tracker.pickup_stage()
         && issue.untrusted_ready_marker(&project.maintainer).is_none()
         && !world.is_issue_reverted(&project.repo, &issue.issue_id)

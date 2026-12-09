@@ -1149,11 +1149,10 @@ fn build_forge_with_machine(
     config: &ProjectConfig,
     machine: Option<&DaemonConfig>,
 ) -> Result<Box<dyn CodeForge>> {
-    let auth = match config.forge.kind {
-        ForgeKind::GitHub => Some(resolve_github_auth(machine.and_then(|m| m.github_app.as_ref()))?),
-        ForgeKind::GitLab => None,
-    };
-    build_forge_with_auth(repo_id, config, auth.as_ref())
+    match config.forge.kind {
+        ForgeKind::GitHub => Ok(Box::new(github_adapter(repo_id, machine)?)),
+        ForgeKind::GitLab => build_forge_with_auth(repo_id, config, None),
+    }
 }
 
 fn build_forge_with_auth(
@@ -1176,12 +1175,13 @@ fn build_forge_with_auth(
 }
 
 pub(crate) fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
-    let machine = load_optional_daemon_config(None).ok().flatten();
-    let auth = match config.tracker.kind {
-        TrackerKind::GitHub => Some(resolve_github_auth(machine.as_ref().and_then(|m| m.github_app.as_ref()))?),
-        TrackerKind::GitLab | TrackerKind::Linear => None,
-    };
-    build_tracker_with_auth(repo_id, config, auth.as_ref())
+    match config.tracker.kind {
+        TrackerKind::GitHub => {
+            let machine = load_optional_daemon_config(None).ok().flatten();
+            Ok(Box::new(github_adapter(repo_id, machine.as_ref())?))
+        }
+        TrackerKind::GitLab | TrackerKind::Linear => build_tracker_with_auth(repo_id, config, None),
+    }
 }
 
 fn build_tracker_with_auth(
@@ -1326,8 +1326,8 @@ fn diagnose_issue_statuses(
     github_adapter(&repo_id, machine).and_then(|github| github.issue_statuses()).map_err(|err| err.to_string())
 }
 
-/// Builds the GitHub adapter for the calls only GitHub has: issue statuses and retiring the stage labels.
-fn github_adapter(repo_id: &RepoId, machine: Option<&DaemonConfig>) -> Result<GitHubAdapter> {
+/// Builds the GitHub adapter, authenticating as the machine's GitHub App when it configures one.
+pub(crate) fn github_adapter(repo_id: &RepoId, machine: Option<&DaemonConfig>) -> Result<GitHubAdapter> {
     let auth = resolve_github_auth(machine.and_then(|m| m.github_app.as_ref()))?;
     Ok(GitHubAdapter::with_auth(repo_id.clone(), auth))
 }

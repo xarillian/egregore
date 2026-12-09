@@ -6,7 +6,7 @@ use serde::Deserialize;
 use egregore_domain::error::Result;
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::labels::EgregoreLabel;
-use egregore_domain::ports::CodeForge;
+use egregore_domain::ports::{CodeForge, Stage};
 
 use super::{GitHubAdapter, NamedNode, Nodes};
 
@@ -76,7 +76,7 @@ fn retired_label_names() -> impl Iterator<Item = &'static str> {
 fn retirement_status(labels: &[String], current: Option<IssueStatus>) -> Option<IssueStatus> {
     let carries = |label: EgregoreLabel| labels.iter().any(|name| name == label.name());
     if carries(EgregoreLabel::InProgress) {
-        let claimed = matches!(current, Some(IssueStatus::InProgress | IssueStatus::InReview));
+        let claimed = current.and_then(IssueStatus::stage).is_some_and(Stage::is_claimed);
         return (!claimed).then_some(IssueStatus::InProgress);
     }
     let offered = carries(EgregoreLabel::Implementation) || carries(EgregoreLabel::Triage);
