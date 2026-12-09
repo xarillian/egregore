@@ -386,6 +386,8 @@ watch_minutes = 15
             "Every 15 minutes, read `daemon.log`",
             "`egregore file` (no `--triage`)",
             "Unstick a servitor only for a mechanical fault",
+            "When a servitor dies",
+            "launch a fresh agent in that worktree to resume and finish the work without waiting to be asked",
         ] {
             assert!(prompt.contains(watch_rule), "{prompt}");
         }
