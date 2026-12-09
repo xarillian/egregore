@@ -1,9 +1,11 @@
 //! Runs a bare `egregore` against a fake `hc` and checks what it starts and what the maintainer is shown.
 
+mod isolated;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -52,7 +54,7 @@ impl Setup {
     }
 
     fn start(&self) -> io::Result<Output> {
-        Command::new(env!("CARGO_BIN_EXE_egregore"))
+        isolated::egregore(&self.0)
             .args(["start", "--config"])
             .arg(self.0.join("config.toml"))
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))

@@ -1,0 +1,23 @@
+//! Runs the binary under test with its home and every XDG base directory inside a test's scratch directory, so a test
+//! never reads the machine's egregore config, GitHub App key, or token caches, nor writes its ledger or logs.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::Command;
+
+/// Returns a command for the egregore binary under test whose home is `home`.
+pub(crate) fn egregore(home: &Path) -> Command {
+    binary(env!("CARGO_BIN_EXE_egregore"), home)
+}
+
+/// Returns a command for `program`, a copy of the binary under test, whose home is `home`.
+pub(crate) fn binary(program: impl AsRef<OsStr>, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_STATE_HOME", home.join(".local/state"));
+    command
+}

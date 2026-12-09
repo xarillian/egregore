@@ -1,5 +1,7 @@
 //! Runs `egregore run --once` and `egregore status` from different directories to check which projects each picks.
 
+mod isolated;
+
 use std::env;
 use std::fs;
 use std::io;
@@ -56,7 +58,7 @@ impl Scratch {
 
     /// Runs `egregore <args> --config <config> --ledger <scratch ledger>` from `cwd`.
     fn egregore(&self, cwd: &Path, args: &[&str], config: &Path) -> io::Result<Output> {
-        Command::new(env!("CARGO_BIN_EXE_egregore"))
+        isolated::egregore(&self.0)
             .args(args)
             .arg("--config")
             .arg(config)

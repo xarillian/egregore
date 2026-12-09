@@ -1,5 +1,7 @@
 //! Runs the `egregore lint` binary against a temporary checkout judged by a fake local decision model.
 
+mod isolated;
+
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -60,7 +62,7 @@ impl Checkout {
             checkout.root.join("chorus-decide").display()
         );
         checkout.write("config.toml", &machine)?;
-        checkout.write("xdg/egregore/config.toml", &machine)?;
+        checkout.write(".config/egregore/config.toml", &machine)?;
         Ok(checkout)
     }
 
@@ -118,7 +120,7 @@ impl Checkout {
 
     /// Builds `egregore lint` with no Jev key in reach, queueing for local models under `state`.
     fn lint_command(&self, extra: &[&str], state: &Path) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        let mut command = isolated::egregore(&self.root);
         command
             .args(["lint", "--repo-path"])
             .arg(self.root.join("repo"))
@@ -137,12 +139,10 @@ impl Checkout {
     fn preflight_hook(&self, body: &str) -> io::Result<Output> {
         let payload =
             serde_json::json!({ "cwd": self.root.join("repo"), "head_ref": "egregore/9-feature", "body": body });
-        Command::new(env!("CARGO_BIN_EXE_egregore"))
+        isolated::egregore(&self.root)
             .args(["hook", "claude", "preflight"])
             .arg(payload.to_string())
-            .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("HOME", &self.root)
             .env_remove("TYPESAFE_API_KEY")
             .output()
     }
@@ -153,15 +153,13 @@ impl Checkout {
     /// `open` takes no `--config`.
     fn open(&self, body: &str) -> io::Result<Output> {
         self.write("pr.md", body)?;
-        Command::new(env!("CARGO_BIN_EXE_egregore"))
+        isolated::egregore(&self.root)
             .args(["open", "xarillian/gl-app", "--title", "Add a feature", "--head", "egregore/9-feature"])
             .arg("--body-file")
             .arg(self.root.join("pr.md"))
             .arg("--repo-path")
             .arg(self.root.join("repo"))
-            .env("XDG_CONFIG_HOME", self.root.join("xdg"))
             .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("HOME", &self.root)
             .env("GITLAB_TOKEN", "gl-tok")
             .env_remove("TYPESAFE_API_KEY")
             .output()
