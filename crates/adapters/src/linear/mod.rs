@@ -13,8 +13,8 @@ use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueStageState,
-    IssueTracker, IssueTransition, RepoId, SentBackBy, TrackerIssue,
+    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
+    IssueTransition, RepoId, SentBackBy, TrackerIssue,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -261,15 +261,6 @@ impl LinearAdapter {
                 labels { nodes { name } }
                 comments { nodes { body createdAt user { name app } } }
                 inverseRelations { nodes { type issue { identifier state { type } } } }
-                history(last: 25) {
-                  nodes {
-                    createdAt
-                    fromState { name }
-                    toState { name }
-                    actor { id name displayName email app }
-                    botActor { name type subType }
-                  }
-                }
                 team { id key states { nodes { id name type } } }
               }
             }
@@ -664,29 +655,10 @@ impl IssueTracker for LinearAdapter {
         self.create_comment(&raw, note)
     }
 
-    fn move_issue_labels(
-        &self,
-        id: &IssueId,
-        _removed: &[EgregoreLabel],
-        _added: &[EgregoreLabel],
-    ) -> Result<IssueTransition> {
-        Err(Error::Tracker(format!("Linear issue {id} moves by workflow state, not by stage labels")))
-    }
-
-    fn stage(&self, id: &IssueId) -> Result<IssueStageState> {
-        let identifier = Self::require_identifier(id)?;
-        let raw = self.fetch_raw_issue(identifier)?;
-        let stage = self.stage_for_state(&raw.state.name).ok_or_else(|| {
-            Error::Tracker(format!("Linear issue `{identifier}` is in unmapped state `{}`", raw.state.name))
-        })?;
-        let (actor, previous_stage) = self.stage_transition_from_history(&raw.state.name, &raw.history.nodes);
-        Ok(IssueStageState { stage, actor, previous_stage })
-    }
-
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        let target_name = self.state_name_for_stage(stage);
+        let target_name = self.state_name_for_stage(stage)?;
         if raw.team.states.nodes.iter().any(|state| state.name == target_name) {
             self.move_to_state(&raw, target_name)?;
             return Ok(IssueTransition::State { to: target_name.to_owned() });
@@ -712,7 +684,7 @@ impl IssueTracker for LinearAdapter {
     fn revert_stage(&self, id: &IssueId, to: Stage, note: &str) -> Result<IssueTransition> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        let target_name = self.state_name_for_stage(to);
+        let target_name = self.state_name_for_stage(to)?;
         self.move_to_state(&raw, target_name)?;
         self.create_comment(&raw, note)?;
         Ok(IssueTransition::State { to: target_name.to_owned() })
@@ -782,34 +754,6 @@ impl IssueTracker for LinearAdapter {
             .ok_or_else(|| Error::Tracker("Linear issueCreate returned no identifier".to_owned()))?;
         Ok(IssueId::Linear(ident))
     }
-
-    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-        let identifier = Self::require_identifier(id)?;
-        let raw = self.fetch_raw_issue(identifier)?;
-        let label = self.team_label_id(&raw, EgregoreLabel::AwaitingDecision.spec())?;
-        let mut input = serde_json::Map::new();
-        input.insert("addedLabelIds".to_owned(), serde_json::json!([label]));
-        self.send_issue_update(
-            &raw,
-            &input,
-            &format!("adding `{}` to {}", EgregoreLabel::AwaitingDecision.name(), raw.identifier),
-        )
-    }
-
-    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-        let identifier = Self::require_identifier(id)?;
-        let raw = self.fetch_raw_issue(identifier)?;
-        let Some(label) = self.find_team_label_id(&raw, EgregoreLabel::AwaitingDecision.name())? else {
-            return Ok(());
-        };
-        let mut input = serde_json::Map::new();
-        input.insert("removedLabelIds".to_owned(), serde_json::json!([label]));
-        self.send_issue_update(
-            &raw,
-            &input,
-            &format!("removing `{}` from {}", EgregoreLabel::AwaitingDecision.name(), raw.identifier),
-        )
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -845,8 +789,6 @@ struct RawLinearIssue {
     labels: Nodes<NamedNode>,
     comments: Nodes<RawLinearComment>,
     inverse_relations: Nodes<RawInverseRelation>,
-    #[serde(default)]
-    history: Nodes<RawIssueHistory>,
     team: RawTeam,
 }
 
@@ -978,13 +920,14 @@ impl LinearAdapter {
         }
     }
 
-    fn state_name_for_stage(&self, stage: Stage) -> &str {
+    fn state_name_for_stage(&self, stage: Stage) -> Result<&str> {
         match stage {
-            Stage::Triage => &self.states.triage,
-            Stage::UnderSpecified => &self.states.not_ready,
-            Stage::Ready => &self.states.ready,
-            Stage::InProgress => &self.states.claimed,
-            Stage::Closed => &self.states.closed,
+            Stage::Triage => Ok(&self.states.triage),
+            Stage::UnderSpecified => Ok(&self.states.not_ready),
+            Stage::Ready => Ok(&self.states.ready),
+            Stage::InProgress => Ok(&self.states.claimed),
+            Stage::InReview => Err(Error::Tracker("Linear holds no review stage".to_owned())),
+            Stage::Closed => Ok(&self.states.closed),
         }
     }
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::gitlab::GitLabAdapter;
-use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
+use egregore_domain::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::DecisionConfig;
 use egregore_domain::ports::CodeForge;
@@ -21,7 +21,7 @@ use support::{
 };
 
 #[test]
-fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
+fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_label() {
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/xarillian/egregore/labels?per_page=100") => (
             200,
@@ -51,17 +51,18 @@ fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
         format!("{}/graphql", server.base_url),
         "tok",
     );
-    let report = sync_labels(&forge).expect("sync");
+    let report = sync_labels(&forge, TrackerKind::GitHub).expect("sync");
 
-    assert_eq!(report.unchanged_labels, vec!["egregore:triage"]);
+    assert!(report.unchanged_labels.is_empty(), "{:?}", report.unchanged_labels);
     assert_eq!(report.updated_labels, vec!["p0"]);
-    assert_eq!(report.created_labels.len(), 9);
+    assert_eq!(report.created_labels.len(), 6);
     assert!(report.created_labels.iter().any(|name| name == "egregore:duplicate"), "{:?}", report.created_labels);
-    assert!(
-        report.created_labels.iter().any(|name| name == "egregore:awaiting-decision"),
-        "{:?}",
-        report.created_labels
-    );
+    let touched: Vec<String> =
+        server.requests().into_iter().filter(|req| req.method != "GET").map(|req| req.body).collect();
+    for retired in ["egregore:triage", "egregore:implementation", "egregore:in-progress", "egregore:awaiting-decision"]
+    {
+        assert!(!touched.iter().any(|body| body.contains(retired)), "sync wrote {retired}: {touched:?}");
+    }
     let created: Vec<serde_json::Value> = server
         .requests()
         .into_iter()
@@ -86,11 +87,12 @@ fn write_workflow_stubs_generates_reusable_workflow_callers() {
     let stub = std::fs::read_to_string(repo.path.join(".github/workflows/egregore.yml")).expect("read workflow stub");
     let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stub).expect("valid workflow yaml");
     let jobs = parsed.get("jobs").expect("jobs key");
-    assert!(jobs.get("issue-triage").is_some(), "missing issue-triage job: {stub}");
     assert!(jobs.get("review-triage").is_some(), "missing review-triage job: {stub}");
-    assert!(stub.contains("xarillian/egregore/.github/workflows/issue-triage.yml@v0.1.0"));
+    assert!(jobs.get("issue-triage").is_none(), "the daemon triages issues, so no workflow does: {stub}");
+    assert!(parsed["on"].get("issues").is_none(), "no issue event should start a workflow: {stub}");
     assert!(stub.contains("xarillian/egregore/.github/workflows/review-triage.yml@v0.1.0"));
-    assert!(stub.contains("egregore:triage"));
+    assert!(!stub.contains("issue-triage.yml"));
+    assert!(!stub.contains("egregore:triage"));
     assert!(!stub.contains("egregore:bypass"));
 }
 
@@ -103,24 +105,22 @@ fn stub_triage_environments(manifest: &str) -> Result<Vec<serde_yaml_ng::Value>,
 
     let stub = std::fs::read_to_string(repo.path.join(".github/workflows/egregore.yml"))?;
     let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stub)?;
-    Ok(["issue-triage", "review-triage"]
-        .iter()
-        .map(|job| parsed["jobs"][*job]["with"]["environment"].clone())
-        .collect())
+    let jobs = parsed["jobs"].as_mapping().ok_or("the workflow stub has no jobs")?;
+    Ok(jobs.values().map(|job| job["with"]["environment"].clone()).collect())
 }
 
 #[test]
-fn workflow_stub_passes_the_manifest_triage_environment_to_both_jobs() {
+fn workflow_stub_passes_the_manifest_triage_environment_to_review_triage() {
     let environments = stub_triage_environments("[triage]\nenvironment = \"Classifier Keys\"\n").expect("stub renders");
 
-    assert_eq!(environments, vec![serde_yaml_ng::Value::from("Classifier Keys"); 2]);
+    assert_eq!(environments, vec![serde_yaml_ng::Value::from("Classifier Keys")]);
 }
 
 #[test]
 fn workflow_stub_defaults_to_the_triage_environment_without_a_manifest_name() {
     let environments = stub_triage_environments("default_branch = \"main\"\n").expect("stub renders");
 
-    assert_eq!(environments, vec![serde_yaml_ng::Value::from("Triage"); 2]);
+    assert_eq!(environments, vec![serde_yaml_ng::Value::from("Triage")]);
 }
 
 #[test]

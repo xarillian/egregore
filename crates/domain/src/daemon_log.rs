@@ -9,14 +9,14 @@ use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
-use crate::daemon::triage_runs::RunSubject;
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentStage, FailedTriageRun, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind, RepoId,
-    SpecReviewOutcome, Stage, StatusVerdict,
+    AgentStage, FailedTriageRun, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind,
+    OpenPullRequest, RepoId, SpecReviewOutcome, Stage, StatusVerdict,
 };
+use crate::triage::IssueTriageOutcome;
 
 /// One action, outcome, or observed change of a daemon pass, written as one line of `daemon.log`.
 #[derive(Debug)]
@@ -190,12 +190,17 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         removed: &'a [String],
     },
-    IssueRelabelled {
+    IssueMoved {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
         pr_number: u64,
         cause: PullRequestEvent,
         transition: &'a IssueTransition,
+    },
+    IssueTriaged {
+        repo: &'a RepoId,
+        issue_id: &'a IssueId,
+        outcome: &'a IssueTriageOutcome,
     },
     IssueWaiting {
         repo: &'a RepoId,
@@ -282,7 +287,7 @@ pub enum DaemonEvent<'a> {
     TriageRunFailed {
         repo: &'a RepoId,
         run: &'a FailedTriageRun,
-        subject: RunSubject<'a>,
+        pr: &'a OpenPullRequest,
         /// First error line of the run's log, when the forge provides one.
         error: Option<&'a str>,
         /// `Review triage` status already on the head the run judged.
@@ -523,9 +528,10 @@ impl DaemonEvent<'_> {
             Self::IssueReleased { repo, issue_id, removed } => {
                 format!("Released closed {}: removed {}.", issue_ref(repo, issue_id), removed.join(", "))
             }
-            Self::IssueRelabelled { repo, issue_id, pr_number, cause, transition } => {
-                describe_relabel(&issue_ref(repo, issue_id), *pr_number, *cause, transition)
+            Self::IssueMoved { repo, issue_id, pr_number, cause, transition } => {
+                describe_move(&issue_ref(repo, issue_id), *pr_number, *cause, transition)
             }
+            Self::IssueTriaged { repo, issue_id, outcome } => describe_triage(&issue_ref(repo, issue_id), outcome),
             Self::IssueWaiting { repo, issue_id, title, reason } => {
                 format!("Waiting: {} \"{title}\": {reason}.", issue_ref(repo, issue_id))
             }
@@ -536,11 +542,11 @@ impl DaemonEvent<'_> {
                 )
             }
             Self::IssueSkipped { repo, issue_id, marked_ready_by } => format!(
-                "Skipped {} because {marked_ready_by}, not the maintainer or issue triage, moved it to ready.",
+                "Skipped {} because {marked_ready_by}, not the maintainer, moved it to ready.",
                 issue_ref(repo, issue_id)
             ),
             Self::IssueStageReverted { repo, issue_id, actor, target } => format!(
-                "Reverted {} to {} because {actor}, not the maintainer or issue triage, moved it to ready.",
+                "Reverted {} to {} because {actor}, not the maintainer, moved it to ready.",
                 issue_ref(repo, issue_id),
                 target.as_str()
             ),
@@ -589,14 +595,9 @@ impl DaemonEvent<'_> {
                 format!("Review triage on {repo} pull request #{pr_number} is now {}", verdict.describe())
             }
             Self::AgentStateChanged { change } => describe_agent_change(change),
-            Self::TriageRunFailed { repo, run, subject, error, verdict } => describe_failed_triage_run(
-                repo,
-                run,
-                *subject,
-                &local_time(run.created_at_epoch_secs),
-                *error,
-                *verdict,
-            ),
+            Self::TriageRunFailed { repo, run, pr, error, verdict } => {
+                describe_failed_triage_run(repo, run, pr, &local_time(run.created_at_epoch_secs), *error, *verdict)
+            }
             Self::TriageRunsUnsupported { repo } => {
                 format!("{repo} is on GitLab, where the daemon does not report failed triage runs.")
             }
@@ -743,10 +744,11 @@ fn describe_claim(issue: &str, transition: &IssueTransition) -> String {
     }
 }
 
-fn describe_relabel(issue: &str, pr_number: u64, cause: PullRequestEvent, transition: &IssueTransition) -> String {
+fn describe_move(issue: &str, pr_number: u64, cause: PullRequestEvent, transition: &IssueTransition) -> String {
     let event = match cause {
         PullRequestEvent::ClosedUnmerged => "closed without merging",
         PullRequestEvent::Reopened => "reopened",
+        PullRequestEvent::AwaitsReview => "waits for review",
     };
     let because = format!("because pull request #{pr_number} {event}");
     match transition {
@@ -754,6 +756,15 @@ fn describe_relabel(issue: &str, pr_number: u64, cause: PullRequestEvent, transi
             format!("Relabelled {issue} {because}: {}.", describe_labels(removed, added))
         }
         IssueTransition::State { to } => format!("Moved {issue} to {to} {because}."),
+    }
+}
+
+fn describe_triage(issue: &str, outcome: &IssueTriageOutcome) -> String {
+    match outcome {
+        IssueTriageOutcome::Ready => format!("Issue triage passed {issue}."),
+        IssueTriageOutcome::NotReady(reasons) => {
+            format!("Issue triage sent {issue} back to the maintainer: {}.", one_line(&reasons.join("; ")))
+        }
     }
 }
 
@@ -825,16 +836,13 @@ fn describe_usage_limit_pause(
 fn describe_failed_triage_run(
     repo: &RepoId,
     run: &FailedTriageRun,
-    subject: RunSubject<'_>,
+    pr: &OpenPullRequest,
     created_at: &str,
     error: Option<&str>,
     verdict: Option<&StatusVerdict>,
 ) -> String {
-    let subject = match subject {
-        RunSubject::PullRequest(pr) => format!("{repo} pull request #{}", pr.number),
-        RunSubject::Issue(issue) => issue_ref(repo, &issue.issue_id),
-    };
-    let failed = format!("{} on {subject} failed in {} (created {created_at})", run.job().name(), run.url);
+    let failed =
+        format!("Review triage on {repo} pull request #{} failed in {} (created {created_at})", pr.number, run.url);
     let failed = match error {
         Some(error) => format!("{failed}: {}", one_line(error)),
         None => failed,
@@ -881,7 +889,6 @@ mod tests {
     use crate::daemon::roles::Role;
     use crate::daemon::slots::{HoldReason, SkippedEntry};
     use crate::daemon::stall::{LabelledAgent, UsageLimitPause, Work};
-    use crate::daemon::triage_runs::RunSubject;
     use crate::daemon::world::{
         AgentStatusChange, CiBaseline, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened,
     };
@@ -891,6 +898,7 @@ mod tests {
         AgentStage, CiFailure, CommentKind, CommentTarget, FailedTriageRun, ForgeComment, HeadCi, HeldMessage, IssueId,
         IssueTransition, LabelChangeKind, Mergeability, OpenPullRequest, RepoId, StatusVerdict, UsageLimit,
     };
+    use crate::triage::IssueTriageOutcome;
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("slug")
@@ -1060,15 +1068,8 @@ mod tests {
             pull_requests: Vec::new(),
             created_at_epoch_secs: 1_700,
         };
-        let line = |error| {
-            describe(&DaemonEvent::TriageRunFailed {
-                repo: &green,
-                run: &run,
-                subject: RunSubject::PullRequest(&pr),
-                error,
-                verdict: None,
-            })
-        };
+        let line =
+            |error| describe(&DaemonEvent::TriageRunFailed { repo: &green, run: &run, pr: &pr, error, verdict: None });
 
         assert_eq!(
             line(Some("Error: the diff is too large.\n  Split it.")),
@@ -1567,7 +1568,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relabel_names_the_pull_request_event_and_drops_an_empty_added_clause() {
+    fn an_issue_move_names_the_pull_request_event_and_drops_an_empty_added_clause() {
         let app = repo("acme/app");
         let returned = IssueTransition::Labels {
             removed: vec!["egregore:in-progress".to_owned()],
@@ -1579,8 +1580,9 @@ mod tests {
             added: vec!["egregore:in-progress".to_owned()],
         };
         let state = IssueTransition::State { to: "Todo".to_owned() };
+        let review = IssueTransition::State { to: "In review".to_owned() };
         let relabelled = |cause, transition| {
-            describe(&DaemonEvent::IssueRelabelled {
+            describe(&DaemonEvent::IssueMoved {
                 repo: &app,
                 issue_id: &IssueId::GitHub(53),
                 pr_number: 74,
@@ -1607,6 +1609,23 @@ mod tests {
             relabelled(PullRequestEvent::Reopened, &state),
             "Moved acme/app#53 to Todo because pull request #74 reopened."
         );
+        assert_eq!(
+            relabelled(PullRequestEvent::AwaitsReview, &review),
+            "Moved acme/app#53 to In review because pull request #74 waits for review."
+        );
+    }
+
+    #[test]
+    fn a_triaged_issue_names_whether_it_passed_or_each_reason_it_went_back() {
+        let app = repo("acme/app");
+        let triaged =
+            |outcome| describe(&DaemonEvent::IssueTriaged { repo: &app, issue_id: &IssueId::GitHub(53), outcome });
+
+        assert_eq!(triaged(&IssueTriageOutcome::Ready), "Issue triage passed acme/app#53.");
+        assert_eq!(
+            triaged(&IssueTriageOutcome::NotReady(vec!["No acceptance criteria.".to_owned(), "Too broad".to_owned()])),
+            "Issue triage sent acme/app#53 back to the maintainer: No acceptance criteria.; Too broad."
+        );
     }
 
     #[test]
@@ -1617,10 +1636,7 @@ mod tests {
             marked_ready_by: "mallory",
         });
 
-        assert_eq!(
-            skipped,
-            "Skipped acme/green#12 because mallory, not the maintainer or issue triage, moved it to ready."
-        );
+        assert_eq!(skipped, "Skipped acme/green#12 because mallory, not the maintainer, moved it to ready.");
     }
 
     #[test]
@@ -1641,8 +1657,7 @@ mod tests {
 
         assert_eq!(
             reverted,
-            "Reverted acme/green#12 to triage because egregore-servitor[bot], not the maintainer or issue triage, \
-             moved it to ready."
+            "Reverted acme/green#12 to triage because egregore-servitor[bot], not the maintainer, moved it to ready."
         );
         assert_eq!(
             reapproval,

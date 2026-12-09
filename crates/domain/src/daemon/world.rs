@@ -580,6 +580,10 @@ pub struct PassOverlay {
     pub messaged_terminals: BTreeSet<String>,
     pub claimed_issues: BTreeSet<(RepoId, IssueId)>,
     pub reverted_issues: BTreeSet<(RepoId, IssueId)>,
+    /// Offered issues that passed issue triage in this pass and wait for dispatch to claim them.
+    pub passed_triage: BTreeSet<(RepoId, IssueId)>,
+    /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
+    pub sent_back: BTreeSet<(RepoId, IssueId)>,
     pub cooling_harnesses: BTreeSet<String>,
     pub taken_terminal_names: BTreeSet<String>,
     pub handled_comments: BTreeSet<EffectKey>,
@@ -644,6 +648,16 @@ impl PassOverlay {
     /// Records that this pass claimed `issue_id` on `repo`.
     pub fn claim_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
         self.claimed_issues.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that `issue_id` in `repo` passed issue triage in this pass.
+    pub fn pass_triage(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.passed_triage.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that issue triage sent `issue_id` in `repo` back to the maintainer in this pass.
+    pub fn send_back(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.sent_back.insert((repo.clone(), issue_id.clone()));
     }
 
     /// Records that this pass reverted an unauthorized move to `Ready` on `issue_id` in `repo`.
@@ -817,6 +831,18 @@ impl<'a> WorldView<'a> {
     #[must_use]
     pub fn is_issue_claimed(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
         self.overlay.claimed_issues.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether `issue_id` in `repo` passed issue triage earlier in this pass.
+    #[must_use]
+    pub fn passed_triage(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.passed_triage.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether issue triage sent `issue_id` in `repo` back to the maintainer earlier in this pass.
+    #[must_use]
+    pub fn was_sent_back(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.sent_back.contains(&(repo.clone(), issue_id.clone()))
     }
 
     /// Returns whether `issue_id` in `repo` had an unauthorized `Ready` stage reverted earlier in this pass.

@@ -385,7 +385,13 @@ fn a_server_that_never_serves_refuses_the_demiurge_without_a_cooldown() -> TestR
     let launcher = StrataLauncher::new(&herdr, config.strata.clone(), machine.server(plenty_of_ram));
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&machine.dir.path)?;
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let ctx = PassContext { daemon_cwd: Some(&machine.dir.path), ..PassContext::default() };
 
     let refusal = run_pass_with_context(&config, &[], &deps, 14, 10_000, &ctx).expect_err("refused").to_string();

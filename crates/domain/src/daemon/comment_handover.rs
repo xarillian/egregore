@@ -520,7 +520,8 @@ mod tests {
             | Effect::LaunchAgent(_)
             | Effect::ClaimIssue { .. }
             | Effect::RemoveIssueLabels { .. }
-            | Effect::MoveIssueLabels(_)
+            | Effect::MoveIssueStage(_)
+            | Effect::TriageIssue { .. }
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }

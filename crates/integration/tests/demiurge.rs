@@ -64,7 +64,7 @@ fn minimal_github_server() -> std::io::Result<MockServer> {
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/pulls") || p.contains("/issues?state=closed") || p.contains("/comments") => {
             (200, "[]".to_owned())
         }
@@ -110,7 +110,13 @@ fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone(
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     // 1. Without [demiurge], nothing launches.
     let no_demiurge =
@@ -188,7 +194,13 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
     run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass with fallback");
@@ -228,8 +240,13 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
     );
     let pre_ledger = SqliteLedger::open_in_memory().expect("pre ledger");
     pre_ledger.set_model_cooldown("antigravity", "gemini-pro-orchestrator-neon", 50_000, "quota").expect("pre cool");
-    let pre_deps =
-        DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &pre_launcher, ledger: &pre_ledger, log: &log };
+    let pre_deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &pre_launcher,
+        ledger: &pre_ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     run_pass_with_context(&cfg, &[], &pre_deps, 14, 10_000, &ctx).expect("pre-cooled pass");
     let pre_runs = fs::read_to_string(&pre_cooled_runs).expect("pre runs");
     assert!(!pre_runs.contains("gemini-pro-orchestrator-neon"), "{pre_runs}");
@@ -250,8 +267,13 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         Duration::from_millis(15),
     );
     let slow_ledger = SqliteLedger::open_in_memory().expect("slow ledger");
-    let slow_deps =
-        DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &slow_launcher, ledger: &slow_ledger, log: &log };
+    let slow_deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &slow_launcher,
+        ledger: &slow_ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let claude_cfg = DaemonConfig::parse("[demiurge]\nharness = \"claude\"\n").expect("claude cfg");
     let err = run_pass_with_context(&claude_cfg, &[], &slow_deps, 14, 20_000, &ctx).expect_err("timeout fails pass");
     assert!(err.to_string().contains("did not start"), "{err}");
@@ -286,7 +308,13 @@ fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model(
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
     run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("daytime pass");
@@ -336,7 +364,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
                 serde_json::json!({
                     "data": { "repository": { "issue": {
                         "number": 5, "title": "Spec gated", "body": current,
-                        "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:in-progress" }] },
+                        "status": { "name": "In progress" },
+                        "labels": { "nodes": [{ "name": "p0" }] },
                         "blockedBy": { "nodes": [] }, "comments": { "nodes": [] }
                     } } }
                 })
@@ -360,12 +389,13 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
-                "data": { "repository": { "issues": { "nodes": [{
+                "data": { "search": { "nodes": [{
                     "number": 5, "title": "Spec gated", "createdAt": "2026-12-01T00:00:00Z",
                     "issueType": { "name": "Feature" },
-                    "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:in-progress" }] },
+                    "status": { "name": "In progress" },
+                    "labels": { "nodes": [{ "name": "p0" }] },
                     "blockedBy": { "nodes": [] }
-                }] } } }
+                }] } }
             })
             .to_string(),
         ),
@@ -403,7 +433,13 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
 
     let issue_id = IssueId::GitHub(5);
@@ -441,6 +477,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         launcher: &launcher,
         ledger: &ledger_timeout,
         log: &log_timeout,
+        decision_model: &|_| Ok(None),
     };
     ledger_timeout
         .record_effect(
@@ -492,7 +529,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
                 (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
             }
-            ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
             ("GET", p)
                 if p.contains("/pulls?state=closed")
                     || p.contains("/issues?state=closed")
@@ -555,7 +592,6 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
     let opts = vec!["Use SQLite".to_owned(), "Use JSON".to_owned()];
     let notifiers: [&dyn Notifier; 2] = [&discord, &herdr];
     let ask_out = ask_decision_and_notify(
-        &adapter,
         &ledger,
         Some(&launcher),
         &notifiers,
@@ -578,7 +614,6 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
 
     // ask_decision_and_notify succeeds with no launcher and no notifiers.
     let quiet_ask = ask_decision_and_notify(
-        &adapter,
         &ledger,
         None,
         &[],
@@ -600,7 +635,13 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
 
     let reqs_before_poll = discord_requests.lock().expect("lock").len();
     let cfg = DaemonConfig::parse("").expect("cfg");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let reader: &dyn DecisionReplyReader = &discord;
     let ctx = PassContext { daemon_cwd: Some(&work.path), reply_reader: Some(reader), ..PassContext::default() };
     run_pass_with_context(&cfg, &projects, &deps, 14, 200, &ctx).expect("poll pass");

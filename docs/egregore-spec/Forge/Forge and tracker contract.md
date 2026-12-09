@@ -30,11 +30,25 @@ GitLab runs triage in `.gitlab-ci.yml` pipelines, and Egregore does not read the
 
 ## Stage
 
-Each issue has exactly one stage: `Triage`, `UnderSpecified`, `Ready`, `InProgress`, or `Closed`. GitHub and GitLab store the stage as one of the mutually exclusive labels `egregore:triage`, `egregore:under-specified`, `egregore:implementation`, and `egregore:in-progress`, and store `Closed` as the closed issue. Linear stores the stage as the workflow state that `[tracker]` names for it (see [[Project manifest]]). Every tracker reports the stage together with the actor who last set it and the stage before it. GitHub reads both from the issue's label events, GitLab from `resource_label_events`, and Linear from the issue history.
+Each issue has exactly one stage: `Triage`, `UnderSpecified`, `Ready`, `InProgress`, `InReview`, or `Closed`.
 
-A move to `Ready` stands only when the maintainer made it, or when issue triage made it as `github-actions[bot]` on GitHub. The maintainer is `[tracker] maintainer` when set, or the repository owner. When anyone else, the agent identity included, moves an issue to `Ready`, egregore moves the issue back to its previous stage, or to `Triage` when the previous stage was not `UnderSpecified`, and comments with the actor's name and the reason. On GitHub, `egregore triage issue-label` makes the revert when the label event arrives. On every tracker, the daemon's stage guard makes it on its next pass. The guard skips an issue whose history names no actor for the move.
+On GitHub, the stage is the issue's native status, the field GitHub shows on the issue (`status` and `setIssueStatus` in GraphQL). No GitHub Project is involved, and no `egregore:*` label carries a stage. The adapter matches statuses by name:
 
-The maintainer skips issue triage by moving the issue to `Ready`. On GitHub and GitLab, the maintainer applies `egregore:implementation`. On Linear, the maintainer moves the issue to the ready state.
+| GitHub status | Stage the adapter reads | Written for stage |
+|---|---|---|
+| Backlog | None. The daemon never lists the issue | `UnderSpecified`, together with the `egregore:under-specified` label |
+| Todo | `Triage` | `Triage` |
+| In progress | `InProgress` | `InProgress` |
+| In review | `InReview` | `InReview` |
+| Done, Not planned, Duplicate | None. Only closed issues hold them, and the daemon lists open issues | `Closed` closes the issue, and GitHub sets Done itself |
+
+GitHub has no status for `Ready`, and `set_stage(Ready)` returns a tracker error. An issue that passes triage stays in Todo, and the daemon claims it in the same pass (see [[Daemon reconcilers]]). GitHub records no actor or previous stage for a status change, so the adapter reports neither.
+
+GitLab stores the stage as one of the mutually exclusive labels `egregore:triage`, `egregore:under-specified`, `egregore:implementation`, and `egregore:in-progress`, and stores `Closed` as the closed issue. Linear stores the stage as the workflow state that `[tracker]` names for it (see [[Project manifest]]). GitLab and Linear never write `InReview`, and `set_stage(InReview)` returns a tracker error on both. They report the stage together with the actor who last set it and the stage before it. GitLab reads both from `resource_label_events`, and Linear from the issue history.
+
+On GitLab and Linear, a move to `Ready` stands only when the maintainer made it. The maintainer is `[tracker] maintainer` when set, or the repository owner. When anyone else, the agent identity included, moves an issue to `Ready`, the daemon's stage guard moves the issue back to its previous stage on its next pass, or to `Triage` when the previous stage was not `UnderSpecified`, and comments with the actor's name and the reason. The guard skips an issue whose history names no actor for the move. The maintainer skips issue triage on those trackers by moving the issue to `Ready`: applying `egregore:implementation` on GitLab, or moving the issue to the ready state on Linear.
+
+GitHub has no ready-move guard, because it has no `Ready` stage. Any issue in Todo can be triaged and picked up, whoever moved it there.
 
 ## See also
 

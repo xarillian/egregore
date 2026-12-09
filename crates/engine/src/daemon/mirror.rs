@@ -15,7 +15,7 @@ use egregore_domain::daemon::world::{
     LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, Resource, ResourceSet, SourceFailure,
     StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
 };
-use egregore_domain::daemon::{DaemonConfig, QueuedIssue, Stage};
+use egregore_domain::daemon::{DaemonConfig, QueuedIssue};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
@@ -518,7 +518,7 @@ fn load_ledger_snapshot(
             }
         }
         if let Some(issues) = project.issues.as_ref() {
-            for issue in issues.iter().filter(|issue| issue.stage == Stage::Ready) {
+            for issue in issues.iter().filter(|issue| issue.stage == project.tracker.pickup_stage()) {
                 let count = deps.check(
                     Some(&project.repo),
                     "count claim effects",
@@ -527,7 +527,7 @@ fn load_ledger_snapshot(
                 claim_episodes.insert((project.repo.clone(), issue.issue_id.clone()), count);
             }
             if project.spec_enabled {
-                for issue in issues.iter().filter(|issue| issue.stage == Stage::InProgress) {
+                for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
                     let key = (project.repo.clone(), issue.issue_id.clone());
                     match spec_progress(deps, &project.repo, &issue.issue_id)? {
                         SpecProgress::Unspecced(episode) => {

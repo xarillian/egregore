@@ -17,7 +17,7 @@ use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, wri
 
 const NOW: u64 = 1_796_601_600;
 
-fn issue_node(number: u64, title: &str, stage: &str, blockers: &[(u64, &str)]) -> serde_json::Value {
+fn issue_node(number: u64, title: &str, status: &str, blockers: &[(u64, &str)]) -> serde_json::Value {
     let blockers: Vec<_> = blockers
         .iter()
         .map(|(num, repo)| serde_json::json!({ "number": num, "state": "OPEN", "repository": { "nameWithOwner": repo } }))
@@ -27,7 +27,8 @@ fn issue_node(number: u64, title: &str, stage: &str, blockers: &[(u64, &str)]) -
         "title": title,
         "createdAt": format!("2026-12-0{}T00:00:00Z", number % 9 + 1),
         "issueType": null,
-        "labels": { "nodes": [{ "name": stage }] },
+        "status": { "name": status },
+        "labels": { "nodes": [] },
         "blockedBy": { "nodes": blockers }
     })
 }
@@ -182,16 +183,14 @@ esac
             200,
             serde_json::json!({
                 "data": {
-                    "repository": {
-                        "issues": {
-                            "nodes": [
-                                issue_node(5, "Add five", "egregore:in-progress", &[]),
-                                issue_node(7, "Half done", "egregore:in-progress", &[]),
-                                issue_node(8, "Never started", "egregore:in-progress", &[]),
-                                issue_node(10, "Blocked work", "egregore:implementation", &[(99, "xarillian/app"), (4, "xarillian/lib")]),
-                                issue_node(11, "Ready work", "egregore:implementation", &[]),
-                            ]
-                        }
+                    "search": {
+                        "nodes": [
+                            issue_node(5, "Add five", "In progress", &[]),
+                            issue_node(7, "Half done", "In review", &[]),
+                            issue_node(8, "Never started", "In progress", &[]),
+                            issue_node(10, "Blocked work", "Todo", &[(99, "xarillian/app"), (4, "xarillian/lib")]),
+                            issue_node(11, "Ready work", "Todo", &[]),
+                        ]
                     }
                 }
             })
@@ -220,7 +219,13 @@ esac
         HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = DaemonLogWriter::console_only(Vec::new());
-    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &worktrees,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
 
@@ -330,7 +335,13 @@ esac
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = DaemonLogWriter::console_only(Vec::new());
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
 
@@ -444,13 +455,11 @@ esac
             200,
             serde_json::json!({
                 "data": {
-                    "repository": {
-                        "issues": {
-                            "nodes": [
-                                issue_node(5, "Add five", "egregore:in-progress", &[]),
-                                issue_node(6, "Add six", "egregore:in-progress", &[]),
-                            ]
-                        }
+                    "search": {
+                        "nodes": [
+                            issue_node(5, "Add five", "In progress", &[]),
+                            issue_node(6, "Add six", "In review", &[]),
+                        ]
                     }
                 }
             })
@@ -488,7 +497,13 @@ esac
     };
     ledger.replace_held_messages("acme/app", &[held], NOW - 120).expect("seed held message");
     let log = DaemonLogWriter::console_only(Vec::new());
-    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &worktrees,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
 
@@ -531,29 +546,18 @@ fn status_shows_issues_awaiting_decision() {
     .expect("fake hc");
 
     let github = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
-            200,
-            serde_json::json!({ "workflow_runs": [] }).to_string(),
-        ),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
-        ),
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => {
+            (200, serde_json::json!({ "workflow_runs": [] }).to_string())
+        }
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+            (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+        }
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
                 "data": {
-                    "repository": {
-                        "issues": {
-                            "nodes": [{
-                                "number": 12,
-                                "title": "Choose storage",
-                                "createdAt": "2026-12-08T00:00:00Z",
-                                "issueType": null,
-                                "labels": { "nodes": [{ "name": "egregore:in-progress" }, { "name": "egregore:awaiting-decision" }] },
-                                "blockedBy": { "nodes": [] }
-                            }]
-                        }
+                    "search": {
+                        "nodes": [issue_node(12, "Choose storage", "In progress", &[])]
                     }
                 }
             })
@@ -595,7 +599,13 @@ fn status_shows_issues_awaiting_decision() {
         })
         .expect("record decision");
     let log = DaemonLogWriter::console_only(Vec::new());
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
 

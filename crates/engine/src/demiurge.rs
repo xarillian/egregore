@@ -235,18 +235,11 @@ pub fn poll_decision_replies(
             let Some(decision) = pending_by_id.get(&decision_id).copied() else {
                 continue;
             };
-            let Some(project) = projects.iter().find(|p| p.repo == decision.repo) else {
+            if !projects.iter().any(|p| p.repo == decision.repo) {
                 continue;
-            };
+            }
 
-            match answer_decision(
-                project.tracker,
-                deps.ledger,
-                deps.launcher,
-                decision_id,
-                &answer_text,
-                now_epoch_secs,
-            ) {
+            match answer_decision(deps.ledger, deps.launcher, decision_id, &answer_text, now_epoch_secs) {
                 Ok(_outcome) => {
                     answered_ids.insert(decision_id);
                     deps.log.record(&DaemonEvent::DecisionAnsweredFromChannel {
@@ -452,12 +445,10 @@ watch_minutes = 15
             assert!(prompt.contains(&format!("  - **{brief_part}:**")), "{prompt}");
         }
 
-        assert!(prompt.contains("apply `egregore:triage`"), "{prompt}");
+        assert!(prompt.contains("move the issue to Todo and let the daemon triage it"), "{prompt}");
 
         for guardrail in [
             "## Guardrails",
-            "**No unilateral triage skips:**",
-            "unless the operator explicitly tells you to force specific issues through",
             "**No approving pull requests:**",
             "**No merging or pushing to factory branches:**",
             "**No editing servitor worktrees:**",
@@ -466,6 +457,7 @@ watch_minutes = 15
             assert!(prompt.contains(guardrail), "{prompt}");
         }
         assert!(!prompt.contains("egregore:bypass"), "{prompt}");
+        assert!(!prompt.contains("egregore:implementation"), "{prompt}");
         assert!(!prompt.contains("## Boundaries"), "{prompt}");
 
         assert!(prompt.contains("- `acme/app` at `/tmp/app`"), "{prompt}");

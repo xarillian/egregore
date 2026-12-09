@@ -9,6 +9,7 @@ use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, R
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
+use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::ports::CodeForge;
 use egregore_domain::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
@@ -186,6 +187,27 @@ pub fn check_github_token(source: std::result::Result<&str, &str>) -> DoctorFind
     match source {
         Ok(source) => DoctorFinding::pass("github-token", format!("read from {source}")),
         Err(reason) => DoctorFinding::skip("github-token", reason),
+    }
+}
+
+/// Checks that the repository's issues can take every status the daemon moves them through, matched by name.
+///
+/// `found` is the names of the statuses GitHub lists for the repository, or why they could not be read.
+#[must_use]
+pub fn check_issue_statuses(found: std::result::Result<&[String], &str>) -> DoctorFinding {
+    let names = match found {
+        Ok(names) => names,
+        Err(reason) => return DoctorFinding::skip("issue-statuses", format!("cannot read issue statuses: {reason}")),
+    };
+    let missing: Vec<&str> = IssueStatus::ALL
+        .iter()
+        .filter(|status| !names.iter().any(|name| IssueStatus::from_name(name) == Some(**status)))
+        .map(|status| status.name())
+        .collect();
+    if missing.is_empty() {
+        DoctorFinding::pass("issue-statuses", format!("issues can take {}", names.join(", ")))
+    } else {
+        DoctorFinding::fail("issue-statuses", format!("issues cannot take {}", missing.join(", ")))
     }
 }
 
@@ -534,7 +556,23 @@ mod tests {
     use egregore_domain::daemon::DaemonConfig;
     use egregore_domain::strata::{ServerAnswer, StrataModel};
 
-    use super::{CheckStatus, CredentialStatus, check_demiurge_config, check_strata};
+    use super::{CheckStatus, CredentialStatus, check_demiurge_config, check_issue_statuses, check_strata};
+
+    #[test]
+    fn issue_statuses_pass_only_when_every_status_the_daemon_moves_issues_through_exists() {
+        let complete: Vec<String> =
+            ["Backlog", "Todo", "In progress", "In review", "Done", "Not planned"].map(str::to_owned).to_vec();
+        let without_review: Vec<String> = ["Backlog", "Todo", "In Progress", "Done"].map(str::to_owned).to_vec();
+
+        let passing = check_issue_statuses(Ok(&complete));
+        let failing = check_issue_statuses(Ok(&without_review));
+        let unread = check_issue_statuses(Err("no GitHub token"));
+
+        assert_eq!(passing.status, CheckStatus::Pass, "{}", passing.detail);
+        assert_eq!(failing.status, CheckStatus::Fail);
+        assert_eq!(failing.detail, "issues cannot take In review");
+        assert_eq!(unread.status, CheckStatus::Skip);
+    }
 
     fn strata_entries(serve: &str) -> Vec<StrataModel> {
         DaemonConfig::parse(&format!("[[strata]]\nmodel = \"llama.cpp/qwen\"\nserve = [\"{serve}\", \"launch\"]\n"))

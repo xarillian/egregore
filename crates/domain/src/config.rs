@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::ports::RepoId;
+use crate::ports::{RepoId, Stage};
 
 const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_MAX_DIFF_LINES: usize = 500;
@@ -178,6 +178,29 @@ impl TrackerKind {
             Self::GitLab => "gitlab",
             Self::Linear => "linear",
         }
+    }
+
+    /// Returns whether the tracker can hold an issue at `stage`. GitHub's statuses hold no ready stage, and only GitHub
+    /// has a review status.
+    #[must_use]
+    pub const fn holds(self, stage: Stage) -> bool {
+        match self {
+            Self::GitHub => !matches!(stage, Stage::Ready),
+            Self::GitLab | Self::Linear => !matches!(stage, Stage::InReview),
+        }
+    }
+
+    /// Returns whether the daemon triages the tracker's offered issues itself when it picks them up, which it must where
+    /// no ready stage exists between triage and claim.
+    #[must_use]
+    pub const fn triages_at_pickup(self) -> bool {
+        !self.holds(Stage::Ready)
+    }
+
+    /// Returns the stage at which the daemon picks an issue up: `Triage` where it triages at pickup, `Ready` elsewhere.
+    #[must_use]
+    pub const fn pickup_stage(self) -> Stage {
+        if self.triages_at_pickup() { Stage::Triage } else { Stage::Ready }
     }
 
     /// Parses a tracker kind string (`github`, `gitlab`, `linear`).
@@ -828,7 +851,18 @@ mod tests {
         MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
     };
     use crate::error::Error;
-    use crate::ports::RepoId;
+    use crate::ports::{RepoId, Stage};
+
+    #[test]
+    fn github_holds_a_review_stage_but_no_ready_stage_so_it_triages_at_pickup() {
+        assert!(TrackerKind::GitHub.holds(Stage::InReview));
+        assert!(!TrackerKind::GitHub.holds(Stage::Ready));
+        assert_eq!(TrackerKind::GitHub.pickup_stage(), Stage::Triage);
+        for tracker in [TrackerKind::GitLab, TrackerKind::Linear] {
+            assert!(!tracker.holds(Stage::InReview));
+            assert_eq!(tracker.pickup_stage(), Stage::Ready);
+        }
+    }
 
     #[test]
     fn parses_gitlab_forge_and_tracker_configuration() {

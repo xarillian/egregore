@@ -93,7 +93,13 @@ impl Factory {
             Duration::from_millis(20),
         );
         let log = daemon_log_in(&self.repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         Ok(run_pass(&config, &projects, &deps, 14, NOW)?)
     }
 
@@ -202,7 +208,7 @@ fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<Mo
             })
             .to_string(),
         ),
-        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }

@@ -394,7 +394,7 @@ mod tests {
         HARNESS_LABEL, LedgerSnapshot, MODEL_LABEL, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         WorldDiff, WorldSnapshot, WorldView,
     };
-    use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, Stage, WaitReason};
+    use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitReason};
     use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE};
     use crate::labels::Priority;
     use crate::ports::Mergeability;
@@ -766,7 +766,7 @@ nighttime_slots = 1
         QueuedIssue {
             repo: green(),
             issue_id: IssueId::GitHub(number),
-            stage: Stage::Ready,
+            stage: TrackerKind::GitHub.pickup_stage(),
             title: format!("Issue {number}"),
             priority: Priority::P2,
             issue_type: None,

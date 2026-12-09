@@ -22,7 +22,7 @@ tags: [egregore/daemon]
   daytime_slots = 1
   nighttime_slots = 2
   ```
-- **Dispatch gating:** Event-driven issue triage rejects under-specified issues before local dispatch. The red-branch pause stops dispatch to a repository while its default branch CI is failing. On GitHub, the daemon skips an issue unless the repository owner or issue triage (`github-actions[bot]`) last applied its `egregore:implementation`, and logs a `Skipped` line naming who did. The issue-label gate also removes such a label, but only once its workflow run starts. GitLab and Linear do not report who marked an issue ready, so the daemon dispatches their ready issues as before.
+- **Dispatch gating:** On GitHub, the daemon triages a Todo issue at pickup and dispatches it only when it passes, so under-specified issues never launch an agent. The red-branch pause stops dispatch to a repository while its default branch CI is failing. The daemon triages only an issue that the dispatch forecast would launch now, so an issue that waits for a slot costs no classifier call, and a failed triage moves the issue to Backlog so no later pass repeats it. GitLab and Linear keep their ready stages, and the daemon dispatches their ready issues as before.
 - **Stall windows:** Each harness has `stall_minutes` (default `30`, never `0`), the time its agents may go without the step their stage expects before the [[Stall watch|stall watch]] nudges them, and again after the nudge before it stops them. A stopped agent frees its slot and no longer holds the sleep inhibitor.
 - **Shared build cache:** When `[worktree].shared_target_dir` is enabled, `egregore` sets `CARGO_TARGET_DIR` to a per-repository shared directory so new worktrees reuse compiled artifacts.
 
