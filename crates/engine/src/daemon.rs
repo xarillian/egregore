@@ -788,8 +788,11 @@ impl IssueKickoff<'_> {
         let mut extras = Vec::new();
         if !self.review_passes.is_empty() {
             let list = self.review_passes.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n");
+            let base = self.default_branch;
             extras.push(format!(
-                "## Review passes\n\nOnce the pull request is open and CI is green, run these review passes in order:\n{list}"
+                "## Review passes\n\nBefore you open the pull request, run these review passes in order on the whole \
+                 change your branch makes against `{base}`, and fix what each one finds:\n{list}\n\nRerun the \
+                 project's verification after those fixes, then open the pull request."
             ));
         }
         if self.demiurge_live {
@@ -980,8 +983,6 @@ mod tests {
         let impl_live = live.implement_prompt();
         assert!(impl_live.contains("hc send egregore-demiurge"), "{impl_live}");
         assert!(impl_live.contains("## Review passes"), "{impl_live}");
-        assert!(impl_live.contains("- `/simplify`"), "{impl_live}");
-        assert!(impl_live.contains("- `/code-review xhigh`"), "{impl_live}");
 
         let spec_live = live.spec_prompt();
         assert!(spec_live.contains("hc send egregore-demiurge"), "{spec_live}");
@@ -990,6 +991,25 @@ mod tests {
         assert!(!quiet.implement_prompt().contains("hc send egregore-demiurge"));
         assert!(!quiet.implement_prompt().contains("## Review passes"));
         assert!(!quiet.spec_prompt().contains("hc send egregore-demiurge"));
+    }
+
+    #[test]
+    fn the_implementing_agent_runs_review_passes_before_it_opens_the_pull_request() {
+        let issue = issue();
+        let mut kickoff = kickoff(&issue, "Add flag.");
+        kickoff.review_passes = vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()];
+
+        let prompt = kickoff.implement_prompt();
+
+        let lead_in =
+            prompt.find("Before you open the pull request, run these review passes in order").expect("lead-in");
+        let simplify = prompt.find("- `/simplify`").expect("simplify pass");
+        let code_review = prompt.find("- `/code-review xhigh`").expect("code-review pass");
+        let reopen = prompt.find("then open the pull request.").expect("open after passes");
+        assert!(lead_in < simplify && simplify < code_review && code_review < reopen, "{prompt}");
+        assert!(prompt.contains("the whole change your branch makes against `trunk`"), "{prompt}");
+        assert!(prompt.contains("and fix what each one finds"), "{prompt}");
+        assert!(!prompt.contains("Once the pull request is open and CI is green"), "{prompt}");
     }
 
     #[test]

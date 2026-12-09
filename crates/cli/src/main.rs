@@ -81,7 +81,7 @@ use token::{TokenArgs, handle_token};
 use update::handle_update;
 
 /// Package version and commit SHA embedded at build time.
-pub(crate) const VERSION: &str = concat!(env!("EGREGORE_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 
 #[derive(Parser)]
 #[command(name = "egregore", version = VERSION, about = "Software factory for agent-driven development")]
