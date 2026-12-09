@@ -14,11 +14,14 @@ use crate::ports::{ClassifierAnswer, ClassifierQuestion};
 pub const LINTS_DIR: &str = ".agents/lints";
 
 /// Issue readiness classifier loaded from `.agents/classifiers/issues/*.yml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct IssueClassifier {
     pub instructions: String,
     pub criteria: BTreeMap<String, String>,
     pub starts_on: Vec<String>,
+    /// Replaces the project's `[review].min_probability` for this classifier alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_probability: Option<ProbabilityFloor>,
 }
 
 /// Pull request review classifier loaded from `.agents/classifiers/review/*.yml`, and the shape of a lint in
@@ -123,9 +126,9 @@ pub fn score_issue_answers(
     backend_label: &str,
 ) -> Vec<String> {
     let mut refusals = Vec::new();
-    let floor_value = floor.get();
 
     for (name, classifier) in classifiers {
+        let floor_value = classifier.min_probability.unwrap_or(floor).get();
         let probabilities = answers.get(name).map(|answer| &answer.probabilities);
         let starting = sum_selected_probabilities(probabilities, &classifier.starts_on);
         if starting >= floor_value {
@@ -416,6 +419,7 @@ mod tests {
             instructions: "Is scope bounded?".to_owned(),
             criteria: BTreeMap::from([("bounded".to_owned(), "Clear.".to_owned())]),
             starts_on: vec!["bounded".to_owned()],
+            min_probability: None,
         };
         let classifiers = BTreeMap::from([("scope".to_owned(), issue)]);
 
@@ -471,6 +475,7 @@ mod tests {
                     ("unbounded".to_owned(), "Missing bounds.".to_owned()),
                 ]),
                 starts_on: vec!["bounded".to_owned()],
+                min_probability: None,
             },
         );
 
@@ -486,5 +491,31 @@ mod tests {
         assert!(refusals[0].contains("0.72"));
         assert!(refusals[0].contains("unbounded"));
         assert!(refusals[0].contains("Missing bounds."));
+    }
+
+    #[test]
+    fn issue_classifier_floor_overrides_the_project_floor() {
+        let classifier = |min_probability| IssueClassifier {
+            instructions: "Is anything open?".to_owned(),
+            criteria: BTreeMap::from([
+                ("no".to_owned(), "Settled.".to_owned()),
+                ("yes".to_owned(), "Open.".to_owned()),
+            ]),
+            starts_on: vec!["no".to_owned()],
+            min_probability,
+        };
+        let project_floor = ProbabilityFloor::new(0.8).expect("valid floor");
+        let answers = BTreeMap::from([(
+            "open_questions".to_owned(),
+            ClassifierAnswer {
+                choice: "no".to_owned(),
+                probabilities: BTreeMap::from([("no".to_owned(), 0.75), ("yes".to_owned(), 0.25)]),
+            },
+        )]);
+        let lowered = BTreeMap::from([("open_questions".to_owned(), classifier(ProbabilityFloor::new(0.7).ok()))]);
+        let inherited = BTreeMap::from([("open_questions".to_owned(), classifier(None))]);
+
+        assert!(score_issue_answers(&lowered, &answers, project_floor, "Jev").is_empty());
+        assert_eq!(score_issue_answers(&inherited, &answers, project_floor, "Jev").len(), 1);
     }
 }
