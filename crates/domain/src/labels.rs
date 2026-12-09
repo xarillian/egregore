@@ -218,3 +218,38 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::Priority;
+
+    fn label() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec!["p0", "p1", "p2", "p3", "p4", "P1", "bug", "enhancement", "egregore:triage"])
+    }
+
+    proptest! {
+        #[test]
+        fn the_priority_ignores_label_order(labels in prop::collection::vec(label(), 0..8).prop_shuffle()) {
+            let mut reversed = labels.clone();
+            reversed.reverse();
+
+            prop_assert_eq!(Priority::from_labels(labels), Priority::from_labels(reversed));
+        }
+
+        #[test]
+        fn the_priority_is_the_highest_priority_label_present(labels in prop::collection::vec(label(), 0..8)) {
+            let priority = Priority::from_labels(labels.iter().copied());
+            let present: Vec<Priority> = labels.iter().filter_map(|name| Priority::from_name(name)).collect();
+
+            match priority.name() {
+                None => prop_assert!(present.is_empty(), "{labels:?}"),
+                Some(name) => {
+                    prop_assert!(labels.contains(&name), "{labels:?}");
+                    prop_assert!(present.iter().all(|other| priority <= *other), "{labels:?}");
+                }
+            }
+        }
+    }
+}

@@ -289,3 +289,59 @@ AC2. Do second thing.
         assert_eq!(report.decided_items, vec!["Use SQLite.", "Keep it simple."]);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{Collapsible, extract_spec, with_spec};
+
+    /// Text that can hold neither a spec marker nor a `+++` or `>>>` fence line.
+    fn plain_text() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9 #.\n-]{0,120}"
+    }
+
+    fn spec_text() -> impl Strategy<Value = String> {
+        "[ \n]{0,3}[a-z][a-zA-Z0-9 #.\n-]{0,120}"
+    }
+
+    fn syntax() -> impl Strategy<Value = Collapsible> {
+        prop_oneof![Just(Collapsible::Details), Just(Collapsible::Linear)]
+    }
+
+    proptest! {
+        #[test]
+        fn extract_spec_reads_back_the_trimmed_spec_with_spec_wrote(
+            description in plain_text(),
+            spec in spec_text(),
+            syntax in syntax(),
+        ) {
+            let specced = with_spec(&description, &spec, syntax);
+
+            prop_assert_eq!(extract_spec(&specced), Some(spec.trim().to_owned()));
+        }
+
+        #[test]
+        fn a_second_spec_replaces_the_first_instead_of_adding_a_section(
+            description in plain_text(),
+            first in spec_text(),
+            second in spec_text(),
+            syntax in syntax(),
+        ) {
+            let rewritten = with_spec(&with_spec(&description, &first, syntax), &second, syntax);
+
+            prop_assert_eq!(rewritten, with_spec(&description, &second, syntax));
+        }
+
+        #[test]
+        fn the_description_before_the_spec_section_survives(
+            description in plain_text(),
+            spec in spec_text(),
+            syntax in syntax(),
+        ) {
+            let specced = with_spec(&description, &spec, syntax);
+
+            prop_assert!(specced.starts_with(description.trim_end()), "{specced:?}");
+        }
+    }
+}

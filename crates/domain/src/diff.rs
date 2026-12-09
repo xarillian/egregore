@@ -217,3 +217,57 @@ mod tests {
         assert!(text.ends_with("# and 3 more\n"), "{text}");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::{ChangeDiff, changed_lines};
+
+    /// A hunk line: a context, added, or removed line whose text may itself start with `-` or `+`.
+    fn hunk_line() -> impl Strategy<Value = (char, String)> {
+        (prop_oneof![Just(' '), Just('+'), Just('-')], "[a-z +-]{0,12}")
+    }
+
+    /// One file's section of a unified diff, with the number of lines it adds or removes.
+    fn file_section() -> impl Strategy<Value = (String, usize)> {
+        ("[a-z]{1,8}", prop::collection::vec(hunk_line(), 0..10)).prop_map(|(name, lines)| {
+            let changed = lines.iter().filter(|(marker, _)| *marker != ' ').count();
+            let hunk: String = lines.iter().map(|(marker, text)| format!("{marker}{text}\n")).collect();
+            let section = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,1 @@\n{hunk}");
+            (section, changed)
+        })
+    }
+
+    fn diff() -> impl Strategy<Value = (String, usize)> {
+        prop::collection::vec(file_section(), 0..5).prop_map(|sections| {
+            let total = sections.iter().map(|(_, changed)| changed).sum();
+            (sections.into_iter().map(|(section, _)| section).collect(), total)
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn changed_lines_counts_every_added_or_removed_hunk_line((text, expected) in diff()) {
+            prop_assert_eq!(changed_lines(&text), expected);
+        }
+
+        #[test]
+        fn changed_lines_of_two_diffs_is_the_sum_of_each((first, _) in diff(), (second, _) in diff()) {
+            prop_assert_eq!(changed_lines(&format!("{first}{second}")), changed_lines(&first) + changed_lines(&second));
+        }
+
+        #[test]
+        fn a_size_never_counts_more_code_than_lines_in_all(
+            (authored, _) in diff(),
+            exclude in prop::collection::vec("[a-z]{1,8}|\\*\\*/[a-z]{1,8}|[a-z]{1,3}/", 0..4),
+        ) {
+            let change = ChangeDiff { authored, generated: Vec::new() };
+
+            let size = change.size(&exclude);
+
+            prop_assert!(size.code <= size.all, "{size:?}");
+            prop_assert_eq!(size.all, change.changed_lines());
+        }
+    }
+}
