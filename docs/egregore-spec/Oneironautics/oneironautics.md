@@ -6,7 +6,7 @@ tags: [egregore/oneironautics]
 
 `oneironautics` gives coding agents a memory across sessions. It logs every session's transcript into one SQLite database, finds past context by keyword or by meaning, and keeps short **facts** that agents record, pin, and supersede. Agents reach it through the `memory` command.
 
-It is a separate binary in the monorepo. It shares no code with the `egregore` crates, and Egregore never calls it. The two meet only in the checkout, the workspace lints, and the version file. See [[Workspace and distribution]].
+It is a separate binary in the monorepo. It shares no code with the `egregore` crates, and Egregore never calls it. The two meet only in the checkout and the workspace lints. See [[Workspace and distribution]].
 
 ## What it does
 

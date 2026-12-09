@@ -3,9 +3,8 @@ resolver = "3"
 members = ["crates/*", "oneironautics"]
 
 [workspace.package]
-# The Egregore version lives in the root `version` file. Cargo needs a literal here, and a bump should not touch
-# this protected file.
-version = "0.0.0"
+# Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 

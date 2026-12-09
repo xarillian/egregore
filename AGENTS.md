@@ -21,17 +21,6 @@ Read [the specification](docs/egregore-spec/Egregore.md), an Obsidian vault with
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization.
 - Every library crate root (`crates/*/src/lib.rs`) and `crates/cli/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 
-# Versioning
-
-The `version` file at the repository root is the Egregore version. Bump it in the same pull request as the change. `Cargo.toml` and `Cargo.lock` carry a fixed placeholder, so a bump touches neither. Pull requests that touch more than docs, CI, or skills must raise it; CI compares it with `main`.
-
-- **Minor:** a new or changed command, flag, daemon behavior, or `egregore.toml` setting. Reset the patch number. CI requires the same pull request to change a note in `docs/egregore-spec/`.
-- **Patch:** fixes, refactors, and tuning. Tuning covers classifier and lint thresholds, rubrics, and the optional keys of their YAML files. A patch may still update the SPEC to describe what it changed.
-- **None:** changes to docs, CI, skills, or tests only.
-- **Major:** stays at 0 until the maintainer declares 1.0.
-
-State the bump and the reason in the pull request description.
-
 # Documentation and comments
 
 - Apply the `humanize` and `humanize-technical` standards to all markdown prose, documentation comments, and inline comments.
