@@ -12,7 +12,7 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::effect::Intent;
 use egregore_domain::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
-use egregore_domain::daemon::world::{WorldDiff, WorldView};
+use egregore_domain::daemon::world::{CiBaseline, WorldDiff, WorldView};
 use egregore_domain::daemon::{DaemonConfig, IssueStage};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{CodeForge, HeadCi, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
@@ -549,7 +549,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
     assert_eq!(recorded.len(), 2);
     let p2 = &recorded[1].projects[0];
     assert_eq!(p2.ci_changed.len(), 1);
-    assert_eq!(p2.ci_changed[0].previous.as_deref(), Some("passed"));
+    assert_eq!(p2.ci_changed[0].previous, CiBaseline::Head("passed".to_owned()));
     assert!(matches!(p2.ci_changed[0].current, HeadCi::Failed(_)));
     assert_eq!(p2.triage_changed.len(), 1);
     assert_eq!(p2.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));

@@ -13,9 +13,10 @@ use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_term
 use crate::ports::{
     ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue,
     ClosedPullRequest, DemiurgeLaunchSpec, ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind, ManagedWorktree,
-    OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
-    WatchedState,
+    ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity,
+    TerminalInfo, WatchedState,
 };
+use crate::triage::review_rules::linked_issue_number;
 
 /// Terminal label naming the harness of an agent launched by the daemon.
 pub const HARNESS_LABEL: &str = "egregore.harness";
@@ -202,14 +203,43 @@ pub struct WorldSnapshot {
     pub now_epoch_secs: u64,
 }
 
+/// What a pull request's earlier CI state says about its current head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CiBaseline {
+    /// The pull request was not in the previous pass, so there is nothing to compare against.
+    Unseen,
+    /// The head moved, so the earlier state belongs to another commit.
+    OtherHead,
+    /// The CI summary key the same head had in the previous pass.
+    Head(String),
+}
+
 /// Pull request whose head CI state changed since the previous pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrCiChange {
     pub pr_number: u64,
     pub head_sha: String,
     pub head_ref: String,
-    pub previous: Option<String>,
+    pub previous: CiBaseline,
     pub current: HeadCi,
+}
+
+/// Pull request that a pass saw open for the first time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrOpened {
+    pub pr_number: u64,
+    pub head_ref: String,
+    pub head_sha: String,
+    /// The issue the pull request closes, when its body or branch names one.
+    pub issue: Option<u64>,
+}
+
+/// Pull request whose head commit changed since the previous pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrHeadMoved {
+    pub pr_number: u64,
+    pub from: String,
+    pub to: String,
 }
 
 /// Pull request whose `Review triage` status changed since the previous pass.
@@ -255,6 +285,8 @@ pub struct AgentStatusChange {
 pub struct ProjectDiff {
     pub repo: RepoId,
     pub closed_prs: Vec<ClosedPullRequest>,
+    pub opened_prs: Vec<PrOpened>,
+    pub moved_heads: Vec<PrHeadMoved>,
     pub ci_changed: Vec<PrCiChange>,
     pub triage_changed: Vec<PrTriageChange>,
     pub label_changes: Vec<LabelChange>,
@@ -291,19 +323,33 @@ fn project_diff(
     terminals: &[TerminalInfo],
 ) -> ProjectDiff {
     let closed_prs = project.closed_prs.as_ref().cloned().unwrap_or_default();
+    let watched = previous.and_then(|state| state.watched.as_ref());
+    let mut opened_prs = Vec::new();
+    let mut moved_heads = Vec::new();
     let mut ci_changed = Vec::new();
     let mut triage_changed = Vec::new();
 
     if let Some(open_prs) = project.open_prs.as_ref() {
         for pr in open_prs {
             let prior_pr = previous.and_then(|state| state.observed_prs.iter().find(|obs| obs.number == pr.number));
+            if watched.is_some_and(|watched| !watched.pr_labels.contains_key(&pr.number)) {
+                opened_prs.push(opened(pr));
+            }
+            if let Some(obs) = prior_pr.filter(|obs| obs.head_sha != pr.head_sha) {
+                moved_heads.push(PrHeadMoved {
+                    pr_number: pr.number,
+                    from: obs.head_sha.clone(),
+                    to: pr.head_sha.clone(),
+                });
+            }
             let ci_key = pr.ci.summary_key();
-            if prior_pr.is_none_or(|obs| obs.ci_key != ci_key || obs.head_sha != pr.head_sha) {
+            let baseline = ci_baseline(prior_pr, pr);
+            if baseline != Some(CiBaseline::Head(ci_key)) {
                 ci_changed.push(PrCiChange {
                     pr_number: pr.number,
                     head_sha: pr.head_sha.clone(),
                     head_ref: pr.head_ref.clone(),
-                    previous: prior_pr.map(|obs| obs.ci_key.clone()),
+                    previous: baseline.unwrap_or(CiBaseline::Unseen),
                     current: pr.ci.clone(),
                 });
             }
@@ -321,7 +367,6 @@ fn project_diff(
         }
     }
 
-    let watched = previous.and_then(|state| state.watched.as_ref());
     let (label_changes, unlisted_issues, agent_changes) = match watched {
         Some(watched) => (
             issue_label_changes(watched, project).into_iter().chain(pr_label_changes(watched, project)).collect(),
@@ -334,12 +379,28 @@ fn project_diff(
     ProjectDiff {
         repo: project.repo.clone(),
         closed_prs,
+        opened_prs,
+        moved_heads,
         ci_changed,
         triage_changed,
         label_changes,
         unlisted_issues,
         agent_changes,
     }
+}
+
+fn opened(pr: &OpenPullRequest) -> PrOpened {
+    PrOpened {
+        pr_number: pr.number,
+        head_ref: pr.head_ref.clone(),
+        head_sha: pr.head_sha.clone(),
+        issue: linked_issue_number(&pr.body, &pr.head_ref),
+    }
+}
+
+fn ci_baseline(prior_pr: Option<&ObservedPr>, pr: &OpenPullRequest) -> Option<CiBaseline> {
+    let obs = prior_pr?;
+    Some(if obs.head_sha == pr.head_sha { CiBaseline::Head(obs.ci_key.clone()) } else { CiBaseline::OtherHead })
 }
 
 fn issue_label_changes(watched: &WatchedState, project: &ProjectWorld) -> Vec<LabelChange> {
@@ -843,9 +904,9 @@ mod tests {
     };
 
     use super::{
-        AgentStatusChange, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
-        PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState,
-        WorldDiff, WorldSnapshot, WorldView, watched_state,
+        AgentStatusChange, CiBaseline, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject, LedgerSnapshot, Observed,
+        PULL_REQUEST_LABEL, PassOverlay, PrHeadMoved, PrOpened, ProjectWorld, REPO_LABEL, STAGE_LABEL, SourceFailure,
+        WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -1158,9 +1219,98 @@ mod tests {
         let project = &diff.projects[0];
         assert_eq!(project.closed_prs.len(), 1);
         assert_eq!(project.ci_changed.len(), 1);
-        assert_eq!(project.ci_changed[0].previous.as_deref(), Some("passed"));
+        assert_eq!(project.ci_changed[0].previous, CiBaseline::Head("passed".to_owned()));
         assert_eq!(project.triage_changed.len(), 1);
         assert_eq!(project.triage_changed[0].current.as_ref().map(|v| v.state.as_str()), Some("success"));
+    }
+
+    fn observed_pr(number: u64, head_sha: &str, ci_key: &str) -> ObservedPr {
+        ObservedPr {
+            number,
+            head_sha: head_sha.to_owned(),
+            head_ref: format!("egregore/issue-{number}"),
+            base_ref: "main".to_owned(),
+            ci_key: ci_key.to_owned(),
+            review_triage: None,
+        }
+    }
+
+    fn pr_at(number: u64, head_sha: &str) -> OpenPullRequest {
+        OpenPullRequest { head_sha: head_sha.to_owned(), ..open_pr(number, &[]) }
+    }
+
+    fn mirror_with(observed: Vec<ObservedPr>, watched: Option<WatchedState>) -> ProjectMirrorState {
+        ProjectMirrorState { observed_prs: observed, watched, ..ProjectMirrorState::default() }
+    }
+
+    fn diff_against(previous: ProjectMirrorState, open_prs: Vec<OpenPullRequest>) -> super::ProjectDiff {
+        let world = green_world(Observed::Fresh(Vec::new()), open_prs);
+        let previous = BTreeMap::from([(world.repo.clone(), previous)]);
+        let snapshot =
+            WorldSnapshot { projects: vec![world], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 200 };
+        WorldDiff::compute(&previous, &snapshot).projects.remove(0)
+    }
+
+    #[test]
+    fn a_pull_request_missing_from_the_watched_baseline_is_opened_with_the_issue_its_branch_names() {
+        let watched = WatchedState { pr_labels: BTreeMap::from([(9, Vec::new())]), ..WatchedState::default() };
+
+        let diff =
+            diff_against(mirror_with(Vec::new(), Some(watched)), vec![pr_at(9, "aaaaaaa1"), pr_at(148, "1a2b3c4d")]);
+
+        assert_eq!(
+            diff.opened_prs,
+            [PrOpened {
+                pr_number: 148,
+                head_ref: "egregore/issue-148".to_owned(),
+                head_sha: "1a2b3c4d".to_owned(),
+                issue: Some(148),
+            }]
+        );
+    }
+
+    #[test]
+    fn an_opened_pull_request_whose_branch_and_body_name_no_issue_closes_none() {
+        let mut pr = pr_at(5, "1a2b3c4d");
+        pr.head_ref = "scratch".to_owned();
+
+        let diff = diff_against(mirror_with(Vec::new(), Some(WatchedState::default())), vec![pr]);
+
+        assert_eq!(diff.opened_prs.len(), 1);
+        assert_eq!(diff.opened_prs[0].issue, None);
+    }
+
+    #[test]
+    fn a_moved_head_with_passing_ci_on_both_heads_logs_the_move_and_a_ci_change_with_no_earlier_state() {
+        let previous = mirror_with(vec![observed_pr(167, "7d1f6e0aa", "passed")], None);
+
+        let diff = diff_against(previous, vec![pr_at(167, "b8c019eaa")]);
+
+        assert_eq!(
+            diff.moved_heads,
+            [PrHeadMoved { pr_number: 167, from: "7d1f6e0aa".to_owned(), to: "b8c019eaa".to_owned() }]
+        );
+        assert_eq!(diff.ci_changed.len(), 1);
+        assert_eq!(diff.ci_changed[0].previous, CiBaseline::OtherHead);
+    }
+
+    #[test]
+    fn an_unmoved_head_with_unchanged_ci_reports_neither_a_move_nor_a_ci_change() {
+        let previous = mirror_with(vec![observed_pr(167, "7d1f6e0aa", "passed")], None);
+
+        let diff = diff_against(previous, vec![pr_at(167, "7d1f6e0aa")]);
+
+        assert!(diff.moved_heads.is_empty());
+        assert!(diff.ci_changed.is_empty());
+    }
+
+    #[test]
+    fn the_first_pass_with_no_baseline_logs_no_opened_or_moved_pull_request() {
+        let diff = diff_against(ProjectMirrorState::default(), vec![pr_at(168, "1a2b3c4d")]);
+
+        assert!(diff.opened_prs.is_empty());
+        assert!(diff.moved_heads.is_empty());
+        assert_eq!(diff.ci_changed[0].previous, CiBaseline::Unseen);
     }
 
     #[test]
