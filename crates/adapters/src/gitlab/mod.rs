@@ -407,6 +407,16 @@ impl IssueTracker for GitLabAdapter {
         let created: GitLabCreatedIssue = self.rest_post(&path, &payload)?;
         Ok(IssueId::GitLab(created.iid))
     }
+
+    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(iid, &[EgregoreLabel::AwaitingDecision.name()], &[])
+    }
+
+    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(iid, &[], &[EgregoreLabel::AwaitingDecision.name()])
+    }
 }
 
 impl CodeForge for GitLabAdapter {

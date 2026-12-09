@@ -18,10 +18,11 @@ use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DigestEmail, DigestSnapshot,
-    EmailSender, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord,
-    ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecSubmission,
-    StackedBase, StatusVerdict, TabNaming, TerminalActivity, TerminalInfo, TriageVerdictRecord,
+    ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DecisionFilter, DecisionRecord,
+    DeliveryStatus, DigestEmail, DigestSnapshot, EmailSender, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome,
+    LedgerStore, NamedTab, NewDecision, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord,
+    SleepInhibitor, SnagInput, SnagRecord, SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity,
+    TerminalInfo, TriageVerdictRecord,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -384,6 +385,30 @@ impl LedgerStore for FaultyLedger {
     }
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
         self.inner.digest_snapshot(since_iso)
+    }
+    fn record_decision(&self, decision: &NewDecision) -> Result<u64> {
+        self.inner.record_decision(decision)
+    }
+    fn get_decision(&self, id: u64) -> Result<Option<DecisionRecord>> {
+        self.inner.get_decision(id)
+    }
+    fn list_decisions(&self, filter: DecisionFilter) -> Result<Vec<DecisionRecord>> {
+        self.inner.list_decisions(filter)
+    }
+    fn pending_decisions_count(&self, repo: &RepoId, issue: &IssueId) -> Result<u64> {
+        self.inner.pending_decisions_count(repo, issue)
+    }
+    fn record_decision_answer(
+        &self,
+        id: u64,
+        answer: &str,
+        answered_at_epoch_secs: u64,
+        delivery: DeliveryStatus,
+    ) -> Result<()> {
+        self.inner.record_decision_answer(id, answer, answered_at_epoch_secs, delivery)
+    }
+    fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()> {
+        self.inner.set_decision_delivery(id, delivery)
     }
 }
 

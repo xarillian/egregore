@@ -153,6 +153,29 @@ pub enum TrackerKind {
     Linear,
 }
 
+impl TrackerKind {
+    /// Returns the canonical lowercase tracker kind string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+            Self::Linear => "linear",
+        }
+    }
+
+    /// Parses a tracker kind string (`github`, `gitlab`, `linear`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "github" => Some(Self::GitHub),
+            "gitlab" => Some(Self::GitLab),
+            "linear" => Some(Self::Linear),
+            _ => None,
+        }
+    }
+}
+
 /// Linear workflow states that carry an issue from triage to an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearStates {

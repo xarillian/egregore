@@ -752,6 +752,23 @@ mod tests {
     }
 
     #[test]
+    fn kickoff_prompt_carries_all_decision_instructions() {
+        let issue = issue();
+
+        let prompt = kickoff(&issue, "").implement_prompt();
+
+        assert!(prompt.contains("ask about every decision it leaves open before writing code"), "{prompt}");
+        assert!(prompt.contains("`egregore ask 12"), "{prompt}");
+        assert!(prompt.contains("the moment a new decision comes up during the work, not at the end"), "{prompt}");
+        assert!(
+            prompt.contains("Keep working on parts the pending decision does not touch, and leave the part under decision alone until the answer arrives."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Record choices made on your own in the pull request description."), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
     fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
         let issue = issue();
 

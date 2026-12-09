@@ -67,7 +67,8 @@ pub fn gate_issue_label(applied: AppliedLabel<'_>) -> LabelGate {
         | EgregoreLabel::UnderSpecified
         | EgregoreLabel::InProgress
         | EgregoreLabel::Review
-        | EgregoreLabel::Duplicate => LabelGate::Allow,
+        | EgregoreLabel::Duplicate
+        | EgregoreLabel::AwaitingDecision => LabelGate::Allow,
     }
 }
 

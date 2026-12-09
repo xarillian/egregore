@@ -9,7 +9,10 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, IssueStage, QueuedIssue};
 use egregore_domain::error::Result;
-use egregore_domain::ports::{AgentStage, CommitMessage, HeldMessage, OpenPullRequest, RepoId, TerminalInfo};
+use egregore_domain::labels::EgregoreLabel;
+use egregore_domain::ports::{
+    AgentStage, CommitMessage, DecisionFilter, DecisionRecord, HeldMessage, OpenPullRequest, RepoId, TerminalInfo,
+};
 
 /// Order of agents in the pass summary; agents without a stage come after these.
 const STAGE_ORDER: [AgentStage; 3] = [AgentStage::Spec, AgentStage::Implement, AgentStage::Repair];
@@ -29,7 +32,23 @@ pub struct ProjectStatus {
     pub default_branch_green: bool,
     pub stalled: Vec<StalledIssue>,
     pub held: Vec<WaitingMessage>,
+    pub awaiting_decision: Vec<AwaitingDecisionIssue>,
     pub outlook: ProjectOutlook,
+}
+
+/// Issue carrying `egregore:awaiting-decision`, paired with any matching pending decisions from the ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwaitingDecisionIssue {
+    pub issue: QueuedIssue,
+    pub pending: Vec<PendingDecisionSummary>,
+}
+
+/// Summary of one pending ledger decision shown under `egregore status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDecisionSummary {
+    pub id: u64,
+    pub age_secs: u64,
+    pub question: String,
 }
 
 /// Message the daemon holds for an idle agent until its harness has a slot, and how long it has waited.
@@ -114,11 +133,13 @@ pub fn collect_status(
         overlay: &overlay,
     };
     let forecast = forecast_dispatch(&view);
+    let pending_decisions =
+        deps.check(None, "list pending decisions", deps.ledger.list_decisions(DecisionFilter::PendingOnly))?;
     let projects = observed
         .snapshot
         .projects
         .iter()
-        .map(|project| project_status(project, &view, &forecast, deps))
+        .map(|project| project_status(project, &view, &forecast, &pending_decisions, deps))
         .collect::<Result<_>>()?;
     Ok(FactoryStatus { harness_slots: harness_slots(&view), projects })
 }
@@ -127,6 +148,7 @@ fn project_status(
     project: &ProjectWorld,
     view: &WorldView<'_>,
     forecast: &DispatchForecast,
+    pending_decisions: &[DecisionRecord],
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
     let agents: Vec<&TerminalInfo> = view.snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
@@ -134,8 +156,36 @@ fn project_status(
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
+        awaiting_decision: awaiting_decision_issues(project, pending_decisions, view.snapshot.now_epoch_secs),
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, forecast),
     })
+}
+
+fn awaiting_decision_issues(
+    project: &ProjectWorld,
+    pending_decisions: &[DecisionRecord],
+    now_epoch_secs: u64,
+) -> Vec<AwaitingDecisionIssue> {
+    let Some(issues) = project.issues.as_ref() else {
+        return Vec::new();
+    };
+    let awaiting_label = EgregoreLabel::AwaitingDecision.name();
+    issues
+        .iter()
+        .filter(|issue| issue.labels.iter().any(|label| label == awaiting_label))
+        .map(|issue| {
+            let pending = pending_decisions
+                .iter()
+                .filter(|d| d.repo == project.repo && d.issue == issue.issue_id)
+                .map(|d| PendingDecisionSummary {
+                    id: d.id,
+                    age_secs: now_epoch_secs.saturating_sub(d.asked_at_epoch_secs),
+                    question: d.question.split_whitespace().collect::<Vec<_>>().join(" "),
+                })
+                .collect();
+            AwaitingDecisionIssue { issue: issue.clone(), pending }
+        })
+        .collect()
 }
 
 fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<'_>) -> Result<Vec<WaitingMessage>> {
@@ -299,6 +349,7 @@ impl ProjectStatus {
         let mut lines = vec![format!("{repo} (default branch {branch})")];
         section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
         section(&mut lines, "Held messages", self.held.iter().map(|held| vec![held.line()]));
+        section(&mut lines, "Awaiting decision", self.awaiting_decision.iter().map(|awaiting| vec![awaiting.line()]));
         section(&mut lines, "Stalled", self.stalled.iter().map(StalledIssue::lines));
         section(&mut lines, "Queue", self.outlook.queue_lines().into_iter().map(|line| vec![line]));
         section(&mut lines, "Pull requests", pull_requests.iter().map(|pr| vec![pull_request_line(pr)]));
@@ -359,6 +410,21 @@ impl WaitingMessage {
     fn line(&self) -> String {
         let HeldMessage { terminal, about, reason } = &self.message;
         format!("{terminal}: {about}: {reason}, held for {}", format_duration(self.held_secs))
+    }
+}
+
+impl AwaitingDecisionIssue {
+    fn line(&self) -> String {
+        let head = format!("{} {}: awaiting decision", self.issue.issue_id, self.issue.title);
+        if self.pending.is_empty() {
+            return head;
+        }
+        let entries: Vec<String> = self
+            .pending
+            .iter()
+            .map(|p| format!("#{}, {}: {}", p.id, format_duration(p.age_secs), p.question))
+            .collect();
+        format!("{head} ({})", entries.join("; "))
     }
 }
 

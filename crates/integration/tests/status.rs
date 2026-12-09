@@ -212,6 +212,7 @@ esac
             "    #5 in t1: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
                 .to_owned(),
             "  Held messages: none".to_owned(),
+            "  Awaiting decision: none".to_owned(),
             "  Stalled".to_owned(),
             "    #7 Half done: claimed, but no agent runs it, 2 unpushed on egregore/issue-7:".to_owned(),
             format!("      {} feat: second half", shas[0]),
@@ -317,6 +318,7 @@ esac
             "    pull request #47 in t-fix: claude, default model, working; holds a claude slot".to_owned(),
             "    #48 being specced in t-spec: claude, default model, working; holds a claude slot".to_owned(),
             "  Held messages: none".to_owned(),
+            "  Awaiting decision: none".to_owned(),
             "  Stalled".to_owned(),
             "    #47 Fix the parser: claimed, but no agent runs it, no worktree".to_owned(),
             "  Queue: none".to_owned(),
@@ -473,10 +475,101 @@ esac
             "  Held messages".to_owned(),
             "    t6: 1 comment on pull request #30 and issue #6: no free claude slot (1 of 1 held), held for 2m"
                 .to_owned(),
+            "  Awaiting decision: none".to_owned(),
             "  Stalled: none".to_owned(),
             "  Queue: none".to_owned(),
             "  Pull requests".to_owned(),
             "    #30 (egregore/issue-6): CI passed, review triage not posted".to_owned(),
         ]
+    );
+}
+
+#[test]
+fn status_shows_issues_awaiting_decision() {
+    use egregore_domain::ports::{IssueId, NewDecision};
+
+    let work = TempRepo::new("status-awaiting-decision").expect("work");
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
+    work.init_git_with_base("main").expect("init");
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        "#!/usr/bin/env sh\nif [ \"$1\" = \"ls\" ]; then echo '{\"terminals\":[]}'; fi\n",
+    )
+    .expect("fake hc");
+
+    let github = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
+            200,
+            serde_json::json!({ "workflow_runs": [] }).to_string(),
+        ),
+        ("POST", "/graphql") if req.body.contains("pullRequests(") => (
+            200,
+            serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
+        ),
+        ("POST", "/graphql") => (
+            200,
+            serde_json::json!({
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "nodes": [{
+                                "number": 12,
+                                "title": "Choose storage",
+                                "createdAt": "2026-12-08T00:00:00Z",
+                                "issueType": null,
+                                "labels": { "nodes": [{ "name": "egregore:in-progress" }, { "name": "egregore:awaiting-decision" }] },
+                                "blockedBy": { "nodes": [] }
+                            }]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("github mock");
+
+    let config =
+        DaemonConfig::parse(&format!("[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n", work.path.display()))
+            .expect("daemon cfg");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
+    let projects = [ProjectHandle {
+        repo: repo.clone(),
+        path: work.path.clone(),
+        config: ProjectConfig::load_from_repo(&work.path).expect("manifest"),
+        tracker: &adapter,
+        forge: &adapter,
+    }];
+    let launcher = HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(20),
+    );
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    ledger
+        .record_decision(&NewDecision {
+            repo,
+            issue: IssueId::GitHub(12),
+            terminal: "t111".to_owned(),
+            question: "SQLite or JSON?".to_owned(),
+            options: vec!["SQLite".to_owned(), "JSON".to_owned()],
+            recommendation: "SQLite".to_owned(),
+            context: String::new(),
+            asked_at_epoch_secs: NOW - 180,
+        })
+        .expect("record decision");
+    let log = DaemonLogWriter::console_only(Vec::new());
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+
+    let status = collect_status(&config, &projects, &deps, 14, NOW).expect("status");
+
+    assert!(
+        status.lines().contains(&"    #12 Choose storage: awaiting decision (#1, 3m: SQLite or JSON?)".to_owned()),
+        "{:?}",
+        status.lines()
     );
 }
