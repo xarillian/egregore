@@ -5,11 +5,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_domain::config::{ClassifierBackendKind, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::DecisionConfig;
+use egregore_domain::ports::CodeForge;
 use egregore_domain::ports::RepoId;
-use egregore_engine::doctor::{CheckStatus, DoctorFinding, check_decision_models, check_github_token, run_doctor};
+use egregore_engine::doctor::{
+    AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_agent_identity, check_decision_models,
+    check_github_token, run_doctor,
+};
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use support::{
     COMMENTS_LINT, ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers,
@@ -50,7 +55,7 @@ fn sync_labels_creates_missing_updates_mismatched_and_skips_matching() {
 
     assert_eq!(report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(report.updated_labels, vec!["p0"]);
-    assert_eq!(report.created_labels.len(), 10);
+    assert_eq!(report.created_labels.len(), 9);
     assert!(report.created_labels.iter().any(|name| name == "egregore:duplicate"), "{:?}", report.created_labels);
     assert!(
         report.created_labels.iter().any(|name| name == "egregore:awaiting-decision"),
@@ -86,7 +91,7 @@ fn write_workflow_stubs_generates_reusable_workflow_callers() {
     assert!(stub.contains("xarillian/egregore/.github/workflows/issue-triage.yml@v0.1.0"));
     assert!(stub.contains("xarillian/egregore/.github/workflows/review-triage.yml@v0.1.0"));
     assert!(stub.contains("egregore:triage"));
-    assert!(stub.contains("egregore:bypass"));
+    assert!(!stub.contains("egregore:bypass"));
 }
 
 fn stub_triage_environments(manifest: &str) -> Result<Vec<serde_yaml_ng::Value>, Box<dyn std::error::Error>> {
@@ -503,4 +508,91 @@ fn doctor_needs_no_triage_secrets_for_a_local_project() {
     let finding = triage_secrets_finding("[classifier]\nbackend = \"local\"\n", Err("offline")).expect("finding");
 
     assert_eq!(finding.status, CheckStatus::Pass);
+}
+
+/// A fake forge whose `/user` answers with `user`, as GitHub and GitLab both do.
+fn forge_user_mock(user: serde_json::Value) -> io::Result<MockServer> {
+    MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/user") => (200, user.to_string()),
+        _ => (404, "{}".to_owned()),
+    })
+}
+
+fn manifest(body: &str) -> Result<ProjectConfig, Box<dyn std::error::Error>> {
+    let repo = TempRepo::new("agent-identity")?;
+    repo.write(".agents/egregore.toml", body)?;
+    Ok(ProjectConfig::load_from_repo(&repo.path)?)
+}
+
+fn identity(github_app: Result<Option<String>, String>, linear_auth: LinearIdentityMode) -> AgentIdentityCheck {
+    AgentIdentityCheck { github_app, linear_auth }
+}
+
+#[test]
+fn a_github_token_of_the_maintainer_fails_agent_identity_and_names_the_app_fix()
+-> Result<(), Box<dyn std::error::Error>> {
+    let config = manifest("default_branch = \"main\"\n")?;
+    let server = forge_user_mock(serde_json::json!({ "login": "xarillian", "type": "User" }))?;
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore")?,
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "personal",
+    );
+
+    let finding = check_agent_identity(
+        &config,
+        Ok::<&dyn CodeForge, &str>(&forge),
+        &identity(Ok(None), LinearIdentityMode::Unconfigured),
+    );
+
+    assert_eq!(finding.status, CheckStatus::Fail, "{}", finding.detail);
+    assert!(finding.detail.contains("belongs to maintainer `xarillian`"), "{}", finding.detail);
+    assert!(finding.detail.contains("[github_app]"), "{}", finding.detail);
+    Ok(())
+}
+
+#[test]
+fn a_configured_github_app_passes_agent_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let config = manifest("default_branch = \"main\"\n")?;
+    let app = Ok(Some("app 6126230, installation 190686069".to_owned()));
+
+    let finding = check_agent_identity(&config, Err("no repo"), &identity(app, LinearIdentityMode::Unconfigured));
+
+    assert_eq!(finding.status, CheckStatus::Pass, "{}", finding.detail);
+    Ok(())
+}
+
+#[test]
+fn a_gitlab_token_passes_agent_identity_only_for_a_bot() -> Result<(), Box<dyn std::error::Error>> {
+    let config = manifest("default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n")?;
+    let repo = RepoId::parse("xarillian/app")?;
+    let maintainer = forge_user_mock(serde_json::json!({ "username": "xarillian", "bot": false }))?;
+    let bot = forge_user_mock(serde_json::json!({ "username": "project_7_bot_1", "bot": true }))?;
+    let as_maintainer = GitLabAdapter::with_api_base(repo.clone(), &maintainer.base_url, "glpat");
+    let as_bot = GitLabAdapter::with_api_base(repo, &bot.base_url, "glpat");
+    let none = identity(Ok(None), LinearIdentityMode::Unconfigured);
+
+    let refused = check_agent_identity(&config, Ok::<&dyn CodeForge, &str>(&as_maintainer), &none);
+    let accepted = check_agent_identity(&config, Ok::<&dyn CodeForge, &str>(&as_bot), &none);
+
+    assert_eq!(refused.status, CheckStatus::Fail, "{}", refused.detail);
+    assert!(refused.detail.contains("project access token"), "{}", refused.detail);
+    assert_eq!(accepted.status, CheckStatus::Pass, "{}", accepted.detail);
+    Ok(())
+}
+
+#[test]
+fn a_linear_project_on_a_personal_api_key_fails_agent_identity() -> Result<(), Box<dyn std::error::Error>> {
+    let config = manifest("default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n")?;
+    let app = || Ok(Some("app 6126230".to_owned()));
+
+    let personal = check_agent_identity(&config, Err("no repo"), &identity(app(), LinearIdentityMode::PersonalApiKey));
+    let oauth =
+        check_agent_identity(&config, Err("no repo"), &identity(app(), LinearIdentityMode::OAuthClientCredentials));
+
+    assert_eq!(personal.status, CheckStatus::Fail, "{}", personal.detail);
+    assert!(personal.detail.contains("LINEAR_CLIENT_ID"), "{}", personal.detail);
+    assert_eq!(oauth.status, CheckStatus::Pass, "{}", oauth.detail);
+    Ok(())
 }

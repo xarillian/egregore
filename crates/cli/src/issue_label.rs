@@ -1,4 +1,5 @@
-//! `egregore triage issue-label`: lets the maintainer skip issue triage and takes back labels anyone else applies to skip it.
+//! `egregore triage issue-label`: lets the maintainer skip issue triage by moving an issue to ready and reverts
+//! unauthorized moves to ready back to the issue's previous stage.
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;
@@ -10,14 +11,14 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{IssueId, RepoId};
-use egregore_domain::triage::label_gate::{AppliedLabel, LabelGate};
+use egregore_domain::triage::label_gate::{AppliedLabel, StageGate};
 use egregore_engine::triage::label_gate::gate_applied_label;
 
 use crate::build_tracker;
 
 #[derive(Args)]
 pub(crate) struct IssueLabelArgs {
-    /// Repository slug (`owner/repo`). Its owner is the maintainer.
+    /// Repository slug (`owner/repo`). Its owner is the maintainer unless `[tracker].maintainer` overrides it.
     repo: String,
     /// Issue number.
     issue_id: String,
@@ -41,16 +42,25 @@ pub(crate) fn handle_issue_label(args: &IssueLabelArgs) -> Result<ExitCode> {
         .ok_or_else(|| Error::Validation(format!("`{}` is not an egregore label", args.label)))?;
     let tracker = build_tracker(&repo_id, &config)?;
 
-    let applied = AppliedLabel { label, sender: &args.sender, maintainer: &repo_id.owner };
-    let gate = gate_applied_label(tracker.as_ref(), &issue_id, applied)?;
+    let maintainer = config.tracker.effective_maintainer(&repo_id);
+    let applied = AppliedLabel { label, sender: &args.sender, maintainer };
+    let gate = gate_applied_label(tracker.as_ref(), config.tracker.kind, &issue_id, applied)?;
 
     let mut out = io::stdout().lock();
     match gate {
-        LabelGate::SkipTriage { .. } => writeln!(out, "{repo_id} {issue_id} skipped issue triage.")?,
-        LabelGate::Refuse { .. } => {
-            writeln!(out, "{repo_id} {issue_id}: removed `{}` that `{}` applied.", args.label, args.sender)?;
+        StageGate::AllowMaintainerSkip => {
+            writeln!(out, "{repo_id} {issue_id} moved to ready by maintainer `{}` (triage skipped).", args.sender)?;
         }
-        LabelGate::Allow => writeln!(out, "{repo_id} {issue_id}: `{}` stays.", args.label)?,
+        StageGate::Revert { target, .. } => {
+            writeln!(
+                out,
+                "{repo_id} {issue_id}: reverted `{}` applied by `{}` back to `{}`.",
+                args.label,
+                args.sender,
+                target.as_str()
+            )?;
+        }
+        StageGate::Allow => writeln!(out, "{repo_id} {issue_id}: `{}` stays.", args.label)?,
     }
     Ok(ExitCode::SUCCESS)
 }

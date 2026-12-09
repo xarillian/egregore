@@ -11,7 +11,9 @@ use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::EgregoreLabel;
-use crate::ports::{ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, RepoId};
+use crate::ports::{
+    ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, RepoId, Stage,
+};
 
 /// Effect kind used to count launch/claim episodes per issue.
 pub const CLAIM: &str = "claim";
@@ -225,11 +227,43 @@ pub enum Effect {
         pr_number: u64,
         head_sha: String,
         default_tip: String,
+        /// Whether `head_sha` was signed off by maintainer approval before the update.
+        was_approved: bool,
+    },
+    /// Posts a comment noting that updating an approved branch created a new head that needs a fresh approval.
+    NotifyReapprovalNeeded {
+        pr_number: u64,
+        old_head_sha: String,
+        new_head_sha: String,
+    },
+    /// Reverts an issue moved to `Ready` by an unauthorized actor back to `target` and comments `note`.
+    RevertReadyStage {
+        issue_id: IssueId,
+        actor: String,
+        target: Stage,
+        note: String,
     },
     /// A message for an idle agent that waits for a slot on its harness.
     HoldMessage(HeldMessage),
     /// Stops a stalled agent's terminal and releases its issue, if it has one.
     StopAgent(Box<StallReport>),
+}
+
+/// Whether the pull request head being updated already carried a maintainer approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorApproval {
+    /// Head passed triage without a maintainer approval sign-off.
+    None,
+    /// Head passed triage through a maintainer approval that a branch update will invalidate.
+    Maintainer,
+}
+
+impl PriorApproval {
+    /// Returns whether the head carried a maintainer approval.
+    #[must_use]
+    pub const fn is_maintainer(self) -> bool {
+        matches!(self, Self::Maintainer)
+    }
 }
 
 /// Effect targeted at one repository with an optional idempotency key.
@@ -443,13 +477,48 @@ impl Intent {
     /// Constructs the intent bringing the default branch at `default_tip` into `pr_number` at `head_sha`, keyed by
     /// both so the same update is asked for once.
     #[must_use]
-    pub fn update_branch(repo: RepoId, pr_number: u64, head_sha: String, default_tip: String) -> Self {
+    pub fn update_branch(
+        repo: RepoId,
+        pr_number: u64,
+        head_sha: String,
+        default_tip: String,
+        prior_approval: PriorApproval,
+    ) -> Self {
         let key = EffectKey {
             kind: "update-branch",
             subject: pr_subject(&repo, pr_number),
             event: format!("{head_sha} onto {default_tip}"),
         };
-        Self { repo, key: Some(key), effect: Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } }
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::UpdatePullRequestBranch {
+                pr_number,
+                head_sha,
+                default_tip,
+                was_approved: prior_approval.is_maintainer(),
+            },
+        }
+    }
+
+    /// Constructs the intent posting a re-approval comment after updating an approved pull request branch.
+    #[must_use]
+    pub fn notify_reapproval_needed(repo: RepoId, pr_number: u64, old_head_sha: String, new_head_sha: String) -> Self {
+        let key = EffectKey {
+            kind: "reapproval-notice",
+            subject: pr_subject(&repo, pr_number),
+            event: format!("{old_head_sha}->{new_head_sha}"),
+        };
+        Self { repo, key: Some(key), effect: Effect::NotifyReapprovalNeeded { pr_number, old_head_sha, new_head_sha } }
+    }
+
+    /// Constructs an unkeyed intent reverting an unauthorized move to `Ready`.
+    ///
+    /// It carries no key because once reverted, the issue leaves `Ready`; a repeat unauthorized move must be reverted
+    /// again.
+    #[must_use]
+    pub fn revert_ready_stage(repo: RepoId, issue_id: IssueId, actor: String, target: Stage, note: String) -> Self {
+        Self { repo, key: None, effect: Effect::RevertReadyStage { issue_id, actor, target, note } }
     }
 
     /// Constructs the message telling the agent in `terminal` that the default branch came into its branch.

@@ -1,6 +1,7 @@
 //! Tells the implementing agent when review triage changes its verdict on the agent's pull request, so an agent
-//! waiting on a hold learns of a bypass without the maintainer relaying it.
+//! waiting on a hold learns of a maintainer approval without the maintainer relaying it.
 
+use egregore_domain::daemon::effect::pr_subject;
 use egregore_domain::daemon::implementing_agent::ImplementingAgent;
 use egregore_domain::daemon::slots::Slots;
 use egregore_domain::daemon::world::WorldView;
@@ -111,7 +112,13 @@ fn hand_over_review_verdict(
     else {
         return Ok(None);
     };
+    if !status.verdict.is_trusted_review_triage(project.config.forge.kind) {
+        return Ok(None);
+    }
     if last.as_ref() == Some(&status.verdict) {
+        return Ok(None);
+    }
+    if !status.verdict.passed() && awaits_maintainer_reapproval(deps, project, pr, view)? {
         return Ok(None);
     }
 
@@ -143,6 +150,29 @@ fn hand_over_review_verdict(
     Ok(Some(Delivery::Sent(agent.address.clone())))
 }
 
+/// Returns whether `pr.head_sha` was created by updating an already-approved branch, so a hold on this head waits for
+/// fresh maintainer approval rather than agent work.
+fn awaits_maintainer_reapproval(
+    deps: &DaemonDeps<'_>,
+    project: &ProjectHandle<'_>,
+    pr: &OpenPullRequest,
+    view: &WorldView<'_>,
+) -> Outcome<bool> {
+    if view
+        .pending_branch_updates(&project.repo)
+        .iter()
+        .any(|update| update.pr_number == pr.number && update.was_approved && update.old_head_sha != pr.head_sha)
+    {
+        return Ok(true);
+    }
+    let suffix = format!("->{}", pr.head_sha);
+    let notices = attempt(
+        "read reapproval notices",
+        deps.ledger.applied_effects("reapproval-notice", &pr_subject(&project.repo, pr.number)),
+    )?;
+    Ok(notices.iter().any(|effect| effect.event.ends_with(&suffix)))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DemiurgePresence {
     Live,
@@ -168,13 +198,17 @@ mod tests {
 
     fn succeeded(description: &str, target_url: &str) -> CommitStatus {
         CommitStatus {
-            verdict: StatusVerdict { state: "success".to_owned(), description: description.to_owned() },
+            verdict: StatusVerdict {
+                state: "success".to_owned(),
+                description: description.to_owned(),
+                creator: Some("github-actions[bot]".to_owned()),
+            },
             target_url: target_url.to_owned(),
         }
     }
 
-    fn bypassed(target_url: &str) -> CommitStatus {
-        succeeded("Bypassed by the maintainer", target_url)
+    fn approved(target_url: &str) -> CommitStatus {
+        succeeded("Approved by the maintainer", target_url)
     }
 
     fn pull_request() -> OpenPullRequest {
@@ -199,13 +233,13 @@ mod tests {
         let repo = RepoId::parse("acme/app").expect("slug");
         let pr = pull_request();
 
-        let linked = verdict_message(&repo, &pr, &bypassed("https://ci.example/runs/9"), DemiurgePresence::Absent);
-        let unlinked = verdict_message(&repo, &pr, &bypassed(""), DemiurgePresence::Absent);
-        let with_demiurge = verdict_message(&repo, &pr, &bypassed(""), DemiurgePresence::Live);
+        let linked = verdict_message(&repo, &pr, &approved("https://ci.example/runs/9"), DemiurgePresence::Absent);
+        let unlinked = verdict_message(&repo, &pr, &approved(""), DemiurgePresence::Absent);
+        let with_demiurge = verdict_message(&repo, &pr, &approved(""), DemiurgePresence::Live);
 
         assert_eq!(
             linked,
-            "Review triage on acme/app pull request #106 at abc123 is now success: Bypassed by the maintainer. Triage \
+            "Review triage on acme/app pull request #106 at abc123 is now success: Approved by the maintainer. Triage \
              run: https://ci.example/runs/9 Act on this verdict as your instructions say."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");

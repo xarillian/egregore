@@ -656,11 +656,23 @@ mod tests {
         fn write_spec(&self, _id: &IssueId, _spec: &str) -> Result<()> {
             Ok(())
         }
-        fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
-            Ok(())
+        fn stage(&self, _id: &IssueId) -> Result<egregore_domain::ports::IssueStageState> {
+            Ok(egregore_domain::ports::IssueStageState {
+                stage: egregore_domain::ports::Stage::InProgress,
+                actor: None,
+                previous_stage: None,
+            })
         }
-        fn refuse_label(&self, _id: &IssueId, _label: EgregoreLabel, _note: &str) -> Result<()> {
-            Ok(())
+        fn set_stage(&self, _id: &IssueId, _stage: egregore_domain::ports::Stage) -> Result<IssueTransition> {
+            Ok(IssueTransition::Labels { removed: Vec::new(), added: Vec::new() })
+        }
+        fn revert_stage(
+            &self,
+            _id: &IssueId,
+            _to: egregore_domain::ports::Stage,
+            _note: &str,
+        ) -> Result<IssueTransition> {
+            Ok(IssueTransition::Labels { removed: Vec::new(), added: Vec::new() })
         }
         fn create_issue(&self, _draft: &IssueDraft) -> Result<IssueId> {
             Err(Error::Tracker("unused".to_owned()))

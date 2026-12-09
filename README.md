@@ -8,10 +8,10 @@ See [the specification vault](docs/egregore-spec/Egregore.md) for the full spec 
 
 ## Pipeline
 
-1. **Issue triage.** Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`. Failing ones move to `egregore:under-specified` with a comment listing what's missing. The maintainer skips triage by adding `egregore:bypass`, and egregore takes back a skip label anyone else adds.
+1. **Issue triage.** Labeling an issue `egregore:triage` triggers CI (`egregore triage issue`). Passing issues move to `egregore:implementation`. Failing ones move to `egregore:under-specified` with a comment listing what's missing. The maintainer skips triage by adding `egregore:implementation`, and egregore moves an issue back when anyone else moves it to ready.
 2. **Dispatch.** `egregore run` polls configured repos (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore resolve` closes the issue with `egregore:duplicate` and a comment showing where each criterion is met, and the agent writes no code.
 3. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and PR descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
-4. **Review and merge.** After CI, `egregore triage review` evaluates the PR with its review classifiers and lints, using rules from the *default branch*. The `egregore run` daemon merges it once it passes on a head built on the tip of the default branch. Approve the head commit or add `egregore:bypass` to skip classifiers and lints.
+4. **Review and merge.** After CI, `egregore triage review` evaluates the PR with its review classifiers and lints, using rules from the *default branch*. The `egregore run` daemon merges it once it passes on a head built on the tip of the default branch. Approve the head commit to skip classifiers and lints.
 5. **CI repair.** On CI failure, the daemon resumes an agent in the PR's worktree to fix it (up to 2 attempts per head commit by default).
 
 Supports GitHub (default), GitLab, and Linear (workflow states replace labels). Triage defaults to Jev, with agent-harness voting and local models via `chorus-decide` as alternatives.

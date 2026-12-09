@@ -3,8 +3,10 @@
 use std::env;
 use std::fmt;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use egregore_adapters::github::{GitHubAppTokenProvider, GitHubAuth};
+use egregore_domain::daemon::GitHubAppConfig;
 use egregore_domain::error::{Error, Result};
 
 /// Names every place egregore looks for a GitHub token, since the fix is the same whichever one came up empty.
@@ -36,6 +38,15 @@ impl fmt::Display for TokenSource {
 struct GitHubToken {
     value: String,
     source: TokenSource,
+}
+
+/// Returns GitHub authentication preferring `[github_app]` when configured, falling back to a static token.
+pub(crate) fn resolve_github_auth(app_config: Option<&GitHubAppConfig>) -> Result<GitHubAuth> {
+    if let Some(cfg) = app_config {
+        let provider = GitHubAppTokenProvider::from_config(cfg)?;
+        return Ok(GitHubAuth::App(Arc::new(provider)));
+    }
+    Ok(GitHubAuth::Static(require_github_token()?))
 }
 
 /// Returns the GitHub token, or an error naming every place egregore looks for one.

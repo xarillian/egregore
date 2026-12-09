@@ -203,7 +203,7 @@ fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<Mo
             .to_string(),
         ),
         ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
-        ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
     })

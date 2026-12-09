@@ -22,6 +22,7 @@ const DEFAULT_LINEAR_TRIAGE_STATE: &str = "Queued";
 const DEFAULT_LINEAR_READY_STATE: &str = "Agent Queue";
 const DEFAULT_LINEAR_CLAIMED_STATE: &str = "In Progress";
 const DEFAULT_LINEAR_NOT_READY_STATE: &str = "Todo";
+const DEFAULT_LINEAR_CLOSED_STATE: &str = "Done";
 const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
 
 /// Names the Jev model triage asks for when the manifest names none.
@@ -191,7 +192,7 @@ impl TrackerKind {
     }
 }
 
-/// Linear workflow states that carry an issue from triage to an agent.
+/// Linear workflow states that carry an issue from triage to completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearStates {
     /// Holds issues offered for readiness triage.
@@ -202,6 +203,8 @@ pub struct LinearStates {
     pub claimed: String,
     /// Holds issues that failed triage.
     pub not_ready: String,
+    /// Holds issues that are completed or closed.
+    pub closed: String,
 }
 
 impl Default for LinearStates {
@@ -211,6 +214,7 @@ impl Default for LinearStates {
             ready: DEFAULT_LINEAR_READY_STATE.to_owned(),
             claimed: DEFAULT_LINEAR_CLAIMED_STATE.to_owned(),
             not_ready: DEFAULT_LINEAR_NOT_READY_STATE.to_owned(),
+            closed: DEFAULT_LINEAR_CLOSED_STATE.to_owned(),
         }
     }
 }
@@ -234,7 +238,18 @@ pub struct TrackerConfig {
     /// Names the one Linear project whose issues egregore lists and files into.
     pub project: Option<String>,
     pub assignee: AssigneeFilter,
+    /// Maintainer account name, email, or login on trackers where `repo.owner` does not identify the maintainer
+    /// (such as Linear workspaces or GitLab groups). Defaults to `repo.owner` when omitted.
+    pub maintainer: Option<String>,
     pub states: LinearStates,
+}
+
+impl TrackerConfig {
+    /// Returns the configured maintainer identifier, falling back to `repo.owner`.
+    #[must_use]
+    pub fn effective_maintainer<'a>(&'a self, repo: &'a RepoId) -> &'a str {
+        self.maintainer.as_deref().unwrap_or(&repo.owner)
+    }
 }
 
 /// Model classifier backend configured for issue and review triage.
@@ -438,8 +453,21 @@ struct RawTrackerConfig {
     ready_state: Option<String>,
     claimed_state: Option<String>,
     not_ready_state: Option<String>,
+    closed_state: Option<String>,
+    states: Option<RawLinearStates>,
     project: Option<String>,
     assignee: Option<AssigneeFilter>,
+    maintainer: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLinearStates {
+    triage: Option<String>,
+    ready: Option<String>,
+    claimed: Option<String>,
+    not_ready: Option<String>,
+    closed: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -608,21 +636,40 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         ));
     }
     let project = trimmed_name(t.project, "tracker.project")?;
+    let maintainer = trimmed_name(t.maintainer, "tracker.maintainer")?;
+    let nested = t.states.unwrap_or_default();
     let states = LinearStates {
-        triage: non_empty_or(t.triage_state, DEFAULT_LINEAR_TRIAGE_STATE, "tracker.triage_state")?,
-        ready: non_empty_or(t.ready_state, DEFAULT_LINEAR_READY_STATE, "tracker.ready_state")?,
-        claimed: non_empty_or(t.claimed_state, DEFAULT_LINEAR_CLAIMED_STATE, "tracker.claimed_state")?,
-        not_ready: non_empty_or(t.not_ready_state, DEFAULT_LINEAR_NOT_READY_STATE, "tracker.not_ready_state")?,
+        triage: merge_linear_state(t.triage_state, nested.triage, DEFAULT_LINEAR_TRIAGE_STATE, "triage")?,
+        ready: merge_linear_state(t.ready_state, nested.ready, DEFAULT_LINEAR_READY_STATE, "ready")?,
+        claimed: merge_linear_state(t.claimed_state, nested.claimed, DEFAULT_LINEAR_CLAIMED_STATE, "claimed")?,
+        not_ready: merge_linear_state(
+            t.not_ready_state,
+            nested.not_ready,
+            DEFAULT_LINEAR_NOT_READY_STATE,
+            "not_ready",
+        )?,
+        closed: merge_linear_state(t.closed_state, nested.closed, DEFAULT_LINEAR_CLOSED_STATE, "closed")?,
     };
-    let names = [&states.triage, &states.ready, &states.claimed, &states.not_ready];
+    let names = [&states.triage, &states.ready, &states.claimed, &states.not_ready, &states.closed];
     // Each state marks a different step, so two steps sharing a state would let an issue skip one.
     if names.iter().enumerate().any(|(i, name)| names.iter().skip(i + 1).any(|other| other == name)) {
         return Err(Error::Config(
-            "tracker.triage_state, ready_state, claimed_state and not_ready_state must all differ".to_owned(),
+            "tracker Linear states (triage, ready, claimed, not_ready, closed) must all differ".to_owned(),
         ));
     }
 
-    Ok(TrackerConfig { kind, team_key, project, assignee: t.assignee.unwrap_or_default(), states })
+    Ok(TrackerConfig { kind, team_key, project, assignee: t.assignee.unwrap_or_default(), maintainer, states })
+}
+
+fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &str, name: &str) -> Result<String> {
+    match (flat, nested) {
+        (Some(_), Some(_)) => {
+            Err(Error::Config(format!("set either tracker.{name}_state or tracker.states.{name}, not both")))
+        }
+        (Some(v), None) => non_empty_or(Some(v), default, &format!("tracker.{name}_state")),
+        (None, Some(v)) => non_empty_or(Some(v), default, &format!("tracker.states.{name}")),
+        (None, None) => Ok(default.to_owned()),
+    }
 }
 
 fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig> {
@@ -1115,5 +1162,33 @@ shared_target_dir = false
         assert!(
             ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nqueue_state = \"Queued\"").is_err()
         );
+        assert!(
+            ProjectConfig::parse(
+                "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[tracker.states]\nclosed = \"Todo\""
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn linear_states_accept_nested_table_and_reject_duplicate_flat_and_nested_keys() {
+        let cfg = ProjectConfig::parse(
+            "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"\n\
+             [tracker.states]\ntriage = \"Inbox\"\nnot_ready = \"Backlog\"\nready = \"Ready\"\n\
+             claimed = \"Working\"\nclosed = \"Completed\"\n",
+        )
+        .expect("nested states");
+        assert_eq!(cfg.tracker.states.triage, "Inbox");
+        assert_eq!(cfg.tracker.states.not_ready, "Backlog");
+        assert_eq!(cfg.tracker.states.ready, "Ready");
+        assert_eq!(cfg.tracker.states.claimed, "Working");
+        assert_eq!(cfg.tracker.states.closed, "Completed");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        assert_eq!(cfg.tracker.effective_maintainer(&repo), "austin@example.com");
+
+        let conflict = ProjectConfig::parse(
+            "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nready_state = \"A\"\n[tracker.states]\nready = \"B\"\n",
+        );
+        assert!(conflict.is_err());
     }
 }

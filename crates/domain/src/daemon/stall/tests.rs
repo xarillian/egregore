@@ -9,7 +9,7 @@ use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, REPO_LABEL,
     STAGE_LABEL, SourceFailure, WorldDiff, WorldSnapshot, WorldView,
 };
-use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
 use crate::labels::Priority;
 use crate::ports::{
     ActivityMark, Checkout, CiFailure, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
@@ -43,7 +43,7 @@ impl Scene {
         let issue = QueuedIssue {
             repo: repo(),
             issue_id: IssueId::GitHub(21),
-            stage: IssueStage::InProgress,
+            stage: Stage::InProgress,
             title: "Add a flag".to_owned(),
             priority: Priority::P1,
             issue_type: None,
@@ -51,7 +51,8 @@ impl Scene {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
-            marked_ready_by: None,
+            stage_actor: None,
+            previous_stage: None,
             label_actors: Vec::new(),
         };
         let project = ProjectWorld {
@@ -61,6 +62,7 @@ impl Scene {
             default_branch: "main".to_owned(),
             forge: ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
+            maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(vec![issue]),
             closed_issues: Observed::Fresh(Vec::new()),
@@ -265,7 +267,7 @@ fn a_spec_agent_a_minute_short_of_its_window_is_left_alone_and_one_at_its_window
 fn a_spec_agent_whose_issue_went_back_to_the_maintainer_is_waiting() {
     let mut scene = Scene::spec_agent("done");
     if let Observed::Fresh(issues) = &mut scene.project.issues {
-        issues[0].stage = IssueStage::UnderSpecified;
+        issues[0].stage = Stage::UnderSpecified;
     }
 
     assert!(scene.intents().is_empty());
@@ -290,7 +292,11 @@ fn an_implementing_agent_idle_past_its_window_without_a_pull_request_is_nudged_t
 
 #[test]
 fn an_implementing_agent_with_an_open_pull_request_waits_on_ci_review_triage_and_the_maintainer() {
-    let held = StatusVerdict { state: "failure".to_owned(), description: "Held by diff".to_owned() };
+    let held = StatusVerdict {
+        state: "failure".to_owned(),
+        description: "Held by diff".to_owned(),
+        creator: Some("github-actions[bot]".to_owned()),
+    };
     for ci in [HeadCi::Unfinished, failed_ci(), HeadCi::Passed] {
         for review_triage in [None, Some(held.clone())] {
             let pr = OpenPullRequest { review_triage: review_triage.clone(), ..pull_request(ci.clone()) };

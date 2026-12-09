@@ -79,8 +79,7 @@ jobs:
   issue-triage:
     if: >-
       github.event_name == 'issues'
-      && (contains(fromJSON('["egregore:triage", "egregore:bypass"]'), github.event.label.name)
-      || (github.event.label.name == 'egregore:implementation' && github.event.sender.login != github.repository_owner))
+      && contains(fromJSON('["egregore:triage", "egregore:implementation"]'), github.event.label.name)
     uses: xarillian/egregore/.github/workflows/issue-triage.yml@__EGREGORE_REF__
     permissions:
       contents: read
@@ -98,7 +97,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
       || (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' && github.event.review.user.login == github.repository_owner)
-      || (github.event_name == 'pull_request_target' && contains(fromJSON('["egregore:review", "egregore:bypass"]'), github.event.label.name) && github.event.sender.login == github.repository_owner && github.event.pull_request.base.ref == github.event.repository.default_branch)
+      || (github.event_name == 'pull_request_target' && github.event.label.name == 'egregore:review' && github.event.sender.login == github.repository_owner && github.event.pull_request.base.ref == github.event.repository.default_branch)
       || (github.event_name == 'workflow_dispatch' && github.event.sender.login == github.repository_owner && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     concurrency:
       group: review-triage-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || inputs.number }}

@@ -43,6 +43,8 @@ enum Fact {
     HeadMovesBeforeMerge,
     HeadCiFailed,
     Draft,
+    /// The passing `Review triage` status came from the agent identity rather than GitHub Actions.
+    TriageByAgent,
 }
 
 struct PullRequest {
@@ -234,7 +236,7 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
                 (200, github_open_pull_requests(&pr).to_string())
             }
             ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
-            ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+            ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
     })?;
@@ -258,7 +260,12 @@ fn github_main_runs(pr: &PullRequest) -> serde_json::Value {
 
 fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
     let contexts = if pr.has(Fact::TriagePassed) {
-        serde_json::json!([{ "context": "Review triage", "state": "SUCCESS", "description": "Passed" }])
+        serde_json::json!([{
+            "context": "Review triage",
+            "state": "SUCCESS",
+            "description": "Passed",
+            "creator": { "__typename": "Bot", "login": if pr.has(Fact::TriageByAgent) { "egregore-servitor" } else { "github-actions" } }
+        }])
     } else {
         serde_json::json!([])
     };
@@ -383,6 +390,23 @@ fn github_does_not_merge_a_pull_request_that_passed_review_triage_while_its_head
     factory.pass(&forge, &factory.ledger()?)?;
 
     assert_eq!(writes_to(&server, GITHUB_MERGE).len(), 1, "the same head merges once its CI passes");
+    Ok(())
+}
+
+#[test]
+fn github_ignores_a_passing_review_triage_status_the_agent_identity_posted() -> TestResult {
+    let factory = Factory::new("merge-gh-forged", "github")?;
+    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::TriageByAgent]);
+    let (server, forge) = github(&pr)?;
+
+    factory.pass(&forge, &factory.ledger()?)?;
+
+    assert_eq!(writes_to(&server, GITHUB_MERGE), Vec::<String>::new(), "only GitHub Actions passes review triage");
+
+    lock(&pr).facts.remove(&Fact::TriageByAgent);
+    factory.pass(&forge, &factory.ledger()?)?;
+
+    assert_eq!(writes_to(&server, GITHUB_MERGE).len(), 1, "the same head merges once Actions passes it");
     Ok(())
 }
 

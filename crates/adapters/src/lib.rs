@@ -5,7 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
 
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::HeadGuarded;
@@ -54,6 +59,54 @@ pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, 
         path.push(segment);
     }
     Ok(path.join("egregore").join(leaf))
+}
+
+/// Writes `value` as JSON to `path` atomically with mode `0600` on Unix so cached tokens stay private.
+pub(crate) fn write_private_json<T: Serialize>(path: &Path, value: &T, label: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            Error::Forge(format!("failed to create directory for {label} {}: {err}", parent.display()))
+        })?;
+    }
+    let payload =
+        serde_json::to_vec(value).map_err(|err| Error::Forge(format!("failed to serialize {label}: {err}")))?;
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp_name = format!(
+        ".{}.tmp.{}.{nanos}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("cache.json"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    let mut file = open_private_file(&tmp_path, label)?;
+    file.write_all(&payload)
+        .map_err(|err| Error::Forge(format!("failed to write {label} {}: {err}", tmp_path.display())))?;
+    file.sync_all().map_err(|err| Error::Forge(format!("failed to sync {label} {}: {err}", tmp_path.display())))?;
+    drop(file);
+    fs::rename(&tmp_path, path).map_err(|err| {
+        let _cleanup = fs::remove_file(&tmp_path);
+        Error::Forge(format!("failed to move {label} into {}: {err}", path.display()))
+    })
+}
+
+#[cfg(unix)]
+fn open_private_file(path: &Path, label: &str) -> Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|err| Error::Forge(format!("failed to create private {label} {}: {err}", path.display())))
+}
+
+#[cfg(not(unix))]
+fn open_private_file(path: &Path, label: &str) -> Result<fs::File> {
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|err| Error::Forge(format!("failed to create private {label} {}: {err}", path.display())))
 }
 
 /// Returns the first open pull request in `newest_first`, or else the newest one.

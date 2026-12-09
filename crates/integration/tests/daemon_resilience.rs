@@ -519,13 +519,16 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
             })
             .to_string(),
         ),
-        ("GET", "/repos/acme/bad/commits/sha-bad/status?per_page=100") => (500, "{}".to_owned()),
-        ("GET", "/repos/acme/good/commits/sha-good/status?per_page=100") => (
+        ("GET", "/repos/acme/bad/commits/sha-bad/statuses?per_page=100") => (500, "{}".to_owned()),
+        ("GET", "/repos/acme/good/commits/sha-good/statuses?per_page=100") => (
             200,
-            serde_json::json!({
+            serde_json::json!([{
+                "context": "Review triage",
                 "state": "success",
-                "statuses": [{ "context": "Review triage", "state": "success", "description": "Passed", "target_url": "" }]
-            })
+                "description": "Passed",
+                "target_url": "",
+                "creator": { "login": "github-actions[bot]" }
+            }])
             .to_string(),
         ),
         ("POST", "/graphql") if req.body.contains("\"good\"") => (

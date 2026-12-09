@@ -21,7 +21,9 @@ use egregore_engine::triage::review::{
     WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
 };
 
-use crate::{build_classifier, build_forge, build_tracker, could_not_run, open_optional_ledger, triage_decision};
+use crate::{
+    build_classifier, build_forge, build_local_git, build_tracker, could_not_run, open_optional_ledger, triage_decision,
+};
 
 #[derive(Args)]
 pub(crate) struct ReviewArgs {
@@ -91,7 +93,7 @@ fn publish_review(args: &ReviewArgs) -> Result<ExitCode> {
     let ports = ReviewPorts::connect(args, &config, &choice)?;
     let ledger = open_optional_ledger(args.ledger.as_deref())?;
     let deps = ports.deps(ledger.as_ref().map(|l| -> &dyn LedgerStore { l }));
-    match run_review_triage(&deps, &ports.input(args))? {
+    match run_review_triage(&deps, &ports.input(args, &config))? {
         ReviewOutcome::Concluded(conclusion) => {
             writeln!(io::stdout().lock(), "Review triage concluded: {}", conclusion.as_str())?;
             Ok(ExitCode::SUCCESS)
@@ -106,7 +108,7 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
         return dry_run_working_tree(args, &config, &choice);
     }
     let ports = ReviewPorts::connect(args, &config, &choice)?;
-    match decide_review(&ports.deps(None), &ports.input(args), &config)? {
+    match decide_review(&ports.deps(None), &ports.input(args, &config), &config)? {
         ReviewDecision::Stale { head_sha } => skip_stale(&head_sha),
         ReviewDecision::Decided { verdict, .. } => {
             print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict, &config.review)
@@ -132,7 +134,7 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
     let issue = args.issue.as_deref().map(|raw| IssueId::parse_for_tracker(raw, config.tracker.kind)).transpose()?;
     let description = args.description.as_deref().map(fs::read_to_string).transpose()?.unwrap_or_default();
     let head_ref = current_branch(&args.repo_path)?;
-    let git = LocalGit::for_forge(config.forge.kind);
+    let git = build_local_git(config.forge.kind, args.config.as_deref());
     let deps = WorkingTreeDeps {
         tracker: &connect_tracker,
         classifier: classifier.as_deref(),
@@ -195,7 +197,7 @@ impl ReviewPorts {
             forge: build_forge(&repo_id, config)?,
             tracker: build_tracker(&repo_id, config)?,
             classifier: build_classifier(choice),
-            git: LocalGit::for_forge(config.forge.kind),
+            git: build_local_git(config.forge.kind, args.config.as_deref()),
             repo_id,
         })
     }
@@ -211,7 +213,7 @@ impl ReviewPorts {
         }
     }
 
-    fn input(&self, args: &ReviewArgs) -> ReviewTriageInput {
+    fn input(&self, args: &ReviewArgs, config: &ProjectConfig) -> ReviewTriageInput {
         ReviewTriageInput {
             pr_number: args.pr,
             head_sha: args.head_sha.clone(),
@@ -219,7 +221,10 @@ impl ReviewPorts {
             run_url: args.run_url.clone(),
             step_summary: env::var_os("GITHUB_STEP_SUMMARY").filter(|path| !path.is_empty()).map(PathBuf::from),
             repo_path: args.repo_path.clone(),
-            maintainer: args.maintainer.clone().unwrap_or_else(|| self.repo_id.owner.clone()),
+            maintainer: args
+                .maintainer
+                .clone()
+                .unwrap_or_else(|| config.tracker.effective_maintainer(&self.repo_id).to_owned()),
             commit_source: CommitSource::FetchOrigin,
         }
     }

@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS verdict_handovers (
     head_sha TEXT NOT NULL,
     state TEXT NOT NULL,
     description TEXT NOT NULL,
+    creator TEXT,
     handed_over_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (repo, pr_number, head_sha)
 );
@@ -155,6 +156,7 @@ CREATE TABLE IF NOT EXISTS observed_prs (
     ci_key TEXT NOT NULL,
     review_triage_state TEXT,
     review_triage_description TEXT,
+    review_triage_creator TEXT,
     PRIMARY KEY (repo, pr_number)
 );
 
@@ -164,6 +166,7 @@ CREATE TABLE IF NOT EXISTS branch_updates (
     old_head_sha TEXT NOT NULL,
     default_tip_sha TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
+    was_approved INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repo, pr_number, old_head_sha)
 );
 
@@ -263,7 +266,7 @@ impl SqliteLedger {
             fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path).map_err(|err| Error::Database(err.to_string()))?;
-        conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
+        init_schema(&conn)?;
         Ok(Self { conn })
     }
 
@@ -274,7 +277,7 @@ impl SqliteLedger {
     /// Returns [`Error::Database`] on SQLite failure.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().map_err(|err| Error::Database(err.to_string()))?;
-        conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
+        init_schema(&conn)?;
         Ok(Self { conn })
     }
 
@@ -306,6 +309,30 @@ impl SqliteLedger {
         })
         .transpose()
     }
+}
+
+/// Runs the baseline schema and idempotently adds columns introduced in newer releases.
+fn init_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
+    ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
+    ensure_column(conn, "observed_prs", "review_triage_creator", "TEXT")?;
+    ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
+    Ok(())
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<()> {
+    let mut stmt =
+        conn.prepare(&format!("PRAGMA table_info({table})")).map_err(|err| Error::Database(err.to_string()))?;
+    let mut rows = stmt.query([]).map_err(|err| Error::Database(err.to_string()))?;
+    while let Some(row) = rows.next().map_err(|err| Error::Database(err.to_string()))? {
+        let name: String = row.get(1).map_err(|err| Error::Database(err.to_string()))?;
+        if name == column {
+            return Ok(());
+        }
+    }
+    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])
+        .map_err(|err| Error::Database(err.to_string()))?;
+    Ok(())
 }
 
 /// Saves `watched` for `repo_key`, or deletes the row when there is no baseline.
@@ -536,9 +563,9 @@ impl LedgerStore for SqliteLedger {
     fn handed_over_verdict(&self, repo: &str, pr_number: u64, head_sha: &str) -> Result<Option<StatusVerdict>> {
         self.conn
             .query_row(
-                "SELECT state, description FROM verdict_handovers WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
+                "SELECT state, description, creator FROM verdict_handovers WHERE repo = ?1 AND pr_number = ?2 AND head_sha = ?3",
                 params![repo, pr_number_param(pr_number)?, head_sha],
-                |r| Ok(StatusVerdict { state: r.get(0)?, description: r.get(1)? }),
+                |r| Ok(StatusVerdict { state: r.get(0)?, description: r.get(1)?, creator: r.get(2)? }),
             )
             .optional()
             .map_err(|err| Error::Database(err.to_string()))
@@ -553,13 +580,21 @@ impl LedgerStore for SqliteLedger {
     ) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO verdict_handovers (repo, pr_number, head_sha, state, description)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO verdict_handovers (repo, pr_number, head_sha, state, description, creator)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(repo, pr_number, head_sha) DO UPDATE SET
                      state = excluded.state,
                      description = excluded.description,
+                     creator = excluded.creator,
                      handed_over_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-                params![repo, pr_number_param(pr_number)?, head_sha, verdict.state, verdict.description],
+                params![
+                    repo,
+                    pr_number_param(pr_number)?,
+                    head_sha,
+                    verdict.state,
+                    verdict.description,
+                    verdict.creator
+                ],
             )
             .map_err(|err| Error::Database(err.to_string()))?;
         Ok(())
@@ -743,7 +778,7 @@ impl LedgerStore for SqliteLedger {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT pr_number, head_sha, head_ref, base_ref, ci_key, review_triage_state, review_triage_description
+                "SELECT pr_number, head_sha, head_ref, base_ref, ci_key, review_triage_state, review_triage_description, review_triage_creator
                  FROM observed_prs WHERE repo = ?1 ORDER BY pr_number",
             )
             .map_err(|err| Error::Database(err.to_string()))?;
@@ -754,8 +789,9 @@ impl LedgerStore for SqliteLedger {
             let number = u64::try_from(number_i64).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
             let state: Option<String> = row.get(5).map_err(|err| Error::Database(err.to_string()))?;
             let description: Option<String> = row.get(6).map_err(|err| Error::Database(err.to_string()))?;
+            let creator: Option<String> = row.get(7).map_err(|err| Error::Database(err.to_string()))?;
             let review_triage =
-                state.map(|state| StatusVerdict { state, description: description.unwrap_or_default() });
+                state.map(|state| StatusVerdict { state, description: description.unwrap_or_default(), creator });
             observed_prs.push(ObservedPr {
                 number,
                 head_sha: row.get(1).map_err(|err| Error::Database(err.to_string()))?,
@@ -790,11 +826,22 @@ impl LedgerStore for SqliteLedger {
                 i64::try_from(pr.number).map_err(|err| Error::Validation(format!("PR number overflow: {err}")))?;
             let triage_state = pr.review_triage.as_ref().map(|v| v.state.as_str());
             let triage_desc = pr.review_triage.as_ref().map(|v| v.description.as_str());
+            let triage_creator = pr.review_triage.as_ref().and_then(|v| v.creator.as_deref());
             tx.execute(
                 "INSERT INTO observed_prs (
-                    repo, pr_number, head_sha, head_ref, base_ref, ci_key, review_triage_state, review_triage_description
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![repo_key, number, pr.head_sha, pr.head_ref, pr.base_ref, pr.ci_key, triage_state, triage_desc],
+                    repo, pr_number, head_sha, head_ref, base_ref, ci_key, review_triage_state, review_triage_description, review_triage_creator
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    repo_key,
+                    number,
+                    pr.head_sha,
+                    pr.head_ref,
+                    pr.base_ref,
+                    pr.ci_key,
+                    triage_state,
+                    triage_desc,
+                    triage_creator
+                ],
             )
             .map_err(|err| Error::Database(err.to_string()))?;
         }
@@ -805,17 +852,19 @@ impl LedgerStore for SqliteLedger {
     fn record_branch_update(&self, repo: &RepoId, update: &BranchUpdate) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO branch_updates (repo, pr_number, old_head_sha, default_tip_sha, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO branch_updates (repo, pr_number, old_head_sha, default_tip_sha, updated_at, was_approved)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(repo, pr_number, old_head_sha) DO UPDATE SET
                      default_tip_sha = excluded.default_tip_sha,
-                     updated_at = excluded.updated_at",
+                     updated_at = excluded.updated_at,
+                     was_approved = excluded.was_approved",
                 params![
                     repo.to_string(),
                     pr_number_param(update.pr_number)?,
                     update.old_head_sha,
                     update.default_tip_sha,
-                    epoch_to_sql(update.updated_at)?
+                    epoch_to_sql(update.updated_at)?,
+                    i64::from(update.was_approved)
                 ],
             )
             .map_err(|err| Error::Database(err.to_string()))?;
@@ -826,7 +875,7 @@ impl LedgerStore for SqliteLedger {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT pr_number, old_head_sha, default_tip_sha, updated_at FROM branch_updates AS b
+                "SELECT pr_number, old_head_sha, default_tip_sha, updated_at, was_approved FROM branch_updates AS b
                  WHERE repo = ?1 AND rowid = (
                      SELECT rowid FROM branch_updates
                      WHERE repo = b.repo AND pr_number = b.pr_number
@@ -837,14 +886,21 @@ impl LedgerStore for SqliteLedger {
             .map_err(|err| Error::Database(err.to_string()))?;
         let rows = stmt
             .query_map(params![repo.to_string()], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
             })
             .map_err(|err| Error::Database(err.to_string()))?;
         rows.map(|row| {
-            let (number, old_head_sha, default_tip_sha, at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            let (number, old_head_sha, default_tip_sha, at, approved) =
+                row.map_err(|err| Error::Database(err.to_string()))?;
             let pr_number = u64::try_from(number).map_err(|err| Error::Database(format!("PR number error: {err}")))?;
             let updated_at = u64::try_from(at).map_err(|err| Error::Database(format!("negative timestamp: {err}")))?;
-            Ok(BranchUpdate { pr_number, old_head_sha, default_tip_sha, updated_at })
+            Ok(BranchUpdate { pr_number, old_head_sha, default_tip_sha, updated_at, was_approved: approved != 0 })
         })
         .collect()
     }
@@ -1445,7 +1501,11 @@ mod tests {
     use super::SqliteLedger;
 
     fn verdict(state: &str, description: &str) -> StatusVerdict {
-        StatusVerdict { state: state.to_owned(), description: description.to_owned() }
+        StatusVerdict {
+            state: state.to_owned(),
+            description: description.to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        }
     }
 
     #[test]
@@ -1579,6 +1639,7 @@ mod tests {
             old_head_sha: old.to_owned(),
             default_tip_sha: tip.to_owned(),
             updated_at,
+            was_approved: pr_number == 7,
         };
 
         ledger.record_branch_update(&app, &update(7, "a", "tip-1", 100)).expect("first update");
@@ -1619,7 +1680,11 @@ mod tests {
                 head_ref: "feat/x".to_owned(),
                 base_ref: "main".to_owned(),
                 ci_key: "passed".to_owned(),
-                review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+                review_triage: Some(StatusVerdict {
+                    state: "success".to_owned(),
+                    description: "Pass".to_owned(),
+                    creator: Some("github-actions[bot]".to_owned()),
+                }),
             }],
             watched: None,
         };
