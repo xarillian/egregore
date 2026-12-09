@@ -115,7 +115,13 @@ impl Factory {
             Duration::from_millis(20),
         );
         let log = daemon_log_in(&self.repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass(&config, &projects, &deps, 14, 1_796_385_600)?;
         Ok(())
     }
@@ -216,7 +222,7 @@ fn github_with_pull_request_106(status: TriageStatus) -> std::io::Result<MockSer
             })
             .to_string(),
         ),
-        ("POST", "/graphql") => (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string()),
+        ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string()),
         _ => (404, "{}".to_owned()),
     }
     })

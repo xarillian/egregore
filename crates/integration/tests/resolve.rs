@@ -333,15 +333,6 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
                 serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
             ),
             ("GET", p) if p.contains("/pulls?") || p.contains("/issues/comments?") => (200, "[]".to_owned()),
-            ("GET", p) if p.contains("/issues?state=closed&labels=egregore%3Ain-progress") && is_closed => (
-                200,
-                serde_json::json!([{
-                    "number": 21,
-                    "closed_at": "2026-12-08T12:00:00Z",
-                    "labels": [{ "name": "egregore:in-progress" }, { "name": "egregore:duplicate" }]
-                }])
-                .to_string(),
-            ),
             ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
             ("POST", "/repos/acme/app/issues/21/comments" | "/repos/acme/app/issues/21/labels") => {
                 (201, "{}".to_owned())
@@ -350,7 +341,6 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
                 closed.store(true, Ordering::SeqCst);
                 (200, "{}".to_owned())
             }
-            ("DELETE", p) if p.starts_with("/repos/acme/app/issues/21/labels/") => (204, String::new()),
             ("POST", "/graphql") if req.body.contains("pullRequests(") => (
                 200,
                 serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
@@ -364,11 +354,12 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
                         "title": "Add a flag",
                         "createdAt": "2026-12-02T00:00:00Z",
                         "issueType": { "name": "Feature" },
-                        "labels": { "nodes": [{ "name": "egregore:in-progress" }] },
+                        "status": { "name": "In progress" },
+                        "labels": { "nodes": [] },
                         "blockedBy": { "nodes": [] }
                     }])
                 };
-                (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": nodes } } } }).to_string())
+                (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
             }
             _ => (404, "{}".to_owned()),
         }
@@ -411,7 +402,7 @@ fn github_with_merged_issue_32() -> std::io::Result<MockServer> {
             serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
         ),
         ("POST", "/graphql") => {
-            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }
@@ -449,7 +440,13 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
     };
     ledger.record_resolution(&resolution).expect("resolution");
     let log = daemon_log_in(&work.path).expect("daemon log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("the pass survives the failure");
 
@@ -519,7 +516,13 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
         EffectKey { kind: CLAIM, subject: issue_subject(&repo, &IssueId::GitHub(23)), event: "episode 1".to_owned() };
     ledger.record_effect(&second_claim, 1_700_000_100).expect("second claim of 23");
     let log = daemon_log_in(&work.path).expect("daemon log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let status_mentions_21 = || {
         let status = collect_status(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("status");
         status.lines().into_iter().filter(|line| line.contains("#21")).collect::<Vec<_>>()
@@ -542,7 +545,8 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
     assert_eq!(hc_closed, "kill t-impl\nrm t-impl\n");
     let logged = logged_messages(&work.path).expect("daemon log").join("\n");
     assert!(logged.contains("(branch egregore/issue-21) because its issue was closed as already solved, closing implement agent terminal t-impl (impl)."), "{logged}");
-    let deleted: Vec<String> = github.requests().into_iter().filter(|r| r.method == "DELETE").map(|r| r.path).collect();
-    assert_eq!(deleted, ["/repos/acme/app/issues/21/labels/egregore%3Ain-progress"]);
+    let requests = github.requests();
+    assert!(!requests.iter().any(|r| r.method == "DELETE"), "closing set Done, so no label is released");
+    assert_eq!(support::github_status_moves(&requests), [], "closing set Done, so no status is written");
     assert_eq!(status_mentions_21(), Vec::<String>::new());
 }

@@ -28,6 +28,66 @@ pub(crate) struct RecordedRequest {
     pub(crate) authorization: Option<String>,
 }
 
+/// GitHub's issue statuses as the fakes number them: (status id, name).
+pub(crate) const GITHUB_STATUSES: [(&str, &str); 5] = [
+    ("S_backlog", "Backlog"),
+    ("S_todo", "Todo"),
+    ("S_progress", "In progress"),
+    ("S_review", "In review"),
+    ("S_done", "Done"),
+];
+
+/// Answers the GraphQL calls that read the repository's issue statuses, look up an issue's node id, or move an issue
+/// to a status. Returns `None` for every other request, so a fake can try it first and fall through.
+///
+/// An issue numbered `n` has the node id `I_n`.
+pub(crate) fn github_status_reply(req: &RecordedRequest) -> Option<(u16, String)> {
+    if req.method != "POST" || !req.path.ends_with("graphql") {
+        return None;
+    }
+    let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
+    let query = body["query"].as_str()?;
+    if query.contains("setIssueStatus") {
+        return Some((
+            200,
+            serde_json::json!({ "data": { "setIssueStatus": { "clientMutationId": null } } }).to_string(),
+        ));
+    }
+    if query.contains("planningStatuses") {
+        let nodes: Vec<_> =
+            GITHUB_STATUSES.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
+        return Some((
+            200,
+            serde_json::json!({ "data": { "repository": { "planningStatuses": { "nodes": nodes } } } }).to_string(),
+        ));
+    }
+    if query.contains("issue(number: $number) { id }") {
+        let number = body["variables"]["number"].as_u64()?;
+        return Some((
+            200,
+            serde_json::json!({ "data": { "repository": { "issue": { "id": format!("I_{number}") } } } }).to_string(),
+        ));
+    }
+    None
+}
+
+/// Returns each status move in `requests` as (issue number, status name), in the order they were made.
+pub(crate) fn github_status_moves(requests: &[RecordedRequest]) -> Vec<(u64, String)> {
+    requests
+        .iter()
+        .filter_map(|req| {
+            let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;
+            if !body["query"].as_str()?.contains("setIssueStatus") {
+                return None;
+            }
+            let number = body["variables"]["issueId"].as_str()?.strip_prefix("I_")?.parse().ok()?;
+            let status_id = body["variables"]["statusId"].as_str()?;
+            let (_, name) = GITHUB_STATUSES.iter().find(|(id, _)| *id == status_id)?;
+            Some((number, (*name).to_owned()))
+        })
+        .collect()
+}
+
 /// Returns the string at JSON `pointer` in a recorded request's body, such as `/base`.
 pub(crate) fn written_field(req: &RecordedRequest, pointer: &str) -> Option<String> {
     let body: serde_json::Value = serde_json::from_str(&req.body).ok()?;

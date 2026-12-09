@@ -19,8 +19,8 @@ use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, Stage, Wa
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    CodeForge, DaemonLog, DecisionReplyReader, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
-    NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
+    ClassifierBackend, CodeForge, DaemonLog, DecisionReplyReader, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
+    LedgerStore, NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
 use crate::demiurge::{DEMIURGE_REPORT_INSTRUCTION, ensure_demiurge_running, poll_decision_replies};
@@ -50,12 +50,17 @@ impl fmt::Debug for ProjectHandle<'_> {
     }
 }
 
+/// Builds the decision model a project's manifest names, or `None` for rule-only triage.
+pub type DecisionModel<'a> = &'a dyn Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>>;
+
 /// Runtime port implementations injected into [`run_pass`].
 pub struct DaemonDeps<'a> {
     pub worktrees: &'a dyn WorktreeManager,
     pub launcher: &'a dyn HarnessLauncher,
     pub ledger: &'a dyn LedgerStore,
     pub log: &'a dyn DaemonLog,
+    /// Judges the issues the daemon triages at pickup.
+    pub decision_model: DecisionModel<'a>,
 }
 
 impl fmt::Debug for DaemonDeps<'_> {
@@ -76,8 +81,8 @@ pub struct PassSummary {
     pub cleaned_worktrees: Vec<PathBuf>,
     /// Closed issues whose factory stage labels were removed in this pass.
     pub released_issues: Vec<(RepoId, IssueId)>,
-    /// Open issues whose stage labels moved in this pass because the pull request closing them closed or reopened.
-    pub relabelled_issues: Vec<(RepoId, IssueId)>,
+    /// Open issues whose stage moved in this pass because of the pull request closing them.
+    pub moved_issues: Vec<(RepoId, IssueId)>,
     pub paused_repos: Vec<RepoId>,
     pub launched: Vec<DispatchPlan>,
     /// Ready issues not dispatched in this pass, paired with why each waits.
@@ -299,7 +304,7 @@ pub fn run_pass_with_context(
                 .iter()
                 .filter(|issue| issue.stage == Stage::Ready && !view.is_issue_reverted(&issue.repo, &issue.issue_id))
             {
-                if let Some(marked_ready_by) = issue.untrusted_ready_marker(&project.maintainer, project.tracker) {
+                if let Some(marked_ready_by) = issue.untrusted_ready_marker(&project.maintainer) {
                     deps.log.record(&DaemonEvent::IssueSkipped {
                         repo: &issue.repo,
                         issue_id: &issue.issue_id,
@@ -533,8 +538,7 @@ pub fn run_loop_with_context<N, S, D, C, W>(
         let started_at = (options.now_epoch_secs)();
         let hour = regina_hour(started_at);
         let pass_log = PassLog::new(deps.log);
-        let pass_deps =
-            DaemonDeps { worktrees: deps.worktrees, launcher: deps.launcher, ledger: deps.ledger, log: &pass_log };
+        let pass_deps = DaemonDeps { log: &pass_log, ..*deps };
         let loop_context = PassContext { policy: ReadPolicy::BestEffort, ..*context };
         let pass_result = run_pass_with_context(config, projects, &pass_deps, hour, started_at, &loop_context);
         let initial_active_runs = match pass_result {

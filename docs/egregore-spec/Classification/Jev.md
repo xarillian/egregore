@@ -10,10 +10,10 @@ Jev is TypeSafe's flagship model and the first of its **System One** models. Egr
 
 - **Backend:** `[classifier] backend = "jev"` in the [[Project manifest]], which is also the default. The adapter posts to `https://api.typesafe.ai/v1/systemone`.
 - **Model:** `[classifier] model` names the Jev release, such as `jev-1.14.0`.
-- **Credentials:** `TYPESAFE_API_KEY`. In CI it comes from the repository's `Triage` environment, named by `[triage] environment`. Agent shells do not have it, so Jev runs are the maintainer's to start.
+- **Credentials:** `TYPESAFE_API_KEY`. In CI it comes from the repository's `Triage` environment, named by `[triage] environment`. The daemon reads it from the environment or from the egregore keychain entry, as it does `DISCORD_BOT_TOKEN`. Agent shells do not have it, so Jev runs by hand are the maintainer's to start. Use the keychain entry so that agents the daemon launches do not inherit the key.
 - **Questions:** each [[Glossary#Classifier|classifier]] and [[Decision-model lints|lint]] becomes a Choice question. Its `instructions` and `criteria` come from the YAML file, and its answer's probabilities feed the [[Glossary#Floor|floor]].
 - **The name is reserved:** `jev` always means Jev, so no local model may take it. A project that sets `backend = "local"` never reaches Jev. See [[Local decision models]].
-- **Where it runs:** [[triage issue]] and [[triage review]] in CI, `egregore lint` and preflight on a machine, and the `--decision-model` flag.
+- **Where it runs:** [[triage issue]] on the daemon's machine for GitHub issues, [[triage review]] in CI, `egregore lint` and preflight on a machine, and the `--decision-model` flag.
 
 ## Documentation
 

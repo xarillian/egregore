@@ -5,7 +5,7 @@ use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::ForgeKind;
-use egregore_domain::config::LinearStates;
+use egregore_domain::config::{LinearStates, TrackerKind};
 use egregore_domain::ports::{
     CodeForge, CommitStatus, IssueId, Mergeability, OpenPullRequest, PullRequestDraft, RepoId, StatusVerdict,
 };
@@ -252,17 +252,12 @@ backend = "none"
     .expect("create mr");
     assert_eq!(mr.pull_request.number, 9);
 
-    let sync_report = sync_labels(&adapter).expect("sync labels");
+    let sync_report = sync_labels(&adapter, TrackerKind::GitLab).expect("sync labels");
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
-    assert_eq!(sync_report.created_labels.len(), 9);
+    assert_eq!(sync_report.created_labels.len(), 8);
     assert!(
         sync_report.created_labels.iter().any(|name| name == "egregore:duplicate"),
-        "{:?}",
-        sync_report.created_labels
-    );
-    assert!(
-        sync_report.created_labels.iter().any(|name| name == "egregore:awaiting-decision"),
         "{:?}",
         sync_report.created_labels
     );

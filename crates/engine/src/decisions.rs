@@ -6,7 +6,7 @@ use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     DaemonLog, DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus, HarnessLauncher,
-    IssueId, IssueTracker, LedgerStore, NewDecision, Notifier, RepoId,
+    IssueId, LedgerStore, NewDecision, Notifier, RepoId,
 };
 
 use crate::digest::epoch_secs_to_iso;
@@ -50,15 +50,14 @@ pub struct AnswerOutcome {
     pub delivery_note: Option<String>,
 }
 
-/// Records a pending decision in `ledger`, marks the issue with `egregore:awaiting-decision` if it is the first
-/// pending decision on that issue, and returns the new decision ID.
+/// Records a pending decision in `ledger` and returns the new decision ID.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Validation`] when `req.terminal` is missing or blank (must run inside an `hc` terminal), when
-/// `req.question` or `req.recommendation` is blank, or when fewer than two non-empty options are given. Returns tracker
-/// or ledger errors if labelling or persistence fails.
-pub fn ask_decision(tracker: &dyn IssueTracker, ledger: &dyn LedgerStore, req: &AskRequest<'_>) -> Result<u64> {
+/// `req.question` or `req.recommendation` is blank, or when fewer than two non-empty options are given. Returns ledger
+/// errors if persistence fails.
+pub fn ask_decision(ledger: &dyn LedgerStore, req: &AskRequest<'_>) -> Result<u64> {
     let terminal = req.terminal.map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| {
         Error::Validation("egregore ask must run inside an hc terminal (HC_TERMINAL_ID is not set)".to_owned())
     })?;
@@ -85,11 +84,6 @@ pub fn ask_decision(tracker: &dyn IssueTracker, ledger: &dyn LedgerStore, req: &
         return Err(Error::Validation("--recommendation must not be empty".to_owned()));
     }
 
-    let is_first = ledger.pending_decisions_count(req.repo, req.issue)? == 0;
-    if is_first {
-        tracker.mark_awaiting_decision(req.issue)?;
-    }
-
     ledger.record_decision(&NewDecision {
         repo: req.repo.clone(),
         issue: req.issue.clone(),
@@ -108,17 +102,15 @@ pub fn ask_decision(tracker: &dyn IssueTracker, ledger: &dyn LedgerStore, req: &
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`], tracker, or ledger errors from [`ask_decision`] or from recording a notification
-/// receipt.
+/// Returns [`Error::Validation`] or ledger errors from [`ask_decision`] or from recording a notification receipt.
 pub fn ask_decision_and_notify(
-    tracker: &dyn IssueTracker,
     ledger: &dyn LedgerStore,
     launcher: Option<&dyn HarnessLauncher>,
     notifiers: &[&dyn Notifier],
     log: Option<&dyn DaemonLog>,
     req: &AskRequest<'_>,
 ) -> Result<AskOutcome> {
-    let id = ask_decision(tracker, ledger, req)?;
+    let id = ask_decision(ledger, req)?;
     let notified_demiurge = notify_live_demiurge(launcher, log, req, id);
     let mut notification_errors = Vec::new();
     let payload = DecisionNotification {
@@ -254,16 +246,14 @@ pub fn ensure_pending(decision: &DecisionRecord) -> Result<()> {
     Ok(())
 }
 
-/// Records the maintainer's `answer_text` on decision `id`, clears `egregore:awaiting-decision` when no pending
-/// decisions remain on that issue, and sends the answer to the asking terminal.
+/// Records the maintainer's `answer_text` on decision `id` and sends the answer to the asking terminal.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Validation`] if `answer_text` is blank, `id` does not exist, or `id` was already answered. Returns
-/// ledger, tracker, or launcher errors, except [`Error::TerminalGone`], which keeps the answer marked
+/// ledger or launcher errors, except [`Error::TerminalGone`], which keeps the answer marked
 /// [`DeliveryStatus::Undelivered`].
 pub fn answer_decision(
-    tracker: &dyn IssueTracker,
     ledger: &dyn LedgerStore,
     launcher: &dyn HarnessLauncher,
     id: u64,
@@ -279,9 +269,6 @@ pub fn answer_decision(
     ensure_pending(&decision)?;
 
     ledger.record_decision_answer(id, trimmed, now_epoch_secs, DeliveryStatus::Undelivered)?;
-    if ledger.pending_decisions_count(&decision.repo, &decision.issue)? == 0 {
-        tracker.clear_awaiting_decision(&decision.issue)?;
-    }
 
     let message = format_answer_message(&decision, trimmed);
     let (delivery, delivery_note) = match launcher.send(&decision.terminal, &message) {
@@ -370,18 +357,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use egregore_domain::config::TrackerKind;
-    use egregore_domain::daemon::QueuedIssue;
     use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
     use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
     use egregore_domain::error::{Error, Result};
-    use egregore_domain::labels::EgregoreLabel;
     use egregore_domain::ports::{
-        ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, ClosedIssue, DecisionAnswer,
-        DecisionFilter, DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus,
-        DemiurgeLaunchSpec, DigestSnapshot, HarnessLauncher, HeldMessage, IssueDraft, IssueId, IssueTracker,
-        IssueTransition, LaunchOutcome, LedgerStore, NamedTab, NewDecision, NotificationReceipt, Notifier,
-        OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SentBackBy, SnagInput, SnagRecord,
-        SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TerminalActivity, TerminalInfo, TrackerIssue,
+        ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DecisionAnswer, DecisionFilter,
+        DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DemiurgeLaunchSpec,
+        DigestSnapshot, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, NewDecision,
+        NotificationReceipt, Notifier, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput,
+        SnagRecord, SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TerminalActivity, TerminalInfo,
         TriageVerdictRecord,
     };
 
@@ -606,87 +590,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct FakeTracker {
-        calls: Mutex<Vec<String>>,
-    }
-
-    impl FakeTracker {
-        fn recorded(&self) -> Vec<String> {
-            self.calls.lock().expect("lock").clone()
-        }
-    }
-
-    impl IssueTracker for FakeTracker {
-        fn get_issue(&self, _id: &IssueId) -> Result<TrackerIssue> {
-            Err(Error::Tracker("unused".to_owned()))
-        }
-        fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
-            Ok(Vec::new())
-        }
-        fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
-            Ok(Vec::new())
-        }
-        fn release_issue(&self, _id: &IssueId, _labels: &[String]) -> Result<()> {
-            Ok(())
-        }
-        fn claim_issue(&self, _id: &IssueId) -> Result<IssueTransition> {
-            Err(Error::Tracker("unused".to_owned()))
-        }
-        fn move_issue_labels(
-            &self,
-            _id: &IssueId,
-            _removed: &[EgregoreLabel],
-            _added: &[EgregoreLabel],
-        ) -> Result<IssueTransition> {
-            Err(Error::Tracker("unused".to_owned()))
-        }
-        fn mark_ready(&self, _id: &IssueId, _note: Option<&str>) -> Result<()> {
-            Ok(())
-        }
-        fn drop_claim(&self, _id: &IssueId, _note: &str) -> Result<()> {
-            Ok(())
-        }
-        fn mark_not_ready(&self, _id: &IssueId, _by: SentBackBy, _reasons: &[String]) -> Result<()> {
-            Ok(())
-        }
-        fn close_as_solved(&self, _id: &IssueId, _comment: &str) -> Result<()> {
-            Ok(())
-        }
-        fn write_spec(&self, _id: &IssueId, _spec: &str) -> Result<()> {
-            Ok(())
-        }
-        fn stage(&self, _id: &IssueId) -> Result<egregore_domain::ports::IssueStageState> {
-            Ok(egregore_domain::ports::IssueStageState {
-                stage: egregore_domain::ports::Stage::InProgress,
-                actor: None,
-                previous_stage: None,
-            })
-        }
-        fn set_stage(&self, _id: &IssueId, _stage: egregore_domain::ports::Stage) -> Result<IssueTransition> {
-            Ok(IssueTransition::Labels { removed: Vec::new(), added: Vec::new() })
-        }
-        fn revert_stage(
-            &self,
-            _id: &IssueId,
-            _to: egregore_domain::ports::Stage,
-            _note: &str,
-        ) -> Result<IssueTransition> {
-            Ok(IssueTransition::Labels { removed: Vec::new(), added: Vec::new() })
-        }
-        fn create_issue(&self, _draft: &IssueDraft) -> Result<IssueId> {
-            Err(Error::Tracker("unused".to_owned()))
-        }
-        fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-            self.calls.lock().map_err(|err| Error::Tracker(err.to_string()))?.push(format!("mark:{id}"));
-            Ok(())
-        }
-        fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-            self.calls.lock().map_err(|err| Error::Tracker(err.to_string()))?.push(format!("clear:{id}"));
-            Ok(())
-        }
-    }
-
     #[derive(Clone, Default)]
     struct FakeLauncher {
         sent: Arc<Mutex<Vec<(String, String)>>>,
@@ -729,13 +632,11 @@ mod tests {
 
     #[test]
     fn ask_requires_hc_terminal_and_two_options() {
-        let tracker = FakeTracker::default();
         let ledger = FakeLedger::open_in_memory().expect("ledger");
         let repo = repo();
         let opts = options();
 
         let outside_hc = ask_decision(
-            &tracker,
             &ledger,
             &AskRequest {
                 repo: &repo,
@@ -752,7 +653,6 @@ mod tests {
 
         let one_opt = vec!["Only one".to_owned()];
         let too_few = ask_decision(
-            &tracker,
             &ledger,
             &AskRequest {
                 repo: &repo,
@@ -766,12 +666,10 @@ mod tests {
             },
         );
         assert!(too_few.expect_err("one option").to_string().contains("at least two"));
-        assert!(tracker.recorded().is_empty());
     }
 
     #[test]
-    fn first_ask_marks_awaiting_decision_and_last_answer_clears_it() {
-        let tracker = FakeTracker::default();
+    fn each_answer_reaches_the_terminal_that_asked() {
         let ledger = FakeLedger::open_in_memory().expect("ledger");
         let launcher = FakeLauncher::default();
         let repo = repo();
@@ -779,7 +677,6 @@ mod tests {
         let opts = options();
 
         let d1 = ask_decision(
-            &tracker,
             &ledger,
             &AskRequest {
                 repo: &repo,
@@ -794,7 +691,6 @@ mod tests {
         )
         .expect("ask 1");
         let d2 = ask_decision(
-            &tracker,
             &ledger,
             &AskRequest {
                 repo: &repo,
@@ -809,15 +705,11 @@ mod tests {
         )
         .expect("ask 2");
 
-        assert_eq!(tracker.recorded(), ["mark:#12"]);
-
-        let out1 = answer_decision(&tracker, &ledger, &launcher, d1, "Use SQLite", 300).expect("answer 1");
+        let out1 = answer_decision(&ledger, &launcher, d1, "Use SQLite", 300).expect("answer 1");
         assert_eq!(out1.delivery, DeliveryStatus::Delivered);
-        assert_eq!(tracker.recorded(), ["mark:#12"]);
 
-        let out2 = answer_decision(&tracker, &ledger, &launcher, d2, "Use JSON", 400).expect("answer 2");
+        let out2 = answer_decision(&ledger, &launcher, d2, "Use JSON", 400).expect("answer 2");
         assert_eq!(out2.delivery, DeliveryStatus::Delivered);
-        assert_eq!(tracker.recorded(), ["mark:#12", "clear:#12"]);
 
         let sent = launcher.sent.lock().expect("lock");
         assert_eq!(sent.len(), 2);
@@ -829,14 +721,12 @@ mod tests {
 
     #[test]
     fn answer_on_gone_terminal_marks_undelivered_and_second_answer_fails() {
-        let tracker = FakeTracker::default();
         let ledger = FakeLedger::open_in_memory().expect("ledger");
         let launcher = FakeLauncher { gone: true, ..FakeLauncher::default() };
         let repo = repo();
         let opts = options();
 
         let id = ask_decision(
-            &tracker,
             &ledger,
             &AskRequest {
                 repo: &repo,
@@ -851,12 +741,11 @@ mod tests {
         )
         .expect("ask");
 
-        let outcome = answer_decision(&tracker, &ledger, &launcher, id, "Use SQLite", 1_700_000_120).expect("answer");
+        let outcome = answer_decision(&ledger, &launcher, id, "Use SQLite", 1_700_000_120).expect("answer");
         assert_eq!(outcome.delivery, DeliveryStatus::Undelivered);
         assert!(outcome.delivery_note.is_some());
-        assert_eq!(tracker.recorded(), ["mark:#9", "clear:#9"]);
 
-        let second = answer_decision(&tracker, &ledger, &launcher, id, "Use JSON", 1_700_000_200);
+        let second = answer_decision(&ledger, &launcher, id, "Use JSON", 1_700_000_200);
         let msg = second.expect_err("second answer").to_string();
         assert!(msg.contains("already answered at 2023-11-14T22:15:20Z"), "{msg}");
 
@@ -895,7 +784,6 @@ mod tests {
 
     #[test]
     fn ask_notifies_demiurge_and_notifiers_and_survives_notifier_failure() {
-        let tracker = FakeTracker::default();
         let ledger = FakeLedger::open_in_memory().expect("ledger");
         let launcher = FakeLauncher {
             terminals: vec![TerminalInfo {
@@ -918,7 +806,6 @@ mod tests {
         let bad_notifier = StubNotifier { channel: "herdr", fail: true, sent: Arc::new(Mutex::new(Vec::new())) };
 
         let outcome = ask_decision_and_notify(
-            &tracker,
             &ledger,
             Some(&launcher),
             &[&ok_notifier, &bad_notifier],

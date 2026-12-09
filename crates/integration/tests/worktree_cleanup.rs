@@ -104,7 +104,7 @@ fn clean_up_merged_worktree(
             (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
         }
         ("POST", "/graphql") => {
-            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     }
@@ -126,7 +126,13 @@ fn clean_up_merged_worktree(
     let launcher = ClosingLauncher { terminals: terminals(&worktree), refuses };
     let ledger = SqliteLedger::open(&work.path.join("ledger.db"))?;
     let log = daemon_log_in(&work.path)?;
-    let deps = DaemonDeps { worktrees: &manager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &manager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     run_pass(&config, &projects, &deps, 14, 1_700_000_000)?;
 

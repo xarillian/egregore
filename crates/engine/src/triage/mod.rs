@@ -4,7 +4,6 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{LedgerStore, TriageVerdictRecord};
 
 pub mod issue;
-pub mod label_gate;
 pub mod review;
 
 pub(super) struct VerdictRecord<'a> {

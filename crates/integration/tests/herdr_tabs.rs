@@ -93,7 +93,13 @@ impl Factory {
                 .with_app_bin(self.script("fake_herdr_app.sh"))
                 .inside_terminal("t1");
         let log = daemon_log_in(&self.work.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         Ok(run_pass(&config, &projects, &deps, 14, 1_700_000_000)?)
     }
 
@@ -152,9 +158,12 @@ fn read_lines(path: &Path) -> TestResult<Vec<String>> {
     Ok(fs::read_to_string(path)?.lines().map(str::to_owned).collect())
 }
 
-/// Serves issue #11 "Fix bug", ready for an implementing agent, whose servitor sigil is `fxbg`.
+/// Serves issue #11 "Fix bug" in Todo, ready for an implementing agent, whose servitor sigil is `fxbg`.
 fn github_with_ready_issue() -> std::io::Result<MockServer> {
     MockServer::start(|req| {
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
+        }
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,
@@ -163,8 +172,6 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
         ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/issues/comments?") => {
             (200, "[]".to_owned())
         }
-        ("DELETE", "/repos/acme/app/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
-        ("POST", "/repos/acme/app/issues/11/labels") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
         }
@@ -174,6 +181,7 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
                 "number": 11,
                 "title": "Fix bug",
                 "body": "Fix it.",
+                "status": { "name": "Todo" },
                 "labels": { "nodes": [] },
                 "blockedBy": { "nodes": [] },
                 "comments": { "nodes": [] }
@@ -182,14 +190,15 @@ fn github_with_ready_issue() -> std::io::Result<MockServer> {
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [{
+            serde_json::json!({ "data": { "search": { "nodes": [{
                 "number": 11,
                 "title": "Fix bug",
                 "createdAt": "2026-12-02T00:00:00Z",
                 "issueType": { "name": "Feature" },
-                "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
+                "status": { "name": "Todo" },
+                "labels": { "nodes": [{ "name": "p1" }] },
                 "blockedBy": { "nodes": [] }
-            }] } } } })
+            }] } } })
             .to_string(),
         ),
         _ => (404, "{}".to_owned()),

@@ -1,5 +1,5 @@
-//! The daemon logs each failed triage workflow run on a tracked issue or pull request once, unless a later verdict
-//! superseded it.
+//! The daemon logs each failed review triage workflow run on a tracked pull request once, unless a later verdict
+//! superseded it. It ignores issue triage runs.
 
 mod support;
 
@@ -23,7 +23,6 @@ use support::{
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const PR_HEAD: &str = "sha-151";
-const ISSUE_TITLE: &str = "Log failed triage workflow runs in the daemon log";
 const FORGE_ERROR: &str = "Error: Code forge error: GraphQL errors: Resource not accessible by integration";
 
 /// When every run in these tests was created, as GitHub writes it.
@@ -34,13 +33,11 @@ const AFTER_THE_RUN: &str = "2026-12-05T17:00:00Z";
 /// What the fake forge lists, shared with the mock server.
 struct Listed {
     runs: Mutex<Vec<serde_json::Value>>,
-    /// Timeline `LabeledEvent`s on issue #162.
-    issue_labels: Mutex<Vec<serde_json::Value>>,
     /// Commit statuses on every head, or `None` while reading them fails.
     statuses: Mutex<Option<Vec<serde_json::Value>>>,
 }
 
-/// A project with open pull request #151, whose head passed review triage, and issue #162 waiting in triage.
+/// A project with open pull request #151, whose head passed review triage, and no open issues.
 struct Factory {
     repo: TempRepo,
     listed: Arc<Listed>,
@@ -53,21 +50,13 @@ impl Factory {
         support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
         repo.init_git_with_base("main")?;
         write_fake_hc(&repo.path)?;
-        let listed = Arc::new(Listed {
-            runs: Mutex::new(Vec::new()),
-            issue_labels: Mutex::new(Vec::new()),
-            statuses: Mutex::new(Some(Vec::new())),
-        });
+        let listed = Arc::new(Listed { runs: Mutex::new(Vec::new()), statuses: Mutex::new(Some(Vec::new())) });
         let github = github_with(Arc::clone(&listed))?;
         Ok(Self { repo, listed, github })
     }
 
     fn list_runs(&self, runs: Vec<serde_json::Value>) {
         replace(&self.listed.runs, runs);
-    }
-
-    fn label_issue(&self, events: Vec<serde_json::Value>) {
-        replace(&self.listed.issue_labels, events);
     }
 
     fn list_statuses(&self, statuses: Option<Vec<serde_json::Value>>) {
@@ -85,7 +74,13 @@ impl Factory {
         );
         let launcher = fake_launcher(&self.repo.path);
         let log = daemon_log_in(&self.repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass(&daemon_config(&self.repo.path)?, &[project(&self.repo.path, &forge, &forge)?], &deps, 14, NOW)?;
         Ok(())
     }
@@ -179,25 +174,15 @@ fn run_url(id: u64) -> String {
 
 /// A run of the Egregore workflow as GitHub lists it.
 fn run(id: u64, event: &str, head_sha: &str, conclusion: &str) -> serde_json::Value {
-    let display_title = if event == "issues" { ISSUE_TITLE } else { "CI" };
     serde_json::json!({
         "id": id,
         "html_url": run_url(id),
         "head_sha": head_sha,
         "event": event,
-        "display_title": display_title,
+        "display_title": "CI",
         "conclusion": conclusion,
         "pull_requests": [],
         "created_at": RUN_CREATED_AT,
-    })
-}
-
-/// A timeline `LabeledEvent` in which issue triage applied `label` at `at`.
-fn labelled(label: &str, at: &str) -> serde_json::Value {
-    serde_json::json!({
-        "createdAt": at,
-        "label": { "name": label },
-        "actor": { "__typename": "Bot", "login": "github-actions" },
     })
 }
 
@@ -246,9 +231,6 @@ fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
             200,
             format!("2026-12-08T20:56:20.1000000Z Posting the verdict\n2026-12-08T20:56:22.7490096Z {FORGE_ERROR}\n"),
         ),
-        ("GET", "/repos/acme/app/actions/jobs/481592870010/logs") => {
-            (200, "2026-12-08T20:40:02.0000000Z \u{1b}[31mError: max_tokens_exceeded\u{1b}[0m\n".to_owned())
-        }
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
         ("GET", p)
             if p.contains("/pulls?state=closed")
@@ -259,19 +241,9 @@ fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (200, pull_request_151().to_string()),
-        ("POST", "/graphql") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [{
-                "number": 162,
-                "title": ISSUE_TITLE,
-                "createdAt": "2026-12-08T00:00:00Z",
-                "issueType": null,
-                "labels": { "nodes": [{ "name": "egregore:triage" }] },
-                "blockedBy": { "nodes": [] },
-                "labeled": { "nodes": current(&listed.issue_labels) }
-            }] } } } })
-            .to_string(),
-        ),
+        ("POST", "/graphql") if req.body.contains("search(") => {
+            (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string())
+        }
         _ => (404, "{}".to_owned()),
     }
     })
@@ -318,35 +290,17 @@ fn a_failed_review_triage_run_after_a_passing_status_says_the_verdict_may_not_ha
 }
 
 #[test]
-fn a_failed_issue_triage_run_with_no_later_verdict_names_the_issue_and_when_the_run_was_created() -> TestResult {
+fn a_failed_issue_triage_run_logs_no_line_even_on_a_pull_request_head() -> TestResult {
     let factory = Factory::new("failed-issue-triage")?;
-    factory.list_runs(vec![run(48_159_287_001, "issues", "sha-main", "failure")]);
-    factory.label_issue(vec![labelled("egregore:under-specified", BEFORE_THE_RUN)]);
+    factory.list_runs(vec![run(48_159_287_001, "issues", PR_HEAD, "failure")]);
 
     factory.pass()?;
 
-    assert_eq!(
-        factory.run_lines()?,
-        vec![format!(
-            "Issue triage on acme/app#162 failed in {} (created <local time>): Error: max_tokens_exceeded.",
-            run_url(48_159_287_001)
-        )]
+    assert_eq!(factory.run_lines()?, Vec::<String>::new());
+    assert!(
+        !factory.requested("/repos/acme/app/actions/runs/48159287001/jobs"),
+        "an issue triage run's log is not read"
     );
-    Ok(())
-}
-
-#[test]
-fn a_failed_issue_triage_run_followed_by_a_verdict_logs_no_line_and_stays_handled() -> TestResult {
-    let factory = Factory::new("superseded-issue-triage")?;
-    factory.list_runs(vec![run(48_159_287_001, "issues", "sha-main", "failure")]);
-    factory.label_issue(vec![labelled("egregore:under-specified", AFTER_THE_RUN)]);
-
-    factory.pass()?;
-    factory.label_issue(Vec::new());
-    factory.pass()?;
-
-    assert_eq!(factory.run_lines()?, Vec::<String>::new(), "the run recorded in the first pass is not revisited");
-    assert!(!factory.requested("/repos/acme/app/actions/runs/48159287001/jobs"), "a superseded run's log is not read");
     Ok(())
 }
 
@@ -488,7 +442,13 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
     for _ in 0..2 {
         let ledger = SqliteLedger::open(&repo.path.join("egregore.db"))?;
         let log = daemon_log_in(&repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass_with(&config, &projects, &deps, &[], ReadPolicy::BestEffort, 14, NOW)?;
     }
 

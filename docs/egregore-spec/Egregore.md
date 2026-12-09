@@ -79,7 +79,7 @@ How decision models judge issues, diffs, and lints.
 
 One note per `egregore` command.
 
-- [[triage issue]]: Scores an issue against fixed rules and classifiers, then moves it to implementation or back to the maintainer.
+- [[triage issue]]: Scores an issue against fixed rules and classifiers when the daemon picks it up, then claims it or sends it back to the maintainer.
 - [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
 - [[run]]: Starts the dispatch and cleanup daemon, and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.

@@ -12,6 +12,7 @@ pub mod diff;
 pub mod error;
 pub mod guardrails;
 pub mod hooks;
+pub mod issue_status;
 pub mod labels;
 pub mod notify;
 pub mod ports;

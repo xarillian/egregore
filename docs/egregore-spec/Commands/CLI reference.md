@@ -6,7 +6,7 @@ tags: [egregore/commands]
 
 | Command | Note |
 |---|---|
-| `egregore triage issue`, `triage issue-label` | [[triage issue]] |
+| `egregore triage issue` | [[triage issue]] |
 | `egregore triage review` | [[triage review]] |
 | `egregore run` | [[run]] |
 | `egregore status` | [[status]] |

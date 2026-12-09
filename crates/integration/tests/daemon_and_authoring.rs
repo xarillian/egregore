@@ -115,7 +115,7 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
 }
 
 #[test]
-fn daemon_pass_cleans_merged_worktrees_skips_red_branch_and_self_promoted_issue_fails_over_on_rate_limit_and_logs_each_action()
+fn daemon_pass_cleans_merged_worktrees_skips_red_branch_and_sends_back_unready_issue_fails_over_on_rate_limit_and_logs_each_action()
  {
     let origin_bare = TempRepo::new("daemon-origin").expect("bare");
     origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
@@ -165,7 +165,11 @@ esac
 "#;
     create_executable_script(&work_green.path, "fake_hc.sh", hc_script).expect("write fake_hc");
 
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
         // Default branch CI checks
         ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=20") => (
             200,
@@ -185,76 +189,61 @@ esac
             serde_json::json!([{ "state": "closed", "merged_at": null }]).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?state=open") => (200, "[]".to_owned()),
-        // Open issues and open PRs on green/red repos (#10 is blocked, #11 is ready P1, #12 was marked ready by mallory)
+        // Open issues and open PRs on green/red repos (#10 is blocked, #11 is ready to build, #12 still has an open question)
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
             200,
             serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
         ),
-        ("POST", "/graphql") if req.body.contains("\"red\"") => (
+        ("POST", "/graphql") if req.body.contains("repo:xarillian/red ") => (
             200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
+            serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string(),
         ),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issue": {
-                "number": 11,
-                "title": "Eligible p1",
-                "body": "Add the flag.",
-                "labels": { "nodes": [] },
-                "blockedBy": { "nodes": [] },
-                "comments": { "nodes": [] }
-            } } } })
-            .to_string(),
-        ),
+        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, green_issue_read(req)),
         ("POST", "/graphql") => (
             200,
             serde_json::json!({
                 "data": {
-                    "repository": {
-                        "issues": {
-                            "nodes": [
-                                {
-                                    "number": 10,
-                                    "title": "Blocked p0",
-                                    "createdAt": "2026-12-01T00:00:00Z",
-                                    "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
-                                    "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] },
-                                    "labeled": { "nodes": [ready_mark("User", "xarillian")] }
-                                },
-                                {
-                                    "number": 11,
-                                    "title": "Eligible p1",
-                                    "createdAt": "2026-12-02T00:00:00Z",
-                                    "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
-                                    "blockedBy": { "nodes": [] },
-                                    "labeled": { "nodes": [ready_mark("Bot", "github-actions")] }
-                                },
-                                {
-                                    "number": 12,
-                                    "title": "Self-promoted p0",
-                                    "createdAt": "2026-12-01T00:00:00Z",
-                                    "issueType": { "name": "Feature" },
-                                    "labels": { "nodes": [{ "name": "p0" }, { "name": "egregore:implementation" }] },
-                                    "blockedBy": { "nodes": [] },
-                                    "labeled": { "nodes": [ready_mark("Bot", "github-actions"), ready_mark("User", "mallory")] }
-                                }
-                            ]
-                        }
+                    "search": {
+                        "nodes": [
+                            {
+                                "number": 10,
+                                "title": "Blocked p0",
+                                "createdAt": "2026-12-01T00:00:00Z",
+                                "issueType": { "name": "Feature" },
+                                "status": { "name": "Todo" },
+                                "labels": { "nodes": [{ "name": "p0" }] },
+                                "blockedBy": { "nodes": [{ "number": 99, "state": "OPEN" }] }
+                            },
+                            {
+                                "number": 11,
+                                "title": "Eligible p1",
+                                "createdAt": "2026-12-02T00:00:00Z",
+                                "issueType": { "name": "Feature" },
+                                "status": { "name": "Todo" },
+                                "labels": { "nodes": [{ "name": "p1" }] },
+                                "blockedBy": { "nodes": [] }
+                            },
+                            {
+                                "number": 12,
+                                "title": "Open question p0",
+                                "createdAt": "2026-12-01T00:00:00Z",
+                                "issueType": { "name": "Feature" },
+                                "status": { "name": "Todo" },
+                                "labels": { "nodes": [{ "name": "p0" }] },
+                                "blockedBy": { "nodes": [] }
+                            }
+                        ]
                     }
                 }
             })
             .to_string(),
         ),
-        ("DELETE", "/repos/xarillian/green/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
-        ("POST", "/repos/xarillian/green/issues/11/labels") => (200, "[]".to_owned()),
-        ("DELETE", "/repos/xarillian/green/issues/12/labels/egregore%3Aimplementation") => (200, "[]".to_owned()),
-        ("DELETE", p) if p.starts_with("/repos/xarillian/green/issues/12/labels/") => (404, "{}".to_owned()),
         ("POST", "/repos/xarillian/green/issues/12/labels") => (200, "[]".to_owned()),
+        ("GET", "/repos/xarillian/green/issues/12/comments?per_page=100") => (200, "[]".to_owned()),
         ("POST", "/repos/xarillian/green/issues/12/comments") => (201, "{}".to_owned()),
         ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
 
@@ -325,7 +314,13 @@ default_effort = "high"
         HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
     let log = daemon_log_in(&work_green.path).expect("daemon log");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
     record_pass_end(&log, &summary, 4, Some(1_700_000_300)).expect("pass end");
@@ -360,7 +355,7 @@ default_effort = "high"
     assert_eq!(console_lines[0], format!("{} Pass started, polling xarillian/green, xarillian/red.", lines[0].0));
     assert!(console_lines[1..].iter().all(|line| line.is_empty() || line.starts_with("  ")), "{console}");
     let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 10, "{log_file}");
+    assert_eq!(messages.len(), 11, "{log_file}");
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
     assert_eq!(
         messages[1],
@@ -369,35 +364,30 @@ default_effort = "high"
             clean_wt.display()
         )
     );
+    assert_eq!(messages[2], "Issue triage sent xarillian/green#12 back to the maintainer: has 1 entry under Open.");
+    assert_eq!(messages[3], "Issue triage passed xarillian/green#11.");
     assert_eq!(
-        messages[2],
-        "Reverted xarillian/green#12 to triage because mallory, not the maintainer or issue triage, moved it to ready."
-    );
-    assert_eq!(
-        messages[3],
+        messages[4],
         "Paused dispatch, merges, and branch updates in xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
     );
-    let (until, reason) = messages[4]
+    let (until, reason) = messages[5]
         .strip_prefix("Rate-limited claude until ")
         .and_then(|rest| rest.split_once(": "))
         .expect("rate limit line");
     assert!(is_local_time(until), "{until}");
     assert_eq!(reason, "429 rate limit exceeded");
     assert_eq!(
-        messages[5],
+        messages[6],
         "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (lgbp-2) with antigravity, model \
          gemini-4-neon, effort high, on branch egregore/issue-11."
     );
     assert_eq!(
-        messages[6],
+        messages[7],
         "Herdr tab of terminal t42 (lgbp-2) is not named yet: the daemon runs outside a Herdr space."
     );
-    assert_eq!(
-        messages[7],
-        "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
-    );
-    assert_eq!(messages[8], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
-    let (outlook, next_pass) = messages[9]
+    assert_eq!(messages[8], "Moved xarillian/green#11 to In progress.");
+    assert_eq!(messages[9], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
+    let (outlook, next_pass) = messages[10]
         .strip_prefix(
             "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
              active. ",
@@ -410,15 +400,40 @@ default_effort = "high"
          (working). Nothing queued or in flight for xarillian/red. "
     );
     assert!(is_local_time(next_pass.trim_end_matches('.')), "{next_pass}");
+
+    let requests = github_server.requests();
+    assert_eq!(
+        support::github_status_moves(&requests),
+        [(12, "Backlog".to_owned()), (11, "In progress".to_owned())],
+        "triage sends #12 back to Backlog and dispatch claims #11"
+    );
+    let labelled: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/repos/xarillian/green/issues/12/labels")
+        .map(|r| r.body.as_str())
+        .collect();
+    assert_eq!(labelled.len(), 1, "{labelled:?}");
+    assert!(labelled[0].contains("egregore:under-specified"), "{labelled:?}");
 }
 
-/// Returns a GitHub timeline `LabeledEvent` in which `login` applied `egregore:implementation`.
-fn ready_mark(typename: &str, login: &str) -> serde_json::Value {
-    serde_json::json!({
-        "createdAt": "2026-12-04T00:00:00Z",
-        "label": { "name": "egregore:implementation" },
-        "actor": { "__typename": typename, "login": login },
-    })
+/// Answers issue triage's and the launch's read of green issue 11, which is ready to build, or 12, which still has an
+/// open question.
+fn green_issue_read(req: &support::RecordedRequest) -> String {
+    let body: serde_json::Value = serde_json::from_str(&req.body).unwrap_or(serde_json::Value::Null);
+    let (number, title, description) = match body["variables"]["number"].as_u64() {
+        Some(12) => (12, "Open question p0", "Add the flag.\n\n## Open\n\n- Which flag?"),
+        _ => (11, "Eligible p1", "Add the flag."),
+    };
+    serde_json::json!({ "data": { "repository": { "issue": {
+        "number": number,
+        "title": title,
+        "body": description,
+        "status": { "name": "Todo" },
+        "labels": { "nodes": [] },
+        "blockedBy": { "nodes": [] },
+        "comments": { "nodes": [] }
+    } } } })
+    .to_string()
 }
 
 /// What one daemon pass over a Linear project did: the issues it launched, the calls Linear saw, and the daemon log.
@@ -536,7 +551,13 @@ fn linear_pass(
     );
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000)?;
 
@@ -581,8 +602,8 @@ fn daemon_pass_reverts_a_linear_issue_the_agent_moved_to_ready_and_launches_noth
     assert!(comment.body.contains("egregore-servitor[bot]"), "{}", comment.body);
     assert!(
         pass.messages.iter().any(|m| m
-            == "Reverted acme/billing OPS-7 to under-specified because egregore-servitor[bot], not the maintainer or \
-                issue triage, moved it to ready."),
+            == "Reverted acme/billing OPS-7 to under-specified because egregore-servitor[bot], not the maintainer, \
+                moved it to ready."),
         "{:?}",
         pass.messages
     );
@@ -620,7 +641,13 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("daemon log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let error = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect_err("the forge fails");
 

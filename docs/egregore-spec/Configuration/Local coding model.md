@@ -18,11 +18,13 @@ default_effort = ""
 
 [[routing]]
 repo = "xarillian/egregore"
-label = "egregore:implementation"
+label = "p2"
 harness = "pi"
 model = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs"
 effort = ""
 ```
+
+A routing rule matches the labels an issue carries, such as `p2`. On GitHub, no label carries a stage, so a rule cannot match a stage and the claim cannot change which rule applies.
 
 `llama.cpp/` is the name of pi's provider for any local OpenAI-compatible server. The part after the slash is the model id that the server reports at `/v1/models`.
 

@@ -8,9 +8,8 @@ use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
     STAGE_LABEL, WorldView, is_agent_of, work_label,
 };
-use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, Stage};
+use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue};
 use egregore_domain::error::Result;
-use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
     AgentStage, CommitMessage, DecisionFilter, DecisionRecord, FailedTriageRun, HeldMessage, OpenPullRequest, RepoId,
     TerminalInfo,
@@ -174,12 +173,10 @@ fn awaiting_decision_issues(
     let Some(issues) = project.issues.as_ref() else {
         return Vec::new();
     };
-    let awaiting_label = EgregoreLabel::AwaitingDecision.name();
     issues
         .iter()
-        .filter(|issue| issue.labels.iter().any(|label| label == awaiting_label))
-        .map(|issue| {
-            let pending = pending_decisions
+        .filter_map(|issue| {
+            let pending: Vec<PendingDecisionSummary> = pending_decisions
                 .iter()
                 .filter(|d| d.repo == project.repo && d.issue == issue.issue_id)
                 .map(|d| PendingDecisionSummary {
@@ -188,7 +185,7 @@ fn awaiting_decision_issues(
                     question: d.question.split_whitespace().collect::<Vec<_>>().join(" "),
                 })
                 .collect();
-            AwaitingDecisionIssue { issue: issue.clone(), pending }
+            (!pending.is_empty()).then(|| AwaitingDecisionIssue { issue: issue.clone(), pending })
         })
         .collect()
 }
@@ -311,7 +308,7 @@ fn stalled_issues(
         return Ok(stalled);
     };
     let worktrees = project.worktrees.as_ref().map_or(&[][..], Vec::as_slice);
-    for issue in issues.iter().filter(|issue| issue.stage == Stage::InProgress) {
+    for issue in issues.iter().filter(|issue| issue.stage.is_claimed()) {
         let issue_key = issue.issue_id.to_string();
         if agents.iter().any(|t| t.labels.get(ISSUE_LABEL).is_some_and(|id| *id == issue_key)) {
             continue;

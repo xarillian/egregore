@@ -1,4 +1,6 @@
-//! Canonical GitHub labels managed by Egregore across participating repositories.
+//! Canonical labels managed by Egregore across participating repositories.
+
+use crate::config::TrackerKind;
 
 /// Metadata required to create or reconcile a GitHub label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,23 +19,18 @@ pub enum EgregoreLabel {
     InProgress,
     Review,
     Duplicate,
-    AwaitingDecision,
 }
 
 impl EgregoreLabel {
     /// All standardized `egregore:*` labels in canonical order.
-    pub const ALL: [Self; 7] = [
-        Self::Triage,
-        Self::UnderSpecified,
-        Self::Implementation,
-        Self::InProgress,
-        Self::Review,
-        Self::Duplicate,
-        Self::AwaitingDecision,
-    ];
+    pub const ALL: [Self; 6] =
+        [Self::Triage, Self::UnderSpecified, Self::Implementation, Self::InProgress, Self::Review, Self::Duplicate];
 
-    /// Mutually exclusive stage labels on label-backed trackers (GitHub and GitLab).
+    /// Mutually exclusive stage labels on GitLab, which holds an issue's stage in labels.
     pub const STAGE_LABELS: [Self; 4] = [Self::Triage, Self::UnderSpecified, Self::Implementation, Self::InProgress];
+
+    /// Stage labels GitHub no longer carries, because an issue's status holds its stage there.
+    pub const RETIRED_ON_GITHUB: [Self; 3] = [Self::Triage, Self::Implementation, Self::InProgress];
 
     /// Returns the GitHub label name.
     #[must_use]
@@ -45,7 +42,6 @@ impl EgregoreLabel {
             Self::InProgress => "egregore:in-progress",
             Self::Review => "egregore:review",
             Self::Duplicate => "egregore:duplicate",
-            Self::AwaitingDecision => "egregore:awaiting-decision",
         }
     }
 
@@ -57,7 +53,6 @@ impl EgregoreLabel {
             Self::InProgress => "1d76db",
             Self::Review => "5319e7",
             Self::Duplicate => "cfd3d7",
-            Self::AwaitingDecision => "fbca04",
         }
     }
 
@@ -71,7 +66,6 @@ impl EgregoreLabel {
             Self::InProgress => "Issue is claimed by an active worktree and agent.",
             Self::Review => "Runs review triage on the pull request head commit at maintainer request.",
             Self::Duplicate => "Issue was already solved on the default branch and closed without new work.",
-            Self::AwaitingDecision => "Issue has a pending decision waiting for the maintainer.",
         }
     }
 
@@ -165,10 +159,13 @@ impl Priority {
     }
 }
 
-/// Returns all canonical labels that `egregore sync` manages on a repository.
+/// Returns the canonical labels that `egregore sync` manages on a repository whose issues `tracker` holds.
 #[must_use]
-pub fn canonical_labels() -> Vec<LabelSpec> {
-    let mut specs: Vec<LabelSpec> = EgregoreLabel::ALL.into_iter().map(EgregoreLabel::spec).collect();
+pub fn canonical_labels(tracker: TrackerKind) -> Vec<LabelSpec> {
+    let retired =
+        |label: &EgregoreLabel| tracker == TrackerKind::GitHub && EgregoreLabel::RETIRED_ON_GITHUB.contains(label);
+    let mut specs: Vec<LabelSpec> =
+        EgregoreLabel::ALL.into_iter().filter(|label| !retired(label)).map(EgregoreLabel::spec).collect();
     specs.extend(Priority::EXPLICIT.into_iter().filter_map(Priority::spec));
     specs
 }
@@ -178,6 +175,11 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{EgregoreLabel, Priority, canonical_labels};
+    use crate::config::TrackerKind;
+
+    fn names(tracker: TrackerKind) -> Vec<&'static str> {
+        canonical_labels(tracker).into_iter().map(|spec| spec.name).collect()
+    }
 
     #[test]
     fn egregore_labels_round_trip_by_name() {
@@ -202,9 +204,22 @@ mod tests {
     }
 
     #[test]
+    fn github_syncs_no_stage_label_while_gitlab_keeps_its_three() {
+        let stage_labels = ["egregore:triage", "egregore:implementation", "egregore:in-progress"];
+
+        let github = names(TrackerKind::GitHub);
+        let gitlab = names(TrackerKind::GitLab);
+
+        assert!(stage_labels.iter().all(|label| !github.contains(label)), "{github:?}");
+        assert!(github.contains(&"egregore:under-specified"), "{github:?}");
+        assert!(stage_labels.iter().all(|label| gitlab.contains(label)), "{gitlab:?}");
+        assert!(!github.contains(&"egregore:awaiting-decision") && !gitlab.contains(&"egregore:awaiting-decision"));
+    }
+
+    #[test]
     fn canonical_labels_have_unique_names_and_valid_colors() {
-        let specs = canonical_labels();
-        assert_eq!(specs.len(), 11);
+        let specs = canonical_labels(TrackerKind::GitLab);
+        assert_eq!(specs.len(), 10);
         assert_eq!(EgregoreLabel::from_name("egregore:bypass"), None);
 
         let names: HashSet<&str> = specs.iter().map(|spec| spec.name).collect();

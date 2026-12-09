@@ -9,7 +9,7 @@ use egregore_domain::daemon::comment_handover::{
 };
 use egregore_domain::daemon::conflict_handover::ConflictRepair;
 use egregore_domain::daemon::effect::{
-    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PriorApproval, PullRequestEvent, StackOutcome,
+    Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PriorApproval, PullRequestEvent, StackOutcome, StageMove,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::stall::{StallReport, UsageLimitPause};
@@ -26,6 +26,7 @@ use egregore_domain::servitor::Servitor;
 
 use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
+use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("../comment_handover_prompt.md");
@@ -166,8 +167,9 @@ impl Executor<'_> {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
+            Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
+            Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
             Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
-            Effect::MoveIssueLabels(relabel) => self.move_issue_labels(&intent.repo, relabel, overlay, summary)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =
                     self.deps.ledger.record_stacked_base(&intent.repo, *pr_number, base_ref, self.now_epoch_secs);
@@ -698,28 +700,46 @@ impl Executor<'_> {
     }
 
     /// Claims a reclaimed issue in the overlay too, so dispatch launches no agent on it in the same pass.
-    fn move_issue_labels(
+    fn move_issue_stage(
         &self,
         repo: &RepoId,
-        relabel: &LabelMove,
+        moved: &StageMove,
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
-        let LabelMove { issue_id, pr_number, cause, removed, added } = relabel;
+        let StageMove { issue_id, pr_number, cause, to } = moved;
         let project = self.project(repo)?;
-        let transition = attempt("move issue labels", project.tracker.move_issue_labels(issue_id, removed, added))?;
-        let event = DaemonEvent::IssueRelabelled {
-            repo,
-            issue_id,
-            pr_number: *pr_number,
-            cause: *cause,
-            transition: &transition,
-        };
+        let transition = attempt("move issue stage", project.tracker.set_stage(issue_id, *to))?;
+        let event =
+            DaemonEvent::IssueMoved { repo, issue_id, pr_number: *pr_number, cause: *cause, transition: &transition };
         self.log(&event)?;
         if *cause == PullRequestEvent::Reopened {
             overlay.claim_issue(repo, issue_id);
         }
-        summary.relabelled_issues.push((repo.clone(), issue_id.clone()));
+        summary.moved_issues.push((repo.clone(), issue_id.clone()));
+        Ok(Applied::Done)
+    }
+
+    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and a failing one leaves the
+    /// queue, since triage moved it to Backlog.
+    fn triage_issue(&self, repo: &RepoId, issue_id: &IssueId, overlay: &mut PassOverlay) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let backend = attempt("triage issue", (self.deps.decision_model)(&project.config))?;
+        let label = repo.to_string();
+        let triaged = run_issue_triage(
+            project.tracker,
+            backend.as_deref(),
+            &label,
+            issue_id,
+            &project.path,
+            Some(self.deps.ledger),
+        );
+        let outcome = attempt("triage issue", triaged)?;
+        match outcome {
+            IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),
+            IssueTriageOutcome::NotReady(_) => overlay.send_back(repo, issue_id),
+        }
+        self.log(&DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outcome })?;
         Ok(Applied::Done)
     }
 

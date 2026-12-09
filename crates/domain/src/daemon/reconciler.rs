@@ -2,12 +2,14 @@
 
 use std::collections::BTreeSet;
 
+use crate::config::TrackerKind;
 use crate::daemon::comment_handover::CommentHandover;
 use crate::daemon::conflict_handover::ConflictHandover;
 use crate::daemon::effect::{
     Intent, LaunchIntent, MessagePurpose, SpecReviewBypass, SpecReviewRequest, StackOutcome, StackSettlement,
 };
 use crate::daemon::implementing_agent::ImplementingAgent;
+use crate::daemon::issue_triage::IssueTriage;
 use crate::daemon::merge_queue::MergeQueue;
 use crate::daemon::slots::Slots;
 use crate::daemon::stall::StallWatch;
@@ -19,7 +21,6 @@ use crate::daemon::{
     waiting_issues,
 };
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
-use crate::labels::EgregoreLabel;
 use crate::ports::{
     AgentStage, BranchPullRequestState, ClosedPullRequest, HeadCi, IssueId, OpenPrCiStatus, OpenPullRequest,
     PullRequestBranchState, RepoId, TerminalInfo,
@@ -44,8 +45,9 @@ pub trait Reconciler {
 /// an agent whose pull request is both red and conflicting hears of CI first and of the conflict on a later pass.
 /// Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing agent
 /// instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a reopened
-/// pull request gets no new agent in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 12] = [
+/// pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered issues
+/// dispatch would launch, so dispatch claims those that pass in the same pass.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 13] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &StallWatch,
@@ -57,6 +59,7 @@ pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 12] = [
     &CommentHandover,
     &SpecHandover,
     &StageGuard,
+    &IssueTriage,
     &Dispatch,
 ];
 
@@ -74,7 +77,8 @@ pub struct WorktreeCleanup;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StackedPullRequests;
 
-/// Returns an issue to implementation when the pull request closing it closes unmerged, and reclaims it on reopen.
+/// Returns an issue to its pickup stage when the pull request closing it closes unmerged, reclaims it on reopen, and
+/// moves it to review while its pull request is open on a tracker that holds a review stage.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IssueReturn;
 
@@ -90,7 +94,8 @@ pub struct SpecHandover;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StageGuard;
 
-/// Reconciles red default branches and ready queued issues into agent launches and claims.
+/// Reconciles red default branches and picked-up issues into agent launches and claims. An issue offered on a tracker
+/// that triages at pickup must have passed issue triage in this pass.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Dispatch;
 
@@ -274,10 +279,13 @@ impl Reconciler for IssueReturn {
             };
             let mut moved = BTreeSet::new();
             if let Observed::Fresh(closed_prs) = &project.closed_prs {
-                intents.extend(return_intents(&project.repo, issues, closed_prs, &mut moved));
+                intents.extend(return_intents(project, issues, closed_prs, &mut moved));
             }
             if let Observed::Fresh(open_prs) = &project.open_prs {
-                intents.extend(reclaim_intents(world, &project.repo, issues, open_prs, &mut moved));
+                intents.extend(reclaim_intents(world, project, issues, open_prs, &mut moved));
+                if project.tracker.holds(Stage::InReview) {
+                    intents.extend(review_intents(&project.repo, issues, open_prs, &moved));
+                }
             }
         }
         intents
@@ -287,7 +295,7 @@ impl Reconciler for IssueReturn {
 /// Returns the issues of pull requests closed unmerged, skipping an issue that a merged pull request in the same batch
 /// closes, because claim release takes care of it once it closes.
 fn return_intents(
-    repo: &RepoId,
+    project: &ProjectWorld,
     issues: &[QueuedIssue],
     closed_prs: &[ClosedPullRequest],
     moved: &mut BTreeSet<IssueId>,
@@ -303,33 +311,35 @@ fn return_intents(
         let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
             continue;
         };
-        if merging.contains(&issue.issue_id)
-            || !carries(issue, EgregoreLabel::InProgress)
-            || !moved.insert(issue.issue_id.clone())
-        {
+        if merging.contains(&issue.issue_id) || !issue.stage.is_claimed() || !moved.insert(issue.issue_id.clone()) {
             continue;
         }
-        let held_by_human = carries(issue, EgregoreLabel::Triage) || carries(issue, EgregoreLabel::UnderSpecified);
-        let added = if held_by_human { Vec::new() } else { vec![EgregoreLabel::Implementation] };
-        intents.push(Intent::return_issue(
-            repo.clone(),
-            issue.issue_id.clone(),
-            pr,
-            vec![EgregoreLabel::InProgress],
-            added,
-        ));
+        let to = return_stage(issue, project.tracker);
+        intents.push(Intent::return_issue(project.repo.clone(), issue.issue_id.clone(), pr, to));
     }
     intents
 }
 
-/// Reclaims the ready issues of reopened pull requests whose earlier close returned the issue.
+/// Returns the stage a returned issue goes to: its tracker's pickup stage, unless a GitLab issue also carries a human
+/// stage label, which then holds it.
+fn return_stage(issue: &QueuedIssue, tracker: TrackerKind) -> Stage {
+    if tracker.triages_at_pickup() {
+        return tracker.pickup_stage();
+    }
+    let carries =
+        |stage: Stage| stage.label().is_some_and(|label| issue.labels.iter().any(|name| name == label.name()));
+    [Stage::UnderSpecified, Stage::Triage].into_iter().find(|stage| carries(*stage)).unwrap_or(tracker.pickup_stage())
+}
+
+/// Reclaims the unclaimed issues of reopened pull requests whose earlier close returned the issue.
 fn reclaim_intents(
     world: &WorldView<'_>,
-    repo: &RepoId,
+    project: &ProjectWorld,
     issues: &[QueuedIssue],
     open_prs: &[OpenPullRequest],
     moved: &mut BTreeSet<IssueId>,
 ) -> Vec<Intent> {
+    let repo = &project.repo;
     let mut intents = Vec::new();
     for pr in open_prs {
         let returns = world.returns_of(repo, pr.number);
@@ -339,7 +349,7 @@ fn reclaim_intents(
         let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
             continue;
         };
-        if issue.stage != Stage::Ready
+        if issue.stage != project.tracker.pickup_stage()
             || world.is_issue_claimed(repo, &issue.issue_id)
             || !moved.insert(issue.issue_id.clone())
         {
@@ -350,16 +360,32 @@ fn reclaim_intents(
     intents
 }
 
+/// Moves each in-progress issue whose pull request is open to review, unless this pass already moved it. A reclaimed
+/// issue therefore reaches review on the next pass.
+fn review_intents(
+    repo: &RepoId,
+    issues: &[QueuedIssue],
+    open_prs: &[OpenPullRequest],
+    moved: &BTreeSet<IssueId>,
+) -> Vec<Intent> {
+    let mut reviewed = BTreeSet::new();
+    open_prs
+        .iter()
+        .filter_map(|pr| Some((pr.number, linked_issue(issues, &pr.body, &pr.head_ref)?)))
+        .filter(|(_, issue)| {
+            issue.stage == Stage::InProgress
+                && !moved.contains(&issue.issue_id)
+                && reviewed.insert(issue.issue_id.clone())
+        })
+        .map(|(pr_number, issue)| Intent::review_issue(repo.clone(), issue.issue_id.clone(), pr_number))
+        .collect()
+}
+
 /// Finds the open issue a pull request closes. Linear issues never match, because Linear's own workflow states already
 /// move them when a pull request closes.
 fn linked_issue<'i>(issues: &'i [QueuedIssue], body: &str, head_ref: &str) -> Option<&'i QueuedIssue> {
     let number = linked_issue_number(body, head_ref)?;
     issues.iter().find(|issue| matches!(issue.issue_id, IssueId::GitHub(n) | IssueId::GitLab(n) if n == number))
-}
-
-/// Checks the labels themselves rather than the stage, which names only the latest of several stage labels.
-fn carries(issue: &QueuedIssue, label: EgregoreLabel) -> bool {
-    issue.labels.iter().any(|name| name == label.name())
 }
 
 impl Reconciler for CiRepair {
@@ -457,7 +483,7 @@ impl Reconciler for SpecHandover {
         let mut slots = Slots::from_world(world);
         let mut intents = Vec::new();
         let claimed = world.snapshot.projects.iter().filter_map(|project| project.issues.as_ref()).flatten();
-        for issue in claimed.filter(|issue| issue.stage == Stage::InProgress) {
+        for issue in claimed.filter(|issue| issue.stage.is_claimed()) {
             let Some(episode) = world.awaiting_handover(&issue.repo, &issue.issue_id) else {
                 continue;
             };
@@ -531,7 +557,7 @@ impl Reconciler for StageGuard {
                     continue;
                 };
                 if let StageGate::Revert { target, note } =
-                    gate_ready_transition(Some(actor), &project.maintainer, issue.previous_stage, project.tracker)
+                    gate_ready_transition(Some(actor), &project.maintainer, issue.previous_stage)
                 {
                     intents.push(Intent::revert_ready_stage(
                         project.repo.clone(),
@@ -563,7 +589,10 @@ impl Reconciler for Dispatch {
             })
             .collect();
 
-        for plan in forecast_dispatch(world).dispatched {
+        let triaged = |project: &ProjectWorld, issue: &QueuedIssue| {
+            !project.tracker.triages_at_pickup() || world.passed_triage(&project.repo, &issue.issue_id)
+        };
+        for plan in forecast(world, triaged).dispatched {
             let repo = plan.issue.repo.clone();
             let issue_id = plan.issue.issue_id.clone();
             let episode = world.claim_episode(&repo, &issue_id);
@@ -576,9 +605,26 @@ impl Reconciler for Dispatch {
     }
 }
 
-/// Computes the ready-queue forecast split into launches planned now and waiting issues with reasons.
+/// Computes the pickup queue forecast split into launches planned now and waiting issues with reasons. Offered issues
+/// that issue triage has yet to judge count as candidates.
 #[must_use]
 pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
+    forecast(world, |_, _| true)
+}
+
+/// Returns whether `issue` in `project` may take a slot: at the stage its tracker picks issues up at, not marked ready
+/// by an untrusted actor, and neither reverted, sent back by issue triage, nor claimed earlier in this pass.
+#[must_use]
+fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
+    issue.stage == project.tracker.pickup_stage()
+        && issue.untrusted_ready_marker(&project.maintainer).is_none()
+        && !world.is_issue_reverted(&project.repo, &issue.issue_id)
+        && !world.was_sent_back(&project.repo, &issue.issue_id)
+        && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
+}
+
+/// Computes the forecast over the pickup candidates that `admit` lets through.
+fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -> bool) -> DispatchForecast {
     let green_repos: BTreeSet<RepoId> = world
         .snapshot
         .projects
@@ -592,12 +638,8 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
         .iter()
         .filter_map(|project| {
             let issues = project.issues.as_ref()?;
-            Some(issues.iter().filter(move |issue| {
-                issue.stage == Stage::Ready
-                    && issue.untrusted_ready_marker(&project.maintainer, project.tracker).is_none()
-                    && !world.is_issue_reverted(&project.repo, &issue.issue_id)
-                    && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
-            }))
+            let admit = &admit;
+            Some(issues.iter().filter(move |issue| is_pickup_candidate(world, project, issue) && admit(project, issue)))
         })
         .flatten()
         .cloned()
@@ -634,7 +676,8 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::config::{AutoMergeMode, TrackerKind};
-    use crate::daemon::effect::{Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent};
+    use crate::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove};
+    use crate::daemon::issue_triage::IssueTriage;
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -826,6 +869,7 @@ default_effort = "high"
     impl ReturnWorld {
         fn new(issues: Vec<QueuedIssue>, closed_prs: Vec<ClosedPullRequest>, open_prs: Vec<OpenPullRequest>) -> Self {
             let mut project = project_with(repo("acme/app"), open_prs, Observed::Fresh(Vec::new()));
+            project.tracker = TrackerKind::GitLab;
             project.issues = Observed::Fresh(issues);
             project.closed_prs = Observed::Fresh(closed_prs);
             let snapshot = WorldSnapshot {
@@ -835,6 +879,11 @@ default_effort = "high"
                 now_epoch_secs: 1_000,
             };
             Self { snapshot, ledger: LedgerSnapshot::default(), overlay: PassOverlay::default() }
+        }
+
+        fn on_github(mut self) -> Self {
+            self.snapshot.projects[0].tracker = TrackerKind::GitHub;
+            self
         }
 
         fn returned_before(mut self, pr_number: u64, returns: u64) -> Self {
@@ -855,20 +904,24 @@ default_effort = "high"
         }
     }
 
-    fn label_moves(intents: &[Intent]) -> Vec<&LabelMove> {
+    fn stage_moves(intents: &[Intent]) -> Vec<&StageMove> {
         intents
             .iter()
             .map(|intent| {
-                let Effect::MoveIssueLabels(labels) = &intent.effect else {
-                    panic!("expected a label move, got {:?}", intent.effect);
+                let Effect::MoveIssueStage(moved) = &intent.effect else {
+                    panic!("expected a stage move, got {:?}", intent.effect);
                 };
-                labels
+                moved
             })
             .collect()
     }
 
+    fn github_issue(number: u64, stage: Stage) -> QueuedIssue {
+        QueuedIssue { stage, ..labelled_issue(IssueId::GitHub(number), &[EgregoreLabel::Triage]) }
+    }
+
     #[test]
-    fn issue_return_moves_an_in_progress_issue_back_to_implementation_when_its_pull_request_closes_unmerged() {
+    fn issue_return_moves_an_in_progress_issue_back_to_ready_when_its_pull_request_closes_unmerged() {
         let world = ReturnWorld::new(
             vec![labelled_issue(IssueId::GitHub(53), &[EgregoreLabel::InProgress])],
             vec![unmerged_close(74, "Closes #53", "feature")],
@@ -885,19 +938,38 @@ default_effort = "high"
         );
         assert_eq!(
             intents[0].effect,
-            Effect::MoveIssueLabels(LabelMove {
+            Effect::MoveIssueStage(StageMove {
                 issue_id: IssueId::GitHub(53),
                 pr_number: 74,
                 cause: PullRequestEvent::ClosedUnmerged,
-                removed: vec![EgregoreLabel::InProgress],
-                added: vec![EgregoreLabel::Implementation],
+                to: Stage::Ready,
             })
         );
     }
 
     #[test]
-    fn issue_return_only_removes_in_progress_when_a_human_stage_label_holds_the_issue() {
-        for held in [EgregoreLabel::Triage, EgregoreLabel::UnderSpecified] {
+    fn a_github_issue_in_progress_or_in_review_goes_back_to_todo_when_its_pull_request_closes_unmerged() {
+        for stage in [Stage::InProgress, Stage::InReview] {
+            let world = ReturnWorld::new(
+                vec![github_issue(53, stage)],
+                vec![unmerged_close(74, "Closes #53", "feature")],
+                Vec::new(),
+            )
+            .on_github();
+
+            let intents = world.reconcile();
+
+            let moves = stage_moves(&intents);
+            assert_eq!(moves.len(), 1, "{stage:?}");
+            assert_eq!(moves[0].to, Stage::Triage, "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn issue_return_keeps_a_human_stage_label_that_holds_the_issue() {
+        for (held, stage) in
+            [(EgregoreLabel::Triage, Stage::Triage), (EgregoreLabel::UnderSpecified, Stage::UnderSpecified)]
+        {
             let world = ReturnWorld::new(
                 vec![labelled_issue(IssueId::GitHub(53), &[held, EgregoreLabel::InProgress])],
                 vec![unmerged_close(74, "Closes #53", "feature")],
@@ -906,10 +978,9 @@ default_effort = "high"
 
             let intents = world.reconcile();
 
-            let moves = label_moves(&intents);
+            let moves = stage_moves(&intents);
             assert_eq!(moves.len(), 1, "{held:?}");
-            assert_eq!(moves[0].removed, vec![EgregoreLabel::InProgress], "{held:?}");
-            assert!(moves[0].added.is_empty(), "{held:?}");
+            assert_eq!(moves[0].to, stage, "{held:?}");
         }
     }
 
@@ -923,7 +994,7 @@ default_effort = "high"
 
         let intents = world.reconcile();
 
-        let moves = label_moves(&intents);
+        let moves = stage_moves(&intents);
         assert_eq!(moves.len(), 1);
         assert_eq!(moves[0].issue_id, IssueId::GitLab(53));
     }
@@ -970,7 +1041,7 @@ default_effort = "high"
 
         let moves = twice_closed.reconcile();
 
-        assert_eq!(label_moves(&moves).iter().map(|m| m.pr_number).collect::<Vec<_>>(), vec![74]);
+        assert_eq!(stage_moves(&moves).iter().map(|m| m.pr_number).collect::<Vec<_>>(), vec![74]);
         assert_eq!(also_merged.reconcile(), Vec::new());
     }
 
@@ -993,14 +1064,56 @@ default_effort = "high"
         );
         assert_eq!(
             intents[0].effect,
-            Effect::MoveIssueLabels(LabelMove {
+            Effect::MoveIssueStage(StageMove {
                 issue_id: IssueId::GitHub(53),
                 pr_number: 74,
                 cause: PullRequestEvent::Reopened,
-                removed: vec![EgregoreLabel::Implementation],
-                added: vec![EgregoreLabel::InProgress],
+                to: Stage::InProgress,
             })
         );
+    }
+
+    #[test]
+    fn a_reopened_pull_request_reclaims_its_returned_github_issue_from_todo() {
+        let world =
+            ReturnWorld::new(vec![github_issue(53, Stage::Triage)], Vec::new(), vec![reopened(74, "Closes #53")])
+                .on_github()
+                .returned_before(74, 1);
+
+        let intents = world.reconcile();
+
+        let moves = stage_moves(&intents);
+        assert_eq!(moves.len(), 1, "{intents:?}");
+        assert_eq!((moves[0].cause, moves[0].to), (PullRequestEvent::Reopened, Stage::InProgress));
+    }
+
+    #[test]
+    fn an_open_pull_request_moves_its_in_progress_github_issue_to_review_once() {
+        let in_progress =
+            ReturnWorld::new(vec![github_issue(53, Stage::InProgress)], Vec::new(), vec![reopened(74, "Closes #53")])
+                .on_github();
+        let in_review =
+            ReturnWorld::new(vec![github_issue(53, Stage::InReview)], Vec::new(), vec![reopened(74, "Closes #53")])
+                .on_github();
+        let stacked = ReturnWorld::new(
+            vec![github_issue(53, Stage::InProgress)],
+            Vec::new(),
+            vec![reopened(74, "Closes #53"), reopened(75, "Closes #53")],
+        )
+        .on_github();
+        let on_gitlab = ReturnWorld::new(
+            vec![labelled_issue(IssueId::GitLab(53), &[EgregoreLabel::InProgress])],
+            Vec::new(),
+            vec![reopened(74, "Closes #53")],
+        );
+
+        let intents = in_progress.reconcile();
+
+        assert_eq!(intents, vec![Intent::review_issue(repo("acme/app"), IssueId::GitHub(53), 74)]);
+        assert_eq!(intents[0].key, None);
+        assert_eq!(stacked.reconcile(), intents);
+        assert_eq!(in_review.reconcile(), Vec::new());
+        assert_eq!(on_gitlab.reconcile(), Vec::new());
     }
 
     #[test]
@@ -1176,7 +1289,7 @@ default_effort = "high"
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
-                    tracker: TrackerKind::GitHub,
+                    tracker: TrackerKind::GitLab,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red.clone(),
@@ -1210,7 +1323,7 @@ default_effort = "high"
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
-                    tracker: TrackerKind::GitHub,
+                    tracker: TrackerKind::GitLab,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -1288,7 +1401,7 @@ default_effort = "high"
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
             forge: crate::config::ForgeKind::GitHub,
-            tracker: TrackerKind::GitHub,
+            tracker: TrackerKind::GitLab,
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(issues),
             closed_issues: Observed::Fresh(Vec::new()),
@@ -1444,7 +1557,7 @@ default_effort = "high"
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
-                    tracker: TrackerKind::GitHub,
+                    tracker: TrackerKind::GitLab,
                     default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: red,
@@ -1478,7 +1591,7 @@ default_effort = "high"
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
-                    tracker: TrackerKind::GitHub,
+                    tracker: TrackerKind::GitLab,
                     default_branch_failure: Observed::Fresh(None),
                     issues: Observed::Fresh(vec![QueuedIssue {
                         repo: green.clone(),
@@ -2336,7 +2449,7 @@ default_effort = "high"
     }
 
     #[test]
-    fn stage_guard_reverts_ready_moves_by_agents_and_allows_maintainer_and_triage_bot() {
+    fn stage_guard_reverts_ready_moves_by_anyone_but_the_maintainer() {
         let green = repo("acme/green");
         let mut by_agent = issue_at(&green, 10, Stage::Ready);
         by_agent.stage_actor = Some("egregore-servitor[bot]".to_owned());
@@ -2359,7 +2472,11 @@ default_effort = "high"
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
 
         let intents = StageGuard.reconcile(&view);
-        assert_eq!(intents.len(), 1);
+        assert_eq!(intents.len(), 2);
+        assert!(
+            matches!(&intents[1].effect, Effect::RevertReadyStage { issue_id: IssueId::GitHub(12), .. }),
+            "{intents:?}"
+        );
         assert_eq!(intents[0].repo, green);
         assert_eq!(intents[0].key, None);
         let Effect::RevertReadyStage { issue_id, target, actor, note } = &intents[0].effect else {
@@ -2369,5 +2486,125 @@ default_effort = "high"
         assert_eq!(*target, Stage::UnderSpecified);
         assert_eq!(actor, "egregore-servitor[bot]");
         assert!(note.contains("egregore-servitor[bot]"), "{note}");
+    }
+
+    fn github_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
+        ProjectWorld { tracker: TrackerKind::GitHub, ..plain_project(repo, issues) }
+    }
+
+    fn triaged(intents: &[Intent]) -> Vec<&IssueId> {
+        intents
+            .iter()
+            .map(|intent| {
+                let Effect::TriageIssue { issue_id } = &intent.effect else {
+                    panic!("expected issue triage, got {:?}", intent.effect);
+                };
+                issue_id
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_todo_issue_on_a_green_github_project_with_a_free_slot_is_triaged() {
+        let green = repo("acme/green");
+        let world =
+            SlotWorld::new(claude_slots(1), github_project(&green, vec![issue_at(&green, 8, Stage::Triage)]), vec![]);
+
+        let intents = world.run(&IssueTriage);
+
+        assert_eq!(intents, vec![Intent::triage_issue(green, IssueId::GitHub(8))]);
+    }
+
+    #[test]
+    fn no_todo_issue_is_triaged_without_a_free_slot() {
+        let green = repo("acme/green");
+        let world =
+            SlotWorld::new(claude_slots(0), github_project(&green, vec![issue_at(&green, 8, Stage::Triage)]), vec![]);
+
+        assert_eq!(world.run(&IssueTriage), Vec::new());
+    }
+
+    #[test]
+    fn a_blocked_or_claimed_todo_issue_or_one_on_a_red_project_is_not_triaged() {
+        let green = repo("acme/green");
+        let blocked = QueuedIssue { open_blockers: vec!["#3".to_owned()], ..issue_at(&green, 8, Stage::Triage) };
+        let blocked_world = SlotWorld::new(claude_slots(1), github_project(&green, vec![blocked]), vec![]);
+        let mut claimed_world =
+            SlotWorld::new(claude_slots(1), github_project(&green, vec![issue_at(&green, 8, Stage::Triage)]), vec![]);
+        claimed_world.overlay.claim_issue(&green, &IssueId::GitHub(8));
+        let red = ProjectWorld {
+            default_branch_failure: Observed::Fresh(Some("https://ci.example/red".to_owned())),
+            ..github_project(&green, vec![issue_at(&green, 8, Stage::Triage)])
+        };
+        let red_world = SlotWorld::new(claude_slots(1), red, vec![]);
+
+        assert_eq!(blocked_world.run(&IssueTriage), Vec::new());
+        assert_eq!(claimed_world.run(&IssueTriage), Vec::new());
+        assert_eq!(red_world.run(&IssueTriage), Vec::new());
+    }
+
+    #[test]
+    fn a_linear_issue_awaiting_triage_is_left_to_linear() {
+        let green = repo("acme/green");
+        let linear = ProjectWorld {
+            tracker: TrackerKind::Linear,
+            ..plain_project(&green, vec![issue_at(&green, 8, Stage::Triage)])
+        };
+        let world = SlotWorld::new(claude_slots(1), linear, vec![]);
+
+        assert_eq!(world.run(&IssueTriage), Vec::new());
+    }
+
+    #[test]
+    fn with_one_slot_only_the_higher_priority_todo_issue_is_triaged() {
+        let green = repo("acme/green");
+        let urgent = QueuedIssue { priority: Priority::P0, ..issue_at(&green, 9, Stage::Triage) };
+        let world = SlotWorld::new(
+            claude_slots(1),
+            github_project(&green, vec![issue_at(&green, 8, Stage::Triage), urgent]),
+            vec![],
+        );
+
+        let intents = world.run(&IssueTriage);
+
+        assert_eq!(triaged(&intents), vec![&IssueId::GitHub(9)]);
+    }
+
+    #[test]
+    fn an_issue_triage_sent_back_leaves_the_queue_and_frees_its_slot_for_the_next() {
+        let green = repo("acme/green");
+        let urgent = QueuedIssue { priority: Priority::P0, ..issue_at(&green, 9, Stage::Triage) };
+        let mut world = SlotWorld::new(
+            claude_slots(1),
+            github_project(&green, vec![issue_at(&green, 8, Stage::Triage), urgent]),
+            vec![],
+        );
+        world.overlay.send_back(&green, &IssueId::GitHub(9));
+
+        let intents = world.run(&IssueTriage);
+
+        assert_eq!(triaged(&intents), vec![&IssueId::GitHub(8)]);
+    }
+
+    #[test]
+    fn dispatch_launches_a_github_todo_issue_only_once_it_passed_triage_in_the_pass() {
+        let green = repo("acme/green");
+        let todo = || vec![issue_at(&green, 8, Stage::Triage)];
+        let untriaged = SlotWorld::new(claude_slots(1), github_project(&green, todo()), vec![]);
+        let mut passed = SlotWorld::new(claude_slots(1), github_project(&green, todo()), vec![]);
+        passed.overlay.pass_triage(&green, &IssueId::GitHub(8));
+        let mut specced = SlotWorld::new(
+            claude_slots(1),
+            ProjectWorld { spec_enabled: true, ..github_project(&green, todo()) },
+            vec![],
+        );
+        specced.overlay.pass_triage(&green, &IssueId::GitHub(8));
+
+        let intents = passed.run(&Dispatch);
+
+        assert_eq!(untriaged.run(&Dispatch), Vec::new());
+        assert!(matches!(launches(&intents)[..], [LaunchIntent::Implement(_)]), "{intents:?}");
+        assert_eq!(intents[1], Intent::claim_issue(green, IssueId::GitHub(8), 0));
+        assert!(matches!(launches(&specced.run(&Dispatch))[..], [LaunchIntent::Spec(_)]));
     }
 }

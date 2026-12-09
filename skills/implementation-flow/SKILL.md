@@ -15,7 +15,7 @@ Review triage size limits, `max_diff_lines` and the decision model's context, ar
 
 When the work calls for a follow-up issue, write it by `issue-authoring`.
 
-Ensure the GitHub issue carries `egregore:in-progress` while you work on it.
+The daemon keeps the issue In progress while you work on it. Do not change its labels or status.
 
 Begin with `branch-standards` (unless a branch already exists), follow `commit-standards` for commits, verify everything locally, and finish with `pr-authoring`.
 

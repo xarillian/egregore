@@ -1,5 +1,6 @@
-//! The daemon returns an issue to implementation when the pull request closing it closes without merging, and moves it
-//! back to in progress when that pull request reopens. Each move happens once per event, across restarts too.
+//! The daemon returns an issue to the queue when the pull request closing it closes without merging, and moves it back
+//! to in progress when that pull request reopens. Each move happens once per event, across restarts too. On GitHub it
+//! also moves an issue to In review while its pull request is open.
 
 mod support;
 
@@ -30,10 +31,22 @@ const IN_PROGRESS: &str = "egregore:in-progress";
 const IMPLEMENTATION: &str = "egregore:implementation";
 const TRIAGE: &str = "egregore:triage";
 
-const RETURNED_LINE: &str = "Relabelled acme/app#53 because pull request #74 closed without merging: removed \
-                             egregore:in-progress, added egregore:implementation.";
-const RECLAIMED_LINE: &str = "Relabelled acme/app#53 because pull request #74 reopened: removed \
-                              egregore:implementation, added egregore:in-progress.";
+const GITHUB_RETURNED_LINE: &str = "Moved acme/app#53 to Todo because pull request #74 closed without merging.";
+const GITHUB_RECLAIMED_LINE: &str = "Moved acme/app#53 to In progress because pull request #74 reopened.";
+const GITHUB_REVIEW_LINE: &str = "Moved acme/app#53 to In review because pull request #74 waits for review.";
+const GITLAB_RETURNED_LINE: &str = "Relabelled acme/app#53 because pull request #74 closed without merging: removed \
+                                    egregore:in-progress, added egregore:implementation.";
+const GITLAB_RECLAIMED_LINE: &str = "Relabelled acme/app#53 because pull request #74 reopened: removed \
+                                     egregore:implementation, added egregore:in-progress.";
+
+/// GitHub's status ids for the double's repository.
+const STATUSES: [(&str, &str); 5] = [
+    ("S_backlog", "Backlog"),
+    ("S_todo", "Todo"),
+    ("S_progress", "In progress"),
+    ("S_review", "In review"),
+    ("S_done", "Done"),
+];
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -51,18 +64,18 @@ enum Listing {
     Absent,
 }
 
-/// What the forge double serves: issue 53's labels and pull request 74's listing.
+/// What the forge double serves: issue 53's GitHub status and labels, and pull request 74's listing.
 struct Scene {
+    status: &'static str,
     labels: Vec<&'static str>,
     pull_request: Listing,
 }
 
-/// A label change the forge double received for issue 53.
+/// A stage change the forge double received for issue 53.
 #[derive(Debug, PartialEq, Eq)]
-enum LabelCall {
-    Removed(String),
-    Added(serde_json::Value),
-    Updated(serde_json::Value),
+enum StageCall {
+    Status(String),
+    Labels(serde_json::Value),
 }
 
 struct Factory {
@@ -75,7 +88,11 @@ struct Factory {
 
 impl Factory {
     fn new(prefix: &str, forge: Forge) -> TestResult<Self> {
-        let scene = Arc::new(Mutex::new(Scene { labels: vec![IN_PROGRESS], pull_request: Listing::ClosedUnmerged }));
+        let scene = Arc::new(Mutex::new(Scene {
+            status: "In progress",
+            labels: vec![IN_PROGRESS],
+            pull_request: Listing::ClosedUnmerged,
+        }));
         let served = Arc::clone(&scene);
         let server = match forge {
             Forge::GitHub => MockServer::start(move |req| github(req, &served))?,
@@ -87,9 +104,9 @@ impl Factory {
         Ok(factory)
     }
 
-    fn serve(&self, labels: &[&'static str], pull_request: Listing) -> TestResult {
+    fn serve(&self, status: &'static str, labels: &[&'static str], pull_request: Listing) -> TestResult {
         let mut scene = self.scene.lock().map_err(|err| err.to_string())?;
-        *scene = Scene { labels: labels.to_vec(), pull_request };
+        *scene = Scene { status, labels: labels.to_vec(), pull_request };
         Ok(())
     }
 
@@ -107,8 +124,8 @@ impl Factory {
     }
 
     /// Runs one pass with `reconcilers` against a ledger opened afresh, as a restarted daemon would, and returns the
-    /// label changes the pass made.
-    fn pass(&self, reconcilers: &[&dyn Reconciler]) -> TestResult<(PassSummary, Vec<LabelCall>)> {
+    /// stage changes the pass made.
+    fn pass(&self, reconcilers: &[&dyn Reconciler]) -> TestResult<(PassSummary, Vec<StageCall>)> {
         let before = self.server.requests().len();
         let config = DaemonConfig::parse(&format!(
             "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
@@ -138,9 +155,15 @@ impl Factory {
         );
         let ledger = self.ledger()?;
         let log = daemon_log_in(&self.work.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         let summary = run_pass_with(&config, &projects, &deps, reconcilers, ReadPolicy::Strict, 14, NOW)?;
-        let calls = self.server.requests().iter().skip(before).filter_map(label_call).collect();
+        let calls = self.server.requests().iter().skip(before).filter_map(stage_call).collect();
         Ok((summary, calls))
     }
 
@@ -184,14 +207,17 @@ esac
     Ok((origin, work))
 }
 
-fn label_call(req: &RecordedRequest) -> Option<LabelCall> {
-    let body = || serde_json::from_str(&req.body).unwrap_or(serde_json::Value::Null);
+fn stage_call(req: &RecordedRequest) -> Option<StageCall> {
+    let body = serde_json::from_str::<serde_json::Value>(&req.body).unwrap_or(serde_json::Value::Null);
     match (req.method.as_str(), req.path.as_str()) {
-        ("DELETE", path) => {
-            path.strip_prefix("/repos/acme/app/issues/53/labels/").map(|label| LabelCall::Removed(label.to_owned()))
+        ("POST", "/graphql") if req.body.contains("setIssueStatus") => {
+            let id = body["variables"]["statusId"].as_str()?;
+            STATUSES
+                .iter()
+                .find(|(status_id, _)| *status_id == id)
+                .map(|(_, name)| StageCall::Status((*name).to_owned()))
         }
-        ("POST", "/repos/acme/app/issues/53/labels") => Some(LabelCall::Added(body())),
-        ("PUT", "/api/v4/projects/acme%2Fapp/issues/53") => Some(LabelCall::Updated(body())),
+        ("PUT", "/api/v4/projects/acme%2Fapp/issues/53") => Some(StageCall::Labels(body)),
         _ => None,
     }
 }
@@ -200,6 +226,18 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
     let Ok(scene) = scene.lock() else {
         return (500, "{}".to_owned());
     };
+    let labels: Vec<_> = scene.labels.iter().map(|name| serde_json::json!({ "name": name })).collect();
+    let issue = serde_json::json!({
+        "id": "I_53",
+        "number": 53,
+        "title": "Add the flag",
+        "body": "Add it.",
+        "createdAt": "2026-12-02T00:00:00Z",
+        "status": { "name": scene.status },
+        "labels": { "nodes": labels },
+        "blockedBy": { "nodes": [] },
+        "comments": { "nodes": [] }
+    });
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,
@@ -221,14 +259,21 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             (200, serde_json::Value::from(closed.into_iter().collect::<Vec<_>>()).to_string())
         }
         ("GET", p) if p.contains("/pulls?head=") || p.contains("/issues?state=closed") => (200, "[]".to_owned()),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issue": {
-                "number": 53, "title": "Add the flag", "body": "Add it.",
-                "labels": { "nodes": [] }, "blockedBy": { "nodes": [] }, "comments": { "nodes": [] }
-            } } } })
-            .to_string(),
-        ),
+        ("POST", "/graphql") if req.body.contains("setIssueStatus") => {
+            (200, serde_json::json!({ "data": { "setIssueStatus": { "clientMutationId": null } } }).to_string())
+        }
+        ("POST", "/graphql") if req.body.contains("planningStatuses") => {
+            let nodes: Vec<_> = STATUSES.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
+            (200, serde_json::json!({ "data": { "repository": { "planningStatuses": { "nodes": nodes } } } }).to_string())
+        }
+        ("POST", "/graphql") if req.body.contains("search(") => {
+            // The search excludes Backlog, as `-status:Backlog` does on GitHub.
+            let nodes: Vec<_> = (scene.status != "Backlog").then_some(issue).into_iter().collect();
+            (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
+        }
+        ("POST", "/graphql") if req.body.contains("issue(number:") => {
+            (200, serde_json::json!({ "data": { "repository": { "issue": issue } } }).to_string())
+        }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             let open = (scene.pull_request == Listing::Open).then(|| {
                 serde_json::json!({
@@ -245,19 +290,7 @@ fn github(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             let nodes: Vec<_> = open.into_iter().collect();
             (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
         }
-        ("POST", "/graphql") => {
-            let labels: Vec<_> = scene.labels.iter().map(|name| serde_json::json!({ "name": name })).collect();
-            let issue = serde_json::json!({
-                "number": 53,
-                "title": "Add the flag",
-                "createdAt": "2026-12-02T00:00:00Z",
-                "labels": { "nodes": labels },
-                "blockedBy": { "nodes": [] }
-            });
-            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [issue] } } } }).to_string())
-        }
-        ("DELETE", p) if p.starts_with("/repos/acme/app/issues/53/labels/") => (204, String::new()),
-        ("POST", "/repos/acme/app/issues/53/labels") => (200, "[]".to_owned()),
+        ("DELETE", p) if p.starts_with("/repos/acme/app/issues/53/labels/") => (404, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     }
 }
@@ -326,70 +359,80 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
         {
             (200, "[]".to_owned())
         }
+        ("GET", "/issues/53") => (
+            200,
+            serde_json::json!({
+                "iid": 53,
+                "title": "Add the flag",
+                "description": null,
+                "labels": scene.labels,
+                "issue_type": "issue",
+                "created_at": "2026-12-02T00:00:00Z"
+            })
+            .to_string(),
+        ),
         ("PUT", "/issues/53") => (200, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
     }
 }
 
-fn github_removed(label: &str) -> LabelCall {
-    LabelCall::Removed(label.replace(':', "%3A"))
+fn status(name: &str) -> StageCall {
+    StageCall::Status(name.to_owned())
 }
 
-fn github_added(label: &str) -> LabelCall {
-    LabelCall::Added(serde_json::json!({ "labels": [label] }))
+fn gitlab_moved(removed: &str, added: &str) -> StageCall {
+    StageCall::Labels(serde_json::json!({ "add_labels": added, "remove_labels": removed }))
 }
 
-fn gitlab_moved(removed: &str, added: Option<&str>) -> LabelCall {
-    let mut body = serde_json::json!({ "remove_labels": removed });
-    if let Some(added) = added {
-        body["add_labels"] = serde_json::Value::from(added);
-    }
-    LabelCall::Updated(body)
-}
-
-fn returned_issue() -> TestResult<Vec<(RepoId, IssueId)>> {
-    Ok(vec![(RepoId::parse("acme/app")?, IssueId::GitHub(53))])
+fn issue_53(id: IssueId) -> TestResult<Vec<(RepoId, IssueId)>> {
+    Ok(vec![(RepoId::parse("acme/app")?, id)])
 }
 
 #[test]
-fn github_returns_an_issue_once_when_its_pull_request_closes_without_merging() -> TestResult {
+fn github_returns_an_issue_to_todo_once_when_its_pull_request_closes_without_merging() -> TestResult {
     let factory = Factory::new("return-github", Forge::GitHub)?;
 
     let (summary, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![github_removed(IN_PROGRESS), github_added(IMPLEMENTATION)]);
-    assert_eq!(summary.relabelled_issues, returned_issue()?);
-    assert!(factory.log_messages()?.contains(&RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+    assert_eq!(calls, vec![status("Todo")]);
+    assert_eq!(summary.moved_issues, issue_53(IssueId::GitHub(53))?);
+    assert!(factory.log_messages()?.contains(&GITHUB_RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
 
     factory.rewind_cursor()?;
     let (again, calls) = factory.pass(&[&IssueReturn])?;
 
     assert_eq!(calls, Vec::new(), "the restarted daemon reads the same close again and moves nothing");
-    assert!(again.relabelled_issues.is_empty());
+    assert!(again.moved_issues.is_empty());
     Ok(())
 }
 
 #[test]
-fn github_only_removes_in_progress_when_triage_holds_the_issue() -> TestResult {
-    let factory = Factory::new("return-github-triage", Forge::GitHub)?;
-    factory.serve(&[TRIAGE, IN_PROGRESS], Listing::ClosedUnmerged)?;
+fn github_returns_an_issue_in_review_to_todo_when_its_pull_request_closes_without_merging() -> TestResult {
+    let factory = Factory::new("return-github-review", Forge::GitHub)?;
+    factory.serve("In review", &[], Listing::ClosedUnmerged)?;
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![github_removed(IN_PROGRESS)]);
+    assert_eq!(calls, vec![status("Todo")]);
     Ok(())
 }
 
 #[test]
-fn github_dispatches_a_returned_issue_on_the_next_pass() -> TestResult {
+fn github_triages_and_dispatches_a_returned_issue_on_the_next_pass() -> TestResult {
     let factory = Factory::new("return-github-dispatch", Forge::GitHub)?;
     factory.pass(&[&IssueReturn])?;
-    factory.serve(&[IMPLEMENTATION], Listing::Absent)?;
+    factory.serve("Todo", &[], Listing::Absent)?;
 
-    let (summary, _) = factory.pass(&DEFAULT_RECONCILERS)?;
+    let (summary, calls) = factory.pass(&DEFAULT_RECONCILERS)?;
 
     let launched: Vec<_> = summary.launched.iter().map(|plan| plan.issue.issue_id.clone()).collect();
     assert_eq!(launched, vec![IssueId::GitHub(53)]);
+    assert_eq!(calls, vec![status("In progress")]);
+    assert!(
+        factory.log_messages()?.contains(&"Issue triage passed acme/app#53.".to_owned()),
+        "{:?}",
+        factory.log_messages()?
+    );
     Ok(())
 }
 
@@ -397,18 +440,31 @@ fn github_dispatches_a_returned_issue_on_the_next_pass() -> TestResult {
 fn github_reclaims_a_returned_issue_once_when_its_pull_request_reopens_and_launches_no_agent() -> TestResult {
     let factory = Factory::new("return-github-reopen", Forge::GitHub)?;
     factory.pass(&[&IssueReturn])?;
-    factory.serve(&[IMPLEMENTATION], Listing::Open)?;
+    factory.serve("Todo", &[], Listing::Open)?;
 
     let (summary, calls) = factory.pass(&DEFAULT_RECONCILERS)?;
 
-    assert_eq!(calls, vec![github_removed(IMPLEMENTATION), github_added(IN_PROGRESS)]);
-    assert_eq!(summary.relabelled_issues, returned_issue()?);
+    assert_eq!(calls, vec![status("In progress")]);
+    assert_eq!(summary.moved_issues, issue_53(IssueId::GitHub(53))?);
     assert!(summary.launched.is_empty(), "the reclaimed issue must not get a new agent: {:?}", summary.launched);
-    assert!(factory.log_messages()?.contains(&RECLAIMED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+    assert!(factory.log_messages()?.contains(&GITHUB_RECLAIMED_LINE.to_owned()), "{:?}", factory.log_messages()?);
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 
     assert_eq!(calls, Vec::new(), "the same reopen moves the issue only once");
+    Ok(())
+}
+
+#[test]
+fn github_moves_an_issue_in_progress_to_in_review_while_its_pull_request_is_open() -> TestResult {
+    let factory = Factory::new("return-github-in-review", Forge::GitHub)?;
+    factory.serve("In progress", &[], Listing::Open)?;
+
+    let (summary, calls) = factory.pass(&[&IssueReturn])?;
+
+    assert_eq!(calls, vec![status("In review")]);
+    assert_eq!(summary.moved_issues, issue_53(IssueId::GitHub(53))?);
+    assert!(factory.log_messages()?.contains(&GITHUB_REVIEW_LINE.to_owned()), "{:?}", factory.log_messages()?);
     Ok(())
 }
 
@@ -418,9 +474,9 @@ fn gitlab_returns_an_issue_once_when_its_merge_request_closes_without_merging() 
 
     let (summary, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, Some(IMPLEMENTATION))]);
-    assert_eq!(summary.relabelled_issues, vec![(RepoId::parse("acme/app")?, IssueId::GitLab(53))]);
-    assert!(factory.log_messages()?.contains(&RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, IMPLEMENTATION)]);
+    assert_eq!(summary.moved_issues, issue_53(IssueId::GitLab(53))?);
+    assert!(factory.log_messages()?.contains(&GITLAB_RETURNED_LINE.to_owned()), "{:?}", factory.log_messages()?);
 
     factory.rewind_cursor()?;
     let (_, calls) = factory.pass(&[&IssueReturn])?;
@@ -430,13 +486,13 @@ fn gitlab_returns_an_issue_once_when_its_merge_request_closes_without_merging() 
 }
 
 #[test]
-fn gitlab_only_removes_in_progress_when_triage_holds_the_issue() -> TestResult {
+fn gitlab_returns_an_issue_to_triage_when_triage_holds_it() -> TestResult {
     let factory = Factory::new("return-gitlab-triage", Forge::GitLab)?;
-    factory.serve(&[TRIAGE, IN_PROGRESS], Listing::ClosedUnmerged)?;
+    factory.serve("", &[TRIAGE, IN_PROGRESS], Listing::ClosedUnmerged)?;
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, None)]);
+    assert_eq!(calls, vec![gitlab_moved(IN_PROGRESS, TRIAGE)]);
     Ok(())
 }
 
@@ -444,12 +500,12 @@ fn gitlab_only_removes_in_progress_when_triage_holds_the_issue() -> TestResult {
 fn gitlab_reclaims_a_returned_issue_once_when_its_merge_request_reopens() -> TestResult {
     let factory = Factory::new("return-gitlab-reopen", Forge::GitLab)?;
     factory.pass(&[&IssueReturn])?;
-    factory.serve(&[IMPLEMENTATION], Listing::Open)?;
+    factory.serve("", &[IMPLEMENTATION], Listing::Open)?;
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 
-    assert_eq!(calls, vec![gitlab_moved(IMPLEMENTATION, Some(IN_PROGRESS))]);
-    assert!(factory.log_messages()?.contains(&RECLAIMED_LINE.to_owned()), "{:?}", factory.log_messages()?);
+    assert_eq!(calls, vec![gitlab_moved(IMPLEMENTATION, IN_PROGRESS)]);
+    assert!(factory.log_messages()?.contains(&GITLAB_RECLAIMED_LINE.to_owned()), "{:?}", factory.log_messages()?);
 
     let (_, calls) = factory.pass(&[&IssueReturn])?;
 

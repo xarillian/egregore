@@ -18,7 +18,7 @@ use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_adapters::daemon_log::{self, DaemonLogWriter};
 use egregore_adapters::email::ResendEmailAdapter;
 use egregore_adapters::git::{LocalGit, egregore_credential_helper};
-use egregore_adapters::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
+use egregore_adapters::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth, RetireReport};
 use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
 use egregore_adapters::herdr::{AgentIdentityConfig, GitHubAppLaunchIdentity, HerdrAdapter, default_gh_config_dir};
@@ -49,7 +49,7 @@ use egregore_engine::daemon::{
 use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
 use egregore_engine::doctor::{
     AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_agent_identity,
-    check_decision_models, check_demiurge_config, check_github_token, check_strata, run_doctor,
+    check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses, check_strata, run_doctor,
 };
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
@@ -61,7 +61,6 @@ use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 mod decisions;
 mod github_token;
 mod issue_command;
-mod issue_label;
 mod projects;
 mod resolve;
 mod review;
@@ -73,7 +72,6 @@ mod update;
 
 use decisions::{AnswerArgs, AskArgs, DecisionsArgs, handle_answer, handle_ask, handle_decisions};
 use github_token::{NO_GITHUB_TOKEN, github_token_source, resolve_github_auth};
-use issue_label::{IssueLabelArgs, handle_issue_label};
 use projects::{ProjectScope, ProjectScopeArgs, chosen_projects};
 use resolve::{ResolveArgs, handle_resolve};
 use review::{ReviewArgs, handle_review};
@@ -133,7 +131,7 @@ enum Commands {
         /// Extra label(s) to apply.
         #[arg(long = "label")]
         labels: Vec<String>,
-        /// Immediately label for triage (`egregore:triage`). Omit for agent-filed follow-ups.
+        /// Offer the issue for triage at once: Todo on GitHub, `egregore:triage` elsewhere. Omit for agent-filed follow-ups.
         #[arg(long)]
         triage: bool,
         /// Target repository checkout path.
@@ -355,9 +353,6 @@ enum TriageTarget {
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Respond to a label applied to an issue: the maintainer's `egregore:bypass` skips issue triage, and anyone else's
-    /// `egregore:bypass` or `egregore:implementation` comes back off.
-    IssueLabel(IssueLabelArgs),
     /// Evaluate a pull request (a merge request on GitLab) against maintainer sign-off, fixed rules, and review classifiers.
     Review(ReviewArgs),
 }
@@ -515,7 +510,7 @@ fn handle_open(
     let body = fs::read_to_string(body_file)?;
     let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
     let git = build_local_git(config.forge.kind, None);
-    let connect = lint_model(None, None);
+    let connect = decision_model(None, None);
     let fallback = lint_fallback(None, None);
     let opened = create_pr(
         forge.as_ref(),
@@ -550,7 +545,11 @@ fn handle_sync(req: &SyncRequest<'_>) -> Result<ExitCode> {
         })?;
         let repo_id = RepoId::parse(slug)?;
         let forge = build_forge_with_machine(&repo_id, &config, machine_cfg.as_ref())?;
-        let report = sync_labels(forge.as_ref())?;
+        if config.tracker.kind == TrackerKind::GitHub {
+            let retired = github_adapter(&repo_id, machine_cfg.as_ref())?.retire_stage_labels()?;
+            writeln!(out, "Stage labels retired on {repo_id}: {}.", describe_retirement(&retired))?;
+        }
+        let report = sync_labels(forge.as_ref(), config.tracker.kind)?;
         writeln!(
             out,
             "Labels synced on {repo_id}: {} created, {} updated, {} unchanged.",
@@ -582,6 +581,15 @@ fn handle_sync(req: &SyncRequest<'_>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn describe_retirement(report: &RetireReport) -> String {
+    let moved: Vec<String> =
+        report.moved.iter().map(|(number, status)| format!("#{number} to {}", status.name())).collect();
+    let moved = if moved.is_empty() { "no open issue".to_owned() } else { moved.join(", ") };
+    let deleted =
+        if report.deleted_labels.is_empty() { "no label".to_owned() } else { report.deleted_labels.join(", ") };
+    format!("moved {moved}; deleted {deleted}")
+}
+
 fn read_explicit_token_env(var_name: &str) -> Result<String> {
     env::var(var_name)
         .ok()
@@ -611,6 +619,10 @@ fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<
         findings.push(check_agent_identity(cfg, forge_ref, &identity));
     }
     findings.extend(diagnose_decision_models(&machine_cfg_res, project_config.as_ref()));
+    if project_config.as_ref().is_some_and(|cfg| cfg.tracker.kind == TrackerKind::GitHub) {
+        let statuses = diagnose_issue_statuses(repo, machine_cfg);
+        findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str)));
+    }
     let mut out = io::stdout().lock();
     let mut all_passed = true;
     for finding in &findings {
@@ -731,7 +743,6 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
                 }
             }
         }
-        TriageTarget::IssueLabel(args) => handle_issue_label(&args),
         TriageTarget::Review(args) => handle_review(&args),
     }
 }
@@ -768,7 +779,7 @@ fn run_lint_command(
 ) -> Result<ExitCode> {
     let config = ProjectConfig::load_from_repo(repo_path)?;
     let git = build_local_git(config.forge.kind, None);
-    let connect = lint_model(flag, machine_config);
+    let connect = decision_model(flag, machine_config);
     let fallback = lint_fallback(flag, machine_config);
     let outcome = run_lints(&LintDeps { git: &git, connect: &connect, fallback: &fallback }, &config, repo_path, base)?;
     let mut out = io::stdout().lock();
@@ -778,8 +789,8 @@ fn run_lint_command(
     Ok(if outcome.passed() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-/// Returns a connector to the decision model a project's lints run on, chosen as triage chooses its classifier.
-fn lint_model<'a>(
+/// Returns a connector to the decision model that judges a project's triage and lints.
+pub(crate) fn decision_model<'a>(
     flag: Option<&'a str>,
     machine_config: Option<&'a Path>,
 ) -> impl Fn(&ProjectConfig) -> Result<Option<Box<dyn ClassifierBackend>>> + 'a {
@@ -854,7 +865,7 @@ fn handle_hooks(
                 None => payload.get("body").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
             };
             let branch = payload.get("head_ref").and_then(serde_json::Value::as_str).unwrap_or(head_ref);
-            let connect = lint_model(None, None);
+            let connect = decision_model(None, None);
             let fallback = lint_fallback(None, None);
             let lints = LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &fallback };
             run_preflight(&directory, &body, branch, None, &lints)?
@@ -1046,7 +1057,9 @@ fn handle_status(config_path: Option<&Path>, scope: &ProjectScope, ledger_path: 
     let worktrees = LocalWorktreeManager;
     let launcher = HerdrAdapter::default();
     let log = DaemonLogWriter::console_only(io::stderr());
-    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
+    let judge = decision_model(None, config_path);
+    let deps =
+        DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log, decision_model: &judge };
 
     let now = now_epoch_secs();
     let status = collect_status(&daemon_cfg, &handles, &deps, regina_hour(now), now)?;
@@ -1083,7 +1096,9 @@ pub(crate) fn handle_run(
     let context = PassContext { daemon_cwd: Some(&start_dir), reply_reader, ..PassContext::default() };
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
-    let deps = DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log };
+    let judge = decision_model(None, config_path);
+    let deps =
+        DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log, decision_model: &judge };
     let mut inhibitor = SystemSleepInhibitor::default();
     match mode {
         RunMode::Once => {
@@ -1134,11 +1149,10 @@ fn build_forge_with_machine(
     config: &ProjectConfig,
     machine: Option<&DaemonConfig>,
 ) -> Result<Box<dyn CodeForge>> {
-    let auth = match config.forge.kind {
-        ForgeKind::GitHub => Some(resolve_github_auth(machine.and_then(|m| m.github_app.as_ref()))?),
-        ForgeKind::GitLab => None,
-    };
-    build_forge_with_auth(repo_id, config, auth.as_ref())
+    match config.forge.kind {
+        ForgeKind::GitHub => Ok(Box::new(github_adapter(repo_id, machine)?)),
+        ForgeKind::GitLab => build_forge_with_auth(repo_id, config, None),
+    }
 }
 
 fn build_forge_with_auth(
@@ -1161,12 +1175,13 @@ fn build_forge_with_auth(
 }
 
 pub(crate) fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
-    let machine = load_optional_daemon_config(None).ok().flatten();
-    let auth = match config.tracker.kind {
-        TrackerKind::GitHub => Some(resolve_github_auth(machine.as_ref().and_then(|m| m.github_app.as_ref()))?),
-        TrackerKind::GitLab | TrackerKind::Linear => None,
-    };
-    build_tracker_with_auth(repo_id, config, auth.as_ref())
+    match config.tracker.kind {
+        TrackerKind::GitHub => {
+            let machine = load_optional_daemon_config(None).ok().flatten();
+            Ok(Box::new(github_adapter(repo_id, machine.as_ref())?))
+        }
+        TrackerKind::GitLab | TrackerKind::Linear => build_tracker_with_auth(repo_id, config, None),
+    }
 }
 
 fn build_tracker_with_auth(
@@ -1302,6 +1317,21 @@ fn diagnose_forge(
     build_forge_with_machine(&repo_id, config, machine).map_err(|err| err.to_string())
 }
 
+fn diagnose_issue_statuses(
+    repo: Option<&str>,
+    machine: Option<&DaemonConfig>,
+) -> std::result::Result<Vec<String>, String> {
+    let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to read the repository's issue statuses".to_owned())?;
+    let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;
+    github_adapter(&repo_id, machine).and_then(|github| github.issue_statuses()).map_err(|err| err.to_string())
+}
+
+/// Builds the GitHub adapter, authenticating as the machine's GitHub App when it configures one.
+pub(crate) fn github_adapter(repo_id: &RepoId, machine: Option<&DaemonConfig>) -> Result<GitHubAdapter> {
+    let auth = resolve_github_auth(machine.and_then(|m| m.github_app.as_ref()))?;
+    Ok(GitHubAdapter::with_auth(repo_id.clone(), auth))
+}
+
 fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
     match path {
         Some(path) => Ok(path.to_path_buf()),
@@ -1329,10 +1359,9 @@ fn require_gitlab_token() -> Result<String> {
 }
 
 fn require_typesafe_key() -> Result<String> {
-    env::var("TYPESAFE_API_KEY")
-        .ok()
-        .filter(|val| !val.trim().is_empty())
-        .ok_or_else(|| Error::Config("TYPESAFE_API_KEY must be set".to_owned()))
+    resolve_secret("TYPESAFE_API_KEY").ok_or_else(|| {
+        Error::Config("TYPESAFE_API_KEY must be set in the environment or the keychain (service `egregore`)".to_owned())
+    })
 }
 
 fn linear_identity_mode() -> LinearIdentityMode {

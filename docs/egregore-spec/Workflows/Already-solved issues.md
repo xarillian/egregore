@@ -9,7 +9,7 @@ Issues wait in the queue, and another pull request, a refactor, or the maintaine
 1. The agent fetches `origin/<default_branch>` and looks for the commit, pull request, file, or test that meets each acceptance criterion. A criterion that holds only in part is not met, and the agent implements the issue as usual.
 2. When every criterion already holds, the agent writes no code and opens no pull request. It writes a comment that lists each acceptance criterion with the commit, pull request, file, or test that meets it, and runs `egregore resolve`.
 3. `egregore resolve` comments, labels the issue `egregore:duplicate`, and closes it on the tracker, then records the resolution in the ledger.
-4. On the next pass, claim release removes `egregore:in-progress` and keeps `egregore:duplicate`. Worktree cleanup removes the worktree and its branch and closes the agent's terminal. The closed issue leaves the open-issue listing, so `egregore status` no longer shows it.
+4. Closing the issue sets its GitHub status to Done, and on GitLab claim release removes `egregore:in-progress` on the next pass. `egregore:duplicate` stays. Worktree cleanup removes the worktree and its branch and closes the agent's terminal. The closed issue leaves the open-issue listing, so `egregore status` no longer shows it.
 
 Egregore does not check the comment's evidence. A maintainer who disagrees reopens the issue and relabels it by hand.
 

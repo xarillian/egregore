@@ -6,3 +6,11 @@ pub mod issue_rules;
 pub mod label_gate;
 pub mod review_rules;
 pub mod summary;
+
+/// Outcome of evaluating an issue against fixed readiness rules and classifiers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueTriageOutcome {
+    Ready,
+    /// The issue goes back to the maintainer, for each of these reasons.
+    NotReady(Vec<String>),
+}
