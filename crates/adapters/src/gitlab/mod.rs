@@ -713,14 +713,11 @@ impl CodeForge for GitLabAdapter {
         );
         // GitLab sorts statuses oldest first, so the last match is the latest.
         let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
-        Ok(statuses.into_iter().rfind(|status| status.name == context).map(|status| CommitStatus {
-            verdict: StatusVerdict {
-                state: status.status,
-                description: status.description.unwrap_or_default(),
-                creator: None,
-            },
-            target_url: status.target_url.unwrap_or_default(),
-        }))
+        statuses
+            .into_iter()
+            .rfind(|status| status.name == context)
+            .map(GitLabCommitStatus::into_commit_status)
+            .transpose()
     }
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
@@ -857,8 +854,7 @@ impl GitLabAdapter {
             "success" => Ok(HeadCi::Passed),
             "failed" | "canceled" => {
                 let ts = latest.updated_at.as_deref().unwrap_or(&latest.created_at);
-                let failed_at_epoch_secs = crate::parse_rfc3339_epoch_secs(ts)
-                    .ok_or_else(|| Error::Forge(format!("pipeline {} has an unreadable time", latest.web_url)))?;
+                let failed_at_epoch_secs = crate::forge_epoch_secs(&format_args!("pipeline {}", latest.web_url), ts)?;
                 Ok(HeadCi::Failed(CiFailure {
                     workflow_name: "CI".to_owned(),
                     run_url: latest.web_url,
@@ -900,8 +896,8 @@ impl GitLabAdapter {
         for discussion in discussions {
             let thread_kind = discussion.kind();
             for note in discussion.notes.into_iter().filter(|note| !note.system) {
-                let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(&note.created_at)
-                    .ok_or_else(|| Error::Forge(format!("note {} on {web_page} has an unreadable time", note.id)))?;
+                let created_at_epoch_secs =
+                    crate::forge_epoch_secs(&format_args!("note {} on {web_page}", note.id), &note.created_at)?;
                 if created_at_epoch_secs < since {
                     continue;
                 }
@@ -1311,6 +1307,22 @@ struct GitLabCommitStatus {
     status: String,
     description: Option<String>,
     target_url: Option<String>,
+    created_at: String,
+}
+
+impl GitLabCommitStatus {
+    fn into_commit_status(self) -> Result<CommitStatus> {
+        let created_at_epoch_secs = crate::forge_epoch_secs(&format_args!("status {}", self.id), &self.created_at)?;
+        Ok(CommitStatus {
+            verdict: StatusVerdict {
+                state: self.status,
+                description: self.description.unwrap_or_default(),
+                creator: None,
+            },
+            target_url: self.target_url.unwrap_or_default(),
+            created_at_epoch_secs,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
