@@ -286,8 +286,11 @@ impl ClassifierConfig {
 /// Review triage configuration from `[review]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewConfig {
-    pub max_diff_lines: NonZeroUsize,
-    /// Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count.
+    /// Caps the code lines a change may add or remove before review triage holds it. `None`, from
+    /// `max_diff_lines = 0`, turns the size hold off.
+    pub max_diff_lines: Option<NonZeroUsize>,
+    /// Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. They apply only
+    /// while there is a limit.
     pub size_exclude: Vec<String>,
     pub min_probability: ProbabilityFloor,
     pub auto_merge: AutoMergeMode,
@@ -296,7 +299,7 @@ pub struct ReviewConfig {
 impl Default for ReviewConfig {
     fn default() -> Self {
         Self {
-            max_diff_lines: NonZeroUsize::MIN.saturating_add(DEFAULT_MAX_DIFF_LINES - 1),
+            max_diff_lines: NonZeroUsize::new(DEFAULT_MAX_DIFF_LINES),
             size_exclude: default_size_exclude(),
             min_probability: ProbabilityFloor::default(),
             auto_merge: AutoMergeMode::Off,
@@ -436,7 +439,8 @@ struct RawClassifierConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawReviewConfig {
-    max_diff_lines: Option<usize>,
+    /// Wider than `usize` so a negative or oversized value reaches `parse_max_diff_lines`, which names the key.
+    max_diff_lines: Option<i128>,
     size_exclude: Option<Vec<String>>,
     min_probability: Option<f64>,
     auto_merge: Option<AutoMergeMode>,
@@ -636,9 +640,7 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
     let Some(r) = raw else {
         return Ok(ReviewConfig::default());
     };
-    let raw_lines = r.max_diff_lines.unwrap_or(DEFAULT_MAX_DIFF_LINES);
-    let max_diff_lines = NonZeroUsize::new(raw_lines)
-        .ok_or_else(|| Error::Config("review.max_diff_lines must be greater than zero".to_owned()))?;
+    let max_diff_lines = parse_max_diff_lines(r.max_diff_lines)?;
     let min_probability = match r.min_probability {
         Some(v) => ProbabilityFloor::new(v)?,
         None => ProbabilityFloor::default(),
@@ -649,6 +651,19 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         min_probability,
         auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
     })
+}
+
+/// Reads `review.max_diff_lines`, where a missing key means the default and `0` turns the size hold off.
+fn parse_max_diff_lines(raw: Option<i128>) -> Result<Option<NonZeroUsize>> {
+    let Some(raw) = raw else {
+        return Ok(NonZeroUsize::new(DEFAULT_MAX_DIFF_LINES));
+    };
+    let lines = usize::try_from(raw).map_err(|err| {
+        Error::Config(format!(
+            "review.max_diff_lines must be 0 (no size limit) or a positive number of lines, not {raw} ({err})"
+        ))
+    })?;
+    Ok(NonZeroUsize::new(lines))
 }
 
 fn default_size_exclude() -> Vec<String> {
@@ -744,6 +759,8 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use super::{
         AssigneeFilter, AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback,
         MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
@@ -805,7 +822,7 @@ shared_target_dir = false
         assert_eq!(config.tracker.states.claimed, "In Progress");
         assert_eq!(config.classifier.backend, ClassifierBackendKind::Harness);
         assert_eq!(config.classifier.samples.get(), 5);
-        assert_eq!(config.review.max_diff_lines.get(), 400);
+        assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(400));
         assert_eq!(config.review.min_probability.get(), 0.85);
         assert_eq!(config.review.auto_merge, AutoMergeMode::Squash);
         assert!(!config.worktree.shared_target_dir);
@@ -818,10 +835,33 @@ shared_target_dir = false
         assert_eq!(config.tracker.kind, TrackerKind::GitHub);
         assert_eq!(config.classifier.backend, ClassifierBackendKind::Jev);
         assert_eq!(config.classifier.model, "jev-1.14.0");
-        assert_eq!(config.review.max_diff_lines.get(), 500);
+        assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(500));
         assert_eq!(config.review.min_probability.get(), 0.8);
         assert_eq!(config.review.auto_merge, AutoMergeMode::Off);
         assert!(config.worktree.shared_target_dir);
+    }
+
+    #[test]
+    fn zero_max_diff_lines_turns_the_size_limit_off() {
+        let config = ProjectConfig::parse("[review]\nmax_diff_lines = 0").expect("zero loads");
+
+        assert_eq!(config.review.max_diff_lines, None);
+    }
+
+    #[test]
+    fn review_table_without_max_diff_lines_keeps_the_default_limit() {
+        let config = ProjectConfig::parse("[review]\nmin_probability = 0.9").expect("no max_diff_lines");
+
+        assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(500));
+    }
+
+    #[test]
+    fn max_diff_lines_outside_usize_fails_naming_the_key() {
+        for value in ["-1", "99999999999999999999"] {
+            let err = ProjectConfig::parse(&format!("[review]\nmax_diff_lines = {value}")).expect_err(value);
+
+            assert!(err.to_string().contains("review.max_diff_lines"), "{value}: {err}");
+        }
     }
 
     #[test]
@@ -865,7 +905,6 @@ shared_target_dir = false
         assert!(ProjectConfig::parse("default_branch = \"  \"").is_err());
         assert!(ProjectConfig::parse("[tracker]\nkind = \"linear\"").is_err());
         assert!(ProjectConfig::parse("[classifier]\nsamples = 0").is_err());
-        assert!(ProjectConfig::parse("[review]\nmax_diff_lines = 0").is_err());
         assert!(ProjectConfig::parse("[review]\nmin_probability = 0.0").is_err());
         assert!(ProjectConfig::parse("review_rules_cmd = []").is_err());
     }

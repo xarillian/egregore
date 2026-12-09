@@ -3,17 +3,19 @@
 use std::env;
 use std::fs;
 use std::io::{self, Write as _};
+use std::iter;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
 
 use egregore_adapters::git::{LocalGit, LocalRuleRunner, current_branch};
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{ProjectConfig, ReviewConfig};
 use egregore_domain::decision::DecisionChoice;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_domain::triage::review_rules::CheckConclusion;
+use egregore_domain::triage::summary::SIZE_LIMIT_OFF;
 use egregore_engine::triage::review::{
     CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps,
     WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
@@ -107,7 +109,7 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
     match decide_review(&ports.deps(None), &ports.input(args), &config)? {
         ReviewDecision::Stale { head_sha } => skip_stale(&head_sha),
         ReviewDecision::Decided { verdict, .. } => {
-            print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict)
+            print_verdict("Dry run: nothing was published to the pull request or the ledger.", &verdict, &config.review)
         }
         ReviewDecision::Unclassified { failure, .. } => Err(failure),
     }
@@ -149,6 +151,7 @@ fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &Deci
         "Dry run on the working tree: maintainer sign-off, CI, and the external-contributor label need a pull request, \
          so they were skipped, and the classifiers saw no pull request title.",
         &verdict,
+        &config.review,
     )
 }
 
@@ -158,16 +161,21 @@ fn load_project(args: &ReviewArgs) -> Result<(ProjectConfig, DecisionChoice)> {
     Ok((config, choice))
 }
 
-fn print_verdict(preamble: &str, verdict: &ReviewVerdict) -> Result<ExitCode> {
+fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
-    writeln!(out, "{preamble}")?;
-    for line in verdict.lines() {
+    for line in report_lines(preamble, verdict, review) {
         writeln!(out, "{line}")?;
     }
     Ok(match verdict.conclusion() {
         CheckConclusion::Success => ExitCode::SUCCESS,
         CheckConclusion::ActionRequired => ExitCode::FAILURE,
     })
+}
+
+/// Lists the dry run's report: the preamble, a note when the size limit is off, then the verdict.
+fn report_lines(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Vec<String> {
+    let size_note = review.max_diff_lines.is_none().then(|| SIZE_LIMIT_OFF.to_owned());
+    iter::once(preamble.to_owned()).chain(size_note).chain(verdict.lines()).collect()
 }
 
 /// The adapters review triage reads a pull request through.
@@ -220,8 +228,11 @@ impl ReviewPorts {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use egregore_domain::config::ReviewConfig;
+    use egregore_domain::triage::summary::SIZE_LIMIT_OFF;
+    use egregore_engine::triage::review::ReviewVerdict;
 
-    use super::ReviewArgs;
+    use super::{ReviewArgs, report_lines};
 
     #[derive(Parser)]
     struct Review {
@@ -231,6 +242,17 @@ mod tests {
 
     fn parse(flags: &[&str]) -> Result<ReviewArgs, clap::Error> {
         Review::try_parse_from(["review", "owner/repo"].iter().chain(flags)).map(|review| review.args)
+    }
+
+    #[test]
+    fn dry_run_report_says_when_the_size_limit_is_off() {
+        let off = ReviewConfig { max_diff_lines: None, ..ReviewConfig::default() };
+
+        let without_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &off);
+        let with_limit = report_lines("Dry run.", &ReviewVerdict::FixedRulesOnly, &ReviewConfig::default());
+
+        assert_eq!(without_limit[..2], ["Dry run.", SIZE_LIMIT_OFF]);
+        assert!(!with_limit.iter().any(|line| line == SIZE_LIMIT_OFF), "{with_limit:?}");
     }
 
     #[test]

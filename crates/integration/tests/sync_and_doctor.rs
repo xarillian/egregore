@@ -148,6 +148,18 @@ fn doctor_finding(check: &str, arrange: impl FnOnce(&TempRepo) -> io::Result<()>
     run_doctor(&repo.path, Err("offline")).into_iter().find(|f| f.check == check)
 }
 
+#[test]
+fn doctor_reports_the_size_limit_and_passes_when_it_is_off() {
+    let limited = doctor_finding("size-limit", |_| Ok(())).expect("size-limit finding");
+    let off = doctor_finding("size-limit", |repo| {
+        repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 0\n")
+    })
+    .expect("size-limit finding");
+
+    assert_eq!((limited.status, limited.detail.as_str()), (CheckStatus::Pass, "500 code lines"));
+    assert_eq!((off.status, off.detail.as_str()), (CheckStatus::Pass, "off (max_diff_lines = 0)"));
+}
+
 fn write_lint(repo: &TempRepo, yaml: &str) -> io::Result<()> {
     repo.write(".agents/lints/comments.yml", yaml)
 }
