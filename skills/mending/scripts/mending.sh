@@ -9,7 +9,7 @@ Submit one snag to ~/.agents/insights/MENDING.yaml.
 
   -m MODEL    Exact active model identifier (required)
   -p PROJECT  Project name; defaults to the containing Git repository
-  -c CAUSE    Likely cause or fix
+  -c CAUSE    Likely cause
 EOF
 }
 

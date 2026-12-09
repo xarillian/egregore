@@ -133,7 +133,7 @@ mod tests {
 
         assert!(
             body.contains(
-                "cargo is not on PATH in daemon-launched shells\n\nObserved by the reporting agent, `claude-sonnet`."
+                "cargo is not on PATH in daemon-launched shells\n\nObserved by the reporting agent, `claude-sonnet`, and filed before the maintainer reviewed it."
             ),
             "{body}"
         );
