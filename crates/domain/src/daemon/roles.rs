@@ -267,7 +267,7 @@ fn require_some_slots(role: Role, pool: &[&RoleSlotEntry]) -> Result<()> {
     Err(Error::Config(format!("role {role} has [[role_slots]] entries but zero slots in both windows")))
 }
 
-/// Two entries with the same role, harness, and model would share their holders, so neither limit would hold.
+/// Rejects two entries with the same role, harness, and model, which would share their holders so neither limit holds.
 fn reject_duplicate_entries(config: &DaemonConfig) -> Result<()> {
     let mut seen = BTreeSet::new();
     for role in Role::ALL {
@@ -281,7 +281,8 @@ fn reject_duplicate_entries(config: &DaemonConfig) -> Result<()> {
     Ok(())
 }
 
-/// `[demiurge]` still turns the demiurge on, and its harness and models would disagree with `demiurge` entries.
+/// Requires `[demiurge]` beside `demiurge` entries, since it still turns the demiurge on, and rejects its harness and
+/// models there, which would disagree with the entries.
 fn require_single_demiurge_source(config: &DaemonConfig) -> Result<()> {
     if !config.role_slots.iter().any(|entry| entry.role == Role::Demiurge) {
         return Ok(());
@@ -389,6 +390,16 @@ nighttime_slots = 2
 
         assert!(error.contains("reviewer"), "{error}");
         assert!(error.contains("implementation"), "the error lists the roles: {error}");
+        assert!(error.contains("line"), "the error names the line: {error}");
+    }
+
+    #[test]
+    fn a_role_with_an_empty_pool_says_so_when_work_waits() {
+        let reason = crate::daemon::WaitReason::NoFreeSlot { role: Role::Implementation, skipped: Vec::new() };
+
+        let text = reason.to_string();
+
+        assert_eq!(text, "no free implementation slot: its pool has no entries");
     }
 
     #[test]

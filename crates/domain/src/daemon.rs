@@ -220,7 +220,8 @@ impl DaemonConfig {
         let invalid = |err: toml::de::Error| Error::Config(format!("invalid daemon config: {err}"));
         let table: toml::Table = toml::from_str(toml_str).map_err(invalid)?;
         reject_routing(&table)?;
-        let config: Self = table.try_into().map_err(invalid)?;
+        // Deserialize from the text, not the table, so errors keep their line and column.
+        let config: Self = toml::from_str(toml_str).map_err(invalid)?;
         for project in &config.projects {
             let _repo = RepoId::parse(&project.repo)?;
         }
@@ -363,6 +364,9 @@ impl fmt::Display for WaitReason {
             Self::OpenBlockers(blockers) => write!(f, "blocked by {}", blockers.join(", ")),
             Self::ProjectFull { limit } => write!(f, "project already runs its max_concurrent of {limit}"),
             Self::NoFreeSlot { role, skipped } => {
+                if skipped.is_empty() {
+                    return write!(f, "no free {role} slot: its pool has no entries");
+                }
                 let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
                 write!(f, "no free {role} slot: {}", skipped.join("; "))
             }

@@ -254,7 +254,7 @@ impl ProjectOutlook {
             .queue
             .dispatched
             .iter()
-            .map(|plan| queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.entry.harness)));
+            .map(|plan| queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.entry.label())));
         let waiting = self.queue.waiting.iter().map(|w| queue_line(&w.issue, &w.reason.to_string()));
         dispatched.chain(waiting).collect()
     }
@@ -640,7 +640,7 @@ mod tests {
         assert_eq!(
             full.summary(),
             [
-                "Queue for acme/green: #4 Add a flag: dispatches next pass on claude; #5 Use it: blocked by #4.",
+                "Queue for acme/green: #4 Add a flag: dispatches next pass on claude/opus; #5 Use it: blocked by #4.",
                 "Agents for acme/green: spec #2 in t4 (working); implement #3 in t3 (working); repair pull request #9 \
                  in t2 (working); agent #1 in t1 (working).",
                 "Pull requests for acme/green: #9 (egregore/issue-8): CI passed, review triage success: Approved by the \
