@@ -10,7 +10,7 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 |---|---|---|
 | `claude` (Claude Code) | `--name` sets the session name | Default model fallback for the [[Demiurge]] is `fable`, then `opus` |
 | `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge |
-| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory |
+| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory. A `llama.cpp/` model runs on a local server: see [[Local coding model]] |
 
 ## What a harness config sets
 
@@ -33,5 +33,6 @@ Each program documents itself. Egregore only starts it and sends it messages thr
 
 - [[Herdr]]
 - [[Harness slots]]
+- [[Local coding model]]
 - [[Usage optimization]]
 - [[Agent terminals and Herdr]]
