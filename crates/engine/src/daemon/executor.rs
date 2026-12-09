@@ -960,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn ci_repair_prompt_carries_all_decision_instructions() {
+    fn ci_repair_prompt_reserves_egregore_ask_for_functional_questions() {
         let candidate = candidate();
 
         let prompt = format_ci_repair_prompt(
@@ -979,14 +979,18 @@ mod tests {
         );
         assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
 
-        assert!(prompt.contains("ask about every decision it leaves open before writing code"), "{prompt}");
-        assert!(prompt.contains("`egregore ask <issue>"), "{prompt}");
-        assert!(prompt.contains("the moment a new decision comes up during the work, not at the end"), "{prompt}");
-        assert!(
-            prompt.contains("Keep working on parts the pending decision does not touch, and leave the part under decision alone until the answer arrives."),
-            "{prompt}"
-        );
-        assert!(prompt.contains("Record choices made on your own in the pull request description."), "{prompt}");
+        let decide = prompt
+            .find("Decide implementation, tooling, and verification choices yourself")
+            .expect("agent decides by default");
+        let ask = prompt
+            .find("`egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...` only when")
+            .expect("ask syntax");
+        assert!(decide < ask, "deciding comes before asking: {prompt}");
+        assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
+        assert!(prompt.contains("leave a genuine product or behavioral ambiguity"), "{prompt}");
+        assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
+        assert!(!prompt.contains("ask about every decision"), "{prompt}");
+        assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
