@@ -182,6 +182,18 @@ fn uncommitted_lines_count_toward_the_size_limit() {
 }
 
 #[test]
+fn change_of_any_size_passes_the_size_rule_while_the_limit_is_off() {
+    let manifest = "default_branch = \"main\"\n\n[review]\nmax_diff_lines = 0\nsize_exclude = []\n";
+    let repo = repo_with_files_and_change("review-wt-size-off", &[(".agents/egregore.toml", manifest)]).expect("repo");
+    repo.write("src/lib.rs", &"// filler\n".repeat(5000)).expect("large uncommitted edit");
+
+    let verdict = review(&repo, &passing_model(), BRANCH, "").expect("review");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::Success, "{:?}", lines(&verdict));
+    assert!(!lines(&verdict).iter().any(|line| line.starts_with("[FAIL] fixed rules")), "{:?}", lines(&verdict));
+}
+
+#[test]
 fn generated_files_do_not_count_toward_the_size_limit_and_reach_the_model_by_name() {
     let repo =
         repo_with_files_and_change("review-wt-generated", &[(".gitattributes", GENERATED_PROTOBUF)]).expect("repo");
