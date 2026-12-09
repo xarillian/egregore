@@ -914,6 +914,85 @@ pub trait EmailSender {
     fn send(&self, email: &DigestEmail) -> Result<()>;
 }
 
+/// Whether a decision answer reached the asking agent's terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryStatus {
+    Delivered,
+    Undelivered,
+}
+
+impl DeliveryStatus {
+    /// Returns the canonical lowercase delivery status string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Undelivered => "undelivered",
+        }
+    }
+
+    /// Parses a stored delivery status string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "delivered" => Some(Self::Delivered),
+            "undelivered" => Some(Self::Undelivered),
+            _ => None,
+        }
+    }
+}
+
+/// Filter selecting which recorded decisions to list from the ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionFilter {
+    PendingOnly,
+    All,
+}
+
+/// Maintainer's answer to a recorded agent decision and whether it reached the terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionAnswer {
+    pub text: String,
+    pub answered_at_epoch_secs: u64,
+    pub delivery: DeliveryStatus,
+}
+
+/// Input recorded when an agent asks the maintainer for a decision through `egregore ask`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDecision {
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub terminal: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub recommendation: String,
+    pub context: String,
+    pub asked_at_epoch_secs: u64,
+}
+
+/// Stored agent decision row from the SQLite ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionRecord {
+    pub id: u64,
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub terminal: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub recommendation: String,
+    pub context: String,
+    pub asked_at_epoch_secs: u64,
+    pub answer: Option<DecisionAnswer>,
+}
+
+impl DecisionRecord {
+    /// Returns whether this decision still waits for an answer.
+    #[must_use]
+    pub const fn is_pending(&self) -> bool {
+        self.answer.is_none()
+    }
+}
+
 /// Dispatched coding run recorded in SQLite.
 #[derive(Debug, Clone)]
 pub struct RunRecord {
@@ -1090,6 +1169,20 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on creation failure.
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId>;
+
+    /// Marks `id` with `egregore:awaiting-decision` while it has a pending decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure.
+    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()>;
+
+    /// Removes `egregore:awaiting-decision` from `id` once no pending decisions remain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure.
+    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()>;
 }
 
 /// Code forge port for pull requests and their merges, CI runs, commit statuses, branch rulesets, auto-merge, and labels.
@@ -1765,6 +1858,54 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on query failure.
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot>;
+
+    /// Records a new pending decision from an agent and returns its assigned ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on storage failure.
+    fn record_decision(&self, decision: &NewDecision) -> Result<u64>;
+
+    /// Returns the decision with `id`, or `None` when no row exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query or decode failure.
+    fn get_decision(&self, id: u64) -> Result<Option<DecisionRecord>>;
+
+    /// Lists recorded decisions matching `filter`, ordered oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query or decode failure.
+    fn list_decisions(&self, filter: DecisionFilter) -> Result<Vec<DecisionRecord>>;
+
+    /// Counts pending decisions for `issue` in `repo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn pending_decisions_count(&self, repo: &RepoId, issue: &IssueId) -> Result<u64>;
+
+    /// Records an answer on a pending decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] if the row is missing, already answered, or cannot be updated.
+    fn record_decision_answer(
+        &self,
+        id: u64,
+        answer: &str,
+        answered_at_epoch_secs: u64,
+        delivery: DeliveryStatus,
+    ) -> Result<()>;
+
+    /// Updates the delivery status of an answered decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] if the row is missing, unanswered, or cannot be updated.
+    fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()>;
 }
 
 #[cfg(test)]

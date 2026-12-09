@@ -242,8 +242,7 @@ impl HarnessLauncher for HerdrAdapter {
     fn send(&self, address: &str, text: &str) -> Result<()> {
         let output = Command::new(&self.hc_bin).args(["send", address, text]).output()?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Config(format!("`hc send {address}` failed: {}", stderr.trim())));
+            return Err(classify_send_failure(address, output.status.code(), &output.stderr));
         }
         Ok(())
     }
@@ -280,6 +279,29 @@ impl HarnessLauncher for HerdrAdapter {
 fn looks_rate_limited(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("rate limit") || lower.contains("429") || lower.contains("quota") || lower.contains("usage limit")
+}
+
+/// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
+fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
+    let stderr = String::from_utf8_lossy(stderr_bytes);
+    let trimmed = stderr.trim();
+    let json_gone = serde_json::from_slice::<HcErrorEnvelope>(stderr_bytes)
+        .ok()
+        .is_some_and(|env| matches!(env.error.kind.as_str(), "not_found" | "finished"));
+    if matches!(exit_code, Some(3 | 11)) || json_gone {
+        return Error::TerminalGone(format!("terminal {address} is gone: {trimmed}"));
+    }
+    Error::Config(format!("`hc send {address}` failed: {trimmed}"))
+}
+
+#[derive(Debug, Deserialize)]
+struct HcErrorEnvelope {
+    error: HcErrorBody,
+}
+
+#[derive(Debug, Deserialize)]
+struct HcErrorBody {
+    kind: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -431,5 +453,24 @@ mod tests {
         assert_eq!(command(with_argv).as_deref(), Some("cargo test --workspace"));
         assert_eq!(command(name_only).as_deref(), Some("2.1.339"));
         assert_eq!(command(absent), None);
+    }
+
+    #[test]
+    fn classify_send_failure_marks_not_found_and_finished_as_terminal_gone() {
+        use egregore_domain::error::Error;
+
+        use super::classify_send_failure;
+
+        assert!(matches!(classify_send_failure("t11", Some(3), b"not found"), Error::TerminalGone(_)));
+        assert!(matches!(classify_send_failure("t11", Some(11), b"finished"), Error::TerminalGone(_)));
+        assert!(matches!(
+            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"not_found","message":"no such"}}"#),
+            Error::TerminalGone(_)
+        ));
+        assert!(matches!(
+            classify_send_failure("t11", Some(1), br#"{"error":{"kind":"finished","message":"done"}}"#),
+            Error::TerminalGone(_)
+        ));
+        assert!(matches!(classify_send_failure("t11", Some(9), b"blocked"), Error::Config(_)));
     }
 }

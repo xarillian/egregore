@@ -779,3 +779,45 @@ fn format_comment_prompt(batch: &CommentBatch, worktree: &Path) -> String {
         .replace("{{agent_marker}}", &batch.work.marker().to_string())
         .replace("{{comments}}", &format_comment_entries(&batch.comments))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use egregore_domain::daemon::CiRepairCandidate;
+    use egregore_domain::daemon::comment_handover::AgentMarker;
+    use egregore_domain::ports::{IssueId, RepoId};
+
+    use super::format_ci_repair_prompt;
+
+    #[test]
+    fn ci_repair_prompt_carries_all_decision_instructions() {
+        let candidate = CiRepairCandidate {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number: 42,
+            title: "Fix".to_owned(),
+            head_sha: "abc123".to_owned(),
+            head_ref: "egregore/issue-12".to_owned(),
+            workflow_name: "CI".to_owned(),
+            run_url: "https://ci.example/1".to_owned(),
+            failed_at_epoch_secs: 1_700_000_000,
+            attempt: 1,
+        };
+
+        let prompt = format_ci_repair_prompt(
+            &candidate,
+            Path::new("/wt/issue-12"),
+            &AgentMarker::for_issue(&IssueId::GitHub(12)),
+        );
+
+        assert!(prompt.contains("ask about every decision it leaves open before writing code"), "{prompt}");
+        assert!(prompt.contains("`egregore ask <issue>"), "{prompt}");
+        assert!(prompt.contains("the moment a new decision comes up during the work, not at the end"), "{prompt}");
+        assert!(
+            prompt.contains("Keep working on parts the pending decision does not touch, and leave the part under decision alone until the answer arrives."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Record choices made on your own in the pull request description."), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+}

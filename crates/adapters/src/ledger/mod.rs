@@ -11,9 +11,10 @@ use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ActivityMark, BranchUpdate, ClassifierOverrideStat, DigestSnapshot, HeldMessage, IssueId, LedgerStore, ObservedPr,
-    OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission,
-    StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
+    ActivityMark, BranchUpdate, ClassifierOverrideStat, DecisionAnswer, DecisionFilter, DecisionRecord, DeliveryStatus,
+    DigestSnapshot, HeldMessage, IssueId, LedgerStore, NewDecision, ObservedPr, OverrideRecord, ProjectMirrorState,
+    RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord, SpecSubmission, StackedBase, StatusVerdict,
+    TriageVerdictRecord, WatchedState,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -187,6 +188,22 @@ CREATE TABLE IF NOT EXISTS held_messages (
     about TEXT NOT NULL,
     reason TEXT NOT NULL,
     held_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    tracker_kind TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    terminal TEXT NOT NULL,
+    question TEXT NOT NULL,
+    options_json TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    context TEXT NOT NULL,
+    asked_at INTEGER NOT NULL,
+    answer TEXT,
+    answered_at INTEGER,
+    delivery TEXT
 );
 ";
 
@@ -1009,6 +1026,219 @@ impl LedgerStore for SqliteLedger {
             recent_snags,
         })
     }
+
+    fn record_decision(&self, decision: &NewDecision) -> Result<u64> {
+        let tracker_kind = issue_tracker_kind(&decision.issue);
+        let options_json = serde_json::to_string(&decision.options)
+            .map_err(|err| Error::Database(format!("failed to encode decision options: {err}")))?;
+        let asked_at = epoch_to_sql(decision.asked_at_epoch_secs)?;
+        self.conn
+            .execute(
+                "INSERT INTO decisions
+                 (repo, tracker_kind, issue, terminal, question, options_json, recommendation, context, asked_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    decision.repo.to_string(),
+                    tracker_kind.as_str(),
+                    decision.issue.to_string(),
+                    decision.terminal,
+                    decision.question,
+                    options_json,
+                    decision.recommendation,
+                    decision.context,
+                    asked_at,
+                ],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        u64::try_from(self.conn.last_insert_rowid())
+            .map_err(|err| Error::Database(format!("invalid decision rowid: {err}")))
+    }
+
+    fn get_decision(&self, id: u64) -> Result<Option<DecisionRecord>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, repo, tracker_kind, issue, terminal, question, options_json, recommendation, context,
+                        asked_at, answer, answered_at, delivery
+                 FROM decisions
+                 WHERE id = ?1",
+                params![decision_id_param(id)?],
+                |r| {
+                    Ok(RawDecisionRow {
+                        id: r.get(0)?,
+                        repo: r.get(1)?,
+                        tracker_kind: r.get(2)?,
+                        issue: r.get(3)?,
+                        terminal: r.get(4)?,
+                        question: r.get(5)?,
+                        options_json: r.get(6)?,
+                        recommendation: r.get(7)?,
+                        context: r.get(8)?,
+                        asked_at: r.get(9)?,
+                        answer: r.get(10)?,
+                        answered_at: r.get(11)?,
+                        delivery: r.get(12)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        row.map(decode_decision_row).transpose()
+    }
+
+    fn list_decisions(&self, filter: DecisionFilter) -> Result<Vec<DecisionRecord>> {
+        let sql = match filter {
+            DecisionFilter::PendingOnly => {
+                "SELECT id, repo, tracker_kind, issue, terminal, question, options_json, recommendation, context,
+                        asked_at, answer, answered_at, delivery
+                 FROM decisions
+                 WHERE answer IS NULL
+                 ORDER BY asked_at ASC, id ASC"
+            }
+            DecisionFilter::All => {
+                "SELECT id, repo, tracker_kind, issue, terminal, question, options_json, recommendation, context,
+                        asked_at, answer, answered_at, delivery
+                 FROM decisions
+                 ORDER BY asked_at ASC, id ASC"
+            }
+        };
+        let mut stmt = self.conn.prepare(sql).map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(RawDecisionRow {
+                    id: r.get(0)?,
+                    repo: r.get(1)?,
+                    tracker_kind: r.get(2)?,
+                    issue: r.get(3)?,
+                    terminal: r.get(4)?,
+                    question: r.get(5)?,
+                    options_json: r.get(6)?,
+                    recommendation: r.get(7)?,
+                    context: r.get(8)?,
+                    asked_at: r.get(9)?,
+                    answer: r.get(10)?,
+                    answered_at: r.get(11)?,
+                    delivery: r.get(12)?,
+                })
+            })
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let mut decisions = Vec::new();
+        for row in rows {
+            let raw = row.map_err(|err| Error::Database(err.to_string()))?;
+            decisions.push(decode_decision_row(raw)?);
+        }
+        Ok(decisions)
+    }
+
+    fn pending_decisions_count(&self, repo: &RepoId, issue: &IssueId) -> Result<u64> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM decisions WHERE repo = ?1 AND tracker_kind = ?2 AND issue = ?3 AND answer IS NULL",
+                params![repo.to_string(), issue_tracker_kind(issue).as_str(), issue.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        u64::try_from(count.max(0)).map_err(|err| Error::Database(format!("negative count: {err}")))
+    }
+
+    fn record_decision_answer(
+        &self,
+        id: u64,
+        answer: &str,
+        answered_at_epoch_secs: u64,
+        delivery: DeliveryStatus,
+    ) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE decisions
+                 SET answer = ?1, answered_at = ?2, delivery = ?3
+                 WHERE id = ?4 AND answer IS NULL",
+                params![answer, epoch_to_sql(answered_at_epoch_secs)?, delivery.as_str(), decision_id_param(id)?],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        if changed != 1 {
+            return Err(Error::Database(format!("decision {id} could not be updated as pending")));
+        }
+        Ok(())
+    }
+
+    fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE decisions SET delivery = ?1 WHERE id = ?2 AND answer IS NOT NULL",
+                params![delivery.as_str(), decision_id_param(id)?],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        if changed != 1 {
+            return Err(Error::Database(format!("decision {id} could not update delivery status")));
+        }
+        Ok(())
+    }
+}
+
+struct RawDecisionRow {
+    id: i64,
+    repo: String,
+    tracker_kind: String,
+    issue: String,
+    terminal: String,
+    question: String,
+    options_json: String,
+    recommendation: String,
+    context: String,
+    asked_at: i64,
+    answer: Option<String>,
+    answered_at: Option<i64>,
+    delivery: Option<String>,
+}
+
+fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
+    match issue {
+        IssueId::GitHub(_) => TrackerKind::GitHub,
+        IssueId::GitLab(_) => TrackerKind::GitLab,
+        IssueId::Linear(_) => TrackerKind::Linear,
+    }
+}
+
+fn decision_id_param(id: u64) -> Result<i64> {
+    i64::try_from(id).map_err(|err| Error::Validation(format!("decision ID out of range: {err}")))
+}
+
+fn decode_decision_row(raw: RawDecisionRow) -> Result<DecisionRecord> {
+    let id = u64::try_from(raw.id).map_err(|err| Error::Database(format!("invalid decision ID: {err}")))?;
+    let repo = RepoId::parse(&raw.repo)?;
+    let kind = TrackerKind::parse(&raw.tracker_kind)
+        .ok_or_else(|| Error::Database(format!("unknown tracker kind `{}` in decision {id}", raw.tracker_kind)))?;
+    let issue = IssueId::parse_for_tracker(&raw.issue, kind)?;
+    let options: Vec<String> = serde_json::from_str(&raw.options_json)
+        .map_err(|err| Error::Database(format!("invalid options JSON in decision {id}: {err}")))?;
+    let asked_at_epoch_secs = sql_to_epoch(raw.asked_at)?;
+    let answer = match (raw.answer, raw.answered_at, raw.delivery) {
+        (None, None, None) => None,
+        (Some(text), Some(answered_at), Some(delivery_raw)) => {
+            let delivery = DeliveryStatus::parse(&delivery_raw)
+                .ok_or_else(|| Error::Database(format!("unknown delivery status `{delivery_raw}` in decision {id}")))?;
+            Some(DecisionAnswer { text, answered_at_epoch_secs: sql_to_epoch(answered_at)?, delivery })
+        }
+        _ => {
+            return Err(Error::Database(format!("partially populated answer columns in decision {id}")));
+        }
+    };
+    Ok(DecisionRecord {
+        id,
+        repo,
+        issue,
+        terminal: raw.terminal,
+        question: raw.question,
+        options,
+        recommendation: raw.recommendation,
+        context: raw.context,
+        asked_at_epoch_secs,
+        answer,
+    })
 }
 
 fn pr_number_param(pr_number: u64) -> Result<i64> {
@@ -1358,5 +1588,78 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn decisions_round_trip_oldest_first_and_preserve_tracker_issue_variants() {
+        use egregore_domain::ports::{DecisionFilter, DeliveryStatus, NewDecision};
+
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let gh_repo = RepoId::parse("acme/gh").expect("gh repo");
+        let gl_repo = RepoId::parse("acme/gl").expect("gl repo");
+        let lin_repo = RepoId::parse("linear/workspace").expect("lin repo");
+
+        let d1 = ledger
+            .record_decision(&NewDecision {
+                repo: gh_repo.clone(),
+                issue: IssueId::GitHub(42),
+                terminal: "t10".to_owned(),
+                question: "First?".to_owned(),
+                options: vec!["A".to_owned(), "B".to_owned()],
+                recommendation: "A".to_owned(),
+                context: "Context 1".to_owned(),
+                asked_at_epoch_secs: 200,
+            })
+            .expect("d1");
+        let d2 = ledger
+            .record_decision(&NewDecision {
+                repo: gl_repo,
+                issue: IssueId::GitLab(42),
+                terminal: "t11".to_owned(),
+                question: "Earlier?".to_owned(),
+                options: vec!["X".to_owned(), "Y".to_owned()],
+                recommendation: "Y".to_owned(),
+                context: "Context 2".to_owned(),
+                asked_at_epoch_secs: 100,
+            })
+            .expect("d2");
+        let d3 = ledger
+            .record_decision(&NewDecision {
+                repo: lin_repo,
+                issue: IssueId::Linear("ENG-7".to_owned()),
+                terminal: "t12".to_owned(),
+                question: "Third?".to_owned(),
+                options: vec!["P".to_owned(), "Q".to_owned()],
+                recommendation: "P".to_owned(),
+                context: String::new(),
+                asked_at_epoch_secs: 300,
+            })
+            .expect("d3");
+
+        assert_eq!(ledger.pending_decisions_count(&gh_repo, &IssueId::GitHub(42)).expect("count"), 1);
+
+        let pending = ledger.list_decisions(DecisionFilter::PendingOnly).expect("pending");
+        let ids: Vec<u64> = pending.iter().map(|d| d.id).collect();
+        assert_eq!(ids, [d2, d1, d3]);
+        assert_eq!(pending[0].issue, IssueId::GitLab(42));
+        assert_eq!(pending[1].issue, IssueId::GitHub(42));
+        assert_eq!(pending[2].issue, IssueId::Linear("ENG-7".to_owned()));
+
+        ledger.record_decision_answer(d1, "Pick A", 500, DeliveryStatus::Undelivered).expect("answer d1");
+        assert_eq!(ledger.pending_decisions_count(&gh_repo, &IssueId::GitHub(42)).expect("count after answer"), 0);
+        assert!(ledger.record_decision_answer(d1, "Pick B", 510, DeliveryStatus::Delivered).is_err());
+
+        ledger.set_decision_delivery(d1, DeliveryStatus::Delivered).expect("deliver d1");
+        let fetched = ledger.get_decision(d1).expect("get").expect("present");
+        let ans = fetched.answer.expect("answered");
+        assert_eq!(ans.text, "Pick A");
+        assert_eq!(ans.answered_at_epoch_secs, 500);
+        assert_eq!(ans.delivery, DeliveryStatus::Delivered);
+
+        let pending_after = ledger.list_decisions(DecisionFilter::PendingOnly).expect("pending after");
+        assert_eq!(pending_after.iter().map(|d| d.id).collect::<Vec<_>>(), [d2, d3]);
+
+        let all = ledger.list_decisions(DecisionFilter::All).expect("all");
+        assert_eq!(all.iter().map(|d| d.id).collect::<Vec<_>>(), [d2, d1, d3]);
     }
 }

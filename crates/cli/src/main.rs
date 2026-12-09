@@ -48,6 +48,7 @@ use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
+mod decisions;
 mod github_token;
 mod issue_command;
 mod issue_label;
@@ -58,6 +59,7 @@ mod snag;
 mod spec;
 mod update;
 
+use decisions::{AnswerArgs, AskArgs, DecisionsArgs, handle_answer, handle_ask, handle_decisions};
 use github_token::{NO_GITHUB_TOKEN, github_token_source, require_github_token};
 use issue_label::{IssueLabelArgs, handle_issue_label};
 use projects::{ProjectScope, ProjectScopeArgs, chosen_projects};
@@ -239,6 +241,12 @@ enum Commands {
     /// Close an issue the default branch already solves: comment where each criterion is met, label it
     /// `egregore:duplicate`, and close it.
     Resolve(ResolveArgs),
+    /// Record a pending decision for the maintainer from inside an `hc` terminal.
+    Ask(AskArgs),
+    /// List pending or all recorded decisions, or show one decision in full.
+    Decisions(DecisionsArgs),
+    /// Answer a pending decision and send the answer to the asking agent's terminal.
+    Answer(AnswerArgs),
     /// Build the head of `main` from xarillian/egregore and install it over this binary.
     Update,
     /// Build or send the morning digest email.
@@ -385,6 +393,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Report(args) => handle_report(args),
         Commands::Spec { action } => handle_spec(action),
         Commands::Resolve(args) => handle_resolve(args),
+        Commands::Ask(args) => handle_ask(&args),
+        Commands::Decisions(args) => handle_decisions(&args),
+        Commands::Answer(args) => handle_answer(&args),
         Commands::Brief { send, to, from, config, ledger } => {
             let mode = if send { BriefMode::Send } else { BriefMode::Print };
             handle_brief(mode, to, from, config.as_deref(), ledger.as_deref())
@@ -965,7 +976,7 @@ fn handle_run(
     Ok(ExitCode::SUCCESS)
 }
 
-fn now_epoch_secs() -> u64 {
+pub(crate) fn now_epoch_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -978,7 +989,7 @@ fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeF
     }
 }
 
-fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
+pub(crate) fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
     match config.tracker.kind {
         TrackerKind::GitHub => Ok(Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))),
         TrackerKind::GitLab => {
@@ -1123,7 +1134,7 @@ fn require_linear_auth() -> Result<LinearAuth> {
     Err(Error::Config("LINEAR_API_KEY or LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET must be set".to_owned()))
 }
 
-fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
+pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<DaemonConfig>> {
     if let Some(p) = path {
         return Ok(Some(DaemonConfig::load(p)?));
     }

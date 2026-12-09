@@ -19,6 +19,7 @@ pub enum Error {
     Database(String),
     RuleCommand(String),
     Validation(String),
+    TerminalGone(String),
 }
 
 impl fmt::Display for Error {
@@ -34,6 +35,7 @@ impl fmt::Display for Error {
             Self::Database(msg) => write!(f, "SQLite error: {msg}"),
             Self::RuleCommand(msg) => write!(f, "Project rule command error: {msg}"),
             Self::Validation(msg) => write!(f, "Validation error: {msg}"),
+            Self::TerminalGone(msg) => write!(f, "Terminal gone: {msg}"),
         }
     }
 }
@@ -50,7 +52,8 @@ impl std::error::Error for Error {
             | Self::Git(_)
             | Self::Database(_)
             | Self::RuleCommand(_)
-            | Self::Validation(_) => None,
+            | Self::Validation(_)
+            | Self::TerminalGone(_) => None,
         }
     }
 }
