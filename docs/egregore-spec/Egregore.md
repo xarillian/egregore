@@ -21,6 +21,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Specs before implementation | [[Spec stage]], [[Spec review gate]] |
 | Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]] |
 | Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
+| How agents remember across sessions | [[oneironautics]] |
 | What a term means | [[Glossary]] |
 | Which model judges a classifier, and its docs | [[Jev]], [[Local decision models]] |
 | A command's flags or exit codes | [[CLI reference]] |
@@ -33,6 +34,7 @@ How Egregore is built and where its boundaries sit.
 
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
 - [[Workspace and distribution]]: The five-crate workspace, the public repository, and the caller stub each GitHub repository carries.
+- [[oneironautics]]: The standalone memory binary that logs agent sessions to SQLite, recalls them by keyword or meaning, and keeps pinned facts.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
 
 ### Forge
@@ -123,7 +125,3 @@ What Egregore remembers, and how it reports it.
 - [[Self-repair loops]]: How agents record snags, how a snag becomes an issue, and how /mend reviews them.
 - [[SQLite ledger]]: Every table in the operational ledger and the tuning metrics computed from it.
 - [[Morning digest]]: The daily email of activity, factory tuning, and recent snags.
-
-### Roadmap
-
-- [[Roadmap]]: The three implementation phases.

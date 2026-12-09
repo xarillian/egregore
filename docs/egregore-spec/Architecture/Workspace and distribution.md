@@ -11,7 +11,7 @@ tags: [egregore/architecture]
   - `crates/adapters`: concrete implementations for GitHub and GitLab (`CodeForge` and `IssueTracker`), Linear (`IssueTracker`), Jev (`ClassifierBackend`), CLI harness voting (`ClassifierBackend`), local decision models through `chorus-decide` (`ClassifierBackend`), local git and rule execution, git worktrees, Herdr terminals, SQLite telemetry, Resend email, and sleep inhibition.
   - `crates/cli`: the `egregore` CLI binary wiring concrete adapters from project configuration.
   - `crates/integration`: walking-skeleton integration tests against local HTTP servers, temporary git repositories, and SQLite.
-  - `oneironautics`: a separate binary that logs agent session transcripts to SQLite, recalls them by keyword (FTS5) or by meaning (embeddings), and keeps pinned facts. It shares no code with the `egregore` crates.
+  - [[oneironautics]]: a separate binary that logs agent session transcripts to SQLite, recalls them by keyword (FTS5) or by meaning (embeddings), and keeps pinned facts. It shares no code with the `egregore` crates.
 - **Public repository:** `xarillian/egregore` is public so target repositories can call the centralized GitHub reusable workflows `issue-triage.yml` and `review-triage.yml` through `workflow_call`.
 - **Caller stub:** Each participating GitHub repository carries one caller workflow, `.github/workflows/egregore.yml`, pinned to an `egregore` ref (`--egregore-ref`, `main` by default). `egregore sync` writes and updates that file. On GitLab, `sync` reconciles labels only.
 

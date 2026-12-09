@@ -84,6 +84,10 @@ The repository owner. Only the maintainer skips issue triage or signs off a pull
 
 A repository's `.agents/egregore.toml`. See [[Project manifest]].
 
+## oneironautics
+
+The separate memory binary. See [[oneironautics]].
+
 ## Open section
 
 The `## Open` section of an issue, which lists open questions. Issue triage requires it to be empty. See [[triage issue]].
