@@ -15,6 +15,7 @@ tags: [egregore/architecture]
 - `mending`, which records friction with `egregore report`
 - `pangram`
 - `pr-authoring`
+- `prompting-models`
 - `standup`
 - `truesight`
 
