@@ -414,7 +414,11 @@ default_effort = "high"
 
 /// Returns a GitHub timeline `LabeledEvent` in which `login` applied `egregore:implementation`.
 fn ready_mark(typename: &str, login: &str) -> serde_json::Value {
-    serde_json::json!({ "label": { "name": "egregore:implementation" }, "actor": { "__typename": typename, "login": login } })
+    serde_json::json!({
+        "createdAt": "2026-12-04T00:00:00Z",
+        "label": { "name": "egregore:implementation" },
+        "actor": { "__typename": typename, "login": login },
+    })
 }
 
 /// What one daemon pass over a Linear project did: the issues it launched, the calls Linear saw, and the daemon log.
