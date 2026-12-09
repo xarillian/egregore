@@ -4,7 +4,7 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::ports::RepoId;
@@ -28,7 +28,8 @@ const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
 
 /// Validated probability floor in the half-open interval `(0.0, 1.0]`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "f64", into = "f64")]
 pub struct ProbabilityFloor(f64);
 
 impl ProbabilityFloor {
@@ -48,6 +49,20 @@ impl ProbabilityFloor {
     #[must_use]
     pub const fn get(self) -> f64 {
         self.0
+    }
+}
+
+impl TryFrom<f64> for ProbabilityFloor {
+    type Error = Error;
+
+    fn try_from(value: f64) -> Result<Self> {
+        Self::new(value)
+    }
+}
+
+impl From<ProbabilityFloor> for f64 {
+    fn from(floor: ProbabilityFloor) -> Self {
+        floor.0
     }
 }
 
