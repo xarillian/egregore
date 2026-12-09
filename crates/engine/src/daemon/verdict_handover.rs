@@ -6,11 +6,11 @@ use egregore_domain::daemon::implementing_agent::ImplementingAgent;
 use egregore_domain::daemon::slots::Slots;
 use egregore_domain::daemon::world::WorldView;
 use egregore_domain::daemon_log::DaemonEvent;
-use egregore_domain::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{CommitStatus, HeldMessage, OpenPullRequest, RepoId};
 
 use super::{DaemonDeps, ProjectHandle, ReadPolicy};
+use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use crate::merge_rule::REVIEW_TRIAGE;
 
 /// Whether a project's verdict handover ran or was skipped after a best-effort read failure.

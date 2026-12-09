@@ -18,6 +18,9 @@ use crate::decisions::answer_decision;
 
 const DEMIURGE_PROMPT_TEMPLATE: &str = include_str!("demiurge_prompt.md");
 
+/// Instruction appended to servitor prompts and hand-overs while a demiurge terminal is live.
+pub(crate) const DEMIURGE_REPORT_INSTRUCTION: &str = include_str!("demiurge_report_instruction.md").trim_ascii_end();
+
 /// Renders the demiurge kickoff prompt from `config` and `demiurge`.
 #[must_use]
 pub fn render_demiurge_prompt(config: &DaemonConfig, demiurge: &DemiurgeConfig) -> String {

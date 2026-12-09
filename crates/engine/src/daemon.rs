@@ -17,14 +17,13 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, Stage, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
-use egregore_domain::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     CodeForge, DaemonLog, DecisionReplyReader, HarnessLauncher, HeldMessage, IssueId, IssueTracker, LedgerStore,
     NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
-use crate::demiurge::{ensure_demiurge_running, poll_decision_replies};
+use crate::demiurge::{DEMIURGE_REPORT_INSTRUCTION, ensure_demiurge_running, poll_decision_replies};
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
 
