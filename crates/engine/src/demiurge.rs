@@ -366,6 +366,13 @@ watch_minutes = 15
 
         let communication = prompt.find("## Communication").expect("communication");
         assert!(communication < d1, "{prompt}");
+        for servitor_report_rule in [
+            "Read routine lifecycle state (PR opens, pushes, merges, finishes) from `daemon.log`",
+            "only when stuck or departing from an acceptance criterion",
+        ] {
+            assert!(prompt.contains(servitor_report_rule), "{prompt}");
+        }
+
         for communication_bar in [
             "Never write catch-up reports",
             "keep it to one line",
