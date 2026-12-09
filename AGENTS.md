@@ -21,6 +21,17 @@ Read [the specification](docs/SPEC.md) before designing or implementing factory 
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization.
 - Every library crate root (`crates/*/src/lib.rs`) and `crates/cli/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 
+# Versioning
+
+The workspace `version` in `Cargo.toml` is the Egregore version. Bump it in the same pull request as the change, and commit the matching `Cargo.lock` update. Pull requests that touch more than docs, CI, or skills must raise it; CI compares it with `main`.
+
+- **Minor:** any new or changed behavior a user can see, including commands, flags, daemon behavior, configuration, and the SPEC contract. Reset the patch number.
+- **Patch:** fixes, refactors, and tweaks that change nothing a user can see.
+- **None:** changes to docs, CI, skills, or tests only.
+- **Major:** stays at 0 until the maintainer declares 1.0.
+
+State the bump and the reason in the pull request description.
+
 # Documentation and comments
 
 - Apply the `humanize` and `humanize-technical` standards to all markdown prose, documentation comments, and inline comments.

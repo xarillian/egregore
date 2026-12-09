@@ -17,6 +17,7 @@ Create a PR.
 - Apply the `humanize` and `humanize-technical` skills to the description.
 - Do not write PRs in first person.
 - Assign the PR to the repository maintainer.
+- Bump the version in `Cargo.toml` as `AGENTS.md` describes, and state the bump and its reason in `# Description`.
 
 Template:
 
