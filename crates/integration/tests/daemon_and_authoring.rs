@@ -249,6 +249,10 @@ esac
         ),
         ("DELETE", "/repos/xarillian/green/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
         ("POST", "/repos/xarillian/green/issues/11/labels") => (200, "[]".to_owned()),
+        ("DELETE", "/repos/xarillian/green/issues/12/labels/egregore%3Aimplementation") => (200, "[]".to_owned()),
+        ("DELETE", p) if p.starts_with("/repos/xarillian/green/issues/12/labels/") => (404, "{}".to_owned()),
+        ("POST", "/repos/xarillian/green/issues/12/labels") => (200, "[]".to_owned()),
+        ("POST", "/repos/xarillian/green/issues/12/comments") => (201, "{}".to_owned()),
         ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     })
@@ -367,30 +371,30 @@ default_effort = "high"
     );
     assert_eq!(
         messages[2],
+        "Reverted xarillian/green#12 to triage because mallory, not the maintainer or issue triage, moved it to ready."
+    );
+    assert_eq!(
+        messages[3],
         "Paused dispatch, merges, and branch updates in xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
     );
-    let (until, reason) = messages[3]
+    let (until, reason) = messages[4]
         .strip_prefix("Rate-limited claude until ")
         .and_then(|rest| rest.split_once(": "))
         .expect("rate limit line");
     assert!(is_local_time(until), "{until}");
     assert_eq!(reason, "429 rate limit exceeded");
     assert_eq!(
-        messages[4],
+        messages[5],
         "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (lgbp-2) with antigravity, model \
          gemini-4-neon, effort high, on branch egregore/issue-11."
     );
     assert_eq!(
-        messages[5],
+        messages[6],
         "Herdr tab of terminal t42 (lgbp-2) is not named yet: the daemon runs outside a Herdr space."
     );
     assert_eq!(
-        messages[6],
-        "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
-    );
-    assert_eq!(
         messages[7],
-        "Skipped xarillian/green#12 because mallory, not the maintainer or issue triage, applied egregore:implementation."
+        "Relabelled xarillian/green#11: removed egregore:implementation, added egregore:in-progress."
     );
     assert_eq!(messages[8], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
     let (outlook, next_pass) = messages[9]
@@ -413,28 +417,38 @@ fn ready_mark(typename: &str, login: &str) -> serde_json::Value {
     serde_json::json!({ "label": { "name": "egregore:implementation" }, "actor": { "__typename": typename, "login": login } })
 }
 
-#[test]
-fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
-    let origin_bare = TempRepo::new("daemon-linear-origin").expect("bare");
-    origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
-    let work = TempRepo::new("daemon-linear").expect("work repo");
-    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
+/// What one daemon pass over a Linear project did: the issues it launched, the calls Linear saw, and the daemon log.
+struct LinearPass {
+    launched: Vec<(IssueId, RepoId)>,
+    linear_requests: Vec<support::RecordedRequest>,
+    messages: Vec<String>,
+}
+
+/// Runs one daemon pass over OPS-7, which sits in `Agent Queue` after `moved_by` moved it there from `Todo`.
+fn linear_pass(
+    name: &str,
+    moved_by: &serde_json::Value,
+) -> std::result::Result<LinearPass, Box<dyn std::error::Error>> {
+    let origin_bare = TempRepo::new(&format!("{name}-origin"))?;
+    origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
+    let work = TempRepo::new(name)?;
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
     work.write(
         ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n",
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"\n",
     )
-    .expect("manifest");
-    work.init_git_with_base("main").expect("init base");
-    work.git(&["remote", "add", "origin", &origin_bare.path.display().to_string()]).expect("add origin");
-    work.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
+    ?;
+    work.init_git_with_base("main")?;
+    work.git(&["remote", "add", "origin", &origin_bare.path.display().to_string()])?;
+    work.git(&["push", "--quiet", "-u", "origin", "main"])?;
     create_executable_script(
         &work.path,
         "fake_hc.sh",
         "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[{\"address\":\"t3\",\"name\":\"rdywk\",\"cwd\":\"/tmp/elsewhere\",\"state\":\"live\"}]}' ;;\n  get) echo '{\"address\":\"t5q\",\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
-    )
-    .expect("fake hc");
+    )?;
 
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+    let github_server = MockServer::start(|req| {
+        match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/billing/actions/runs?branch=main&per_page=20") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/3", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
@@ -445,11 +459,20 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
             serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string(),
         ),
         _ => (404, "{}".to_owned()),
-    })
-    .expect("github mock");
-    let linear_server = MockServer::start(|req| {
+    }
+    })?;
+    let history = serde_json::json!({ "nodes": [{
+        "createdAt": "2026-12-03T00:00:00Z",
+        "fromState": { "name": "Todo" },
+        "toState": { "name": "Agent Queue" },
+        "actor": moved_by.get("actor"),
+        "botActor": moved_by.get("botActor")
+    }] });
+    let linear_server = MockServer::start(move |req| {
         let data = if req.body.contains("issueUpdate") {
             serde_json::json!({ "issueUpdate": { "success": true } })
+        } else if req.body.contains("commentCreate") {
+            serde_json::json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("issues(first") {
             serde_json::json!({ "issues": { "nodes": [{
                 "identifier": "OPS-7",
@@ -459,7 +482,8 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
                 "branchName": "ops-7-ready-work",
                 "state": { "name": "Agent Queue" },
                 "labels": { "nodes": [] },
-                "inverseRelations": { "nodes": [] }
+                "inverseRelations": { "nodes": [] },
+                "history": history
             }] } })
         } else {
             serde_json::json!({ "issue": {
@@ -471,60 +495,93 @@ fn daemon_pass_launches_a_ready_linear_issue_and_claims_it() {
                 "labels": { "nodes": [] },
                 "comments": { "nodes": [] },
                 "inverseRelations": { "nodes": [] },
+                "history": history,
                 "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                    { "id": "st-todo", "name": "Todo", "type": "unstarted" },
                     { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" },
                     { "id": "st-in-progress", "name": "In Progress", "type": "started" }
                 ] } }
             } })
         };
         (200, serde_json::json!({ "data": data }).to_string())
-    })
-    .expect("linear mock");
+    })?;
 
     let daemon_cfg = DaemonConfig::parse(&format!(
         "[[projects]]\nrepo = \"acme/billing\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
         work.path.display()
-    ))
-    .expect("daemon cfg");
-    let repo = RepoId::parse("acme/billing").expect("repo");
+    ))?;
+    let repo = RepoId::parse("acme/billing")?;
     let forge = GitHubAdapter::with_urls(
         repo.clone(),
         &github_server.base_url,
         format!("{}/graphql", github_server.base_url),
         "tok",
     );
-    let config = ProjectConfig::load_from_repo(&work.path).expect("cfg");
+    let config = ProjectConfig::load_from_repo(&work.path)?;
     let tracker = LinearAdapter::with_graphql_url(
         LinearAuth::ApiKey("lin_key".to_owned()),
         &linear_server.base_url,
         LinearStates::default(),
     )
-    .with_team_key(config.tracker.team_key.clone());
-    let projects =
-        [ProjectHandle { repo: repo.clone(), path: work.path.clone(), config, tracker: &tracker, forge: &forge }];
+    .with_tracker(&config.tracker);
+    let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &tracker, forge: &forge }];
     let launcher = HerdrAdapter::with_bin(
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
     );
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let log = daemon_log_in(&work.path).expect("daemon log");
+    let ledger = SqliteLedger::open_in_memory()?;
+    let log = daemon_log_in(&work.path)?;
     let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
 
-    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass");
+    let summary = run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000)?;
 
-    let launched: Vec<_> =
-        summary.launched.iter().map(|plan| (plan.issue.issue_id.clone(), plan.issue.repo.clone())).collect();
-    assert_eq!(launched, vec![(IssueId::Linear("OPS-7".to_owned()), repo)]);
-    let requests = linear_server.requests();
-    let listed = requests.iter().find(|r| r.body.contains("issues(first")).expect("ready list query");
+    Ok(LinearPass {
+        launched: summary.launched.iter().map(|plan| (plan.issue.issue_id.clone(), plan.issue.repo.clone())).collect(),
+        linear_requests: linear_server.requests(),
+        messages: logged_messages(&work.path)?,
+    })
+}
+
+#[test]
+fn daemon_pass_launches_a_linear_issue_the_maintainer_moved_to_ready_and_claims_it() {
+    let maintainer = serde_json::json!({ "actor": { "name": "Austin", "email": "austin@example.com" } });
+
+    let pass = linear_pass("daemon-linear", &maintainer).expect("linear pass");
+
+    let repo = RepoId::parse("acme/billing").expect("repo");
+    assert_eq!(pass.launched, vec![(IssueId::Linear("OPS-7".to_owned()), repo)]);
+    let listed = pass.linear_requests.iter().find(|r| r.body.contains("issues(first")).expect("ready list query");
     assert!(listed.body.contains("Agent Queue"), "lists the ready state: {}", listed.body);
-    let claim = requests.iter().find(|r| r.body.contains("issueUpdate")).expect("claim");
+    let claim = pass.linear_requests.iter().find(|r| r.body.contains("issueUpdate")).expect("claim");
     assert!(claim.body.contains("st-in-progress"), "claims into the claimed state: {}", claim.body);
-    let messages = logged_messages(&work.path).expect("daemon log");
-    let launch = messages.iter().find(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")).expect("launch");
+    assert!(!pass.linear_requests.iter().any(|r| r.body.contains("commentCreate")));
+    let launch =
+        pass.messages.iter().find(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")).expect("launch");
     assert!(launch.contains("in terminal t5q (rdywk-2)"), "a live terminal already holds rdywk: {launch}");
-    assert!(messages.iter().any(|m| m == "Moved acme/billing OPS-7 to In Progress."), "{messages:?}");
+    assert!(pass.messages.iter().any(|m| m == "Moved acme/billing OPS-7 to In Progress."), "{:?}", pass.messages);
+}
+
+#[test]
+fn daemon_pass_reverts_a_linear_issue_the_agent_moved_to_ready_and_launches_nothing() {
+    let agent = serde_json::json!({ "botActor": { "name": "egregore-servitor", "type": "oauthClient" } });
+
+    let pass = linear_pass("daemon-linear-agent", &agent).expect("linear pass");
+
+    assert!(pass.launched.is_empty(), "{:?}", pass.launched);
+    let updates: Vec<&str> =
+        pass.linear_requests.iter().filter(|r| r.body.contains("issueUpdate")).map(|r| r.body.as_str()).collect();
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert!(updates[0].contains("st-todo"), "moves back to the previous state: {}", updates[0]);
+    let comment = pass.linear_requests.iter().find(|r| r.body.contains("commentCreate")).expect("revert comment");
+    assert!(comment.body.contains("egregore-servitor[bot]"), "{}", comment.body);
+    assert!(
+        pass.messages.iter().any(|m| m
+            == "Reverted acme/billing OPS-7 to under-specified because egregore-servitor[bot], not the maintainer or \
+                issue triage, moved it to ready."),
+        "{:?}",
+        pass.messages
+    );
 }
 
 #[test]

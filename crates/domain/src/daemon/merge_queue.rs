@@ -6,7 +6,7 @@
 //! it pulls before it pushes again.
 
 use crate::config::ForgeKind;
-use crate::daemon::effect::{EffectKey, Intent, MessagePurpose, pr_subject};
+use crate::daemon::effect::{EffectKey, Intent, MessagePurpose, PriorApproval, pr_subject};
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
@@ -17,15 +17,14 @@ use crate::ports::{BranchUpdate, HeadCi, Mergeability, OpenPullRequest, RepoId, 
 pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
 
 /// Returns whether `pr` may merge into `default_branch` once its head is built on the tip: it targets the default
-/// branch, `Review triage` and CI both passed on its head, no review thread waits for an answer, and the forge reports
-/// that it merges cleanly.
+/// branch, `Review triage` (created by a trusted CI actor) and CI both passed on its head, no review thread waits for
+/// an answer, and the forge reports that it merges cleanly.
 ///
-/// CI is checked apart from review triage because `egregore:bypass` passes review triage without looking at CI, and
-/// the maintainer's token can bypass the ruleset's required checks.
+/// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]
-pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str) -> bool {
+pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind) -> bool {
     pr.base_ref == default_branch
-        && pr.review_triage.as_ref().is_some_and(StatusVerdict::passed)
+        && pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge))
         && pr.ci == HeadCi::Passed
         && !pr.unresolved_threads
         && pr.mergeable == Mergeability::Clean
@@ -108,7 +107,12 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
     if merge_state.current.contains(&next.number) {
         Some(Intent::merge_pull_request(repo, next.number, head_sha, method))
     } else {
-        Some(Intent::update_branch(repo, next.number, head_sha, merge_state.default_tip.clone()))
+        let prior = if next.review_triage.as_ref().is_some_and(StatusVerdict::is_maintainer_approval) {
+            PriorApproval::Maintainer
+        } else {
+            PriorApproval::None
+        };
+        Some(Intent::update_branch(repo, next.number, head_sha, merge_state.default_tip.clone(), prior))
     }
 }
 
@@ -130,7 +134,7 @@ fn oldest_actionable<'a>(
     let updatable = |pr: &OpenPullRequest| factory.iter().any(|owned| owned.number == pr.number);
     open_prs
         .iter()
-        .filter(|pr| is_merge_candidate(pr, &project.default_branch))
+        .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge))
         .filter(|pr| merge_state.current.contains(&pr.number) || updatable(pr))
         .filter(|pr| !awaits_update(pr, &merge_state.default_tip, in_flight))
         .min_by_key(|pr| pr.number)
@@ -149,25 +153,36 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
     let Some(open_prs) = project.open_prs.as_ref() else {
         return Vec::new();
     };
-    world
-        .pending_branch_updates(&project.repo)
-        .iter()
-        .filter_map(|update| {
-            let pr = open_prs.iter().find(|pr| pr.number == update.pr_number && pr.head_sha != update.old_head_sha)?;
-            let notice = landed_notice(project, pr, update);
-            match world.implementing_agent(&project.repo, &pr.head_ref)? {
-                ImplementingAgent::Ready(terminal) => Some(match slots.grant(world, terminal) {
+    let mut intents = Vec::new();
+    for update in world.pending_branch_updates(&project.repo) {
+        let Some(pr) = open_prs.iter().find(|pr| pr.number == update.pr_number && pr.head_sha != update.old_head_sha)
+        else {
+            continue;
+        };
+        if update.was_approved {
+            intents.push(Intent::notify_reapproval_needed(
+                project.repo.clone(),
+                pr.number,
+                update.old_head_sha.clone(),
+                pr.head_sha.clone(),
+            ));
+        }
+        let notice = landed_notice(project, pr, update);
+        if let Some(agent) = world.implementing_agent(&project.repo, &pr.head_ref) {
+            match agent {
+                ImplementingAgent::Ready(terminal) => intents.push(match slots.grant(world, terminal) {
                     Ok(()) => Intent::message_branch_updated(notice, terminal.address.clone()),
                     Err(reason) => {
                         let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
                         Intent::hold_message(project.repo.clone(), &terminal.address, &purpose, &reason)
                     }
                 }),
-                ImplementingAgent::Absent => Some(Intent::conclude_branch_update(&notice)),
-                ImplementingAgent::Busy => None,
+                ImplementingAgent::Absent => intents.push(Intent::conclude_branch_update(&notice)),
+                ImplementingAgent::Busy => {}
             }
-        })
-        .collect()
+        }
+    }
+    intents
 }
 
 fn landed_notice(project: &ProjectWorld, pr: &OpenPullRequest, update: &BranchUpdate) -> BranchUpdateNotice {
@@ -190,7 +205,7 @@ mod tests {
     use super::{BranchUpdateNotice, MergeQueue, format_branch_update_message, notice_key};
     use crate::config::{AutoMergeMode, ForgeKind, MergeMethod, TrackerKind};
     use crate::daemon::DaemonConfig;
-    use crate::daemon::effect::{Effect, Intent, MessagePurpose};
+    use crate::daemon::effect::{Effect, Intent, MessagePurpose, PriorApproval};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::HoldReason;
     use crate::daemon::world::{
@@ -223,7 +238,11 @@ mod tests {
             base_ref: "main".to_owned(),
             labels: Vec::new(),
             ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+            review_triage: Some(StatusVerdict {
+                state: "success".to_owned(),
+                description: "Pass".to_owned(),
+                creator: Some("github-actions[bot]".to_owned()),
+            }),
             body: String::new(),
             label_actors: Vec::new(),
             mergeable: Mergeability::Clean,
@@ -261,6 +280,7 @@ mod tests {
             default_branch: "main".to_owned(),
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
+            maintainer: "acme".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
             closed_issues: Observed::Fresh(Vec::new()),
@@ -317,7 +337,7 @@ mod tests {
     }
 
     fn update(number: u64) -> Intent {
-        Intent::update_branch(repo(), number, format!("sha-{number}"), TIP.to_owned())
+        Intent::update_branch(repo(), number, format!("sha-{number}"), TIP.to_owned(), PriorApproval::None)
     }
 
     #[test]
@@ -340,7 +360,12 @@ mod tests {
         assert_eq!(intents, [update(7)]);
         assert_eq!(
             intents[0].effect,
-            Effect::UpdatePullRequestBranch { pr_number: 7, head_sha: "sha-7".to_owned(), default_tip: TIP.to_owned() }
+            Effect::UpdatePullRequestBranch {
+                pr_number: 7,
+                head_sha: "sha-7".to_owned(),
+                default_tip: TIP.to_owned(),
+                was_approved: false,
+            }
         );
         let key = intents[0].key.as_ref().expect("an update is keyed");
         assert_eq!((key.kind, key.event.as_str()), ("update-branch", "sha-7 onto tip-sha"));
@@ -399,9 +424,12 @@ mod tests {
     }
 
     #[test]
-    fn a_bypassed_pull_request_whose_head_ci_failed_or_is_unfinished_neither_merges_nor_updates() {
-        let bypassed =
-            StatusVerdict { state: "success".to_owned(), description: "Bypassed by the maintainer".to_owned() };
+    fn an_approved_pull_request_whose_head_ci_failed_or_is_unfinished_neither_merges_nor_updates() {
+        let approved = StatusVerdict {
+            state: "success".to_owned(),
+            description: "Approved by the maintainer".to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        };
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/7".to_owned(),
@@ -410,7 +438,7 @@ mod tests {
         });
 
         for ci in [failed, HeadCi::Unfinished] {
-            let red = OpenPullRequest { review_triage: Some(bypassed.clone()), ci: ci.clone(), ..candidate(7) };
+            let red = OpenPullRequest { review_triage: Some(approved.clone()), ci: ci.clone(), ..candidate(7) };
 
             assert_eq!(step(project(vec![red.clone()], &[7])), [], "{ci:?} on a head at the tip");
             assert_eq!(step(project(vec![red], &[])), [], "{ci:?} on a head behind the tip");
@@ -418,8 +446,73 @@ mod tests {
     }
 
     #[test]
+    fn a_github_review_triage_status_not_created_by_actions_is_ignored() {
+        let spoofed = OpenPullRequest {
+            review_triage: Some(StatusVerdict {
+                state: "success".to_owned(),
+                description: "Approved by the maintainer".to_owned(),
+                creator: Some("egregore-servitor[bot]".to_owned()),
+            }),
+            ..candidate(5)
+        };
+        let missing_creator = OpenPullRequest {
+            review_triage: Some(StatusVerdict {
+                state: "success".to_owned(),
+                description: "Pass".to_owned(),
+                creator: None,
+            }),
+            ..candidate(6)
+        };
+
+        assert_eq!(step(project(vec![spoofed, missing_creator, candidate(7)], &[5, 6, 7])), [merge(7)]);
+    }
+
+    #[test]
+    fn updating_an_approved_branch_marks_was_approved_and_requests_reapproval_when_new_head_lands() {
+        let approved = OpenPullRequest {
+            review_triage: Some(StatusVerdict {
+                state: "success".to_owned(),
+                description: "Approved by the maintainer".to_owned(),
+                creator: Some("github-actions[bot]".to_owned()),
+            }),
+            ..candidate(7)
+        };
+        let intents = step(project(vec![approved], &[]));
+        assert_eq!(
+            intents,
+            [Intent::update_branch(repo(), 7, "sha-7".to_owned(), TIP.to_owned(), PriorApproval::Maintainer)]
+        );
+
+        let approved_update = BranchUpdate {
+            pr_number: 7,
+            old_head_sha: "sha-old".to_owned(),
+            default_tip_sha: TIP.to_owned(),
+            updated_at: 900,
+            was_approved: true,
+        };
+        let ledger = LedgerSnapshot {
+            pending_branch_updates: BTreeMap::from([(repo(), vec![approved_update])]),
+            ..LedgerSnapshot::default()
+        };
+        let landed = queue(awaiting_ci(vec![candidate(7)]), vec![agent(7, "idle")], &ledger);
+        assert_eq!(
+            landed,
+            [
+                Intent::notify_reapproval_needed(repo(), 7, "sha-old".to_owned(), "sha-7".to_owned()),
+                Intent::message_branch_updated(notice(), "t7".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn held_pending_unchecked_blocked_conflicting_and_discussed_pull_requests_are_skipped_for_the_next_oldest() {
-        let verdict = |state: &str| Some(StatusVerdict { state: state.to_owned(), description: String::new() });
+        let verdict = |state: &str| {
+            Some(StatusVerdict {
+                state: state.to_owned(),
+                description: String::new(),
+                creator: Some("github-actions[bot]".to_owned()),
+            })
+        };
         let skipped = [
             OpenPullRequest { review_triage: verdict("failure"), ..candidate(5) },
             OpenPullRequest { review_triage: verdict("pending"), ..candidate(5) },
@@ -468,6 +561,7 @@ mod tests {
             old_head_sha: old_head_sha.to_owned(),
             default_tip_sha: default_tip.to_owned(),
             updated_at: 900,
+            was_approved: false,
         };
         LedgerSnapshot { pending_branch_updates: BTreeMap::from([(repo(), vec![update])]), ..LedgerSnapshot::default() }
     }

@@ -16,7 +16,7 @@ use egregore_engine::daemon::{DaemonDeps, ReadPolicy};
 use egregore_engine::demiurge::ensure_demiurge_running;
 
 use crate::projects::ProjectScope;
-use crate::{RunMode, handle_run, load_daemon_config, now_epoch_secs, open_ledger};
+use crate::{RunMode, build_herdr_launcher, handle_run, load_daemon_config, now_epoch_secs, open_ledger};
 
 /// Starts the demiurge and the daemon beneath it, then shows the maintainer the demiurge.
 ///
@@ -29,7 +29,7 @@ pub(crate) fn handle_start(config_path: Option<&Path>) -> Result<ExitCode> {
         return handle_run(config_path, &ProjectScope::StartedIn(cwd), RunMode::Loop(None), None);
     }
 
-    let launcher = HerdrAdapter::default();
+    let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
     ensure_demiurge(&daemon_cfg, &launcher, &cwd)?;
     ensure_daemon_under_demiurge(&launcher, &cwd, config_path)?;
     show_demiurge(&launcher)

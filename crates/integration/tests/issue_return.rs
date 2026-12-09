@@ -318,7 +318,12 @@ fn gitlab(req: &RecordedRequest, scene: &Mutex<Scene>) -> (u16, String) {
             });
             (200, serde_json::Value::from(closed.into_iter().collect::<Vec<_>>()).to_string())
         }
-        ("GET", p) if p.starts_with("/issues?state=closed") || p.contains("/statuses") || p.ends_with("/links") => {
+        ("GET", p)
+            if p.starts_with("/issues?state=closed")
+                || p.contains("/statuses")
+                || p.ends_with("/links")
+                || p.contains("/resource_label_events") =>
+        {
             (200, "[]".to_owned())
         }
         ("PUT", "/issues/53") => (200, "{}".to_owned()),

@@ -355,7 +355,7 @@ mod tests {
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot,
         WorldView,
     };
-    use crate::daemon::{DaemonConfig, IssueStage, QueuedIssue};
+    use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
     use crate::labels::Priority;
     use crate::ports::Mergeability;
     use crate::ports::{
@@ -389,7 +389,11 @@ mod tests {
             base_ref: "main".to_owned(),
             labels: Vec::new(),
             ci: HeadCi::Passed,
-            review_triage: Some(StatusVerdict { state: "success".to_owned(), description: "Pass".to_owned() }),
+            review_triage: Some(StatusVerdict {
+                state: "success".to_owned(),
+                description: "Pass".to_owned(),
+                creator: Some("github-actions[bot]".to_owned()),
+            }),
             body: String::new(),
             label_actors: Vec::new(),
         }
@@ -435,6 +439,7 @@ mod tests {
             spec_enabled: false,
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
+            maintainer: "acme".to_owned(),
             default_branch: "main".to_owned(),
             default_branch_failure: Observed::Fresh(None),
             issues: Observed::Fresh(Vec::new()),
@@ -452,7 +457,7 @@ mod tests {
         QueuedIssue {
             repo: repo(),
             issue_id: IssueId::Linear(identifier.to_owned()),
-            stage: IssueStage::InProgress,
+            stage: Stage::InProgress,
             title: "Linear work".to_owned(),
             priority: Priority::Unset,
             issue_type: None,
@@ -460,7 +465,8 @@ mod tests {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: Some(branch.to_owned()),
             open_blockers: Vec::new(),
-            marked_ready_by: None,
+            stage_actor: None,
+            previous_stage: None,
             label_actors: Vec::new(),
         }
     }
@@ -518,6 +524,8 @@ mod tests {
             | Effect::ConcludeHandover
             | Effect::MergePullRequest { .. }
             | Effect::UpdatePullRequestBranch { .. }
+            | Effect::NotifyReapprovalNeeded { .. }
+            | Effect::RevertReadyStage { .. }
             | Effect::HoldMessage(_)
             | Effect::StopAgent(_) => None,
         }

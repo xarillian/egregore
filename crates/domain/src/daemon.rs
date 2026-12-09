@@ -8,15 +8,17 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::config::TrackerKind;
 use crate::daemon::slots::HoldReason;
 use crate::decision::DecisionConfig;
 use crate::demiurge::DemiurgeConfig;
 use crate::error::{Error, Result};
-use crate::labels::{EgregoreLabel, Priority};
+use crate::labels::Priority;
 use crate::notify::NotifyConfig;
+pub use crate::ports::Stage;
 use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
 use crate::triage::issue_rules::IssueType;
-use crate::triage::label_gate::may_mark_ready;
+use crate::triage::label_gate::may_mark_ready_on;
 
 pub mod comment_handover;
 pub mod conflict_handover;
@@ -116,6 +118,51 @@ impl Default for DigestConfig {
     }
 }
 
+/// GitHub App authentication settings configured under `[github_app]` in `~/.config/egregore/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GitHubAppConfig {
+    pub app_id: u64,
+    pub installation_id: u64,
+    pub private_key_path: PathBuf,
+}
+
+impl GitHubAppConfig {
+    /// Validates that IDs are non-zero and `private_key_path` is non-empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if any field is invalid.
+    pub fn validate(&self) -> Result<()> {
+        if self.app_id == 0 {
+            return Err(Error::Config("github_app.app_id must be greater than zero".to_owned()));
+        }
+        if self.installation_id == 0 {
+            return Err(Error::Config("github_app.installation_id must be greater than zero".to_owned()));
+        }
+        let raw = self.private_key_path.to_string_lossy();
+        if raw.trim().is_empty() {
+            return Err(Error::Config("github_app.private_key_path must not be empty".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Expands a leading `~/` against `$HOME`, leaving absolute and relative paths as given.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if the path starts with `~/` and `HOME` is unset.
+    pub fn resolved_private_key_path(&self) -> Result<PathBuf> {
+        let raw = self.private_key_path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix("~/") {
+            let home = std::env::var("HOME").map_err(|err| {
+                Error::Config(format!("HOME must be set to expand github_app.private_key_path: {err}"))
+            })?;
+            return Ok(PathBuf::from(home).join(rest));
+        }
+        Ok(self.private_key_path.clone())
+    }
+}
+
 /// Daemon configuration parsed from `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DaemonConfig {
@@ -142,6 +189,7 @@ pub struct DaemonConfig {
     pub decision: Option<DecisionConfig>,
     pub demiurge: Option<DemiurgeConfig>,
     pub notify: Option<NotifyConfig>,
+    pub github_app: Option<GitHubAppConfig>,
 }
 
 impl DaemonConfig {
@@ -206,6 +254,9 @@ impl DaemonConfig {
         if let Some(notify) = &config.notify {
             notify.validate()?;
         }
+        if let Some(github_app) = &config.github_app {
+            github_app.validate()?;
+        }
         Ok(config)
     }
 
@@ -233,42 +284,12 @@ impl DaemonConfig {
     }
 }
 
-/// Lifecycle stage of an open issue tracked by the daemon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum IssueStage {
-    Triage,
-    UnderSpecified,
-    Ready,
-    InProgress,
-}
-
-impl IssueStage {
-    /// Lifecycle stages ordered from earliest to latest.
-    pub const ALL: [Self; 4] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress];
-
-    /// Returns the `egregore:*` label matching this stage.
-    #[must_use]
-    pub const fn label(self) -> EgregoreLabel {
-        match self {
-            Self::Triage => EgregoreLabel::Triage,
-            Self::UnderSpecified => EgregoreLabel::UnderSpecified,
-            Self::Ready => EgregoreLabel::Implementation,
-            Self::InProgress => EgregoreLabel::InProgress,
-        }
-    }
-
-    /// Returns the latest stage named in `labels`, or `None` when none carries a stage label.
-    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<Self> {
-        labels.into_iter().filter_map(|label| Self::ALL.into_iter().find(|stage| stage.label().name() == label)).max()
-    }
-}
-
 /// Issue candidate at an egregore stage collected from a project's tracker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedIssue {
     pub repo: RepoId,
     pub issue_id: IssueId,
-    pub stage: IssueStage,
+    pub stage: Stage,
     pub title: String,
     pub priority: Priority,
     pub issue_type: Option<IssueType>,
@@ -276,9 +297,10 @@ pub struct QueuedIssue {
     pub created_at: String,
     pub branch_hint: Option<String>,
     pub open_blockers: Vec<String>,
-    /// Login of whoever last marked the issue ready, as GitHub's REST API writes it (`github-actions[bot]` for a bot).
-    /// `None` when the tracker does not report it.
-    pub marked_ready_by: Option<String>,
+    /// Actor who last set `stage`, as REST names it (`github-actions[bot]` for a GitHub bot). `None` when unreported.
+    pub stage_actor: Option<String>,
+    /// Stage the issue held before `stage`, used to revert unauthorized moves to `Ready`.
+    pub previous_stage: Option<Stage>,
     pub label_actors: Vec<LabelActor>,
 }
 
@@ -289,10 +311,13 @@ impl QueuedIssue {
         self.branch_hint.clone().unwrap_or_else(|| comment_handover::issue_branch(&self.issue_id))
     }
 
-    /// Returns who marked the issue ready when that was neither the maintainer (the repository owner) nor issue triage.
+    /// Returns who moved the issue to `Ready` when that actor was neither `maintainer` nor issue triage for `tracker`.
     #[must_use]
-    pub fn untrusted_ready_marker(&self) -> Option<&str> {
-        self.marked_ready_by.as_deref().filter(|applier| !may_mark_ready(applier, &self.repo.owner))
+    pub fn untrusted_ready_marker(&self, maintainer: &str, tracker: TrackerKind) -> Option<&str> {
+        if self.stage != Stage::Ready {
+            return None;
+        }
+        self.stage_actor.as_deref().filter(|actor| !may_mark_ready_on(actor, maintainer, tracker))
     }
 }
 
@@ -630,7 +655,8 @@ const fn default_digest_enabled() -> bool {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{ActiveHarnessState, DaemonConfig, IssueStage, QueuedIssue, select_next_dispatch};
+    use super::{ActiveHarnessState, DaemonConfig, QueuedIssue, Stage, select_next_dispatch};
+    use crate::config::TrackerKind;
     use crate::labels::Priority;
     use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
     use crate::triage::issue_rules::IssueType;
@@ -639,7 +665,7 @@ mod tests {
         QueuedIssue {
             repo: RepoId::parse("xarillian/green").expect("repo"),
             issue_id: IssueId::GitHub(12),
-            stage: IssueStage::Ready,
+            stage: Stage::Ready,
             title: "Ready".into(),
             priority: Priority::Unset,
             issue_type: None,
@@ -647,17 +673,60 @@ mod tests {
             created_at: "2026-12-01T00:00:00Z".into(),
             branch_hint: None,
             open_blockers: vec![],
-            marked_ready_by: applier.map(str::to_owned),
+            stage_actor: applier.map(str::to_owned),
+            previous_stage: Some(Stage::Triage),
             label_actors: Vec::new(),
         }
     }
 
     #[test]
     fn only_someone_besides_the_owner_and_issue_triage_is_an_untrusted_ready_marker() {
-        assert_eq!(marked_ready_by(Some("mallory")).untrusted_ready_marker(), Some("mallory"));
-        assert_eq!(marked_ready_by(Some("xarillian")).untrusted_ready_marker(), None);
-        assert_eq!(marked_ready_by(Some("github-actions[bot]")).untrusted_ready_marker(), None);
-        assert_eq!(marked_ready_by(None).untrusted_ready_marker(), None);
+        assert_eq!(
+            marked_ready_by(Some("mallory")).untrusted_ready_marker("xarillian", TrackerKind::GitHub),
+            Some("mallory")
+        );
+        assert_eq!(
+            marked_ready_by(Some("egregore-servitor[bot]")).untrusted_ready_marker("xarillian", TrackerKind::GitHub),
+            Some("egregore-servitor[bot]")
+        );
+        assert_eq!(marked_ready_by(Some("xarillian")).untrusted_ready_marker("xarillian", TrackerKind::GitHub), None);
+        assert_eq!(
+            marked_ready_by(Some("github-actions[bot]")).untrusted_ready_marker("xarillian", TrackerKind::GitHub),
+            None
+        );
+        assert_eq!(
+            marked_ready_by(Some("github-actions[bot]")).untrusted_ready_marker("xarillian", TrackerKind::Linear),
+            Some("github-actions[bot]")
+        );
+        assert_eq!(marked_ready_by(None).untrusted_ready_marker("xarillian", TrackerKind::GitHub), None);
+    }
+
+    #[test]
+    fn parses_and_validates_github_app_config() {
+        let parsed = DaemonConfig::parse(
+            r#"
+[github_app]
+app_id = 6126230
+installation_id = 190686069
+private_key_path = "~/.config/egregore/egregore-servitor.pem"
+"#,
+        )
+        .expect("valid github_app");
+        let app = parsed.github_app.expect("github_app table");
+        assert_eq!(app.app_id, 6_126_230);
+        assert_eq!(app.installation_id, 190_686_069);
+
+        assert!(
+            DaemonConfig::parse("[github_app]\napp_id = 0\ninstallation_id = 1\nprivate_key_path = \"/k.pem\"\n")
+                .is_err()
+        );
+        assert!(
+            DaemonConfig::parse("[github_app]\napp_id = 1\ninstallation_id = 0\nprivate_key_path = \"/k.pem\"\n")
+                .is_err()
+        );
+        assert!(
+            DaemonConfig::parse("[github_app]\napp_id = 1\ninstallation_id = 2\nprivate_key_path = \"  \"\n").is_err()
+        );
     }
 
     fn sample_config() -> DaemonConfig {
@@ -702,7 +771,7 @@ effort = "low"
             QueuedIssue {
                 repo: other.clone(),
                 issue_id: IssueId::GitHub(1),
-                stage: IssueStage::Ready,
+                stage: Stage::Ready,
                 title: "Red branch issue".into(),
                 priority: Priority::P0,
                 issue_type: Some(IssueType::Bug),
@@ -710,13 +779,14 @@ effort = "low"
                 created_at: "2026-12-01T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec![],
-                marked_ready_by: None,
+                stage_actor: None,
+                previous_stage: None,
                 label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(2),
-                stage: IssueStage::Ready,
+                stage: Stage::Ready,
                 title: "Blocked p0".into(),
                 priority: Priority::P0,
                 issue_type: Some(IssueType::Feature),
@@ -724,13 +794,14 @@ effort = "low"
                 created_at: "2026-12-01T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec!["#99".into()],
-                marked_ready_by: None,
+                stage_actor: None,
+                previous_stage: None,
                 label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(3),
-                stage: IssueStage::Ready,
+                stage: Stage::Ready,
                 title: "Docs task".into(),
                 priority: Priority::P2,
                 issue_type: Some(IssueType::Docs),
@@ -738,13 +809,14 @@ effort = "low"
                 created_at: "2026-12-02T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec![],
-                marked_ready_by: None,
+                stage_actor: None,
+                previous_stage: None,
                 label_actors: Vec::new(),
             },
             QueuedIssue {
                 repo: chorus.clone(),
                 issue_id: IssueId::GitHub(4),
-                stage: IssueStage::Ready,
+                stage: Stage::Ready,
                 title: "High priority feature".into(),
                 priority: Priority::P1,
                 issue_type: Some(IssueType::Feature),
@@ -752,7 +824,8 @@ effort = "low"
                 created_at: "2026-12-03T00:00:00Z".into(),
                 branch_hint: None,
                 open_blockers: vec![],
-                marked_ready_by: None,
+                stage_actor: None,
+                previous_stage: None,
                 label_actors: Vec::new(),
             },
         ];
@@ -824,14 +897,11 @@ effort = "low"
 
     #[test]
     fn an_issue_stage_comes_from_its_lifecycle_label_and_the_latest_stage_wins() {
-        assert_eq!(IssueStage::from_labels(["p1", "egregore:triage"]), Some(IssueStage::Triage));
-        assert_eq!(IssueStage::from_labels(["egregore:under-specified"]), Some(IssueStage::UnderSpecified));
-        assert_eq!(
-            IssueStage::from_labels(["egregore:implementation", "egregore:in-progress"]),
-            Some(IssueStage::InProgress)
-        );
-        assert_eq!(IssueStage::from_labels(["egregore:implementation"]), Some(IssueStage::Ready));
-        assert_eq!(IssueStage::from_labels(["egregore:bypass", "p0"]), None);
+        assert_eq!(Stage::from_labels(["p1", "egregore:triage"]), Some(Stage::Triage));
+        assert_eq!(Stage::from_labels(["egregore:under-specified"]), Some(Stage::UnderSpecified));
+        assert_eq!(Stage::from_labels(["egregore:implementation", "egregore:in-progress"]), Some(Stage::InProgress));
+        assert_eq!(Stage::from_labels(["egregore:implementation"]), Some(Stage::Ready));
+        assert_eq!(Stage::from_labels(["egregore:bypass", "p0"]), None);
     }
 
     #[test]

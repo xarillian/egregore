@@ -25,6 +25,7 @@ pub(crate) struct RecordedRequest {
     pub(crate) method: String,
     pub(crate) path: String,
     pub(crate) body: String,
+    pub(crate) authorization: Option<String>,
 }
 
 /// Returns the string at JSON `pointer` in a recorded request's body, such as `/base`.
@@ -109,16 +110,18 @@ fn handle_connection(
     let path = parts.next().unwrap_or("").to_owned();
 
     let mut content_length: usize = 0;
+    let mut authorization = None;
     loop {
         let mut header = String::new();
         reader.read_line(&mut header)?;
         if header == "\r\n" || header == "\n" || header.is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.trim().eq_ignore_ascii_case("Content-Length")
-        {
+        let Some((name, value)) = header.split_once(':') else { continue };
+        if name.trim().eq_ignore_ascii_case("Content-Length") {
             content_length = value.trim().parse().map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        } else if name.trim().eq_ignore_ascii_case("Authorization") {
+            authorization = Some(value.trim().to_owned());
         }
     }
 
@@ -128,7 +131,7 @@ fn handle_connection(
     }
     let body = String::from_utf8(body_bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
-    let recorded = RecordedRequest { method, path, body };
+    let recorded = RecordedRequest { method, path, body, authorization };
     let (status, resp_body) = handler(&recorded);
     match requests.lock() {
         Ok(mut guard) => guard.push(recorded),

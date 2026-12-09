@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, ReviewConfig};
+use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, ReviewConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
@@ -260,6 +260,137 @@ fn command_found(program: &str, search_path: Option<&OsStr>) -> bool {
 pub enum CredentialStatus {
     Present,
     Missing,
+}
+
+/// How the local machine would authenticate to Linear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinearIdentityMode {
+    /// `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` are set (OAuth app actor).
+    OAuthClientCredentials,
+    /// Only a personal `LINEAR_API_KEY` is set.
+    PersonalApiKey,
+    /// Neither OAuth credentials nor a personal API key is set.
+    Unconfigured,
+}
+
+/// Machine-level credential signals inspected by [`check_agent_identity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentIdentityCheck {
+    /// Result of validating `[github_app]` from machine config:
+    /// `Ok(Some(detail))` when valid, `Ok(None)` when absent, `Err(reason)` when misconfigured.
+    pub github_app: std::result::Result<Option<String>, String>,
+    /// Linear authentication mode available on this machine.
+    pub linear_auth: LinearIdentityMode,
+}
+
+/// Checks that agents do not authenticate as the repository maintainer on GitHub, GitLab, or Linear.
+///
+/// Fails when a GitHub or GitLab token resolves to the maintainer account, when `[github_app]` is invalid, or when a
+/// Linear project authenticates with a personal `LINEAR_API_KEY`, naming the fix in each case.
+#[must_use]
+pub fn check_agent_identity(
+    config: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    identity: &AgentIdentityCheck,
+) -> DoctorFinding {
+    let mut results = vec![check_forge_identity(config, forge, identity)];
+    if config.tracker.kind == TrackerKind::Linear {
+        results.push(check_linear_identity(identity.linear_auth));
+    }
+
+    let failures: Vec<&str> =
+        results.iter().filter(|(status, _)| *status == CheckStatus::Fail).map(|(_, detail)| detail.as_str()).collect();
+    if !failures.is_empty() {
+        return DoctorFinding::fail("agent-identity", failures.join("; "));
+    }
+    let details: Vec<&str> = results.iter().map(|(_, detail)| detail.as_str()).collect();
+    if results.iter().any(|(status, _)| *status == CheckStatus::Skip) {
+        DoctorFinding::skip("agent-identity", details.join("; "))
+    } else {
+        DoctorFinding::pass("agent-identity", details.join("; "))
+    }
+}
+
+fn check_forge_identity(
+    config: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    identity: &AgentIdentityCheck,
+) -> (CheckStatus, String) {
+    match config.forge.kind {
+        ForgeKind::GitHub => match &identity.github_app {
+            Err(reason) => (
+                CheckStatus::Fail,
+                format!(
+                    "invalid [github_app] configuration ({reason}); fix [github_app] in ~/.config/egregore/config.toml"
+                ),
+            ),
+            Ok(Some(detail)) => (CheckStatus::Pass, format!("GitHub uses App identity ({detail})")),
+            Ok(None) => match forge {
+                Ok(forge) => check_forge_actor(
+                    forge,
+                    config.tracker.effective_maintainer(forge.repo_id()),
+                    "GitHub",
+                    "configure [github_app] in ~/.config/egregore/config.toml",
+                ),
+                Err(reason) => (
+                    CheckStatus::Skip,
+                    format!(
+                        "cannot verify GitHub agent identity ({reason}); configure [github_app] in \
+                         ~/.config/egregore/config.toml"
+                    ),
+                ),
+            },
+        },
+        ForgeKind::GitLab => match forge {
+            Ok(forge) => check_forge_actor(
+                forge,
+                config.tracker.effective_maintainer(forge.repo_id()),
+                "GitLab",
+                "set GITLAB_TOKEN to a project access token or a dedicated Developer bot user token",
+            ),
+            Err(reason) => (
+                CheckStatus::Skip,
+                format!(
+                    "cannot verify GitLab agent identity ({reason}); set GITLAB_TOKEN to a project access token or a \
+                     dedicated Developer bot user token"
+                ),
+            ),
+        },
+    }
+}
+
+fn check_forge_actor(forge: &dyn CodeForge, maintainer: &str, forge_name: &str, fix: &str) -> (CheckStatus, String) {
+    match forge.authenticated_actor() {
+        Ok(actor) if !actor.is_bot && actor.login.eq_ignore_ascii_case(maintainer) => {
+            (CheckStatus::Fail, format!("{forge_name} token belongs to maintainer `{}`; {fix}", actor.login))
+        }
+        Ok(actor) if actor.is_bot => {
+            (CheckStatus::Pass, format!("{forge_name} authenticates as bot `{}`", actor.login))
+        }
+        Ok(actor) => (
+            CheckStatus::Pass,
+            format!("{forge_name} authenticates as `{}` (distinct from maintainer `{maintainer}`)", actor.login),
+        ),
+        Err(err) => (CheckStatus::Skip, format!("cannot identify {forge_name} token actor: {err}")),
+    }
+}
+
+fn check_linear_identity(mode: LinearIdentityMode) -> (CheckStatus, String) {
+    match mode {
+        LinearIdentityMode::OAuthClientCredentials => {
+            (CheckStatus::Pass, "Linear uses OAuth client credentials (LINEAR_CLIENT_ID / LINEAR_CLIENT_SECRET)".to_owned())
+        }
+        LinearIdentityMode::PersonalApiKey => (
+            CheckStatus::Fail,
+            "Linear authenticates with personal LINEAR_API_KEY; set LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET and unset \
+             LINEAR_API_KEY"
+                .to_owned(),
+        ),
+        LinearIdentityMode::Unconfigured => (
+            CheckStatus::Skip,
+            "Linear credentials are not set; set LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET".to_owned(),
+        ),
+    }
 }
 
 /// Checks `[demiurge]` model resolution and `[notify]` credentials in the machine configuration.

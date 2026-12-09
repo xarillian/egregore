@@ -1,26 +1,31 @@
 //! GitHub REST and GraphQL adapter implementing [`CodeForge`] and [`IssueTracker`].
 
+pub mod app_auth;
+
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use egregore_domain::config::MergeMethod;
-use egregore_domain::daemon::{IssueStage, QueuedIssue};
+use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun, ClosedIssue,
-    ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
-    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent,
-    IssueId, IssueReadinessState, IssueTracker, IssueTransition, LabelActor, LabelChangeKind, Mergeability,
-    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
-    RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
+    ClosedIssue, ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft,
+    IssueEvent, IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition, LabelActor,
+    LabelChangeKind, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
+
+pub use app_auth::GitHubAppTokenProvider;
 
 const DEFAULT_REST_URL: &str = "https://api.github.com";
 const DEFAULT_GRAPHQL_URL: &str = "https://api.github.com/graphql";
@@ -33,12 +38,38 @@ const GITHUB_ACTIONS_APP_ID: u64 = 15_368;
 const REPOSITORY_ADMIN_ROLE_ID: u64 = 5;
 const REQUIRED_STATUS_CHECKS: &str = "required_status_checks";
 
+/// Authentication mechanism used by [`GitHubAdapter`].
+pub enum GitHubAuth {
+    /// Static personal, workflow, or fine-grained token.
+    Static(String),
+    /// GitHub App installation token provider with automatic caching and refresh.
+    App(Arc<GitHubAppTokenProvider>),
+}
+
+impl Clone for GitHubAuth {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Static(token) => Self::Static(token.clone()),
+            Self::App(provider) => Self::App(Arc::clone(provider)),
+        }
+    }
+}
+
+impl fmt::Debug for GitHubAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static(_) => f.write_str("GitHubAuth::Static([REDACTED])"),
+            Self::App(provider) => f.debug_tuple("GitHubAuth::App").field(provider).finish(),
+        }
+    }
+}
+
 /// Blocking GitHub client serving both as a [`CodeForge`] and an [`IssueTracker`].
 pub struct GitHubAdapter {
     repo: RepoId,
     rest_base_url: String,
     graphql_url: String,
-    token: String,
+    auth: GitHubAuth,
     agent: ureq::Agent,
 }
 
@@ -48,19 +79,25 @@ impl fmt::Debug for GitHubAdapter {
             .field("repo", &self.repo)
             .field("rest_base_url", &self.rest_base_url)
             .field("graphql_url", &self.graphql_url)
-            .field("token", &"[REDACTED]")
+            .field("auth", &self.auth)
             .finish()
     }
 }
 
 impl GitHubAdapter {
-    /// Creates an adapter targeting `api.github.com` for `repo`.
+    /// Creates an adapter targeting `api.github.com` for `repo` using a static token.
     #[must_use]
     pub fn new(repo: RepoId, token: impl Into<String>) -> Self {
-        Self::with_urls(repo, DEFAULT_REST_URL, DEFAULT_GRAPHQL_URL, token)
+        Self::with_auth(repo, GitHubAuth::Static(token.into()))
     }
 
-    /// Creates an adapter targeting custom REST and GraphQL URLs (for integration tests).
+    /// Creates an adapter targeting `api.github.com` for `repo` using `auth`.
+    #[must_use]
+    pub fn with_auth(repo: RepoId, auth: GitHubAuth) -> Self {
+        Self::with_urls_and_auth(repo, DEFAULT_REST_URL, DEFAULT_GRAPHQL_URL, auth)
+    }
+
+    /// Creates an adapter targeting custom REST and GraphQL URLs with a static token (for integration tests).
     #[must_use]
     pub fn with_urls(
         repo: RepoId,
@@ -68,15 +105,44 @@ impl GitHubAdapter {
         graphql_url: impl Into<String>,
         token: impl Into<String>,
     ) -> Self {
+        Self::with_urls_and_auth(repo, rest_base_url, graphql_url, GitHubAuth::Static(token.into()))
+    }
+
+    /// Creates an adapter targeting custom REST and GraphQL URLs with `auth`.
+    #[must_use]
+    pub fn with_urls_and_auth(
+        repo: RepoId,
+        rest_base_url: impl Into<String>,
+        graphql_url: impl Into<String>,
+        auth: GitHubAuth,
+    ) -> Self {
         let config =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
         Self {
             repo,
             rest_base_url: rest_base_url.into().trim_end_matches('/').to_owned(),
             graphql_url: graphql_url.into(),
-            token: token.into(),
+            auth,
             agent: config.into(),
         }
+    }
+
+    fn bearer_token(&self) -> Result<String> {
+        match &self.auth {
+            GitHubAuth::Static(token) => Ok(token.clone()),
+            GitHubAuth::App(provider) => provider.token(),
+        }
+    }
+
+    fn invalidate_on_unauthorized(&self, status: u16, attempt: u8) -> bool {
+        if attempt == 0
+            && status == 401
+            && let GitHubAuth::App(provider) = &self.auth
+        {
+            provider.invalidate();
+            return true;
+        }
+        false
     }
 
     fn require_github_number(id: &IssueId) -> Result<u64> {
@@ -102,17 +168,33 @@ impl GitHubAdapter {
     }
 
     fn remove_label(&self, number: u64, label: &str) -> Result<()> {
+        let _removed = self.remove_label_if_present(number, label)?;
+        Ok(())
+    }
+
+    fn remove_label_if_present(&self, number: u64, label: &str) -> Result<bool> {
         let encoded = crate::encode_path_segment(label);
         let path = format!("/repos/{}/{}/issues/{number}/labels/{encoded}", self.repo.owner, self.repo.name);
         let url = format!("{}{path}", self.rest_base_url);
-        let mut response =
-            self.apply_headers(self.agent.delete(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 404 || (200..300).contains(&status) {
-            return Ok(());
+        for attempt in 0..2_u8 {
+            let token = self.bearer_token()?;
+            let mut response = Self::apply_headers(self.agent.delete(&url), &token)
+                .call()
+                .map_err(|err| Error::Http(err.to_string()))?;
+            let status = response.status().as_u16();
+            if self.invalidate_on_unauthorized(status, attempt) {
+                continue;
+            }
+            if status == 404 {
+                return Ok(false);
+            }
+            if (200..300).contains(&status) {
+                return Ok(true);
+            }
+            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Forge(format!("DELETE {path} failed with HTTP {status}: {body}")));
         }
-        let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-        Err(Error::Forge(format!("DELETE {path} failed with HTTP {status}: {body}")))
+        Err(Error::Forge(format!("DELETE {path} failed after token refresh")))
     }
 
     fn open_blocker_names(&self, blockers: Nodes<BlockerNode>) -> Vec<String> {
@@ -173,9 +255,9 @@ impl GitHubAdapter {
         Ok(())
     }
 
-    fn apply_headers<B>(&self, builder: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+    fn apply_headers<B>(builder: ureq::RequestBuilder<B>, token: &str) -> ureq::RequestBuilder<B> {
         builder
-            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Authorization", &format!("Bearer {token}"))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "egregore")
@@ -188,66 +270,103 @@ impl GitHubAdapter {
         body: Option<&Req>,
     ) -> Result<Resp> {
         let url = format!("{}{path}", self.rest_base_url);
-        let call_result = match (method, body) {
-            ("GET", None) => self.apply_headers(self.agent.get(&url)).call(),
-            ("POST", Some(payload)) => {
-                self.apply_headers(self.agent.post(&url)).header("Content-Type", "application/json").send_json(payload)
-            }
-            ("PATCH", Some(payload)) => {
-                self.apply_headers(self.agent.patch(&url)).header("Content-Type", "application/json").send_json(payload)
-            }
-            ("PUT", Some(payload)) => {
-                self.apply_headers(self.agent.put(&url)).header("Content-Type", "application/json").send_json(payload)
-            }
-            _ => {
-                return Err(Error::Forge(format!("unsupported REST call {method} {path}")));
-            }
-        };
-        let mut response = call_result.map_err(|err| Error::Http(err.to_string()))?;
+        for attempt in 0..2_u8 {
+            let token = self.bearer_token()?;
+            let call_result = match (method, body) {
+                ("GET", None) => Self::apply_headers(self.agent.get(&url), &token).call(),
+                ("POST", Some(payload)) => Self::apply_headers(self.agent.post(&url), &token)
+                    .header("Content-Type", "application/json")
+                    .send_json(payload),
+                ("PATCH", Some(payload)) => Self::apply_headers(self.agent.patch(&url), &token)
+                    .header("Content-Type", "application/json")
+                    .send_json(payload),
+                ("PUT", Some(payload)) => Self::apply_headers(self.agent.put(&url), &token)
+                    .header("Content-Type", "application/json")
+                    .send_json(payload),
+                _ => {
+                    return Err(Error::Forge(format!("unsupported REST call {method} {path}")));
+                }
+            };
+            let mut response = call_result.map_err(|err| Error::Http(err.to_string()))?;
 
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let err_body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("{method} {path} failed with HTTP {status}: {err_body}")));
+            let status = response.status().as_u16();
+            if self.invalidate_on_unauthorized(status, attempt) {
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                let err_body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+                return Err(Error::Forge(format!("{method} {path} failed with HTTP {status}: {err_body}")));
+            }
+
+            return response
+                .body_mut()
+                .read_json::<Resp>()
+                .map_err(|err| Error::Forge(format!("{method} {path} returned invalid JSON: {err}")));
         }
-
-        response
-            .body_mut()
-            .read_json::<Resp>()
-            .map_err(|err| Error::Forge(format!("{method} {path} returned invalid JSON: {err}")))
+        Err(Error::Forge(format!("{method} {path} failed after token refresh")))
     }
 
-    fn rest_put_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-        self.apply_headers(self.agent.put(&format!("{}{path}", self.rest_base_url)))
+    fn put_head_guarded_path(
+        &self,
+        path: &str,
+        payload: &serde_json::Value,
+        moved_status: Option<u16>,
+    ) -> Result<HeadGuarded> {
+        let url = format!("{}{path}", self.rest_base_url);
+        for attempt in 0..2_u8 {
+            let token = self.bearer_token()?;
+            let mut response = Self::apply_headers(self.agent.put(&url), &token)
+                .send_json(payload)
+                .map_err(|err| Error::Http(err.to_string()))?;
+            let status = response.status().as_u16();
+            if self.invalidate_on_unauthorized(status, attempt) {
+                continue;
+            }
+            if (200..300).contains(&status) {
+                return Ok(HeadGuarded::Applied);
+            }
+            if moved_status == Some(status) {
+                return Ok(HeadGuarded::HeadMoved);
+            }
+            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Forge(format!("PUT {path} failed with HTTP {status}: {body}")));
+        }
+        Err(Error::Forge(format!("PUT {path} failed after token refresh")))
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
         let payload = serde_json::json!({ "query": query, "variables": variables });
-        let mut response = self
-            .apply_headers(self.agent.post(&self.graphql_url))
-            .header("Content-Type", "application/json")
-            .send_json(&payload)
-            .map_err(|err| Error::Http(err.to_string()))?;
+        for attempt in 0..2_u8 {
+            let token = self.bearer_token()?;
+            let mut response = Self::apply_headers(self.agent.post(&self.graphql_url), &token)
+                .header("Content-Type", "application/json")
+                .send_json(&payload)
+                .map_err(|err| Error::Http(err.to_string()))?;
 
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let err_body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("GraphQL request failed with HTTP {status}: {err_body}")));
+            let status = response.status().as_u16();
+            if self.invalidate_on_unauthorized(status, attempt) {
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                let err_body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+                return Err(Error::Forge(format!("GraphQL request failed with HTTP {status}: {err_body}")));
+            }
+
+            let envelope: GraphQlEnvelope<Resp> = response
+                .body_mut()
+                .read_json()
+                .map_err(|err| Error::Forge(format!("invalid GraphQL JSON response: {err}")))?;
+
+            if let Some(errors) = envelope.errors
+                && !errors.is_empty()
+            {
+                let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
+                return Err(Error::Forge(format!("GraphQL errors: {}", joined.join("; "))));
+            }
+
+            return envelope.data.ok_or_else(|| Error::Forge("GraphQL response had no `data` field".to_owned()));
         }
-
-        let envelope: GraphQlEnvelope<Resp> = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Forge(format!("invalid GraphQL JSON response: {err}")))?;
-
-        if let Some(errors) = envelope.errors
-            && !errors.is_empty()
-        {
-            let joined: Vec<String> = errors.into_iter().map(|e| e.message).collect();
-            return Err(Error::Forge(format!("GraphQL errors: {}", joined.join("; "))));
-        }
-
-        envelope.data.ok_or_else(|| Error::Forge("GraphQL response had no `data` field".to_owned()))
+        Err(Error::Forge("GraphQL request failed after token refresh".to_owned()))
     }
 }
 
@@ -373,19 +492,59 @@ impl IssueTracker for GitHubAdapter {
         self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
-    fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()> {
+    fn stage(&self, id: &IssueId) -> Result<IssueStageState> {
         let number = Self::require_github_number(id)?;
-        for skipped in [EgregoreLabel::Bypass, EgregoreLabel::Triage, EgregoreLabel::UnderSpecified] {
-            self.remove_label(number, skipped.name())?;
+        let raw: RestIssueState = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
+        let events = self.list_issue_events(number)?;
+        let labels: Vec<String> = raw.labels.into_iter().map(|label| label.name).collect();
+        if raw.state.eq_ignore_ascii_case("closed") {
+            let actor = events.iter().rev().find(|event| event.event == "closed").and_then(|event| event.actor.clone());
+            let previous_stage = events
+                .iter()
+                .rev()
+                .filter(|event| event.event == "labeled")
+                .filter_map(|event| event.label.as_deref().and_then(stage_from_label_name))
+                .next();
+            return Ok(IssueStageState { stage: Stage::Closed, actor, previous_stage });
         }
-        self.add_labels(number, &[EgregoreLabel::Implementation.name()])?;
-        self.post_comment(number, note)
+        let stage = Stage::from_labels(labels.iter().map(String::as_str))
+            .ok_or_else(|| Error::Tracker(format!("issue {}#{number} carries no egregore stage label", self.repo)))?;
+        let target_label = stage.label().map(EgregoreLabel::name);
+        let actor = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "labeled" && event.label.as_deref() == target_label)
+            .and_then(|event| event.actor.clone());
+        let previous_stage = previous_stage_from_rest(stage, &labels, &events);
+        Ok(IssueStageState { stage, actor, previous_stage })
     }
 
-    fn refuse_label(&self, id: &IssueId, label: EgregoreLabel, note: &str) -> Result<()> {
+    fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
-        self.remove_label(number, label.name())?;
-        self.post_comment(number, note)
+        let target_label = stage.label();
+        let mut removed = Vec::new();
+        for label in EgregoreLabel::STAGE_LABELS {
+            if Some(label) != target_label && self.remove_label_if_present(number, label.name())? {
+                removed.push(label.name().to_owned());
+            }
+        }
+        match target_label {
+            Some(label) => {
+                self.add_labels(number, &[label.name()])?;
+                Ok(IssueTransition::Labels { removed, added: vec![label.name().to_owned()] })
+            }
+            None => {
+                self.update_issue(number, &serde_json::json!({ "state": "closed" }))?;
+                Ok(IssueTransition::Labels { removed, added: Vec::new() })
+            }
+        }
+    }
+
+    fn revert_stage(&self, id: &IssueId, to: Stage, note: &str) -> Result<IssueTransition> {
+        let number = Self::require_github_number(id)?;
+        let transition = self.set_stage(id, to)?;
+        self.post_comment(number, note)?;
+        Ok(transition)
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
@@ -411,10 +570,12 @@ impl IssueTracker for GitHubAdapter {
               }
             }
         ";
+        let open_labels: Vec<&str> =
+            Stage::OPEN.into_iter().filter_map(|stage| stage.label().map(EgregoreLabel::name)).collect();
         let variables = serde_json::json!({
             "owner": self.repo.owner,
             "name": self.repo.name,
-            "labels": IssueStage::ALL.map(|stage| stage.label().name()),
+            "labels": open_labels,
         });
         let data: GraphQlOpenIssuesData = self.graphql(query, &variables)?;
         let nodes = data.repository.map(|r| r.issues.nodes).unwrap_or_default();
@@ -422,11 +583,13 @@ impl IssueTracker for GitHubAdapter {
             .into_iter()
             .filter_map(|node| {
                 let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
-                let stage = IssueStage::from_labels(labels.iter().map(String::as_str))?;
+                let stage = Stage::from_labels(labels.iter().map(String::as_str))?;
                 let priority = Priority::from_labels(labels.iter().map(String::as_str));
                 let open_blockers = self.open_blocker_names(node.blocked_by);
+                let previous_stage =
+                    previous_stage_from_graphql(stage, &labels, &node.labeled.nodes, &node.unlabeled.nodes);
                 let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes);
-                let marked_ready_by = last_ready_marker(&label_actors);
+                let stage_actor = stage.label().and_then(|label| last_label_applier(&label_actors, label.name()));
                 Some(QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitHub(node.number),
@@ -438,7 +601,8 @@ impl IssueTracker for GitHubAdapter {
                     created_at: node.created_at,
                     branch_hint: None,
                     open_blockers,
-                    marked_ready_by,
+                    stage_actor,
+                    previous_stage,
                     label_actors,
                 })
             })
@@ -531,9 +695,24 @@ impl CodeForge for GitHubAdapter {
         &self.repo
     }
 
+    fn authenticated_actor(&self) -> Result<AuthenticatedActor> {
+        match &self.auth {
+            GitHubAuth::App(provider) => Ok(AuthenticatedActor { login: provider.bot_login()?, is_bot: true }),
+            GitHubAuth::Static(_) => {
+                let user: RestAuthenticatedUser = self.rest_json("GET", "/user", Option::<&()>::None)?;
+                Ok(AuthenticatedActor { login: user.login, is_bot: user.kind.eq_ignore_ascii_case("Bot") })
+            }
+        }
+    }
+
+    fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()> {
+        self.post_comment(number, body)
+    }
+
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
         let path = format!("/repos/{}/{}/pulls/{number}", self.repo.owner, self.repo.name);
         let raw: RestPullRequest = self.rest_json("GET", &path, Option::<&()>::None)?;
+        let origin = raw.origin();
         Ok(PullRequest {
             node_id: raw.node_id,
             number: raw.number,
@@ -544,6 +723,7 @@ impl CodeForge for GitHubAdapter {
             base_ref: raw.base.ref_name,
             base_sha: raw.base.sha,
             author: raw.user.login,
+            origin,
             labels: raw.labels.into_iter().map(|l| l.name).collect(),
             auto_merge_enabled: raw.auto_merge.is_some(),
         })
@@ -656,13 +836,13 @@ impl CodeForge for GitHubAdapter {
     fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/merge", self.repo_path());
         let payload = serde_json::json!({ "sha": head_sha, "merge_method": rest_merge_method(method) });
-        crate::put_head_guarded(self.rest_put_request(&path), &path, &payload, Some(409))
+        self.put_head_guarded_path(&path, &payload, Some(409))
     }
 
     fn update_pull_request_branch(&self, number: u64, expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/update-branch", self.repo_path());
         let payload = serde_json::json!({ "expected_head_sha": expected_head_sha });
-        crate::put_head_guarded(self.rest_put_request(&path), &path, &payload, Some(422))
+        self.put_head_guarded_path(&path, &payload, Some(422))
     }
 
     fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
@@ -690,7 +870,7 @@ impl CodeForge for GitHubAdapter {
                     commits(last: 1) {
                       nodes {
                         commit {
-                          status { contexts { context state description } }
+                          status { contexts { context state description creator { __typename login } } }
                           checkSuites(last: 20) {
                             nodes {
                               status
@@ -752,10 +932,15 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
-        let path = format!("/repos/{}/{}/commits/{sha}/status?per_page=100", self.repo.owner, self.repo.name);
-        let combined: RestCombinedStatus = self.rest_json("GET", &path, Option::<&()>::None)?;
-        Ok(combined.statuses.into_iter().find(|status| status.context == context).map(|status| CommitStatus {
-            verdict: StatusVerdict { state: status.state, description: status.description.unwrap_or_default() },
+        // The plural endpoint returns statuses newest-first with creator metadata; the singular `/status` omits creator.
+        let path = format!("/repos/{}/{}/commits/{sha}/statuses?per_page=100", self.repo.owner, self.repo.name);
+        let statuses: Vec<RestCommitStatus> = self.rest_json("GET", &path, Option::<&()>::None)?;
+        Ok(statuses.into_iter().find(|status| status.context == context).map(|status| CommitStatus {
+            verdict: StatusVerdict {
+                state: status.state,
+                description: status.description.unwrap_or_default(),
+                creator: status.creator.map(|actor| actor.login),
+            },
             target_url: status.target_url.unwrap_or_default(),
         }))
     }
@@ -1013,21 +1198,28 @@ impl GitHubAdapter {
     /// Reads `path` as JSON, or `None` when GitHub answers 404.
     fn rest_get_optional<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Option<T>> {
         let url = format!("{}{path}", self.rest_base_url);
-        let mut response =
-            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 404 {
-            return Ok(None);
+        for attempt in 0..2_u8 {
+            let token = self.bearer_token()?;
+            let mut response =
+                Self::apply_headers(self.agent.get(&url), &token).call().map_err(|err| Error::Http(err.to_string()))?;
+            let status = response.status().as_u16();
+            if self.invalidate_on_unauthorized(status, attempt) {
+                continue;
+            }
+            if status == 404 {
+                return Ok(None);
+            }
+            if !(200..300).contains(&status) {
+                let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+                return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
+            }
+            let parsed = response
+                .body_mut()
+                .read_json()
+                .map_err(|err| Error::Forge(format!("GET {path} returned invalid JSON: {err}")))?;
+            return Ok(Some(parsed));
         }
-        if !(200..300).contains(&status) {
-            let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
-        }
-        let parsed = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Forge(format!("GET {path} returned invalid JSON: {err}")))?;
-        Ok(Some(parsed))
+        Err(Error::Forge(format!("GET {path} failed after token refresh")))
     }
 
     fn repo_path(&self) -> String {
@@ -1190,6 +1382,7 @@ fn parse_graphql_review_triage(commit: &GraphQlPrHeadCommit) -> Option<StatusVer
     contexts.iter().find(|ctx| ctx.context == REVIEW_TRIAGE).map(|ctx| StatusVerdict {
         state: ctx.state.to_ascii_lowercase(),
         description: ctx.description.clone().unwrap_or_default(),
+        creator: ctx.creator.clone().map(|actor| rest_login(Some(actor))),
     })
 }
 #[derive(Debug, Deserialize)]
@@ -1272,7 +1465,7 @@ struct GraphQlComment {
     author: Option<GraphQlActor>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GraphQlActor {
     #[serde(rename = "__typename")]
     typename: Option<String>,
@@ -1372,18 +1565,27 @@ struct RestPermission {
     permission: String,
 }
 
-/// Latest status per context on a commit; GitHub drops older statuses under the same context.
-#[derive(Debug, Deserialize)]
-struct RestCombinedStatus {
-    statuses: Vec<RestCommitStatus>,
-}
-
 #[derive(Debug, Deserialize)]
 struct RestCommitStatus {
     context: String,
     state: String,
     description: Option<String>,
     target_url: Option<String>,
+    #[serde(default)]
+    creator: Option<RestLogin>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestAuthenticatedUser {
+    login: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestIssueState {
+    state: String,
+    labels: Vec<NamedNode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1396,6 +1598,24 @@ struct RestGitRef {
     sha: String,
     #[serde(rename = "ref")]
     ref_name: String,
+    /// `null` when the fork behind a pull request was deleted.
+    #[serde(default)]
+    repo: Option<RestRepoId>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestRepoId {
+    id: u64,
+}
+
+impl RestPullRequest {
+    /// Treats a head without a known repository as a fork, so a deleted fork still needs the review label.
+    fn origin(&self) -> PullRequestOrigin {
+        match (&self.head.repo, &self.base.repo) {
+            (Some(head), Some(base)) if head.id == base.id => PullRequestOrigin::SameRepository,
+            _ => PullRequestOrigin::Fork,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1620,12 +1840,49 @@ fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> 
     latest
 }
 
-/// Returns who last applied `egregore:implementation`.
-fn last_ready_marker(label_actors: &[LabelActor]) -> Option<String> {
+/// Returns who last applied `label`.
+fn last_label_applier(label_actors: &[LabelActor], label: &str) -> Option<String> {
     label_actors
         .iter()
-        .find(|seen| seen.label == EgregoreLabel::Implementation.name() && seen.change == LabelChangeKind::Added)
+        .find(|seen| seen.label == label && seen.change == LabelChangeKind::Added)
         .map(|seen| seen.actor.clone())
+}
+
+fn stage_from_label_name(label: &str) -> Option<Stage> {
+    Stage::OPEN.into_iter().find(|stage| stage.label().map(EgregoreLabel::name) == Some(label))
+}
+
+fn previous_stage_from_present_labels(current: Stage, labels: &[String]) -> Option<Stage> {
+    labels.iter().filter_map(|label| stage_from_label_name(label)).filter(|&stage| stage != current).max()
+}
+
+fn previous_stage_from_rest(current: Stage, labels: &[String], events: &[IssueEvent]) -> Option<Stage> {
+    if let Some(stage) = previous_stage_from_present_labels(current, labels) {
+        return Some(stage);
+    }
+    events
+        .iter()
+        .rev()
+        .filter(|event| event.event == "labeled" || event.event == "unlabeled")
+        .filter_map(|event| event.label.as_deref().and_then(stage_from_label_name))
+        .find(|&stage| stage != current)
+}
+
+fn previous_stage_from_graphql(
+    current: Stage,
+    labels: &[String],
+    labeled: &[GraphQlLabelEvent],
+    unlabeled: &[GraphQlLabelEvent],
+) -> Option<Stage> {
+    if let Some(stage) = previous_stage_from_present_labels(current, labels) {
+        return Some(stage);
+    }
+    labeled
+        .iter()
+        .rev()
+        .chain(unlabeled.iter().rev())
+        .filter_map(|event| event.label.as_ref().and_then(|label| stage_from_label_name(&label.name)))
+        .find(|&stage| stage != current)
 }
 
 /// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is
@@ -1731,6 +1988,8 @@ struct GraphQlStatusContext {
     context: String,
     state: String,
     description: Option<String>,
+    #[serde(default)]
+    creator: Option<GraphQlActor>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1752,12 +2011,11 @@ struct GraphQlWorkflowRun {
 
 #[cfg(test)]
 mod tests {
-    use egregore_domain::ports::{LabelActor, LabelChangeKind};
-
-    use egregore_domain::ports::HeadCi;
+    use egregore_domain::labels::EgregoreLabel;
+    use egregore_domain::ports::{HeadCi, LabelActor, LabelChangeKind};
 
     use super::{
-        GraphQlLabelEvent, GraphQlPrHeadCommit, last_ready_marker, latest_label_actors, parse_graphql_head_ci,
+        GraphQlLabelEvent, GraphQlPrHeadCommit, last_label_applier, latest_label_actors, parse_graphql_head_ci,
     };
 
     /// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
@@ -1866,7 +2124,11 @@ mod tests {
             events(&[("egregore:implementation", "User", "mallory"), ("egregore:implementation", "User", "xarillian")]);
         let unlabeled = events(&[("egregore:implementation", "User", "mallory")]);
 
-        assert_eq!(last_ready_marker(&latest_label_actors(labeled, unlabeled)).as_deref(), Some("xarillian"));
-        assert_eq!(last_ready_marker(&[]), None);
+        assert_eq!(
+            last_label_applier(&latest_label_actors(labeled, unlabeled), EgregoreLabel::Implementation.name())
+                .as_deref(),
+            Some("xarillian")
+        );
+        assert_eq!(last_label_applier(&[], EgregoreLabel::Implementation.name()), None);
     }
 }

@@ -15,7 +15,7 @@ use egregore_domain::daemon::slots::Slots;
 use egregore_domain::daemon::world::{
     HARNESS_LABEL, Observed, PassOverlay, ProjectWorld, ResourceSet, WorldView, is_busy_status,
 };
-use egregore_domain::daemon::{DaemonConfig, DispatchPlan, IssueStage, QueuedIssue, WaitingIssue};
+use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, Stage, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use egregore_domain::error::{Error, Result};
@@ -278,8 +278,11 @@ pub fn run_pass_with_context(
     mirror::commit_activity(deps, &observed.ledger, &overlay)?;
     for project in &observed.snapshot.projects {
         if let Observed::Fresh(issues) = &project.issues {
-            for issue in issues.iter().filter(|issue| issue.stage == IssueStage::Ready) {
-                if let Some(marked_ready_by) = issue.untrusted_ready_marker() {
+            for issue in issues
+                .iter()
+                .filter(|issue| issue.stage == Stage::Ready && !view.is_issue_reverted(&issue.repo, &issue.issue_id))
+            {
+                if let Some(marked_ready_by) = issue.untrusted_ready_marker(&project.maintainer, project.tracker) {
                     deps.log.record(&DaemonEvent::IssueSkipped {
                         repo: &issue.repo,
                         issue_id: &issue.issue_id,
@@ -832,7 +835,7 @@ impl IssueKickoff<'_> {
 mod tests {
     use std::path::Path;
 
-    use egregore_domain::daemon::{IssueStage, QueuedIssue};
+    use egregore_domain::daemon::{QueuedIssue, Stage};
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{IssueId, RepoId};
 
@@ -842,7 +845,7 @@ mod tests {
         QueuedIssue {
             repo: RepoId::parse("acme/factory").expect("slug"),
             issue_id: IssueId::GitHub(12),
-            stage: IssueStage::Ready,
+            stage: Stage::Ready,
             title: "Add a flag".to_owned(),
             priority: Priority::Unset,
             issue_type: None,
@@ -850,7 +853,8 @@ mod tests {
             created_at: "2026-12-07T00:00:00Z".to_owned(),
             branch_hint: None,
             open_blockers: Vec::new(),
-            marked_ready_by: None,
+            stage_actor: None,
+            previous_stage: None,
             label_actors: Vec::new(),
         }
     }

@@ -88,6 +88,7 @@ One note per `egregore` command.
 - [[resolve]]: The command an implementing agent runs to close an issue it found already solved.
 - [[ask, decisions, and answer]]: How agents ask the maintainer for a decision and how the answer returns to them.
 - [[update]]: Reinstalls the running egregore binary from the newest origin/main commit.
+- [[token]]: Prints a GitHub App installation token for the agent identity, or answers git as a credential helper.
 
 ### Daemon
 

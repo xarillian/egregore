@@ -16,23 +16,24 @@ pub enum EgregoreLabel {
     Implementation,
     InProgress,
     Review,
-    Bypass,
     Duplicate,
     AwaitingDecision,
 }
 
 impl EgregoreLabel {
     /// All standardized `egregore:*` labels in canonical order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Triage,
         Self::UnderSpecified,
         Self::Implementation,
         Self::InProgress,
         Self::Review,
-        Self::Bypass,
         Self::Duplicate,
         Self::AwaitingDecision,
     ];
+
+    /// Mutually exclusive stage labels on label-backed trackers (GitHub and GitLab).
+    pub const STAGE_LABELS: [Self; 4] = [Self::Triage, Self::UnderSpecified, Self::Implementation, Self::InProgress];
 
     /// Returns the GitHub label name.
     #[must_use]
@@ -43,7 +44,6 @@ impl EgregoreLabel {
             Self::Implementation => "egregore:implementation",
             Self::InProgress => "egregore:in-progress",
             Self::Review => "egregore:review",
-            Self::Bypass => "egregore:bypass",
             Self::Duplicate => "egregore:duplicate",
             Self::AwaitingDecision => "egregore:awaiting-decision",
         }
@@ -53,7 +53,7 @@ impl EgregoreLabel {
     #[must_use]
     pub const fn color(self) -> &'static str {
         match self {
-            Self::Triage | Self::Implementation | Self::UnderSpecified | Self::Bypass => "ffffff",
+            Self::Triage | Self::Implementation | Self::UnderSpecified => "ffffff",
             Self::InProgress => "1d76db",
             Self::Review => "5319e7",
             Self::Duplicate => "cfd3d7",
@@ -70,9 +70,6 @@ impl EgregoreLabel {
             Self::Implementation => "Issue passes triage and is ready to be picked up by a free agent.",
             Self::InProgress => "Issue is claimed by an active worktree and agent.",
             Self::Review => "Runs review triage on the pull request head commit at maintainer request.",
-            Self::Bypass => {
-                "On an issue, the maintainer skips issue triage. On a pull request, the maintainer bypasses review."
-            }
             Self::Duplicate => "Issue was already solved on the default branch and closed without new work.",
             Self::AwaitingDecision => "Issue has a pending decision waiting for the maintainer.",
         }
@@ -207,7 +204,8 @@ mod tests {
     #[test]
     fn canonical_labels_have_unique_names_and_valid_colors() {
         let specs = canonical_labels();
-        assert_eq!(specs.len(), 12);
+        assert_eq!(specs.len(), 11);
+        assert_eq!(EgregoreLabel::from_name("egregore:bypass"), None);
 
         let names: HashSet<&str> = specs.iter().map(|spec| spec.name).collect();
         assert_eq!(names.len(), specs.len());

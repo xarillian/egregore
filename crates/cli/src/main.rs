@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,11 +17,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_adapters::daemon_log::{self, DaemonLogWriter};
 use egregore_adapters::email::ResendEmailAdapter;
-use egregore_adapters::git::LocalGit;
-use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::git::{LocalGit, egregore_credential_helper};
+use egregore_adapters::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::herdr::{AgentIdentityConfig, GitHubAppLaunchIdentity, HerdrAdapter, default_gh_config_dir};
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
@@ -46,8 +47,8 @@ use egregore_engine::daemon::{
 };
 use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
 use egregore_engine::doctor::{
-    CheckStatus, CredentialStatus, DoctorFinding, check_decision_models, check_demiurge_config, check_github_token,
-    run_doctor,
+    AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_agent_identity,
+    check_decision_models, check_demiurge_config, check_github_token, run_doctor,
 };
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
@@ -66,16 +67,18 @@ mod review;
 mod snag;
 mod spec;
 mod start;
+mod token;
 mod update;
 
 use decisions::{AnswerArgs, AskArgs, DecisionsArgs, handle_answer, handle_ask, handle_decisions};
-use github_token::{NO_GITHUB_TOKEN, github_token_source, require_github_token};
+use github_token::{NO_GITHUB_TOKEN, github_token_source, resolve_github_auth};
 use issue_label::{IssueLabelArgs, handle_issue_label};
 use projects::{ProjectScope, ProjectScopeArgs, chosen_projects};
 use resolve::{ResolveArgs, handle_resolve};
 use review::{ReviewArgs, handle_review};
 use snag::{ReportArgs, handle_report};
 use spec::{SpecAction, handle_spec};
+use token::{TokenArgs, handle_token};
 use update::handle_update;
 
 /// Package version and commit SHA embedded at build time.
@@ -190,6 +193,8 @@ enum Commands {
         #[arg(long)]
         ledger: Option<PathBuf>,
     },
+    /// Print a cached GitHub App installation token, or speak the git credential-helper protocol.
+    Token(TokenArgs),
     /// Synchronize forge labels and, for GitHub, the review triage merge rule and the reusable workflow caller stubs.
     Sync {
         /// Repository slug (`owner/repo`). Required unless `--workflows-only` is set.
@@ -207,6 +212,12 @@ enum Commands {
         /// Write only the GitHub workflow stubs without calling the forge.
         #[arg(long)]
         workflows_only: bool,
+        /// Environment variable holding a GitHub admin token for creating or updating branch rulesets.
+        #[arg(long)]
+        admin_token_env: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Verify `.agents/` configuration, guardrails, protected list, classifiers, triage secrets, and the merge rule.
     Diagnose {
@@ -398,13 +409,21 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Status { config, scope, ledger } => {
             handle_status(config.as_deref(), &scope.scope()?, ledger.as_deref())
         }
-        Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only } => {
+        Commands::Token(args) => handle_token(&args),
+        Commands::Sync { repo, repo_path, egregore_ref, labels_only, workflows_only, admin_token_env, config } => {
             let scope = match (labels_only, workflows_only) {
                 (true, _) => SyncScope::LabelsOnly,
                 (_, true) => SyncScope::WorkflowsOnly,
                 (false, false) => SyncScope::All,
             };
-            handle_sync(repo.as_deref(), &repo_path, &egregore_ref, scope)
+            handle_sync(&SyncRequest {
+                repo: repo.as_deref(),
+                repo_path: &repo_path,
+                egregore_ref: &egregore_ref,
+                scope,
+                admin_token_env: admin_token_env.as_deref(),
+                machine_config: config.as_deref(),
+            })
         }
         Commands::Diagnose { repo, repo_path, config } => {
             handle_diagnose(repo.as_deref(), &repo_path, config.as_deref())
@@ -494,7 +513,7 @@ fn handle_open(
     let forge = build_forge(&repo_id, &config)?;
     let body = fs::read_to_string(body_file)?;
     let base_branch = base.unwrap_or_else(|| config.default_branch.clone());
-    let git = LocalGit::for_forge(config.forge.kind);
+    let git = build_local_git(config.forge.kind, None);
     let connect = lint_model(None, None);
     let fallback = lint_fallback(None, None);
     let opened = create_pr(
@@ -511,15 +530,25 @@ fn handle_open(
     Ok(ExitCode::SUCCESS)
 }
 
-fn handle_sync(repo: Option<&str>, repo_path: &Path, egregore_ref: &str, scope: SyncScope) -> Result<ExitCode> {
+struct SyncRequest<'a> {
+    repo: Option<&'a str>,
+    repo_path: &'a Path,
+    egregore_ref: &'a str,
+    scope: SyncScope,
+    admin_token_env: Option<&'a str>,
+    machine_config: Option<&'a Path>,
+}
+
+fn handle_sync(req: &SyncRequest<'_>) -> Result<ExitCode> {
     let mut out = io::stdout().lock();
-    let config = ProjectConfig::load_or_default(repo_path)?;
-    if scope != SyncScope::WorkflowsOnly {
-        let slug = repo.ok_or_else(|| {
+    let config = ProjectConfig::load_or_default(req.repo_path)?;
+    let machine_cfg = load_optional_daemon_config(req.machine_config)?;
+    if req.scope != SyncScope::WorkflowsOnly {
+        let slug = req.repo.ok_or_else(|| {
             Error::Validation("--repo <owner/repo> is required unless --workflows-only is set".to_owned())
         })?;
         let repo_id = RepoId::parse(slug)?;
-        let forge = build_forge(&repo_id, &config)?;
+        let forge = build_forge_with_machine(&repo_id, &config, machine_cfg.as_ref())?;
         let report = sync_labels(forge.as_ref())?;
         writeln!(
             out,
@@ -528,13 +557,23 @@ fn handle_sync(repo: Option<&str>, repo_path: &Path, egregore_ref: &str, scope: 
             report.updated_labels.len(),
             report.unchanged_labels.len()
         )?;
-        if scope == SyncScope::All && config.forge.kind == ForgeKind::GitHub {
-            let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch)?;
-            writeln!(out, "Merge rule on {repo_id}: {}", describe_merge_rule(&outcome, &config.default_branch))?;
+        if req.scope == SyncScope::All && config.forge.kind == ForgeKind::GitHub {
+            if let Some(var_name) = req.admin_token_env {
+                let admin_token = read_explicit_token_env(var_name)?;
+                let admin_forge = GitHubAdapter::new(repo_id.clone(), admin_token);
+                let outcome = sync_merge_rule(&admin_forge, &config.default_branch)?;
+                writeln!(out, "Merge rule on {repo_id}: {}", describe_merge_rule(&outcome, &config.default_branch))?;
+            } else {
+                writeln!(
+                    out,
+                    "Merge rule on {repo_id}: skipped (pass --admin-token-env <VAR> with an admin token to create or \
+                     update rulesets)."
+                )?;
+            }
         }
     }
-    if scope != SyncScope::LabelsOnly {
-        let files = write_workflow_stubs(repo_path, egregore_ref, &config.triage.environment)?;
+    if req.scope != SyncScope::LabelsOnly {
+        let files = write_workflow_stubs(req.repo_path, req.egregore_ref, &config.triage.environment)?;
         for path in files {
             writeln!(out, "Wrote {}", path.display())?;
         }
@@ -542,16 +581,35 @@ fn handle_sync(repo: Option<&str>, repo_path: &Path, egregore_ref: &str, scope: 
     Ok(ExitCode::SUCCESS)
 }
 
+fn read_explicit_token_env(var_name: &str) -> Result<String> {
+    env::var(var_name)
+        .ok()
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty())
+        .ok_or_else(|| Error::Config(format!("--admin-token-env `{var_name}` is unset or empty")))
+}
+
 fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<&Path>) -> Result<ExitCode> {
     let project_config = ProjectConfig::load_from_repo(repo_path).ok();
-    let forge = diagnose_forge(repo, project_config.as_ref());
-    let mut findings = match &forge {
-        Ok(forge) => run_doctor(repo_path, Ok(forge.as_ref())),
-        Err(reason) => run_doctor(repo_path, Err(reason)),
+    let machine_cfg_res = load_optional_daemon_config(machine_config);
+    let machine_cfg = machine_cfg_res.as_ref().ok().and_then(Option::as_ref);
+    let forge = diagnose_forge(repo, project_config.as_ref(), machine_cfg);
+    let forge_ref = match &forge {
+        Ok(forge) => Ok(forge.as_ref()),
+        Err(reason) => Err(reason.as_str()),
     };
-    let token_source = github_token_source().map(|source| source.to_string());
+    let mut findings = run_doctor(repo_path, forge_ref);
+    let github_app_check = validate_github_app_for_diagnose(machine_cfg);
+    let token_source = match &github_app_check {
+        Ok(Some(detail)) => Some(format!("[github_app] ({detail})")),
+        Ok(None) | Err(_) => github_token_source().map(|source| source.to_string()),
+    };
     findings.push(check_github_token(token_source.as_deref().ok_or(NO_GITHUB_TOKEN)));
-    findings.extend(diagnose_decision_models(machine_config, project_config.as_ref()));
+    if let Some(cfg) = project_config.as_ref() {
+        let identity = AgentIdentityCheck { github_app: github_app_check, linear_auth: linear_identity_mode() };
+        findings.push(check_agent_identity(cfg, forge_ref, &identity));
+    }
+    findings.extend(diagnose_decision_models(&machine_cfg_res, project_config.as_ref()));
     let mut out = io::stdout().lock();
     let mut all_passed = true;
     for finding in &findings {
@@ -566,6 +624,15 @@ fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<
         writeln!(out, "[{badge}] {:<20} {}", finding.check, finding.detail)?;
     }
     Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+fn validate_github_app_for_diagnose(machine: Option<&DaemonConfig>) -> std::result::Result<Option<String>, String> {
+    let Some(app_cfg) = machine.and_then(|cfg| cfg.github_app.as_ref()) else {
+        return Ok(None);
+    };
+    GitHubAppTokenProvider::from_config(app_cfg)
+        .map(|_| Some(format!("app {}, installation {}", app_cfg.app_id, app_cfg.installation_id)))
+        .map_err(|err| err.to_string())
 }
 
 fn handle_tally(ledger_path: Option<&Path>) -> Result<ExitCode> {
@@ -699,7 +766,7 @@ fn run_lint_command(
     machine_config: Option<&Path>,
 ) -> Result<ExitCode> {
     let config = ProjectConfig::load_from_repo(repo_path)?;
-    let git = LocalGit::for_forge(config.forge.kind);
+    let git = build_local_git(config.forge.kind, None);
     let connect = lint_model(flag, machine_config);
     let fallback = lint_fallback(flag, machine_config);
     let outcome = run_lints(&LintDeps { git: &git, connect: &connect, fallback: &fallback }, &config, repo_path, base)?;
@@ -925,21 +992,54 @@ pub(crate) fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonCon
     DaemonConfig::load(&cfg_path)
 }
 
-fn open_projects(entries: &[ProjectEntry]) -> Result<Vec<OwnedProject>> {
+fn open_projects(entries: &[ProjectEntry], daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
+    let github_auth = daemon_cfg.github_app.as_ref().map(|cfg| resolve_github_auth(Some(cfg))).transpose()?;
     let mut owned = Vec::with_capacity(entries.len());
     for entry in entries {
         let repo = RepoId::parse(&entry.repo)?;
         let proj_cfg = ProjectConfig::load_from_repo(&entry.path)?;
-        let forge = build_forge(&repo, &proj_cfg)?;
-        let tracker = build_tracker(&repo, &proj_cfg)?;
+        let forge = build_forge_with_auth(&repo, &proj_cfg, github_auth.as_ref())?;
+        let tracker = build_tracker_with_auth(&repo, &proj_cfg, github_auth.as_ref())?;
         owned.push(OwnedProject { repo, path: entry.path.clone(), config: proj_cfg, forge, tracker });
     }
     Ok(owned)
 }
 
+pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
+    let github_app = match &daemon_cfg.github_app {
+        Some(app_cfg) => {
+            let provider = Arc::new(GitHubAppTokenProvider::from_config(app_cfg)?);
+            Some(GitHubAppLaunchIdentity {
+                gh_config_dir: default_gh_config_dir()?,
+                egregore_bin: env::current_exe()?,
+                config_path: config_path.map(Path::to_path_buf),
+                token_provider: Some(provider),
+            })
+        }
+        None => None,
+    };
+    let identity = AgentIdentityConfig {
+        github_app,
+        linear_oauth: linear_identity_mode() == LinearIdentityMode::OAuthClientCredentials,
+    };
+    Ok(HerdrAdapter::default().with_agent_identity(identity))
+}
+
+pub(crate) fn build_local_git(forge_kind: ForgeKind, config_path: Option<&Path>) -> LocalGit {
+    let git = LocalGit::for_forge(forge_kind);
+    if forge_kind != ForgeKind::GitHub {
+        return git;
+    }
+    let has_app = load_optional_daemon_config(config_path).ok().flatten().is_some_and(|cfg| cfg.github_app.is_some());
+    if has_app && let Ok(bin) = env::current_exe() {
+        return git.with_credential_helper(egregore_credential_helper(&bin, config_path));
+    }
+    git
+}
+
 fn handle_status(config_path: Option<&Path>, scope: &ProjectScope, ledger_path: Option<&Path>) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
-    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?, &daemon_cfg)?;
     let ledger = open_ledger(ledger_path)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let worktrees = LocalWorktreeManager;
@@ -963,10 +1063,10 @@ pub(crate) fn handle_run(
     ledger_path: Option<&Path>,
 ) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
-    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?, &daemon_cfg)?;
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
-    let launcher = HerdrAdapter::default();
+    let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let start_dir = env::current_dir()?;
     let discord_reader = daemon_cfg
@@ -1023,8 +1123,35 @@ pub(crate) fn now_epoch_secs() -> u64 {
 }
 
 fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeForge>> {
+    let machine = load_optional_daemon_config(None).ok().flatten();
+    build_forge_with_machine(repo_id, config, machine.as_ref())
+}
+
+fn build_forge_with_machine(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    machine: Option<&DaemonConfig>,
+) -> Result<Box<dyn CodeForge>> {
+    let auth = match config.forge.kind {
+        ForgeKind::GitHub => Some(resolve_github_auth(machine.and_then(|m| m.github_app.as_ref()))?),
+        ForgeKind::GitLab => None,
+    };
+    build_forge_with_auth(repo_id, config, auth.as_ref())
+}
+
+fn build_forge_with_auth(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    github_auth: Option<&GitHubAuth>,
+) -> Result<Box<dyn CodeForge>> {
     match config.forge.kind {
-        ForgeKind::GitHub => Ok(Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))),
+        ForgeKind::GitHub => {
+            let auth = match github_auth {
+                Some(auth) => auth.clone(),
+                None => resolve_github_auth(None)?,
+            };
+            Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth)))
+        }
         ForgeKind::GitLab => {
             Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?)))
         }
@@ -1032,8 +1159,27 @@ fn build_forge(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn CodeF
 }
 
 pub(crate) fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
+    let machine = load_optional_daemon_config(None).ok().flatten();
+    let auth = match config.tracker.kind {
+        TrackerKind::GitHub => Some(resolve_github_auth(machine.as_ref().and_then(|m| m.github_app.as_ref()))?),
+        TrackerKind::GitLab | TrackerKind::Linear => None,
+    };
+    build_tracker_with_auth(repo_id, config, auth.as_ref())
+}
+
+fn build_tracker_with_auth(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    github_auth: Option<&GitHubAuth>,
+) -> Result<Box<dyn IssueTracker>> {
     match config.tracker.kind {
-        TrackerKind::GitHub => Ok(Box::new(GitHubAdapter::new(repo_id.clone(), require_github_token()?))),
+        TrackerKind::GitHub => {
+            let auth = match github_auth {
+                Some(auth) => auth.clone(),
+                None => resolve_github_auth(None)?,
+            };
+            Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth)))
+        }
         TrackerKind::GitLab => {
             Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?)))
         }
@@ -1089,11 +1235,14 @@ fn build_manifest_classifier(classifier: &ClassifierConfig) -> Result<Option<Box
     }
 }
 
-fn diagnose_decision_models(machine_config: Option<&Path>, project: Option<&ProjectConfig>) -> Vec<DoctorFinding> {
+fn diagnose_decision_models(
+    machine_res: &Result<Option<DaemonConfig>>,
+    project: Option<&ProjectConfig>,
+) -> Vec<DoctorFinding> {
     let search_path = env::var_os("PATH");
     // run_doctor already reports a manifest that fails to load, so here it only leaves no backend to check.
     let backend = project.map(|cfg| cfg.classifier.backend);
-    match load_optional_daemon_config(machine_config) {
+    match machine_res {
         Ok(machine) => {
             let mut findings = check_decision_models(
                 Ok(machine.as_ref().and_then(|m| m.decision.as_ref())),
@@ -1133,11 +1282,12 @@ fn describe_merge_rule(outcome: &MergeRuleSync, branch: &str) -> String {
 fn diagnose_forge(
     repo: Option<&str>,
     config: Option<&ProjectConfig>,
+    machine: Option<&DaemonConfig>,
 ) -> std::result::Result<Box<dyn CodeForge>, String> {
     let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to read the repository on the forge".to_owned())?;
     let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;
     let config = config.ok_or_else(|| "project manifest failed to load".to_owned())?;
-    build_forge(&repo_id, config).map_err(|err| err.to_string())
+    build_forge_with_machine(&repo_id, config, machine).map_err(|err| err.to_string())
 }
 
 fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
@@ -1173,19 +1323,32 @@ fn require_typesafe_key() -> Result<String> {
         .ok_or_else(|| Error::Config("TYPESAFE_API_KEY must be set".to_owned()))
 }
 
-fn require_linear_auth() -> Result<LinearAuth> {
-    if let Ok(key) = env::var("LINEAR_API_KEY")
-        && !key.trim().is_empty()
-    {
-        return Ok(LinearAuth::ApiKey(key));
+fn linear_identity_mode() -> LinearIdentityMode {
+    let has_oauth = env::var("LINEAR_CLIENT_ID").ok().is_some_and(|id| !id.trim().is_empty())
+        && env::var("LINEAR_CLIENT_SECRET").ok().is_some_and(|secret| !secret.trim().is_empty());
+    if has_oauth {
+        return LinearIdentityMode::OAuthClientCredentials;
     }
+    if env::var("LINEAR_API_KEY").ok().is_some_and(|key| !key.trim().is_empty()) {
+        return LinearIdentityMode::PersonalApiKey;
+    }
+    LinearIdentityMode::Unconfigured
+}
+
+fn require_linear_auth() -> Result<LinearAuth> {
+    // Prefer client-credentials OAuth so Linear attributes agent actions to the app rather than a personal account.
     if let (Ok(id), Ok(secret)) = (env::var("LINEAR_CLIENT_ID"), env::var("LINEAR_CLIENT_SECRET"))
         && !id.trim().is_empty()
         && !secret.trim().is_empty()
     {
         return Ok(LinearAuth::oauth(id, secret));
     }
-    Err(Error::Config("LINEAR_API_KEY or LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET must be set".to_owned()))
+    if let Ok(key) = env::var("LINEAR_API_KEY")
+        && !key.trim().is_empty()
+    {
+        return Ok(LinearAuth::ApiKey(key));
+    }
+    Err(Error::Config("LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET (or LINEAR_API_KEY) must be set".to_owned()))
 }
 
 pub(crate) fn load_optional_daemon_config(path: Option<&Path>) -> Result<Option<DaemonConfig>> {

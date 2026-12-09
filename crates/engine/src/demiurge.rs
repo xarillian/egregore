@@ -366,8 +366,8 @@ watch_minutes = 15
         assert!(prompt.contains("Unstick a servitor only for a mechanical fault"), "{prompt}");
         assert!(prompt.contains("Never edit a servitor's worktree"), "{prompt}");
         assert!(prompt.contains("apply `egregore:triage`"), "{prompt}");
-        assert!(prompt.contains("Never apply `egregore:bypass`"), "{prompt}");
         assert!(prompt.contains("Never hand-apply `egregore:implementation`"), "{prompt}");
+        assert!(prompt.contains("Never approve a pull request"), "{prompt}");
         assert!(prompt.contains("Never merge a pull request"), "{prompt}");
         assert!(prompt.contains("Never push to a factory branch"), "{prompt}");
         assert!(prompt.contains("Never send a message to a person"), "{prompt}");

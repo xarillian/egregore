@@ -217,8 +217,10 @@ dependencies = [
 name = "egregore-adapters"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "egregore-domain",
  "jiff",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

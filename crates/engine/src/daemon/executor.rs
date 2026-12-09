@@ -9,7 +9,7 @@ use egregore_domain::daemon::comment_handover::{
 };
 use egregore_domain::daemon::conflict_handover::ConflictRepair;
 use egregore_domain::daemon::effect::{
-    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent, StackOutcome,
+    Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PriorApproval, PullRequestEvent, StackOutcome,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::stall::StallReport;
@@ -20,7 +20,7 @@ use egregore_domain::demiurge::{DEMIURGE_REPORT_INSTRUCTION, is_demiurge_termina
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId,
-    LaunchOutcome, ManagedWorktree, RepoId, RunRecord, TabNaming,
+    LaunchOutcome, ManagedWorktree, RepoId, RunRecord, Stage, TabNaming,
 };
 use egregore_domain::servitor::Servitor;
 
@@ -181,8 +181,15 @@ impl Executor<'_> {
             Effect::MergePullRequest { pr_number, head_sha, method } => {
                 self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method)?
             }
-            Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip } => {
-                self.update_branch(&intent.repo, *pr_number, head_sha, default_tip)?
+            Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip, was_approved } => {
+                let prior = if *was_approved { PriorApproval::Maintainer } else { PriorApproval::None };
+                self.update_branch(&intent.repo, *pr_number, head_sha, default_tip, prior)?
+            }
+            Effect::NotifyReapprovalNeeded { pr_number, old_head_sha, new_head_sha } => {
+                self.notify_reapproval_needed(&intent.repo, *pr_number, old_head_sha, new_head_sha)?
+            }
+            Effect::RevertReadyStage { issue_id, actor, target, note } => {
+                self.revert_ready_stage(&intent.repo, issue_id, actor, *target, note, overlay)?
             }
         };
         if applied == Applied::Done
@@ -549,7 +556,14 @@ impl Executor<'_> {
 
     /// Records the update before the forge's asynchronous merge lands, so a later pass can tell the agent once the new
     /// head shows.
-    fn update_branch(&self, repo: &RepoId, pr_number: u64, head_sha: &str, default_tip: &str) -> Outcome<Applied> {
+    fn update_branch(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        head_sha: &str,
+        default_tip: &str,
+        prior_approval: PriorApproval,
+    ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         match attempt("update pull request branch", project.forge.update_pull_request_branch(pr_number, head_sha))? {
             HeadGuarded::Applied => {
@@ -558,6 +572,7 @@ impl Executor<'_> {
                     old_head_sha: head_sha.to_owned(),
                     default_tip_sha: default_tip.to_owned(),
                     updated_at: self.now_epoch_secs,
+                    was_approved: prior_approval.is_maintainer(),
                 };
                 attempt("record branch update", self.deps.ledger.record_branch_update(repo, &update))?;
                 let default_branch = &project.config.default_branch;
@@ -566,6 +581,40 @@ impl Executor<'_> {
             }
             HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::BranchUpdate),
         }
+    }
+
+    fn notify_reapproval_needed(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        old_head_sha: &str,
+        new_head_sha: &str,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let default_branch = &project.config.default_branch;
+        let body = format!(
+            "Updating this branch with `{default_branch}` moved the head from `{old_head_sha}` to `{new_head_sha}`. \
+             Approvals cover one head commit, so this pull request needs a fresh maintainer approval before it can merge."
+        );
+        attempt("comment on pull request", project.forge.comment_on_pull_request(pr_number, &body))?;
+        self.log(&DaemonEvent::ReapprovalNotified { repo, pr_number, new_head_sha })?;
+        Ok(Applied::Done)
+    }
+
+    fn revert_ready_stage(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        actor: &str,
+        target: Stage,
+        note: &str,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let _transition = attempt("revert issue stage", project.tracker.revert_stage(issue_id, target, note))?;
+        overlay.revert_issue(repo, issue_id);
+        self.log(&DaemonEvent::IssueStageReverted { repo, issue_id, actor, target })?;
+        Ok(Applied::Done)
     }
 
     fn defer(&self, repo: &RepoId, pr_number: u64, head_sha: &str, step: QueueStep) -> Outcome<Applied> {
