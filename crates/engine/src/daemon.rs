@@ -913,7 +913,9 @@ mod tests {
 
         let prompt = kickoff(&issue, "").implement_prompt();
 
-        let decide = prompt.find("Make implementation choices yourself").expect("agent decides by default");
+        let decide = prompt
+            .find("Decide yourself every choice that meets the acceptance criteria without changing what the user gets")
+            .expect("agent decides by default");
         let ask = prompt
             .find("`egregore ask 12 --question ... --option ... --option ... --recommendation ... --context ...`")
             .expect("ask syntax");
@@ -922,10 +924,11 @@ mod tests {
             prompt.contains("Record each non-obvious choice and its reason in the pull request description."),
             "{prompt}"
         );
-        assert!(prompt.contains("ask only functional or product questions"), "{prompt}");
+        assert!(prompt.contains("need no permission"), "{prompt}");
+        assert!(prompt.contains("ask only about a genuine ambiguity"), "{prompt}");
         assert!(
             prompt
-                .contains("a choice about user-facing behavior, scope, or a trade-off the maintainer would care about"),
+                .contains("a requirement or review comment that admits two readings, where the readings produce different user-facing behavior"),
             "{prompt}"
         );
         assert!(prompt.contains("keep working on the parts it does not touch"), "{prompt}");

@@ -22,9 +22,9 @@ When the description ends in a Spec section, a spec agent wrote it as your pathw
 
 ## Decisions
 
-Make implementation choices yourself: internal structure, names, algorithms, error handling, tests, tooling, and any other choice that leaves user-facing behavior as the issue describes. Record each non-obvious choice and its reason in the pull request description.
+Decide yourself every choice that meets the acceptance criteria without changing what the user gets: internal structure, names, algorithms, error handling, tests, tooling, and approach. Record each non-obvious choice and its reason in the pull request description. The issue already authorizes the work it describes, so carrying it out, running verification such as tests or benchmarks, and choosing how to do it need no permission.
 
-Each question interrupts the maintainer, so ask only functional or product questions: a choice about user-facing behavior, scope, or a trade-off the maintainer would care about, which the issue, its `## Decided` section, and the repository's specification leave open or contradict. Ask when the question comes up, with `egregore ask {{issue_arg}} --question ... --option ... --option ... --recommendation ... --context ...`.
+Each question interrupts the maintainer, so ask only about a genuine ambiguity: a requirement or review comment that admits two readings, where the readings produce different user-facing behavior, give a responsibility to different components, or commit to a trade-off that is hard to reverse, and the issue, its `## Decided` section, and the repository's specification do not settle which reading is meant. A wrong guess there builds the wrong thing, while a wrong implementation choice is cheap to fix in review. Ask when the ambiguity comes up, with `egregore ask {{issue_arg}} --question ... --option ... --option ... --recommendation ... --context ...`.
 While the answer is pending, keep working on the parts it does not touch.
 
 ## Issue description
