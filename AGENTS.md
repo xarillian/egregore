@@ -27,6 +27,19 @@ Read [the specification](docs/egregore-spec/Egregore.md), an Obsidian vault with
 - Use comments only for non-obvious contracts, invariants, or rationale. Do not paraphrase what the code already states.
 - Use third-person declarative verbs in `///` doc comments (`Returns...`, `Checks...`) and imperative verbs in `//` implementation comments.
 
+# Writing issues
+
+An agent that writes an issue gives an accurate account of what is known and what is not, and leaves every decision to the maintainer.
+
+- State only what the maintainer said, what the code shows, and what was measured. Say which one each statement is.
+- Put every choice that cannot be traced to the maintainer's own words under "Open". Give the author's recommendation and what would change it.
+- Record a choice as decided only when the maintainer made it, and say where they said so.
+- Triage comes after the issue exists and belongs to the maintainer. Do not write an issue to pass it, to avoid a hold, or to satisfy a classifier.
+- Do not consult `.agents/classifiers/` or earlier triage feedback to write an issue.
+- Do not revise an issue from triage feedback unless the maintainer asks.
+
+The `issue-authoring` skill covers how to file. Draft in `.github/ISSUE_TEMPLATE/implementation-issue-template.md`.
+
 # Verification
 
 Run all checks after edits and before committing:

@@ -337,8 +337,7 @@ mod tests {
 
     use super::{parse_id_prefix, render_demiurge_prompt};
 
-    #[test]
-    fn render_demiurge_prompt_carries_duties_in_order_and_all_ac_instructions() {
+    fn rendered_prompt() -> String {
         let cfg = DaemonConfig::parse(
             r#"
 [[projects]]
@@ -353,7 +352,27 @@ watch_minutes = 15
         )
         .expect("cfg");
         let demiurge = cfg.demiurge.as_ref().expect("demiurge");
-        let prompt = render_demiurge_prompt(&cfg, demiurge);
+        render_demiurge_prompt(&cfg, demiurge)
+    }
+
+    #[test]
+    fn shape_issues_writes_by_issue_authoring_and_leaves_triage_to_the_operator() {
+        let prompt = rendered_prompt();
+
+        for issue_rule in [
+            "by `issue-authoring`",
+            "under \"Open\" with your recommendation",
+            "do not consult `.agents/classifiers/`",
+            "revise an issue from triage feedback only when the operator asks",
+        ] {
+            assert!(prompt.contains(issue_rule), "{prompt}");
+        }
+        assert!(!prompt.contains("until it passes"), "{prompt}");
+    }
+
+    #[test]
+    fn render_demiurge_prompt_carries_duties_in_order_and_all_ac_instructions() {
+        let prompt = rendered_prompt();
 
         let d1 = prompt.find("1. **Answer the operator.**").expect("duty 1");
         let d2 = prompt.find("2. **Decide what servitors report.**").expect("duty 2");

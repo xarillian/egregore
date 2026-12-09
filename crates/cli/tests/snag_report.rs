@@ -285,3 +285,14 @@ fn report_with_an_invalid_snags_repo_fails_before_recording() {
     assert!(!output.status.success(), "an invalid snags.repo is an error: {output:?}");
     assert!(!project.ledger().exists(), "nothing was recorded");
 }
+
+#[test]
+fn report_help_asks_for_observations_and_labels_the_hypothesis_as_inference() {
+    let output =
+        support::run(Command::new(env!("CARGO_BIN_EXE_egregore")).args(["report", "--help"])).expect("run egregore");
+
+    assert!(output.status.success(), "{output:?}");
+    let help = stdout(&output);
+    assert!(help.contains("What you observed"), "{help}");
+    assert!(help.contains("unverified inference"), "{help}");
+}
