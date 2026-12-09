@@ -4,7 +4,7 @@ tags: [egregore/configuration]
 ---
 # Local coding model
 
-The `pi` harness sends its model requests to the server at `LLAMA_BASE_URL`, which on TECHNICOLOR is a Strata server on port 8080. Egregore starts pi with `--model <model>` and `--thinking <effort>` from the routed model and effort, and leaves either flag out when it is blank. When a `[[strata]]` entry names the model, Egregore checks the server before every pi launch on it and starts the server when nothing listens. The launch steps are in [[Strata launch check]], and the RAM and speed figures are in [[Local model resources]]. See also [[Harnesses]] and [[Harness slots]].
+The `pi` harness sends its model requests to the server at `LLAMA_BASE_URL`, which on TECHNICOLOR is a Strata server on port 8080. Egregore starts pi with `--model <model>` and `--thinking <effort>` from the role pool entry's model and effort, and leaves either flag out when it is blank. When a `[[strata]]` entry names the model, Egregore checks the server before every pi launch on it and starts the server when nothing listens. The launch steps are in [[Strata launch check]], and the RAM and speed figures are in [[Local model resources]]. See also [[Harnesses]] and [[Harness slots]].
 
 ## Machine config
 
@@ -16,13 +16,14 @@ nighttime_slots = 1
 default_model = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs"
 default_effort = ""
 
-[[routing]]
-repo = "xarillian/egregore"
-label = "egregore:implementation"
+[[role_slots]]
+role = "implementation"
 harness = "pi"
-model = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs"
-effort = ""
+daytime_slots = 1
+nighttime_slots = 1
 ```
+
+The `implementation` entry takes the harness's `default_model`, so every implementing agent runs on the local model. See role pools in [[Harness slots]].
 
 `llama.cpp/` is the name of pi's provider for any local OpenAI-compatible server. The part after the slash is the model id that the server reports at `/v1/models`.
 

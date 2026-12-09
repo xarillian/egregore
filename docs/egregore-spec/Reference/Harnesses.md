@@ -10,14 +10,16 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 |---|---|---|
 | `claude` (Claude Code) | `--name` sets the session name | Default model fallback for the [[Demiurge]] is `fable`, then `opus` |
 | `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge |
-| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory, and passes the routed model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
+| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory, and passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
 
 ## What a harness config sets
 
-- `daytime_slots` and `nighttime_slots`, the number of agents it may run. See [[Usage optimization]] and [[Harness slots]].
+- `daytime_slots` and `nighttime_slots`, the number of agents it may run across every role. This is a hard ceiling that describes what the harness or the machine can carry, such as one Strata request slot or a subscription's rate limit. See [[Usage optimization]] and [[Harness slots]].
+- `default_model` and `default_effort`, which a role pool entry on the harness takes when it names no model or effort, and which every role uses when it has no `[[role_slots]]` entries.
 - `stall_minutes`, how long an agent may go without the step its stage expects. See [[Stall watch]].
-- Routing rules that map a repository, issue type, and label to a harness, model, and effort.
 - `default_cooldown_minutes`, how long Egregore avoids a harness after a rate limit. See [[Daemon pass]].
+
+Which harness, model, and effort an agent runs on comes from its role's pool, not from the harness. See role pools in [[Harness slots]] and [[Usage optimization]].
 
 A harness can also act as a decision model: `[classifier] backend = "harness"` runs a command several times and votes. See [[Project manifest]].
 
