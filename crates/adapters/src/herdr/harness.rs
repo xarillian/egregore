@@ -209,6 +209,9 @@ fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
     if !spec.model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), spec.model.clone()]);
     }
+    if !spec.effort.trim().is_empty() {
+        cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
+    }
     cmd.extend(["--name".to_owned(), spec.heading.clone(), spec.prompt.clone()]);
     cmd
 }
@@ -311,8 +314,31 @@ mod tests {
     }
 
     #[test]
-    fn claude_names_its_session_with_the_heading_before_the_prompt() {
+    fn claude_passes_model_and_effort_and_names_its_session_before_the_prompt() {
         let cmd = claude_command(&spec("claude", "opus"));
+
+        assert_eq!(
+            cmd,
+            [
+                "claude",
+                "--permission-mode",
+                "auto",
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "--name",
+                "(#86) Title",
+                "Implement #86"
+            ]
+        );
+    }
+
+    #[test]
+    fn claude_leaves_a_blank_effort_to_its_own_default() {
+        let blank = AgentLaunchSpec { effort: " ".to_owned(), ..spec("claude", "opus") };
+
+        let cmd = claude_command(&blank);
 
         assert_eq!(
             cmd,
