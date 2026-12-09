@@ -32,12 +32,13 @@ use support::{
     write_standard_classifiers,
 };
 
-/// Answers the issue read a launch makes for the kickoff prompt's description.
+/// Answers the issue reads of issue triage and of a launch's kickoff prompt.
 fn issue_read_response() -> String {
     serde_json::json!({ "data": { "repository": { "issue": {
         "number": 5,
         "title": "Work",
         "body": "Do the work.",
+        "status": { "name": "Todo" },
         "labels": { "nodes": [] },
         "blockedBy": { "nodes": [] },
         "comments": { "nodes": [] }
@@ -495,66 +496,70 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     )
     .expect("fake hc");
 
-    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
-        ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"bad\"") => (
-            200,
-            serde_json::json!({
-                "data": { "repository": { "pullRequests": { "nodes": [{
-                    "number": 106, "title": "Bad PR", "headRefOid": "sha-bad", "headRefName": "egregore/106",
-                    "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
-                }] } } }
-            })
-            .to_string(),
-        ),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"good\"") => (
-            200,
-            serde_json::json!({
-                "data": { "repository": { "pullRequests": { "nodes": [{
-                    "number": 200, "title": "Good PR", "headRefOid": "sha-good", "headRefName": "egregore/200",
-                    "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
-                }] } } }
-            })
-            .to_string(),
-        ),
-        ("GET", "/repos/acme/bad/commits/sha-bad/statuses?per_page=100") => (500, "{}".to_owned()),
-        ("GET", "/repos/acme/good/commits/sha-good/statuses?per_page=100") => (
-            200,
-            serde_json::json!([{
-                "context": "Review triage",
-                "state": "success",
-                "description": "Passed",
-                "target_url": "",
-                "creator": { "login": "github-actions[bot]" },
-                "created_at": "2026-12-04T00:00:00Z"
-            }])
-            .to_string(),
-        ),
-        ("POST", "/graphql") if req.body.contains("\"good\"") => (
-            200,
-            serde_json::json!({
-                "data": { "repository": { "issues": { "nodes": [{
-                    "number": 5, "title": "Ready good", "createdAt": "2026-12-02T00:00:00Z",
-                    "issueType": { "name": "Feature" },
-                    "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
-                    "blockedBy": { "nodes": [] }
-                }] } } }
-            })
-            .to_string(),
-        ),
-        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
-        ("DELETE", "/repos/acme/good/issues/5/labels/egregore%3Aimplementation") => (204, String::new()),
-        ("POST", "/repos/acme/good/issues/5/labels") => (200, "[]".to_owned()),
-        ("GET", p)
-            if p.contains("/pulls?state=closed")
-                || p.contains("/issues?state=closed")
-                || p.contains("/issues/comments") =>
-        {
-            (200, "[]".to_owned())
+    let server = MockServer::start(|req| {
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
         }
-        _ => (404, "{}".to_owned()),
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
+            ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"bad\"") => (
+                200,
+                serde_json::json!({
+                    "data": { "repository": { "pullRequests": { "nodes": [{
+                        "number": 106, "title": "Bad PR", "headRefOid": "sha-bad", "headRefName": "egregore/106",
+                        "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
+                    }] } } }
+                })
+                .to_string(),
+            ),
+            ("POST", "/graphql") if req.body.contains("pullRequests(") && req.body.contains("\"good\"") => (
+                200,
+                serde_json::json!({
+                    "data": { "repository": { "pullRequests": { "nodes": [{
+                        "number": 200, "title": "Good PR", "headRefOid": "sha-good", "headRefName": "egregore/200",
+                        "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
+                    }] } } }
+                })
+                .to_string(),
+            ),
+            ("GET", "/repos/acme/bad/commits/sha-bad/statuses?per_page=100") => (500, "{}".to_owned()),
+            ("GET", "/repos/acme/good/commits/sha-good/statuses?per_page=100") => (
+                200,
+                serde_json::json!([{
+                    "context": "Review triage",
+                    "state": "success",
+                    "description": "Passed",
+                    "target_url": "",
+                    "creator": { "login": "github-actions[bot]" },
+                    "created_at": "2026-12-04T00:00:00Z"
+                }])
+                .to_string(),
+            ),
+            ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
+                200,
+                serde_json::json!({
+                    "data": { "search": { "nodes": [{
+                        "number": 5, "title": "Ready good", "createdAt": "2026-12-02T00:00:00Z",
+                        "issueType": { "name": "Feature" },
+                        "status": { "name": "Todo" },
+                        "labels": { "nodes": [{ "name": "p1" }] },
+                        "blockedBy": { "nodes": [] }
+                    }] } }
+                })
+                .to_string(),
+            ),
+            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
+            ("GET", p)
+                if p.contains("/pulls?state=closed")
+                    || p.contains("/issues?state=closed")
+                    || p.contains("/issues/comments") =>
+            {
+                (200, "[]".to_owned())
+            }
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("mock");
 
@@ -597,7 +602,13 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor = FakeInhibitor::idle();
 
     let stderr = run_passes(&cfg, &projects, &deps, &mut inhibitor, 1, |_| {}, || None);
@@ -634,7 +645,7 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p)
             if p.contains("/pulls?state=closed")
                 || p.contains("/issues?state=closed")
@@ -662,8 +673,13 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     let ledger_release = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 1, None);
     let launcher_idle = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let log_release = RecordingLog::new();
-    let deps_release =
-        DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_idle, ledger: &ledger_release, log: &log_release };
+    let deps_release = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher_idle,
+        ledger: &ledger_release,
+        log: &log_release,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor_release = FakeInhibitor::held();
     let mut sleeps = Vec::new();
     run_passes(&cfg, &projects, &deps_release, &mut inhibitor_release, 2, |d| sleeps.push(d), || None);
@@ -677,7 +693,13 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     let ledger_hold = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 1, None);
     let launcher_busy = FaultyLauncher::new(vec![Ok(vec![active_terminal()])]);
     let log_hold = RecordingLog::new();
-    let deps_hold = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_busy, ledger: &ledger_hold, log: &log_hold };
+    let deps_hold = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher_busy,
+        ledger: &ledger_hold,
+        log: &log_hold,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor_hold = FakeInhibitor::idle();
     run_passes(&cfg, &projects, &deps_hold, &mut inhibitor_hold, 1, |_| {}, || None);
     assert!(inhibitor_hold.is_active(), "holds inhibitor when active terminals remain");
@@ -685,7 +707,13 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
     let ledger_ok = SqliteLedger::open_in_memory().expect("ledger");
     let launcher_flaky = FaultyLauncher::new(vec![Err(Error::Io(std::io::Error::other("hc down"))), Ok(Vec::new())]);
     let log_flaky = RecordingLog::new();
-    let deps_flaky = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_flaky, ledger: &ledger_ok, log: &log_flaky };
+    let deps_flaky = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher_flaky,
+        ledger: &ledger_ok,
+        log: &log_flaky,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor_unchanged = FakeInhibitor::held();
     run_passes(&cfg, &[], &deps_flaky, &mut inhibitor_unchanged, 2, |_| {}, || None);
     assert!(!inhibitor_unchanged.is_active(), "pass 2 released inhibitor once hc recovered");
@@ -704,7 +732,13 @@ fn loop_survives_digest_and_inhibitor_failures_and_retries_digest_next_pass() {
     let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = RecordingLog::new();
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let mut inhibitor = FakeInhibitor::failing();
     let fail_send = Arc::new(AtomicBool::new(true));
@@ -812,7 +846,13 @@ fn loop_survives_failed_wait_and_sleeps_remaining_interval() {
     let ledger_bad_wait = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 0, Some(2));
     let launcher_idle = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let log_1 = RecordingLog::new();
-    let deps_1 = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_idle, ledger: &ledger_bad_wait, log: &log_1 };
+    let deps_1 = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher_idle,
+        ledger: &ledger_bad_wait,
+        log: &log_1,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor_1 = FakeInhibitor::idle();
     let mut sleeps_1 = Vec::new();
     run_passes(&cfg_harness, &[], &deps_1, &mut inhibitor_1, 2, |d| sleeps_1.push(d), || None);
@@ -827,7 +867,13 @@ fn loop_survives_failed_wait_and_sleeps_remaining_interval() {
         Ok(Vec::new()),
     ]);
     let log_2 = RecordingLog::new();
-    let deps_2 = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_wait_fail, ledger: &ledger_ok, log: &log_2 };
+    let deps_2 = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher_wait_fail,
+        ledger: &ledger_ok,
+        log: &log_2,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor_2 = FakeInhibitor::idle();
     let mut sleeps_2 = Vec::new();
     run_passes(&cfg_plain, &[], &deps_2, &mut inhibitor_2, 2, |d| sleeps_2.push(d), || None);
@@ -842,7 +888,13 @@ fn loop_reports_daemon_log_failure_to_stderr_and_keeps_running() {
     let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = RecordingLog::failing_first_pass(2);
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor = FakeInhibitor::idle();
 
     let stderr = run_passes(&cfg, &[], &deps, &mut inhibitor, 2, |_| {}, || None);
@@ -870,7 +922,13 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
         })
     };
     let once_log = RecordingLog::new();
-    let once_deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &once_log };
+    let once_deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &once_log,
+        decision_model: &|_| Ok(None),
+    };
 
     run_once(&cfg, &[], &once_deps, &mut inhibitor, || 1_796_652_000, digest).expect("once pass succeeds");
 
@@ -883,7 +941,13 @@ fn a_failed_tab_naming_is_logged_without_failing_the_pass_or_skipping_the_digest
     assert_eq!(sent.lock().expect("lock").len(), 1, "the digest still goes out");
 
     let loop_log = RecordingLog::new();
-    let loop_deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &loop_log };
+    let loop_deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &loop_log,
+        decision_model: &|_| Ok(None),
+    };
 
     let stderr = run_passes(&cfg, &[], &loop_deps, &mut inhibitor, 1, |_| {}, || None);
 
@@ -900,7 +964,13 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
     let launcher = FaultyLauncher::new(vec![Err(Error::Io(std::io::Error::other("hc missing")))]);
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = RecordingLog::new();
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     let mut inhibitor = FakeInhibitor::idle();
 
     let err = run_once(&cfg, &[], &deps, &mut inhibitor, || 1_796_652_000, || None).expect_err("once fails on pass");
@@ -910,7 +980,13 @@ fn once_mode_exits_non_zero_on_pass_or_digest_failure() {
 
     let launcher_ok = FaultyLauncher::new(vec![Ok(Vec::new())]);
     let log_digest = RecordingLog::new();
-    let deps_digest = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher_ok, ledger: &ledger, log: &log_digest };
+    let deps_digest = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher_ok,
+        ledger: &ledger,
+        log: &log_digest,
+        decision_model: &|_| Ok(None),
+    };
     let fail_send = Arc::new(AtomicBool::new(true));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let err_digest = run_once(

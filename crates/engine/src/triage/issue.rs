@@ -7,18 +7,12 @@ use egregore_domain::error::Result;
 use egregore_domain::ports::{
     ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueTracker, LedgerStore, SentBackBy,
 };
+pub use egregore_domain::triage::IssueTriageOutcome;
 use egregore_domain::triage::blocker_note::blocker_note;
 use egregore_domain::triage::classifiers::{issue_choice_questions, load_issue_classifiers, score_issue_answers};
 use egregore_domain::triage::issue_rules::check_issue;
 
 use super::{VerdictRecord, record_verdict};
-
-/// Outcome of evaluating an issue against fixed readiness rules and classifiers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IssueTriageOutcome {
-    Ready,
-    NotReady(Vec<String>),
-}
 
 /// Evaluates `issue_id` against fixed rules and `.agents/classifiers/issues/*.yml`.
 ///

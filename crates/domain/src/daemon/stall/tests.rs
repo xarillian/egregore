@@ -292,6 +292,18 @@ fn an_implementing_agent_idle_past_its_window_without_a_pull_request_is_nudged_t
 }
 
 #[test]
+fn an_agent_whose_issue_is_in_review_is_watched_as_one_in_progress() {
+    let mut scene = Scene::implementing_agent("idle");
+    if let Observed::Fresh(issues) = &mut scene.project.issues {
+        issues[0].stage = Stage::InReview;
+    }
+
+    let intents = scene.intents();
+
+    assert_eq!(nudge(&intents).map(|(_, notice)| &notice.stall), Some(&Stall::NoPullRequest));
+}
+
+#[test]
 fn an_implementing_agent_with_an_open_pull_request_waits_on_ci_review_triage_and_the_maintainer() {
     let held = StatusVerdict {
         state: "failure".to_owned(),

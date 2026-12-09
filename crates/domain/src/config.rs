@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::ports::RepoId;
+use crate::ports::{RepoId, Stage};
 
 const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_MAX_DIFF_LINES: usize = 500;
@@ -178,6 +178,19 @@ impl TrackerKind {
             Self::GitLab => "gitlab",
             Self::Linear => "linear",
         }
+    }
+
+    /// Returns whether the daemon triages the tracker's offered issues itself when it picks them up. On GitHub an issue in
+    /// Todo is offered, and no ready stage exists between triage and claim.
+    #[must_use]
+    pub const fn triages_at_pickup(self) -> bool {
+        matches!(self, Self::GitHub)
+    }
+
+    /// Returns the stage at which the daemon picks an issue up: `Triage` where it triages at pickup, `Ready` elsewhere.
+    #[must_use]
+    pub const fn pickup_stage(self) -> Stage {
+        if self.triages_at_pickup() { Stage::Triage } else { Stage::Ready }
     }
 
     /// Parses a tracker kind string (`github`, `gitlab`, `linear`).

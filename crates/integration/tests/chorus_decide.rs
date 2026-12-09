@@ -17,7 +17,9 @@ use egregore_domain::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierQuestion, IssueId, RepoId,
 };
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+use support::{
+    ClassifierSet, MockServer, TempRepo, create_executable_script, github_status_reply, write_standard_classifiers,
+};
 
 const BOUNDED_ANSWER: &str = r#"{"answers":{"scope":{"choice":"bounded","probabilities":{"bounded":0.9,"unbounded":0.1}}},"usage":{"input_tokens":42,"output_tokens":0}}"#;
 
@@ -328,13 +330,17 @@ fn issue_triage_with_a_local_model_holds_the_issue_in_that_models_name() {
         &repo,
         r#"echo '{"answers":{"scope":{"choice":"unbounded","probabilities":{"bounded":0.4,"unbounded":0.6}}},"usage":{"input_tokens":7,"output_tokens":0}}'"#,
     ).expect("write fake chorus-decide");
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") => (200, issue_graphql()),
-        ("DELETE", "/repos/xarillian/work/issues/23/labels/egregore%3Atriage") => (204, String::new()),
-        ("POST", "/repos/xarillian/work/issues/23/labels") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/work/issues/23/comments?per_page=100") => (200, "[]".to_owned()),
-        ("POST", "/repos/xarillian/work/issues/23/comments") => (201, "{}".to_owned()),
-        _ => (404, "{}".to_owned()),
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (200, issue_graphql()),
+            ("POST", "/repos/xarillian/work/issues/23/labels") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/23/comments?per_page=100") => (200, "[]".to_owned()),
+            ("POST", "/repos/xarillian/work/issues/23/comments") => (201, "{}".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
     let tracker = GitHubAdapter::with_urls(
@@ -377,7 +383,8 @@ fn issue_graphql() -> String {
                     "title": "Rewrite the world",
                     "body": "# Description\n\nEverything, everywhere.",
                     "issueType": { "name": "Feature" },
-                    "labels": { "nodes": [{ "name": "egregore:triage" }] },
+                    "status": { "name": "Todo" },
+                    "labels": { "nodes": [] },
                     "blockedBy": { "nodes": [] },
                     "comments": { "nodes": [] }
                 }

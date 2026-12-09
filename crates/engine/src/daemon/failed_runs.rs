@@ -1,11 +1,9 @@
-//! Lines for failed triage workflow runs on tracked issues and pull requests, each logged once across passes. A run a
-//! later verdict superseded is recorded without a line.
+//! Lines for failed review triage workflow runs on tracked pull requests, each logged once across passes. A run a later
+//! verdict superseded is recorded without a line.
 
 use egregore_domain::config::ForgeKind;
 use egregore_domain::daemon::effect::{triage_run_key, triage_runs_unsupported_key};
-use egregore_domain::daemon::triage_runs::{
-    RunSubject, issue_verdict_after_run, run_subject, status_supersedes_run, verdict_on_run_head,
-};
+use egregore_domain::daemon::triage_runs::{run_pull_request, status_supersedes_run, verdict_on_run_head};
 use egregore_domain::daemon::world::{ProjectWorld, WorldSnapshot};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::Result;
@@ -14,8 +12,7 @@ use egregore_domain::ports::{CodeForge, FailedTriageRun, RepoId};
 use super::{DaemonDeps, ProjectHandle};
 use crate::merge_rule::REVIEW_TRIAGE;
 
-/// Logs each failed triage run in `snapshot` that ran for a tracked issue or pull request and that no earlier pass
-/// logged.
+/// Logs each failed triage run in `snapshot` that ran for a tracked pull request and that no earlier pass logged.
 ///
 /// A run that a later verdict superseded is recorded without a line. A run that matches nothing tracked, or whose
 /// supersession the daemon could not check, is left unrecorded, so a later pass can still decide it.
@@ -52,15 +49,14 @@ fn log_run_once(
 ) -> Result<()> {
     let repo = &project.repo;
     let open_prs = project.open_prs.as_ref().map_or(&[][..], Vec::as_slice);
-    let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
-    let Some(subject) = run_subject(run, open_prs, issues) else {
+    let Some(pr) = run_pull_request(run, open_prs) else {
         return Ok(());
     };
     let key = triage_run_key(repo, run.id);
     if deps.check(Some(repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
         return Ok(());
     }
-    match supersession(deps, forge, repo, run, subject)? {
+    match review_status_supersedes(deps, forge, repo, run)? {
         Supersession::Unknown => return Ok(()),
         Supersession::Superseded => {
             return deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs));
@@ -68,8 +64,8 @@ fn log_run_once(
         Supersession::Standing => {}
     }
     let error = first_error_line(deps, forge, repo, run.id)?;
-    let verdict = verdict_on_run_head(run, subject);
-    deps.log.record(&DaemonEvent::TriageRunFailed { repo, run, subject, error: error.as_deref(), verdict })?;
+    let verdict = verdict_on_run_head(run, pr);
+    deps.log.record(&DaemonEvent::TriageRunFailed { repo, run, pr, error: error.as_deref(), verdict })?;
     deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs))
 }
 
@@ -87,20 +83,7 @@ impl From<bool> for Supersession {
     }
 }
 
-/// Returns whether a later verdict covers `run`. A failed status read is logged.
-fn supersession(
-    deps: &DaemonDeps<'_>,
-    forge: &dyn CodeForge,
-    repo: &RepoId,
-    run: &FailedTriageRun,
-    subject: RunSubject<'_>,
-) -> Result<Supersession> {
-    match subject {
-        RunSubject::Issue(issue) => Ok(issue_verdict_after_run(issue, run).into()),
-        RunSubject::PullRequest(_) => review_status_supersedes(deps, forge, repo, run),
-    }
-}
-
+/// Returns whether a later `Review triage` status covers `run`. A failed status read is logged.
 fn review_status_supersedes(
     deps: &DaemonDeps<'_>,
     forge: &dyn CodeForge,

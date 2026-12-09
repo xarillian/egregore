@@ -124,7 +124,13 @@ impl Factory {
         );
         let ledger = self.ledger()?;
         let log = daemon_log_in(&self.repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass(&config, &projects, &deps, 14, NOW)?;
         Ok(())
     }
@@ -218,7 +224,7 @@ fn github(comments: GitHubComments, branch: Branch) -> std::io::Result<MockServe
             let nodes = if branch == Branch::WithPullRequest { vec![open_pull_request()] } else { Vec::new() };
             (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }

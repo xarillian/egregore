@@ -118,7 +118,13 @@ impl Factory {
             Duration::from_millis(20),
         );
         let log = daemon_log_in(&self.repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, policy, 14, NOW)?;
         Ok(())
     }
@@ -235,7 +241,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, github_open_pull_requests(&lock(&served)).to_string())
         }
-        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+        ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }

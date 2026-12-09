@@ -12,6 +12,7 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::Intent;
+use egregore_domain::daemon::issue_triage::IssueTriage;
 use egregore_domain::daemon::reconciler::{CiRepair, ClaimRelease, Dispatch, Reconciler, WorktreeCleanup};
 use egregore_domain::daemon::world::{CiBaseline, WorldDiff, WorldView};
 use egregore_domain::error::Result;
@@ -22,12 +23,13 @@ use support::{
     write_standard_classifiers,
 };
 
-/// Answers the issue read a launch makes for the kickoff prompt's description.
+/// Answers the issue reads of issue triage and of a launch's kickoff prompt.
 fn issue_read_response() -> String {
     serde_json::json!({ "data": { "repository": { "issue": {
         "number": 1,
         "title": "Work",
         "body": "Do the work.",
+        "status": { "name": "Todo" },
         "labels": { "nodes": [] },
         "blockedBy": { "nodes": [] },
         "comments": { "nodes": [] }
@@ -79,13 +81,14 @@ fn daemon_config_for(repos: &[(&str, &TempRepo)]) -> Result<DaemonConfig> {
     DaemonConfig::parse(&raw)
 }
 
-fn ready_issue_node(number: u64, title: &str) -> serde_json::Value {
+fn todo_issue_node(number: u64, title: &str) -> serde_json::Value {
     serde_json::json!({
         "number": number,
         "title": title,
         "createdAt": "2026-12-02T00:00:00Z",
         "issueType": { "name": "Feature" },
-        "labels": { "nodes": [{ "name": "p1" }, { "name": "egregore:implementation" }] },
+        "status": { "name": "Todo" },
+        "labels": { "nodes": [{ "name": "p1" }] },
         "blockedBy": { "nodes": [] }
     })
 }
@@ -112,28 +115,27 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
     let fail_claim = Arc::new(AtomicBool::new(true));
     let fail_claim_srv = Arc::clone(&fail_claim);
 
-    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
-        ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+    let server = MockServer::start(move |req| {
+        if req.body.contains("setIssueStatus") && fail_claim_srv.load(Ordering::Relaxed) {
+            return (500, r#"{"message":"claim outage"}"#.to_owned());
         }
-        ("POST", "/graphql") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [ready_issue_node(11, "Fix bug")] } } } })
-                .to_string(),
-        ),
-        ("DELETE", "/repos/acme/app/issues/11/labels/egregore%3Aimplementation") => (204, String::new()),
-        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
-        ("POST", "/repos/acme/app/issues/11/labels") => {
-            if fail_claim_srv.load(Ordering::Relaxed) {
-                (500, r#"{"message":"claim outage"}"#.to_owned())
-            } else {
-                (200, "[]".to_owned())
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
+            ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
+            ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
             }
+            ("POST", "/graphql") => (
+                200,
+                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(11, "Fix bug")] } } }).to_string(),
+            ),
+            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+            _ => (404, "{}".to_owned()),
         }
-        _ => (404, "{}".to_owned()),
     })
     .expect("mock");
 
@@ -154,7 +156,13 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
 
     {
         let ledger = SqliteLedger::open(&ledger_path).expect("open ledger");
-        let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &wt_mgr,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000).expect("pass 1 finishes");
         assert_eq!(summary.launched.len(), 1);
         // Mirror cursors do not advance for a project whose reconciler hit a failure.
@@ -165,7 +173,13 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
 
     {
         let reopened = SqliteLedger::open(&ledger_path).expect("reopen ledger");
-        let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &reopened, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &wt_mgr,
+            launcher: &launcher,
+            ledger: &reopened,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_060).expect("pass 2 recovers");
         assert!(summary.launched.is_empty(), "must not relaunch an already launched episode");
         assert!(reopened.load_project_mirror(&repo).expect("mirror").comments_cursor.is_some());
@@ -173,12 +187,11 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
 
     let launches = std::fs::read_to_string(work.path.join("hc_runs")).expect("hc runs");
     assert_eq!(launches.matches("--no-parent\n").count(), 1, "agent launched only once across restart: {launches}");
-    let claim_posts = server
-        .requests()
-        .into_iter()
-        .filter(|r| r.method == "POST" && r.path == "/repos/acme/app/issues/11/labels")
-        .count();
-    assert_eq!(claim_posts, 2, "claim retried on pass 2");
+    assert_eq!(
+        support::github_status_moves(&server.requests()),
+        [(11, "In progress".to_owned()), (11, "In progress".to_owned())],
+        "claim retried on pass 2"
+    );
 }
 
 #[test]
@@ -187,32 +200,35 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     let (_bare_good, work_good) = setup_repo("fault-good").expect("setup");
     let hc_bin = fake_hc(&work_good).expect("fake hc");
 
-    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => green_ci(),
-        ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+    let server = MockServer::start(|req| {
+        let claims_first_bad_issue = req.body.contains("setIssueStatus") && req.body.contains("\"I_1\"");
+        if claims_first_bad_issue {
+            return (500, "{}".to_owned());
         }
-        ("POST", "/graphql") if req.body.contains("\"bad\"") => (
-            200,
-            serde_json::json!({
-                "data": { "repository": { "issues": { "nodes": [ready_issue_node(1, "First"), ready_issue_node(2, "Second")] } } }
-            })
-            .to_string(),
-        ),
-        ("POST", "/graphql") if req.body.contains("\"good\"") => (
-            200,
-            serde_json::json!({
-                "data": { "repository": { "issues": { "nodes": [ready_issue_node(3, "Healthy")] } } }
-            })
-            .to_string(),
-        ),
-        ("DELETE", "/repos/acme/bad/issues/1/labels/egregore%3Aimplementation") => (500, "{}".to_owned()),
-        ("DELETE", "/repos/acme/good/issues/3/labels/egregore%3Aimplementation") => (204, String::new()),
-        ("POST", "/repos/acme/good/issues/3/labels") => (200, "[]".to_owned()),
-        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
-        _ => (404, "{}".to_owned()),
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
+            ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+            }
+            ("POST", "/graphql") if req.body.contains("repo:acme/bad ") => (
+                200,
+                serde_json::json!({
+                    "data": { "search": { "nodes": [todo_issue_node(1, "First"), todo_issue_node(2, "Second")] } }
+                })
+                .to_string(),
+            ),
+            ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
+                200,
+                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(3, "Healthy")] } } }).to_string(),
+            ),
+            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("mock");
 
@@ -242,7 +258,13 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let summary = run_pass(&cfg, &projects, &deps, 14, 1_700_000_000).expect("pass survives project failure");
     let launched_ids: Vec<_> =
@@ -312,7 +334,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
+            serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string(),
         ),
         ("GET", p) if p.contains("/issues/comments") => (200, "[]".to_owned()),
         ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
@@ -335,7 +357,13 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
     let log = daemon_log_in(&work.path).expect("log");
 
     let ledger1 = SqliteLedger::open_in_memory().expect("ledger1");
-    let deps1 = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger1, log: &log };
+    let deps1 = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger1,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     run_pass(&cfg, &projects, &deps1, 14, 1_700_000_000).expect("baseline pass");
     let baseline_requests: Vec<_> = server.requests().into_iter().map(|r| (r.method, r.path)).collect();
     assert!(
@@ -344,7 +372,13 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
     );
 
     let ledger2 = SqliteLedger::open_in_memory().expect("ledger2");
-    let deps2 = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger2, log: &log };
+    let deps2 = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger2,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
     run_pass_with(
         &cfg,
         &projects,
@@ -367,27 +401,24 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
     let hc_bin = fake_hc(&work_good).expect("fake hc");
 
     let server = MockServer::start(|req| {
-        match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
-        ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
         }
-        ("POST", "/graphql") if req.body.contains("\"good\"") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [ready_issue_node(5, "Survive")] } } } })
-                .to_string(),
-        ),
-        ("POST", "/graphql") => (
-            200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
-        ),
-        ("DELETE", "/repos/acme/good/issues/5/labels/egregore%3Aimplementation") => (204, String::new()),
-        ("POST", "/repos/acme/good/issues/5/labels") => (200, "[]".to_owned()),
-        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
-        _ => (404, "{}".to_owned()),
-    }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/repos/acme/bad/actions/runs?branch=main&per_page=20") => (500, "{}".to_owned()),
+            ("GET", "/repos/acme/good/actions/runs?branch=main&per_page=20") => green_ci(),
+            ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
+            ("POST", "/graphql") if req.body.contains("pullRequests(") => {
+                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
+            }
+            ("POST", "/graphql") if req.body.contains("repo:acme/good ") => (
+                200,
+                serde_json::json!({ "data": { "search": { "nodes": [todo_issue_node(5, "Survive")] } } }).to_string(),
+            ),
+            ("POST", "/graphql") => (200, serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string()),
+            ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("mock");
 
@@ -414,10 +445,17 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
     let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
-    let summary = run_pass_with(&cfg, &projects, &deps, &[&Dispatch], ReadPolicy::BestEffort, 14, 1_700_000_000)
-        .expect("best-effort pass completes");
+    let summary =
+        run_pass_with(&cfg, &projects, &deps, &[&IssueTriage, &Dispatch], ReadPolicy::BestEffort, 14, 1_700_000_000)
+            .expect("best-effort pass completes");
     assert_eq!(summary.launched.len(), 1);
     assert_eq!(summary.launched[0].issue.issue_id, IssueId::GitHub(5));
 
@@ -504,7 +542,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
             )
         }
         ("POST", "/graphql") => {
-            (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned())
+            (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned())
         }
         ("GET", p) if p.starts_with("/repos/acme/app/pulls?state=closed") => (
             200,
@@ -536,7 +574,13 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
     let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let diffs = Mutex::new(Vec::new());
     let recorder = DiffRecorder(&diffs);
@@ -659,35 +703,49 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     assert!(closed_mrs[0].merged);
 }
 
-#[test]
-fn claim_release_removes_stage_labels_from_closed_issues_once() {
-    let (_bare, work) = setup_repo("claim-release").expect("setup");
-    let hc_bin = fake_hc(&work).expect("fake hc");
-    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
-        ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
-        ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
-        }
-        ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
-        ("GET", "/repos/acme/app/issues?state=closed&labels=egregore%3Ain-progress&per_page=100") => (
+/// Answers a GitLab project whose issue 15 closed while it still carried `egregore:in-progress`.
+fn gitlab_with_closed_claimed_issue(req: &support::RecordedRequest) -> (u16, String) {
+    let Some(path) = req.path.strip_prefix("/api/v4/projects/acme%2Fapp") else {
+        return (404, "{}".to_owned());
+    };
+    match (req.method.as_str(), path) {
+        ("GET", p) if p.starts_with("/pipelines?") => (
+            200,
+            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-06T00:00:00Z" }])
+                .to_string(),
+        ),
+        ("GET", "/issues?state=closed&labels=egregore%3Ain-progress&per_page=100") => (
             200,
             serde_json::json!([{
-                "number": 15,
+                "iid": 15,
                 "closed_at": "2026-12-07T00:05:00Z",
-                "labels": [{ "name": "egregore:in-progress" }, { "name": "p1" }]
+                "labels": ["egregore:in-progress", "p1"]
             }])
             .to_string(),
         ),
-        ("GET", p) if p.contains("/issues?state=closed") => (200, "[]".to_owned()),
-        ("GET", p) if p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
-        ("DELETE", "/repos/acme/app/issues/15/labels/egregore%3Ain-progress") => (204, String::new()),
+        ("GET", p) if p.starts_with("/issues?") || p.starts_with("/merge_requests?") => (200, "[]".to_owned()),
+        ("PUT", "/issues/15") => (200, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
-    })
-    .expect("mock");
+    }
+}
+
+#[test]
+fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
+    let (_bare, work) = setup_repo("claim-release").expect("setup");
+    work.write(
+        ".agents/egregore.toml",
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"gitlab\"\n",
+    )
+    .expect("gitlab config");
+    let hc_bin = fake_hc(&work).expect("fake hc");
+    let server = MockServer::start(gitlab_with_closed_claimed_issue).expect("mock");
 
     let cfg = daemon_config_for(&[("acme/app", &work)]).expect("cfg");
-    let adapter = github_adapter("acme/app", &server).expect("adapter");
+    let adapter = GitLabAdapter::with_api_base(
+        RepoId::parse("acme/app").expect("repo"),
+        format!("{}/api/v4", server.base_url),
+        "glpat",
+    );
     let projects = [ProjectHandle {
         repo: RepoId::parse("acme/app").expect("repo"),
         path: work.path.clone(),
@@ -699,22 +757,29 @@ fn claim_release_removes_stage_labels_from_closed_issues_once() {
     let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     let first =
         run_pass_with(&cfg, &projects, &deps, &[&ClaimRelease], ReadPolicy::Strict, 14, 1_796_601_800).expect("pass 1");
-    assert_eq!(first.released_issues, vec![(RepoId::parse("acme/app").expect("repo"), IssueId::GitHub(15))]);
+    assert_eq!(first.released_issues, vec![(RepoId::parse("acme/app").expect("repo"), IssueId::GitLab(15))]);
 
     let second =
         run_pass_with(&cfg, &projects, &deps, &[&ClaimRelease], ReadPolicy::Strict, 14, 1_796_601_860).expect("pass 2");
     assert!(second.released_issues.is_empty(), "same closed event must only release once");
 
-    let deletes = server
+    let releases: Vec<_> = server
         .requests()
         .into_iter()
-        .filter(|r| r.method == "DELETE" && r.path == "/repos/acme/app/issues/15/labels/egregore%3Ain-progress")
-        .count();
-    assert_eq!(deletes, 1);
+        .filter(|r| r.method == "PUT" && r.path == "/api/v4/projects/acme%2Fapp/issues/15")
+        .map(|r| support::written_field(&r, "/remove_labels"))
+        .collect();
+    assert_eq!(releases, [Some("egregore:in-progress".to_owned())]);
 }
 
 fn label_event(label: &str, actor_type: &str, login: &str) -> serde_json::Value {
@@ -726,11 +791,11 @@ fn label_event(label: &str, actor_type: &str, login: &str) -> serde_json::Value 
 }
 
 #[test]
-fn a_label_issue_triage_changes_between_passes_is_logged_naming_who_changed_it() {
+fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed_it() {
     let (_bare, work) = setup_repo("observed-labels").expect("setup");
     let hc_bin = fake_hc(&work).expect("fake hc");
-    let triaged = Arc::new(AtomicBool::new(false));
-    let triaged_srv = Arc::clone(&triaged);
+    let reprioritised = Arc::new(AtomicBool::new(false));
+    let reprioritised_srv = Arc::clone(&reprioritised);
 
     let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
@@ -739,33 +804,27 @@ fn a_label_issue_triage_changes_between_passes_is_logged_naming_who_changed_it()
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
         }
         ("POST", "/graphql") => {
-            let (labels, labeled, unlabeled) = if triaged_srv.load(Ordering::Relaxed) {
+            let (labels, labeled, unlabeled) = if reprioritised_srv.load(Ordering::Relaxed) {
                 (
-                    vec![serde_json::json!({ "name": "egregore:under-specified" })],
-                    vec![
-                        label_event("egregore:triage", "User", "xarillian"),
-                        label_event("egregore:under-specified", "Bot", "github-actions"),
-                    ],
-                    vec![label_event("egregore:triage", "Bot", "github-actions")],
+                    vec![serde_json::json!({ "name": "p1" })],
+                    vec![label_event("p2", "User", "xarillian"), label_event("p1", "Bot", "github-actions")],
+                    vec![label_event("p2", "User", "xarillian")],
                 )
             } else {
-                (
-                    vec![serde_json::json!({ "name": "egregore:triage" })],
-                    vec![label_event("egregore:triage", "User", "xarillian")],
-                    Vec::new(),
-                )
+                (vec![serde_json::json!({ "name": "p2" })], vec![label_event("p2", "User", "xarillian")], Vec::new())
             };
             let issue = serde_json::json!({
                 "number": 12,
                 "title": "Add a flag",
                 "createdAt": "2026-12-02T00:00:00Z",
                 "issueType": null,
+                "status": { "name": "In progress" },
                 "labels": { "nodes": labels },
                 "blockedBy": { "nodes": [] },
                 "labeled": { "nodes": labeled },
                 "unlabeled": { "nodes": unlabeled }
             });
-            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [issue] } } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "nodes": [issue] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
     })
@@ -783,21 +842,24 @@ fn a_label_issue_triage_changes_between_passes_is_logged_naming_who_changed_it()
     let launcher = HerdrAdapter::with_bin(hc_bin, Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
-    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     run_pass(&cfg, &projects, &deps, 14, 1_700_000_000).expect("first pass");
     let first = logged_messages(&work.path).expect("daemon log");
-    triaged.store(true, Ordering::Relaxed);
+    reprioritised.store(true, Ordering::Relaxed);
     run_pass(&cfg, &projects, &deps, 14, 1_700_000_060).expect("second pass");
 
     let second: Vec<String> = logged_messages(&work.path).expect("daemon log").split_off(first.len());
-    assert!(!first.iter().any(|m| m.contains("egregore:triage")), "the first pass only records a baseline: {first:?}");
+    assert!(!first.iter().any(|m| m.contains("acme/app#12: p2")), "the first pass only records a baseline: {first:?}");
     assert_eq!(
         second[1..3],
-        [
-            "acme/app#12: egregore:triage removed by github-actions[bot].",
-            "acme/app#12: egregore:under-specified added by github-actions[bot].",
-        ],
+        ["acme/app#12: p2 removed by xarillian.", "acme/app#12: p1 added by github-actions[bot]."],
         "{second:?}"
     );
 }

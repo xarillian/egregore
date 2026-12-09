@@ -8,7 +8,10 @@ use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::LinearStates;
 use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
-use support::{ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
+use support::{
+    ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, github_status_moves, github_status_reply,
+    write_standard_classifiers,
+};
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -27,6 +30,16 @@ impl TriageRun {
     /// Returns whether any write to the tracker carried `needle`, such as the ready label or state.
     fn wrote(&self, needle: &str) -> bool {
         self.tracker_requests.iter().any(|r| r.method != "GET" && r.body.contains(needle))
+    }
+
+    /// Returns whether the run passed a GitHub issue as GitHub does: it lifts `egregore:under-specified` and leaves
+    /// the issue in Todo for the daemon to claim.
+    fn left_github_issue_in_todo(&self) -> bool {
+        let lifted = self
+            .tracker_requests
+            .iter()
+            .any(|r| r.method == "DELETE" && r.path.ends_with("/labels/egregore%3Aunder-specified"));
+        lifted && github_status_moves(&self.tracker_requests).is_empty()
     }
 
     fn classifier_states(&self) -> Vec<String> {
@@ -55,22 +68,28 @@ fn triage_github(blockers: &[u64]) -> TestResult<TriageRun> {
             "title": "Add sync command",
             "body": "# Description\n\nSync labels.",
             "issueType": { "name": "Feature" },
-            "labels": { "nodes": [{ "name": "egregore:triage" }, { "name": "egregore:under-specified" }] },
+            "status": { "name": "Todo" },
+            "labels": { "nodes": [{ "name": "egregore:under-specified" }] },
             "blockedBy": { "nodes": blocker_nodes },
             "comments": { "nodes": [] }
         } } }
     })
     .to_string();
-    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") => (200, issue.clone()),
-        ("DELETE", _) => (204, String::new()),
-        ("POST", "/repos/acme/app/issues/12/labels") => (200, "[]".to_owned()),
-        ("GET", "/repos/acme/app/issues/12/comments?per_page=100") => (
-            200,
-            serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }]).to_string(),
-        ),
-        ("PATCH", "/repos/acme/app/issues/comments/777") => (200, "{}".to_owned()),
-        _ => (404, "{}".to_owned()),
+    let server = MockServer::start(move |req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (200, issue.clone()),
+            ("DELETE", _) => (204, String::new()),
+            ("GET", "/repos/acme/app/issues/12/comments?per_page=100") => (
+                200,
+                serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }])
+                    .to_string(),
+            ),
+            ("PATCH", "/repos/acme/app/issues/comments/777") => (200, "{}".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
     })?;
     let tracker = GitHubAdapter::with_urls(
         RepoId::parse("acme/app")?,
@@ -179,7 +198,7 @@ fn github_pass_with_two_open_blockers_replaces_the_triage_comment_with_one_namin
     let run = triage_github(&[87, 47]).expect("triage runs");
 
     assert_eq!(run.outcome, IssueTriageOutcome::Ready);
-    assert!(run.wrote("egregore:implementation"));
+    assert!(run.left_github_issue_in_todo(), "{:?}", run.tracker_requests);
 
     let writes = run.comment_writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
@@ -194,7 +213,7 @@ fn github_pass_without_blockers_leaves_no_comment() {
     let run = triage_github(&[]).expect("triage runs");
 
     assert_eq!(run.outcome, IssueTriageOutcome::Ready);
-    assert!(run.wrote("egregore:implementation"));
+    assert!(run.left_github_issue_in_todo(), "{:?}", run.tracker_requests);
     assert!(run.comment_writes().is_empty());
 }
 

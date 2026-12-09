@@ -10,7 +10,6 @@ use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
-use crate::labels::EgregoreLabel;
 use crate::ports::{
     ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, RepoId, Stage,
 };
@@ -163,21 +162,22 @@ pub enum StackOutcome {
     Closed,
 }
 
-/// Pull request event that moves the stage labels of the issue it closes.
+/// Pull request event that moves the stage of the issue it closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PullRequestEvent {
     ClosedUnmerged,
     Reopened,
+    /// The pull request is open, so the issue's work waits for review.
+    AwaitsReview,
 }
 
-/// Stage labels to move on an issue because of an event on the pull request that closes it.
+/// Stage to move an issue to because of an event on the pull request that closes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LabelMove {
+pub struct StageMove {
     pub issue_id: IssueId,
     pub pr_number: u64,
     pub cause: PullRequestEvent,
-    pub removed: Vec<EgregoreLabel>,
-    pub added: Vec<EgregoreLabel>,
+    pub to: Stage,
 }
 
 /// Primitive port mutation executed by the daemon pass executor.
@@ -201,7 +201,11 @@ pub enum Effect {
         issue_id: IssueId,
         labels: Vec<String>,
     },
-    MoveIssueLabels(LabelMove),
+    MoveIssueStage(StageMove),
+    /// Runs issue triage on an offered issue the daemon would launch now.
+    TriageIssue {
+        issue_id: IssueId,
+    },
     RecordPause {
         failed_run_url: String,
     },
@@ -620,28 +624,22 @@ impl Intent {
         Self { repo, key: Some(key), effect: Effect::RemoveIssueLabels { issue_id: issue.id, labels: issue.labels } }
     }
 
-    /// Constructs the intent moving `issue_id`'s labels after `pr` closed unmerged, keyed by pull request and close
+    /// Constructs the intent moving `issue_id` to stage `to` after `pr` closed unmerged, keyed by pull request and close
     /// timestamp.
     #[must_use]
-    pub fn return_issue(
-        repo: RepoId,
-        issue_id: IssueId,
-        pr: &ClosedPullRequest,
-        removed: Vec<EgregoreLabel>,
-        added: Vec<EgregoreLabel>,
-    ) -> Self {
+    pub fn return_issue(repo: RepoId, issue_id: IssueId, pr: &ClosedPullRequest, to: Stage) -> Self {
         let key = EffectKey {
             kind: RETURN,
             subject: pr_subject(&repo, pr.number),
             event: format!("closed at {}", pr.closed_at_epoch_secs),
         };
         let cause = PullRequestEvent::ClosedUnmerged;
-        let effect = Effect::MoveIssueLabels(LabelMove { issue_id, pr_number: pr.number, cause, removed, added });
+        let effect = Effect::MoveIssueStage(StageMove { issue_id, pr_number: pr.number, cause, to });
         Self { repo, key: Some(key), effect }
     }
 
-    /// Constructs the intent moving `issue_id` back to `egregore:in-progress` after pull request `pr_number`
-    /// reopened, keyed by the count of `returns` the reopen undoes.
+    /// Constructs the intent moving `issue_id` back to `InProgress` after pull request `pr_number` reopened, keyed by
+    /// the count of `returns` the reopen undoes.
     ///
     /// Neither forge timestamps a reopen in its open pull request list, so the key names the latest return instead.
     #[must_use]
@@ -651,14 +649,32 @@ impl Intent {
             subject: pr_subject(&repo, pr_number),
             event: format!("after return {returns}"),
         };
-        let effect = Effect::MoveIssueLabels(LabelMove {
+        let effect = Effect::MoveIssueStage(StageMove {
             issue_id,
             pr_number,
             cause: PullRequestEvent::Reopened,
-            removed: vec![EgregoreLabel::Implementation],
-            added: vec![EgregoreLabel::InProgress],
+            to: Stage::InProgress,
         });
         Self { repo, key: Some(key), effect }
+    }
+
+    /// Constructs the unkeyed intent moving `issue_id` to `InReview` while pull request `pr_number` is open.
+    ///
+    /// It carries no key because it fires only while the issue is in progress, so the move itself ends it.
+    #[must_use]
+    pub fn review_issue(repo: RepoId, issue_id: IssueId, pr_number: u64) -> Self {
+        let cause = PullRequestEvent::AwaitsReview;
+        let effect = Effect::MoveIssueStage(StageMove { issue_id, pr_number, cause, to: Stage::InReview });
+        Self { repo, key: None, effect }
+    }
+
+    /// Constructs the unkeyed intent triaging the offered issue `issue_id`.
+    ///
+    /// It carries no key because triage moves the issue on: a pass claims an issue that passes, and a failing one leaves
+    /// the daemon's view. An issue offered again is triaged again.
+    #[must_use]
+    pub fn triage_issue(repo: RepoId, issue_id: IssueId) -> Self {
+        Self { repo, key: None, effect: Effect::TriageIssue { issue_id } }
     }
 }
 

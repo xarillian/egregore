@@ -79,15 +79,22 @@ fn assert_one_details_spec(description: &str) {
 fn a_github_spec_lands_collapsed_in_the_issue_body_and_a_blocked_spec_sends_the_issue_back() {
     let body = stored(DESCRIPTION);
     let served = Arc::clone(&body);
-    let github = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/repos/acme/app/issues/21") => (200, serde_json::json!({ "body": read(&served) }).to_string()),
-        ("PATCH", "/repos/acme/app/issues/21") => {
-            *served.lock().expect("description") = written_field(req, "/body").expect("body");
-            (200, "{}".to_owned())
+    let github = MockServer::start(move |req| {
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
         }
-        ("GET", "/repos/acme/app/issues/21/comments?per_page=100") => (200, "[]".to_owned()),
-        ("POST", "/repos/acme/app/issues/21/labels" | "/repos/acme/app/issues/21/comments") => (201, "{}".to_owned()),
-        _ => (404, "{}".to_owned()),
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/repos/acme/app/issues/21") => (200, serde_json::json!({ "body": read(&served) }).to_string()),
+            ("PATCH", "/repos/acme/app/issues/21") => {
+                *served.lock().expect("description") = written_field(req, "/body").expect("body");
+                (200, "{}".to_owned())
+            }
+            ("GET", "/repos/acme/app/issues/21/comments?per_page=100") => (200, "[]".to_owned()),
+            ("POST", "/repos/acme/app/issues/21/labels" | "/repos/acme/app/issues/21/comments") => {
+                (201, "{}".to_owned())
+            }
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
     let repo = RepoId::parse("acme/app").expect("repo");
@@ -99,12 +106,15 @@ fn a_github_spec_lands_collapsed_in_the_issue_body_and_a_blocked_spec_sends_the_
     assert_one_details_spec(&read(&body));
     assert!(ledger.spec_submitted(&repo, &IssueId::GitHub(21), 0).expect("ledger"));
     let requests = github.requests();
-    let deleted: Vec<&str> = requests.iter().filter(|r| r.method == "DELETE").map(|r| r.path.as_str()).collect();
-    assert!(deleted.iter().any(|p| p.ends_with("egregore%3Ain-progress")), "{deleted:?}");
+    assert_eq!(support::github_status_moves(&requests), [(21, "Backlog".to_owned())]);
+    assert!(
+        requests.iter().any(|r| r.path.ends_with("/issues/21/labels") && r.body.contains("egregore:under-specified")),
+        "the issue is marked under-specified"
+    );
     let comment =
         requests.iter().find(|r| r.path.ends_with("/issues/21/comments") && r.method == "POST").expect("comment");
     let comment = written_field(comment, "/body").expect("comment body");
-    assert!(comment.contains("The spec agent moved this issue to `egregore:under-specified`"), "{comment}");
+    assert!(comment.contains("The spec agent moved this issue to Backlog and `egregore:under-specified`"), "{comment}");
     assert!(comment.contains("- The flag's default contradicts the config schema."), "{comment}");
     assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "the watcher knows its own agent: {comment}");
     assert_eq!(requests.iter().filter(|r| r.method == "PATCH").count(), 2, "blocking writes no spec");
@@ -241,13 +251,14 @@ case "$cmd" in
 esac
 "#;
 
-fn github_issue_node(number: u64, stage_label: &str) -> serde_json::Value {
+fn github_issue_node(number: u64, status: &str) -> serde_json::Value {
     serde_json::json!({
         "number": number,
         "title": "Add a flag",
         "createdAt": "2026-12-02T00:00:00Z",
         "issueType": { "name": "Feature" },
-        "labels": { "nodes": [{ "name": "p1" }, { "name": stage_label }] },
+        "status": { "name": status },
+        "labels": { "nodes": [{ "name": "p1" }] },
         "blockedBy": { "nodes": [] }
     })
 }
@@ -273,19 +284,22 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     work.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
     create_executable_script(&work.path, "fake_hc.sh", FAKE_HC).expect("fake hc");
 
-    let stage = Arc::new(Mutex::new("egregore:implementation"));
+    let status = stored("Todo");
     let body = stored(DESCRIPTION);
-    let (stage_served, body_served) = (Arc::clone(&stage), Arc::clone(&body));
-    let github = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+    let (status_served, body_served) = (Arc::clone(&status), Arc::clone(&body));
+    let github = MockServer::start(move |req| {
+        if let Some(reply) = support::github_status_reply(req) {
+            if let Some((_, moved)) = support::github_status_moves(std::slice::from_ref(req)).pop() {
+                *status_served.lock().expect("status") = moved;
+            }
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?") || p.contains("/issues?state=closed") || p.contains("/issues/comments?") => {
-            (200, "[]".to_owned())
-        }
-        ("POST", "/repos/acme/app/issues/21/labels") => {
-            *stage_served.lock().expect("stage") = "egregore:in-progress";
             (200, "[]".to_owned())
         }
         ("GET", "/repos/acme/app/issues/21") => (200, serde_json::json!({ "body": read(&body_served) }).to_string()),
@@ -303,6 +317,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
                 "number": 21,
                 "title": "Add a flag",
                 "body": read(&body_served),
+                "status": { "name": read(&status_served) },
                 "labels": { "nodes": [] },
                 "blockedBy": { "nodes": [] },
                 "comments": { "nodes": [] }
@@ -310,11 +325,11 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
             .to_string(),
         ),
         ("POST", "/graphql") => {
-            let node = github_issue_node(21, *stage_served.lock().expect("stage"));
-            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [node] } } } }).to_string())
+            let node = github_issue_node(21, &read(&status_served));
+            (200, serde_json::json!({ "data": { "search": { "nodes": [node] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
-    })
+    }})
     .expect("github mock");
 
     let daemon_cfg = DaemonConfig::parse(&format!(
@@ -340,12 +355,18 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let ledger_path = work.path.join("ledger.db");
     let log = daemon_log_in(&work.path).expect("daemon log");
     let pass = |ledger: &SqliteLedger| {
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass")
     };
     let ledger = SqliteLedger::open(&ledger_path).expect("ledger");
 
-    // A ready issue goes to a spec agent, which claims it.
+    // A Todo issue passes triage and goes to a spec agent, which claims it.
     let first = pass(&ledger);
 
     assert_eq!(first.launched.len(), 1);
@@ -357,7 +378,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let cwd = |run: &str| run.lines().skip_while(|line| *line != "--cwd").nth(1).map(str::to_owned);
     let worktree = cwd(spec_run).expect("spec agent cwd");
     assert!(worktree.ends_with(".agents/worktrees/issue-21"), "{spec_run}");
-    assert_eq!(*stage.lock().expect("stage"), "egregore:in-progress");
+    assert_eq!(read(&status), "In progress");
     assert!(
         daemon_messages(&work)
             .expect("daemon log")

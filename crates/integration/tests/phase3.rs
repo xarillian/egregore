@@ -155,7 +155,7 @@ esac
         ),
         ("POST", "/graphql") => (
             200,
-            serde_json::json!({ "data": { "repository": { "issues": { "nodes": [] } } } }).to_string(),
+            serde_json::json!({ "data": { "search": { "nodes": [] } } }).to_string(),
         ),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -202,7 +202,13 @@ default_effort = "high"
         HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_repo.path).expect("daemon log");
-    let deps = DaemonDeps { worktrees: &wt_mgr, launcher: &launcher, ledger: &ledger, log: &log };
+    let deps = DaemonDeps {
+        worktrees: &wt_mgr,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
 
     // Pass 1 repairs PR #22 and leaves PR #21/#23/#24 alone.
     let first = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch).expect("pass 1");
@@ -241,41 +247,47 @@ fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
     let created_payload = std::sync::Arc::new(std::sync::Mutex::new(Option::<serde_json::Value>::None));
     let captured_ref = std::sync::Arc::clone(&created_payload);
 
-    let gh_server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/repos/xarillian/egregore/issues") => {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&req.body)
-                && let Ok(mut guard) = captured_ref.lock()
-            {
-                *guard = Some(parsed);
-            }
-            (201, serde_json::json!({ "number": 77 }).to_string())
+    let gh_server = MockServer::start(move |req| {
+        if let Some(reply) = support::github_status_reply(req) {
+            return reply;
         }
-        ("POST", "/graphql") => {
-            let captured = captured_ref.lock().ok().and_then(|g| g.clone()).expect("created issue json");
-            (
-                200,
-                serde_json::json!({
-                    "data": {
-                        "repository": {
-                            "issue": {
-                                "number": 77,
-                                "title": captured["title"],
-                                "body": captured["body"],
-                                "issueType": { "name": "Bug" },
-                                "labels": { "nodes": [{ "name": "egregore:triage" }, { "name": "snag:repair" }] },
-                                "blockedBy": { "nodes": [] },
-                                "comments": { "nodes": [] }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/repos/xarillian/egregore/issues") => {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&req.body)
+                    && let Ok(mut guard) = captured_ref.lock()
+                {
+                    *guard = Some(parsed);
+                }
+                (201, serde_json::json!({ "number": 77, "node_id": "I_77" }).to_string())
+            }
+            ("POST", "/graphql") => {
+                let captured = captured_ref.lock().ok().and_then(|g| g.clone()).expect("created issue json");
+                (
+                    200,
+                    serde_json::json!({
+                        "data": {
+                            "repository": {
+                                "issue": {
+                                    "number": 77,
+                                    "title": captured["title"],
+                                    "body": captured["body"],
+                                    "issueType": { "name": "Bug" },
+                                    "status": { "name": "Todo" },
+                                    "labels": { "nodes": [{ "name": "snag:repair" }] },
+                                    "blockedBy": { "nodes": [] },
+                                    "comments": { "nodes": [] }
+                                }
                             }
                         }
-                    }
-                })
-                .to_string(),
-            )
+                    })
+                    .to_string(),
+                )
+            }
+            ("DELETE", "/repos/xarillian/egregore/issues/77/labels/egregore%3Aunder-specified") => {
+                (204, "{}".to_owned())
+            }
+            _ => (404, "{}".to_owned()),
         }
-        ("DELETE", "/repos/xarillian/egregore/issues/77/labels/egregore%3Atriage")
-        | ("DELETE", "/repos/xarillian/egregore/issues/77/labels/egregore%3Aunder-specified") => (204, "{}".to_owned()),
-        ("POST", "/repos/xarillian/egregore/issues/77/labels") => (200, "[]".to_owned()),
-        _ => (404, "{}".to_owned()),
     })
     .expect("gh mock");
 
@@ -298,12 +310,14 @@ fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
     let first = report_snag(&ledger, Some(&tracker), &snag).expect("first snag");
     assert_eq!(first.created_issue, Some(IssueId::GitHub(77)));
     assert_eq!(first.record.occurrences, 1);
+    assert_eq!(support::github_status_moves(&gh_server.requests()), [(77, "Todo".to_owned())], "filed in Todo");
 
     // Repeating the same snag increments SQLite occurrences without filing a duplicate issue.
     let second = report_snag(&ledger, Some(&tracker), &snag).expect("repeat snag");
     assert_eq!(second.created_issue, None);
     assert_eq!(second.record.occurrences, 2);
     assert_eq!(second.record.github_issue_number, Some(77));
+    assert_eq!(support::github_status_moves(&gh_server.requests()).len(), 1, "the repeat files nothing");
 
     // Confirm generated snag issue passes issue triage readiness rules cleanly.
     let triage_outcome =

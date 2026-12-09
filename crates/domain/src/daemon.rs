@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::config::TrackerKind;
 use crate::daemon::slots::HoldReason;
 use crate::decision::DecisionConfig;
 use crate::demiurge::DemiurgeConfig;
@@ -19,11 +18,12 @@ pub use crate::ports::Stage;
 use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
 use crate::strata::{StrataModel, validate_entries};
 use crate::triage::issue_rules::IssueType;
-use crate::triage::label_gate::may_mark_ready_on;
+use crate::triage::label_gate::may_mark_ready;
 
 pub mod comment_handover;
 pub mod conflict_handover;
 pub mod effect;
+pub mod issue_triage;
 pub mod merge_queue;
 pub mod reconciler;
 pub mod slots;
@@ -303,7 +303,8 @@ pub struct QueuedIssue {
     pub created_at: String,
     pub branch_hint: Option<String>,
     pub open_blockers: Vec<String>,
-    /// Actor who last set `stage`, as REST names it (`github-actions[bot]` for a GitHub bot). `None` when unreported.
+    /// Actor who last set `stage`, as the tracker names it. `None` when unreported, as on GitHub, whose statuses keep
+    /// no history.
     pub stage_actor: Option<String>,
     /// Stage the issue held before `stage`, used to revert unauthorized moves to `Ready`.
     pub previous_stage: Option<Stage>,
@@ -317,13 +318,13 @@ impl QueuedIssue {
         self.branch_hint.clone().unwrap_or_else(|| comment_handover::issue_branch(&self.issue_id))
     }
 
-    /// Returns who moved the issue to `Ready` when that actor was neither `maintainer` nor issue triage for `tracker`.
+    /// Returns who moved the issue to `Ready` when that actor was not `maintainer`.
     #[must_use]
-    pub fn untrusted_ready_marker(&self, maintainer: &str, tracker: TrackerKind) -> Option<&str> {
+    pub fn untrusted_ready_marker(&self, maintainer: &str) -> Option<&str> {
         if self.stage != Stage::Ready {
             return None;
         }
-        self.stage_actor.as_deref().filter(|actor| !may_mark_ready_on(actor, maintainer, tracker))
+        self.stage_actor.as_deref().filter(|actor| !may_mark_ready(actor, maintainer))
     }
 }
 
@@ -662,7 +663,6 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::{ActiveHarnessState, DaemonConfig, QueuedIssue, Stage, select_next_dispatch};
-    use crate::config::TrackerKind;
     use crate::labels::Priority;
     use crate::ports::{IssueId, OpenPrCiStatus, RepoId};
     use crate::triage::issue_rules::IssueType;
@@ -670,7 +670,7 @@ mod tests {
     fn marked_ready_by(applier: Option<&str>) -> QueuedIssue {
         QueuedIssue {
             repo: RepoId::parse("xarillian/green").expect("repo"),
-            issue_id: IssueId::GitHub(12),
+            issue_id: IssueId::GitLab(12),
             stage: Stage::Ready,
             title: "Ready".into(),
             priority: Priority::Unset,
@@ -686,25 +686,18 @@ mod tests {
     }
 
     #[test]
-    fn only_someone_besides_the_owner_and_issue_triage_is_an_untrusted_ready_marker() {
+    fn anyone_besides_the_maintainer_is_an_untrusted_ready_marker() {
+        assert_eq!(marked_ready_by(Some("mallory")).untrusted_ready_marker("xarillian"), Some("mallory"));
         assert_eq!(
-            marked_ready_by(Some("mallory")).untrusted_ready_marker("xarillian", TrackerKind::GitHub),
-            Some("mallory")
-        );
-        assert_eq!(
-            marked_ready_by(Some("egregore-servitor[bot]")).untrusted_ready_marker("xarillian", TrackerKind::GitHub),
+            marked_ready_by(Some("egregore-servitor[bot]")).untrusted_ready_marker("xarillian"),
             Some("egregore-servitor[bot]")
         );
-        assert_eq!(marked_ready_by(Some("xarillian")).untrusted_ready_marker("xarillian", TrackerKind::GitHub), None);
         assert_eq!(
-            marked_ready_by(Some("github-actions[bot]")).untrusted_ready_marker("xarillian", TrackerKind::GitHub),
-            None
-        );
-        assert_eq!(
-            marked_ready_by(Some("github-actions[bot]")).untrusted_ready_marker("xarillian", TrackerKind::Linear),
+            marked_ready_by(Some("github-actions[bot]")).untrusted_ready_marker("xarillian"),
             Some("github-actions[bot]")
         );
-        assert_eq!(marked_ready_by(None).untrusted_ready_marker("xarillian", TrackerKind::GitHub), None);
+        assert_eq!(marked_ready_by(Some("xarillian")).untrusted_ready_marker("xarillian"), None);
+        assert_eq!(marked_ready_by(None).untrusted_ready_marker("xarillian"), None);
     }
 
     #[test]
@@ -902,7 +895,7 @@ effort = "low"
     }
 
     #[test]
-    fn an_issue_stage_comes_from_its_lifecycle_label_and_the_latest_stage_wins() {
+    fn a_gitlab_issue_stage_comes_from_its_lifecycle_label_and_the_latest_stage_wins() {
         assert_eq!(Stage::from_labels(["p1", "egregore:triage"]), Some(Stage::Triage));
         assert_eq!(Stage::from_labels(["egregore:under-specified"]), Some(Stage::UnderSpecified));
         assert_eq!(Stage::from_labels(["egregore:implementation", "egregore:in-progress"]), Some(Stage::InProgress));

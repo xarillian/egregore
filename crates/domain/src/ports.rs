@@ -15,8 +15,10 @@ use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
-use crate::triage::label_gate::ISSUE_TRIAGE_LOGIN;
 use crate::triage::review_rules::{CheckConclusion, HoldReason, SignOff};
+
+/// The login GitHub gives review triage, which posts its status with a workflow's `GITHUB_TOKEN`.
+const REVIEW_TRIAGE_LOGIN: &str = "github-actions[bot]";
 
 /// Validated `owner/repo` identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -145,17 +147,21 @@ pub enum Stage {
     UnderSpecified,
     Ready,
     InProgress,
+    /// The issue's pull request waits for review. Only GitHub holds this stage, as its `In review` status.
+    InReview,
     Closed,
 }
 
 impl Stage {
     /// Open lifecycle stages ordered from earliest to latest.
-    pub const OPEN: [Self; 4] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress];
+    pub const OPEN: [Self; 5] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress, Self::InReview];
 
     /// All lifecycle stages ordered from earliest to latest.
-    pub const ALL: [Self; 5] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress, Self::Closed];
+    pub const ALL: [Self; 6] =
+        [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress, Self::InReview, Self::Closed];
 
-    /// Returns the `egregore:*` label matching this stage on label-backed trackers, or `None` for `Closed`.
+    /// Returns the `egregore:*` label matching this stage on label-backed trackers, or `None` for a stage no label
+    /// carries (`InReview` and `Closed`).
     #[must_use]
     pub const fn label(self) -> Option<EgregoreLabel> {
         match self {
@@ -163,7 +169,7 @@ impl Stage {
             Self::UnderSpecified => Some(EgregoreLabel::UnderSpecified),
             Self::Ready => Some(EgregoreLabel::Implementation),
             Self::InProgress => Some(EgregoreLabel::InProgress),
-            Self::Closed => None,
+            Self::InReview | Self::Closed => None,
         }
     }
 
@@ -175,8 +181,15 @@ impl Stage {
             Self::UnderSpecified => "under-specified",
             Self::Ready => "ready",
             Self::InProgress => "in-progress",
+            Self::InReview => "in-review",
             Self::Closed => "closed",
         }
+    }
+
+    /// Returns whether an agent holds the issue: it is in progress, or its pull request waits for review.
+    #[must_use]
+    pub const fn is_claimed(self) -> bool {
+        matches!(self, Self::InProgress | Self::InReview)
     }
 
     /// Returns the latest open stage named in `labels`, or `None` when none carries a stage label.
@@ -188,14 +201,6 @@ impl Stage {
             })
             .max()
     }
-}
-
-/// Current lifecycle stage of an issue, who last set it, and the stage it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueStageState {
-    pub stage: Stage,
-    pub actor: Option<String>,
-    pub previous_stage: Option<Stage>,
 }
 
 /// Identity of the credentials a [`CodeForge`] adapter authenticates with.
@@ -794,7 +799,7 @@ impl StatusVerdict {
     #[must_use]
     pub fn is_trusted_review_triage(&self, forge: ForgeKind) -> bool {
         match forge {
-            ForgeKind::GitHub => self.creator.as_deref() == Some(ISSUE_TRIAGE_LOGIN),
+            ForgeKind::GitHub => self.creator.as_deref() == Some(REVIEW_TRIAGE_LOGIN),
             ForgeKind::GitLab => true,
         }
     }
@@ -922,9 +927,9 @@ pub struct FailedTriageRun {
     pub id: u64,
     pub url: String,
     pub head_sha: String,
-    /// Event that started the run, such as `issues` or `workflow_run`.
+    /// Event that started the run, such as `workflow_run` or `pull_request_review`.
     pub event: String,
-    /// Run title. For an `issues` run, the issue's title.
+    /// Run title.
     pub display_title: String,
     /// Pull requests the forge links to the run. GitHub links them only to `pull_request_review` runs.
     pub pull_requests: Vec<u64>,
@@ -933,29 +938,11 @@ pub struct FailedTriageRun {
 }
 
 impl FailedTriageRun {
-    /// Returns the triage job the run carried. The Egregore workflow runs issue triage only on `issues` events and
-    /// review triage on every other event.
+    /// Returns whether the run carried review triage. Workflows generated before the daemon triaged issues itself also
+    /// ran issue triage, on `issues` events.
     #[must_use]
-    pub fn job(&self) -> TriageJob {
-        if self.event == "issues" { TriageJob::Issue } else { TriageJob::Review }
-    }
-}
-
-/// Triage job of an Egregore workflow run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TriageJob {
-    Issue,
-    Review,
-}
-
-impl TriageJob {
-    /// Returns the job's name as the daemon log writes it.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Issue => "Issue triage",
-            Self::Review => "Review triage",
-        }
+    pub fn is_review_run(&self) -> bool {
+        self.event != "issues"
     }
 }
 
@@ -1282,15 +1269,6 @@ pub enum IssueTransition {
     State { to: String },
 }
 
-impl IssueTransition {
-    /// Names each label as the tracker shows it, the form the daemon log prints.
-    #[must_use]
-    pub fn moved(removed: &[EgregoreLabel], added: &[EgregoreLabel]) -> Self {
-        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name().to_owned()).collect();
-        Self::Labels { removed: names(removed), added: names(added) }
-    }
-}
-
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
@@ -1300,14 +1278,14 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`] or [`Error::Http`] if the issue cannot be retrieved.
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue>;
 
-    /// Lists open issues at an egregore lifecycle stage.
+    /// Lists the open issues at a stage the daemon tracks.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on query failure.
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>>;
 
-    /// Lists closed issues still carrying `egregore:implementation` or `egregore:in-progress`.
+    /// Lists closed issues that still carry a factory stage marker the tracker does not clear on close.
     ///
     /// # Errors
     ///
@@ -1321,35 +1299,22 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on failure.
     fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()>;
 
-    /// Marks an issue as actively claimed (`egregore:in-progress` or Linear `In Progress`) and returns the change.
+    /// Moves an issue to the claimed stage and returns the change.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition failure.
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition>;
 
-    /// Removes the `removed` labels from `id`, adds the `added` labels, and returns the change.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure, or when the tracker tracks
-    /// stages without labels.
-    fn move_issue_labels(
-        &self,
-        id: &IssueId,
-        removed: &[EgregoreLabel],
-        added: &[EgregoreLabel],
-    ) -> Result<IssueTransition>;
-
-    /// Moves `id` into the ready-for-implementation state after passing triage, and posts or updates `note` as its
-    /// triage feedback when there is one.
+    /// Records that `id` passed triage, and posts or updates `note` as its triage feedback when there is one. A tracker
+    /// that stores a ready stage moves the issue there; GitHub leaves it in Todo for the daemon to claim.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on transition or comment failure.
     fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()>;
 
-    /// Takes `id` out of the claimed stage without marking it ready, then posts `note` as a new comment.
+    /// Takes `id` out of the claimed stage, back to where the maintainer refines it, then posts `note` as a new comment.
     ///
     /// # Errors
     ///
@@ -1379,18 +1344,13 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] if the description cannot be read or written.
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()>;
 
-    /// Reads the current lifecycle stage of `id`, the actor who last set it, and the stage it moved from.
+    /// Moves `id` to `stage`, replacing any mutually exclusive stage label, status, or workflow state, and returns the
+    /// change.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] if the issue or its history cannot be read.
-    fn stage(&self, id: &IssueId) -> Result<IssueStageState>;
-
-    /// Moves `id` to `stage`, replacing any mutually exclusive stage label or workflow state, and returns the change.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on transition failure.
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on transition failure, or [`Error::Tracker`]
+    /// when the tracker holds no such stage.
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition>;
 
     /// Reverts `id` to stage `to` and posts `note` explaining why, returning the transition applied.
@@ -1406,20 +1366,6 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] on creation failure.
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId>;
-
-    /// Marks `id` with `egregore:awaiting-decision` while it has a pending decision.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure.
-    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()>;
-
-    /// Removes `egregore:awaiting-decision` from `id` once no pending decisions remain.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on label failure.
-    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()>;
 }
 
 /// Code forge port for pull requests and their merges, CI runs, commit statuses, branch rulesets, auto-merge, and labels.

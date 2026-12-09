@@ -142,8 +142,8 @@ fn recorded(path: &Path, separator: &str) -> std::io::Result<Vec<String>> {
 
 /// Issue #21 as the GitHub mock holds it.
 struct Issue {
-    /// The stage label, `None` once the daemon removes it.
-    stage: Option<&'static str>,
+    /// The issue's GitHub status, which a status move replaces.
+    status: String,
     body: String,
     /// Bodies of the comments posted on the issue, listed back as the maintainer's.
     comments: Vec<String>,
@@ -151,15 +151,22 @@ struct Issue {
 
 impl Issue {
     fn claimed(body: &str) -> Arc<Mutex<Self>> {
-        Arc::new(Mutex::new(Self { stage: Some("egregore:in-progress"), body: body.to_owned(), comments: Vec::new() }))
+        Arc::new(Mutex::new(Self { status: "In progress".to_owned(), body: body.to_owned(), comments: Vec::new() }))
     }
 }
 
-/// GitHub serving `issue`, no pull requests, and a green default branch. It records description writes and comments.
+/// GitHub serving `issue`, no pull requests, and a green default branch. It records description writes, comments, and
+/// status moves.
 fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
     let issue = Arc::clone(issue);
     MockServer::start(move |req| {
         let mut issue = issue.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reply) = support::github_status_reply(req) {
+            if let Some((_, status)) = support::github_status_moves(std::slice::from_ref(req)).pop() {
+                issue.status = status;
+            }
+            return reply;
+        }
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
                 200,
@@ -180,10 +187,6 @@ fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
                 (200, serde_json::json!({ "permission": "admin" }).to_string())
             }
             ("GET", p) if p.contains("/pulls?") || p.contains("/pulls/comments?") || p.contains("/issues?state=closed") => {
-                (200, "[]".to_owned())
-            }
-            ("DELETE", "/repos/acme/app/issues/21/labels/egregore%3Ain-progress") => {
-                issue.stage = None;
                 (200, "[]".to_owned())
             }
             ("POST", "/repos/acme/app/issues/21/comments") => {
@@ -212,6 +215,7 @@ fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
                     "number": 21,
                     "title": "Add a flag",
                     "body": issue.body,
+                    "status": { "name": issue.status },
                     "labels": { "nodes": [] },
                     "blockedBy": { "nodes": [] },
                     "comments": { "nodes": [] }
@@ -219,17 +223,18 @@ fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
                 .to_string(),
             ),
             ("POST", "/graphql") => {
-                let mut labels = vec![serde_json::json!({ "name": "p1" })];
-                labels.extend(issue.stage.map(|name| serde_json::json!({ "name": name })));
                 let node = serde_json::json!({
                     "number": 21,
                     "title": "Add a flag",
                     "createdAt": "2026-12-02T00:00:00Z",
                     "issueType": { "name": "Feature" },
-                    "labels": { "nodes": labels },
+                    "status": { "name": issue.status },
+                    "labels": { "nodes": [{ "name": "p1" }] },
                     "blockedBy": { "nodes": [] }
                 });
-                (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": [node] } } } }).to_string())
+                // The search excludes Backlog, as `-status:Backlog` does on GitHub.
+                let nodes: Vec<_> = (issue.status != "Backlog").then_some(node).into_iter().collect();
+                (200, serde_json::json!({ "data": { "search": { "nodes": nodes } } }).to_string())
             }
             _ => (404, "{}".to_owned()),
         }
@@ -284,7 +289,13 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
         EffectKey { kind: CLAIM, subject: issue_subject(&repo, &IssueId::GitHub(21)), event: "episode 0".to_owned() };
     ledger.record_effect(&claim, T0 - 3_600).expect("claim");
     let pass = |at: u64| {
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass(&config, &projects, &deps, 14, at).expect("pass")
     };
     let spec_argv = ["claude", "--permission-mode", "auto", "# Spec #21 (acme/app)\n\nRead the issue."];
@@ -325,7 +336,7 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
         "{:?}",
         factory.runs().expect("runs")
     );
-    assert!(!server.requests().iter().any(|r| r.method == "DELETE"), "the claim stays");
+    assert_eq!(support::github_status_moves(&server.requests()), [], "the claim stays");
     assert_eq!(factory.sends().expect("sends").len(), 1, "one nudge only");
 }
 
@@ -350,7 +361,13 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     let ledger_path = factory.work.path.join("ledger.db");
     let mut inhibitor = RecordingInhibitor::default();
     let mut pass = |ledger: &SqliteLedger, at: u64| -> PassSummary {
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         let summary = run_once(&config, &projects, &deps, &mut inhibitor, || at, || None).expect("pass");
         assert_eq!(inhibitor.is_active(), summary.active_runs > 0, "the sleep block follows the active agents");
         summary
@@ -361,7 +378,13 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     let ledger = SqliteLedger::open(&ledger_path).expect("ledger");
 
     let agent_line = |ledger: &SqliteLedger, at: u64| -> String {
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         let status = collect_status(&config, &projects, &deps, 14, at).expect("status");
         status.lines().into_iter().find(|line| line.contains("in t-impl")).expect("agent line")
     };
@@ -404,10 +427,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
 
     assert_eq!((stopped.stopped.as_slice(), stopped.active_runs), (&["t-impl".to_owned()][..], 0));
     assert_eq!(factory.closed().expect("closed"), ["kill t-impl", "rm t-impl"]);
-    let requests = server.requests();
-    assert!(
-        requests.iter().any(|r| r.method == "DELETE" && r.path.ends_with("/issues/21/labels/egregore%3Ain-progress"))
-    );
+    assert_eq!(support::github_status_moves(&server.requests()), [(21, "Backlog".to_owned())]);
     let comments = issue.lock().unwrap_or_else(PoisonError::into_inner).comments.clone();
     let [comment] = comments.as_slice() else { panic!("one comment: {comments:?}") };
     assert!(comment.ends_with("\n\n<!-- egregore:agent issue-21 -->"), "comment handover skips it: {comment}");
@@ -426,8 +446,8 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
     let stop_line = "Stopped implementing agent t-impl on acme/app#21 and released the issue: working 1h2m";
     assert!(messages.iter().any(|m| m.starts_with(stop_line)), "{messages:?}");
 
-    // The released issue carries no stage label, and comment handover reads the report as the stopped agent's own, so
-    // nothing picks the issue up until the maintainer marks it ready.
+    // The released issue sits in Backlog, and comment handover reads the report as the stopped agent's own, so nothing
+    // picks the issue up until the maintainer moves it back to Todo.
     let after = pass(&ledger, T0 + 70 * MINUTE);
 
     assert!(after.launched.is_empty(), "{after:?}");
