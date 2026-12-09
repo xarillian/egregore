@@ -17,7 +17,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Which repository checks run, and who owns them | [[Project boundary]], [[Project manifest]] |
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
 | Why a pull request is held or allowed to merge | [[triage review]], [[Decision-model lints]], [[Merge rule]] |
-| What the daemon does each pass | [[Daemon pass]], [[Harness slots]] |
+| What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]] |
@@ -63,7 +63,9 @@ The files that configure a project and a machine.
 
 - [[Project manifest]]: Every key of .agents/egregore.toml, with defaults and allowed values.
 - [[Local decision models]]: Running triage on a machine-local decision model instead of Jev, and how a classifier is chosen.
-- [[Local coding model]]: The local model the pi harness runs, the Strata launch that serves it, and what it costs the desktop.
+- [[Local coding model]]: The local model the pi harness runs, the Strata config keys, and the diagnose check.
+- [[Strata launch check]]: The steps Egregore takes before it launches pi on a Strata-served model.
+- [[Local model resources]]: The Strata launch settings, measured speed, RAM headroom, and why the model has one slot.
 
 ### Classification
 
@@ -95,7 +97,8 @@ One note per `egregore` command.
 
 The `egregore run` loop, its slots, and its logs.
 
-- [[Daemon pass]]: What one pass reads, which eleven reconcilers run in order, and how effects apply once.
+- [[Daemon pass]]: What one pass reads and how effects apply once.
+- [[Daemon reconcilers]]: The eleven reconcilers a pass runs in order, and what each decides.
 - [[Daemon log and console]]: The daemon.log format, the per-pass console layout, and every event a pass reports.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
 - [[Usage optimization]]: Circuit breakers, schedule windows, routing tiers, dispatch gating, stall windows, and the shared build cache.
