@@ -353,16 +353,21 @@ watch_minutes = 15
         let demiurge = cfg.demiurge.as_ref().expect("demiurge");
         let prompt = render_demiurge_prompt(&cfg, demiurge);
 
-        let d1 = prompt.find("1. **Answer the maintainer.**").expect("duty 1");
+        let d1 = prompt.find("1. **Answer the operator.**").expect("duty 1");
         let d2 = prompt.find("2. **Decide what servitors report.**").expect("duty 2");
         let d3 = prompt.find("3. **Gate the work.**").expect("duty 3");
         let d4 = prompt.find("4. **Watch the factory.**").expect("duty 4");
         let d5 = prompt.find("5. **Shape issues.**").expect("duty 5");
         assert!(d1 < d2 && d2 < d3 && d3 < d4 && d4 < d5);
 
-        for core_goal in ["The daemon owns plumbing", "file it as a daemon issue"] {
+        for core_goal in [
+            "The daemon owns plumbing",
+            "File an issue for every gap or problem you notice in the logs or in how the agents behave",
+            "file it as a daemon issue",
+        ] {
             assert!(prompt.contains(core_goal), "{prompt}");
         }
+        assert!(!prompt.contains("maintainer"), "{prompt}");
 
         let communication = prompt.find("## Communication").expect("communication");
         assert!(communication < d1, "{prompt}");
@@ -404,8 +409,14 @@ watch_minutes = 15
             "egregore answer <id>",
             "cite that decision's ID",
             "egregore decisions record <issue>",
+            "Give the operator enough to decide without opening anything else",
+            "Scale the brief to the stakes",
+            "one line per decision naming its issue, its question, and what it blocks",
         ] {
             assert!(prompt.contains(decision_rule), "{prompt}");
+        }
+        for brief_part in ["The question", "Why now", "Background", "Options", "Stakes", "Recommendations"] {
+            assert!(prompt.contains(&format!("  - **{brief_part}:**")), "{prompt}");
         }
 
         assert!(prompt.contains("apply `egregore:triage`"), "{prompt}");
@@ -413,7 +424,7 @@ watch_minutes = 15
         for guardrail in [
             "## Guardrails",
             "**No unilateral triage skips:**",
-            "unless the maintainer explicitly tells you to force specific issues through",
+            "unless the operator explicitly tells you to force specific issues through",
             "**No merging or pushing to factory branches:**",
             "**No editing servitor worktrees:**",
             "**No unapproved external messages:**",
