@@ -15,7 +15,7 @@ use egregore_domain::guardrails::{covered_paths, listed_patterns};
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
     CiRun, ClassificationRequest, ClassifierBackend, CodeForge, CommitStatusRequest, GitInspector, IssueEvent, IssueId,
-    IssueTracker, LedgerStore, OverrideRecord, PullRequest, RuleRunner,
+    IssueTracker, LedgerStore, OverrideRecord, PullRequest, PullRequestOrigin, RuleRunner,
 };
 use egregore_domain::triage::classifiers::{
     ClassifierScore, ReviewClassifier, choice_questions, load_lints, load_review_classifiers, score_review_answers,
@@ -286,7 +286,7 @@ fn decide_pull_request(
     let reviews = deps.forge.list_pr_reviews(pr.number)?;
     let events = deps.forge.list_issue_events(pr.number)?;
 
-    if let Some(sign_off) = maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews, &events, &pr.labels) {
+    if let Some(sign_off) = maintainer_sign_off(&input.maintainer, &pr.head_sha, &reviews) {
         return Ok(ReviewDecision::Decided { pr, verdict: ReviewVerdict::SignedOff(sign_off) });
     }
 
@@ -485,7 +485,7 @@ impl FixedRules {
     }
 }
 
-/// Checks the rules only a pull request can break, namely an external author's `egregore:review` label and CI.
+/// Checks the rules only a pull request can break, namely a fork pull request's `egregore:review` label and CI.
 fn pull_request_rules(
     maintainer: &str,
     pr: &PullRequest,
@@ -495,12 +495,12 @@ fn pull_request_rules(
     let mut reasons = Vec::new();
     let ci_created_at = ci_run.map(|run| run.created_at.as_str());
 
-    if pr.author != maintainer
+    if pr.origin == PullRequestOrigin::Fork
         && !labelled_after_push(EgregoreLabel::Review.name(), maintainer, &pr.labels, events, ci_created_at)
     {
         reasons.push(HoldReason {
             reason: format!(
-                "external PR waits for the maintainer to add the `{}` label after its latest push",
+                "fork PR waits for the maintainer to add the `{}` label after its latest push",
                 EgregoreLabel::Review.name()
             ),
             findings: Vec::new(),
@@ -661,7 +661,6 @@ fn record_override(
     };
     let method = match sign_off {
         SignOff::ApprovedByMaintainer => "approval",
-        SignOff::BypassedByMaintainer => "bypass",
     };
     ledger.record_override(&OverrideRecord {
         repo: repo_label.to_owned(),

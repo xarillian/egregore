@@ -8,7 +8,7 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 
 - `runs`: dispatched sessions, harness, model, effort, repo, issue number, start and end timestamps, terminal outcome.
 - `triage_verdicts`: issue and review triage results, the names of held classifiers, `merges_on`/`starts_on` probabilities, and fixed-rule hold reasons. Lints hold nothing, so they never appear among the held classifiers.
-- `overrides`: head SHAs where `Review triage` posted `action_required` and the maintainer subsequently approved the same SHA or added `egregore:bypass` without pushing new commits.
+- `overrides`: head SHAs where `Review triage` posted `action_required` and the maintainer then approved the same SHA without pushing new commits.
 - `ci_failures`: failing PR head SHAs, workflow names, timestamps, and repair attempt counts.
 - `harness_state`: active slots, recent rate-limit hits, and cooldown expiration timestamps.
 - `snags`: fingerprinted repair and improvement events and linked issue numbers.

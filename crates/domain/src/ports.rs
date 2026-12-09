@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{MergeMethod, TrackerKind};
+use crate::config::{ForgeKind, MergeMethod, TrackerKind};
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{AppliedEffect, EffectKey};
 use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
@@ -15,7 +15,8 @@ use crate::diff::ChangeDiff;
 use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
-use crate::triage::review_rules::{CheckConclusion, HoldReason};
+use crate::triage::label_gate::ISSUE_TRIAGE_LOGIN;
+use crate::triage::review_rules::{CheckConclusion, HoldReason, SignOff};
 
 /// Validated `owner/repo` identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -137,6 +138,73 @@ impl fmt::Display for IssueId {
     }
 }
 
+/// Lifecycle stage of an issue across every tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stage {
+    Triage,
+    UnderSpecified,
+    Ready,
+    InProgress,
+    Closed,
+}
+
+impl Stage {
+    /// Open lifecycle stages ordered from earliest to latest.
+    pub const OPEN: [Self; 4] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress];
+
+    /// All lifecycle stages ordered from earliest to latest.
+    pub const ALL: [Self; 5] = [Self::Triage, Self::UnderSpecified, Self::Ready, Self::InProgress, Self::Closed];
+
+    /// Returns the `egregore:*` label matching this stage on label-backed trackers, or `None` for `Closed`.
+    #[must_use]
+    pub const fn label(self) -> Option<EgregoreLabel> {
+        match self {
+            Self::Triage => Some(EgregoreLabel::Triage),
+            Self::UnderSpecified => Some(EgregoreLabel::UnderSpecified),
+            Self::Ready => Some(EgregoreLabel::Implementation),
+            Self::InProgress => Some(EgregoreLabel::InProgress),
+            Self::Closed => None,
+        }
+    }
+
+    /// Returns the canonical lowercase stage name for logs and comments.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Triage => "triage",
+            Self::UnderSpecified => "under-specified",
+            Self::Ready => "ready",
+            Self::InProgress => "in-progress",
+            Self::Closed => "closed",
+        }
+    }
+
+    /// Returns the latest open stage named in `labels`, or `None` when none carries a stage label.
+    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        labels
+            .into_iter()
+            .filter_map(|label| {
+                Self::OPEN.into_iter().find(|stage| stage.label().map(EgregoreLabel::name) == Some(label))
+            })
+            .max()
+    }
+}
+
+/// Current lifecycle stage of an issue, who last set it, and the stage it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueStageState {
+    pub stage: Stage,
+    pub actor: Option<String>,
+    pub previous_stage: Option<Stage>,
+}
+
+/// Identity of the credentials a [`CodeForge`] adapter authenticates with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedActor {
+    pub login: String,
+    pub is_bot: bool,
+}
+
 /// Normalized triage readiness state reported by an [`IssueTracker`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueReadinessState {
@@ -253,8 +321,21 @@ pub struct PullRequest {
     pub base_ref: String,
     pub base_sha: String,
     pub author: String,
+    pub origin: PullRequestOrigin,
     pub labels: Vec<String>,
     pub auto_merge_enabled: bool,
+}
+
+/// Where a pull request's head branch lives.
+///
+/// Only a fork pull request needs the maintainer's `egregore:review` label, since only the maintainer and the agent
+/// identity can push branches to the base repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestOrigin {
+    /// The head branch lives in the base repository.
+    SameRepository,
+    /// The head branch lives in a fork, or in a fork that was deleted.
+    Fork,
 }
 
 /// Pull request review entry used for maintainer sign-off detection.
@@ -377,7 +458,7 @@ pub struct TriageVerdictRecord {
     pub classifiers_json: String,
 }
 
-/// Maintainer override recorded when a held head SHA is later approved or given `egregore:bypass`.
+/// Maintainer override recorded when a held head SHA is later approved.
 #[derive(Debug, Clone)]
 pub struct OverrideRecord {
     pub repo: String,
@@ -696,6 +777,8 @@ pub struct StatusVerdict {
     /// The forge's own word for the state, such as `success` or `failure`.
     pub state: String,
     pub description: String,
+    /// Login of whoever created the status, as REST names it (`github-actions[bot]` for GitHub Actions).
+    pub creator: Option<String>,
 }
 
 impl StatusVerdict {
@@ -705,7 +788,24 @@ impl StatusVerdict {
         self.state == "success"
     }
 
-    /// Returns the state followed by the description, such as `success: Bypassed by the maintainer`.
+    /// Returns whether the `Review triage` status was created by a trusted CI actor for `forge`.
+    ///
+    /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.
+    #[must_use]
+    pub fn is_trusted_review_triage(&self, forge: ForgeKind) -> bool {
+        match forge {
+            ForgeKind::GitHub => self.creator.as_deref() == Some(ISSUE_TRIAGE_LOGIN),
+            ForgeKind::GitLab => true,
+        }
+    }
+
+    /// Returns whether this passing status came from a maintainer pull request approval.
+    #[must_use]
+    pub fn is_maintainer_approval(&self) -> bool {
+        self.passed() && self.description == SignOff::ApprovedByMaintainer.verdict()
+    }
+
+    /// Returns the state followed by the description, such as `success: Approved by the maintainer`.
     #[must_use]
     pub fn describe(&self) -> String {
         if self.description.is_empty() { self.state.clone() } else { format!("{}: {}", self.state, self.description) }
@@ -784,6 +884,8 @@ pub struct BranchUpdate {
     /// Default branch tip the update brought in.
     pub default_tip_sha: String,
     pub updated_at: u64,
+    /// Whether `old_head_sha` was signed off by maintainer approval, which the new head invalidates.
+    pub was_approved: bool,
 }
 
 /// Pull or merge request closed or merged since the previous mirror cursor.
@@ -1230,20 +1332,26 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] if the description cannot be read or written.
     fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()>;
 
-    /// Moves `id` to the ready-for-implementation state without triage and posts `note` as the record.
+    /// Reads the current lifecycle stage of `id`, the actor who last set it, and the stage it moved from.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Tracker`] or [`Error::Http`] on transition or comment failure, or when the tracker cannot skip
-    /// triage.
-    fn skip_triage(&self, id: &IssueId, note: &str) -> Result<()>;
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] if the issue or its history cannot be read.
+    fn stage(&self, id: &IssueId) -> Result<IssueStageState>;
 
-    /// Removes `label` from `id` and posts `note` saying why.
+    /// Moves `id` to `stage`, replacing any mutually exclusive stage label or workflow state, and returns the change.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Tracker`] or [`Error::Http`] on label or comment failure, or when the tracker cannot refuse labels.
-    fn refuse_label(&self, id: &IssueId, label: EgregoreLabel, note: &str) -> Result<()>;
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on transition failure.
+    fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition>;
+
+    /// Reverts `id` to stage `to` and posts `note` explaining why, returning the transition applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on transition or comment failure.
+    fn revert_stage(&self, id: &IssueId, to: Stage, note: &str) -> Result<IssueTransition>;
 
     /// Creates a new issue from `draft` and returns its assigned identifier.
     ///
@@ -1271,6 +1379,20 @@ pub trait IssueTracker: Sync {
 pub trait CodeForge: Sync {
     /// Returns the `owner/repo` target of this forge adapter.
     fn repo_id(&self) -> &RepoId;
+
+    /// Returns the identity of the credentials this forge adapter authenticates with.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn authenticated_actor(&self) -> Result<AuthenticatedActor>;
+
+    /// Posts a conversation comment on pull request `number`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()>;
 
     /// Fetches pull request `number`.
     ///
@@ -2118,10 +2240,13 @@ mod tests {
 
     #[test]
     fn a_verdict_reads_as_its_state_and_its_description_when_it_has_one() {
-        let verdict =
-            |description: &str| StatusVerdict { state: "success".to_owned(), description: description.to_owned() };
+        let verdict = |description: &str| StatusVerdict {
+            state: "success".to_owned(),
+            description: description.to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        };
 
-        assert_eq!(verdict("Bypassed").describe(), "success: Bypassed");
+        assert_eq!(verdict("Approved by the maintainer").describe(), "success: Approved by the maintainer");
         assert_eq!(verdict("").describe(), "success");
     }
 

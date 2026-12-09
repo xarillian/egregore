@@ -24,6 +24,7 @@ mod child;
 mod harness;
 
 pub use child::ChildSpec;
+pub use harness::{AgentIdentityConfig, GitHubAppLaunchIdentity, default_gh_config_dir};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -38,6 +39,7 @@ pub struct HerdrAdapter {
     own_terminal: Option<String>,
     start_timeout: Duration,
     poll_interval: Duration,
+    identity: AgentIdentityConfig,
 }
 
 impl Default for HerdrAdapter {
@@ -56,7 +58,24 @@ impl HerdrAdapter {
             own_terminal: env::var("HC_TERMINAL_ID").ok().filter(|id| !id.is_empty()),
             start_timeout,
             poll_interval,
+            identity: AgentIdentityConfig::default(),
         }
+    }
+
+    /// Configures agent identity isolation applied to spawned agent and demiurge terminals.
+    #[must_use]
+    pub fn with_agent_identity(mut self, identity: AgentIdentityConfig) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    fn preflight_identity(&self) -> Result<()> {
+        if let Some(gh) = &self.identity.github_app
+            && let Some(provider) = &gh.token_provider
+        {
+            let _token = provider.token()?;
+        }
+        Ok(())
     }
 
     /// Replaces the `herdr-app` executable that names tabs (for integration tests).
@@ -180,7 +199,8 @@ impl HarnessLauncher for HerdrAdapter {
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
-        let agent_cmd = harness::agent_command(spec)?;
+        self.preflight_identity()?;
+        let agent_cmd = harness::build_agent_command(spec, &self.identity)?;
         let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([
@@ -245,7 +265,8 @@ impl HarnessLauncher for HerdrAdapter {
     }
 
     fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
-        let agent_cmd = harness::demiurge_command(spec)?;
+        self.preflight_identity()?;
+        let agent_cmd = harness::build_demiurge_command(spec, &self.identity)?;
         let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([

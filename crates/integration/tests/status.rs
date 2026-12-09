@@ -124,7 +124,8 @@ esac
                                                     "contexts": [{
                                                         "context": "Review triage",
                                                         "state": "FAILURE",
-                                                        "description": "Classifier held scope"
+                                                        "description": "Classifier held scope",
+                                                        "creator": { "__typename": "Bot", "login": "github-actions" }
                                                     }]
                                                 },
                                                 "checkSuites": {

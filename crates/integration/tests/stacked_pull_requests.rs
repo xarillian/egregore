@@ -236,7 +236,7 @@ fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
             (200, github_open_pull_requests(&lock(&served)).to_string())
         }
         ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
-        ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
     })

@@ -10,17 +10,39 @@ use egregore_domain::ports::{CommitMessage, GitInspector, RuleRunner};
 use egregore_domain::triage::review_rules::{HoldReason, parse_rule_command_output};
 
 /// Executes `git` commands against a local checkout.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LocalGit {
     forge: ForgeKind,
+    credential_helper: Option<String>,
 }
 
 impl LocalGit {
     /// Constructs a local git inspector configured for `forge` PR/MR ref layouts.
     #[must_use]
     pub const fn for_forge(forge: ForgeKind) -> Self {
-        Self { forge }
+        Self { forge, credential_helper: None }
     }
+
+    /// Overrides the git `credential.helper` value used when fetching GitHub pull request refs.
+    #[must_use]
+    pub fn with_credential_helper(mut self, helper: impl Into<String>) -> Self {
+        self.credential_helper = Some(helper.into());
+        self
+    }
+}
+
+/// Formats a git `credential.helper` command value invoking `egregore_bin token --git-credential`.
+#[must_use]
+pub fn egregore_credential_helper(egregore_bin: &Path, config_path: Option<&Path>) -> String {
+    let bin = shell_quote(&egregore_bin.display().to_string());
+    match config_path {
+        Some(cfg) => format!("!{bin} token --config {} --git-credential", shell_quote(&cfg.display().to_string())),
+        None => format!("!{bin} token --git-credential"),
+    }
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl GitInspector for LocalGit {
@@ -30,12 +52,14 @@ impl GitInspector for LocalGit {
             ForgeKind::GitHub => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
             ForgeKind::GitLab => format!("+refs/merge-requests/{pr_number}/head:refs/triage/head"),
         };
+        let helper_arg =
+            format!("credential.helper={}", self.credential_helper.as_deref().unwrap_or("!gh auth git-credential"));
         let args: Vec<&str> = match self.forge {
             ForgeKind::GitHub => vec![
                 "-c",
                 "credential.helper=",
                 "-c",
-                "credential.helper=!gh auth git-credential",
+                &helper_arg,
                 "fetch",
                 "--quiet",
                 "--no-tags",

@@ -30,7 +30,9 @@ kind = "github" # "github" | "gitlab" | "linear"
 # ready_state = "Agent Queue"   # passed triage, where the daemon picks issues up
 # claimed_state = "In Progress" # an agent is working on it
 # not_ready_state = "Todo"      # failed triage, with a comment saying why
-# The four states must all differ.
+# closed_state = "Done"         # completed or closed
+# The five states must all differ.
+# maintainer = "austin@example.com" # optional: the maintainer's login, Linear email, or Linear name. Defaults to the repository owner. Only the maintainer's moves to ready stand.
 # project = "Factory"           # optional: only issues in this Linear project, looked up by name
 # assignee = "viewer_or_null"   # optional: "any" (the default) | "viewer_or_null" (assigned to the credentials' user or to nobody)
 

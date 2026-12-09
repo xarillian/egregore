@@ -1,25 +1,36 @@
-//! Applies the issue label gate: the maintainer's `egregore:bypass` skips issue triage, and labels anyone else applies to
-//! skip it come back off.
+//! Applies the issue stage gate: the maintainer moving an issue to ready skips triage, and an unauthorized move to
+//! ready is reverted to the issue's previous stage.
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::error::Result;
-use egregore_domain::ports::{IssueId, IssueTracker};
-use egregore_domain::triage::label_gate::{AppliedLabel, LabelGate, gate_issue_label};
+use egregore_domain::ports::{IssueId, IssueTracker, Stage};
+use egregore_domain::triage::label_gate::{AppliedLabel, StageGate, gate_issue_label};
 
 /// Decides what to do about `applied` on `issue_id` and carries it out through `tracker`.
 ///
 /// # Errors
 ///
-/// Returns an error if the tracker cannot change the issue's labels or comment on it.
+/// Returns an error if the tracker cannot read or update the issue's stage or comment on it.
 pub fn gate_applied_label(
     tracker: &dyn IssueTracker,
+    tracker_kind: TrackerKind,
     issue_id: &IssueId,
     applied: AppliedLabel<'_>,
-) -> Result<LabelGate> {
-    let gate = gate_issue_label(applied);
-    match &gate {
-        LabelGate::SkipTriage { note } => tracker.skip_triage(issue_id, note)?,
-        LabelGate::Refuse { note } => tracker.refuse_label(issue_id, applied.label, note)?,
-        LabelGate::Allow => {}
+) -> Result<StageGate> {
+    let initial = gate_issue_label(applied, None, tracker_kind);
+    match initial {
+        StageGate::Allow => Ok(StageGate::Allow),
+        StageGate::AllowMaintainerSkip => {
+            let _transition = tracker.set_stage(issue_id, Stage::Ready)?;
+            Ok(StageGate::AllowMaintainerSkip)
+        }
+        StageGate::Revert { .. } => {
+            let previous = tracker.stage(issue_id)?.previous_stage;
+            let gate = gate_issue_label(applied, previous, tracker_kind);
+            if let StageGate::Revert { target, ref note } = gate {
+                let _transition = tracker.revert_stage(issue_id, target, note)?;
+            }
+            Ok(gate)
+        }
     }
-    Ok(gate)
 }

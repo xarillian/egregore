@@ -220,7 +220,7 @@ fn github_with_red_pull_request(issues: serde_json::Value) -> std::io::Result<Mo
         ("POST", "/graphql") => {
             (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": issues } } } }).to_string())
         }
-        ("GET", p) if p.contains("/commits/") && p.contains("/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
     })

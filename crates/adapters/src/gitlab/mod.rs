@@ -8,16 +8,16 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use egregore_domain::config::{ForgeConfig, MergeMethod};
-use egregore_domain::daemon::{IssueStage, QueuedIssue};
+use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
-    BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue, ClosedPullRequest,
-    CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest,
-    CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent, IssueId,
-    IssueReadinessState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest, PrReview, PullRequest,
-    PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict,
-    TrackerIssue, WatchedTargets,
+    AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue,
+    ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
+    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent,
+    IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest,
+    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId,
+    RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -126,6 +126,11 @@ impl GitLabAdapter {
         let path = format!("/projects/{}/issues/{iid}/notes", self.encoded_project());
         let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
         Ok(())
+    }
+
+    fn issue_label_events(&self, iid: u64) -> Result<Vec<GitLabLabelEvent>> {
+        let path = format!("/projects/{}/issues/{iid}/resource_label_events?per_page=100", self.encoded_project());
+        self.rest_get(&path)
     }
 
     fn list_open_blockers(&self, iid: u64) -> Result<Vec<String>> {
@@ -253,18 +258,27 @@ impl IssueTracker for GitLabAdapter {
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
-        for stage in IssueStage::ALL {
-            let raw: Vec<GitLabIssue> = self.issues_labelled("opened", stage.label().name())?;
+        for label in Stage::OPEN.into_iter().filter_map(Stage::label) {
+            let raw: Vec<GitLabIssue> = self.issues_labelled("opened", label.name())?;
             for issue in raw {
                 if !seen.insert(issue.iid) {
                     continue;
                 }
-                let Some(parsed_stage) = IssueStage::from_labels(issue.labels.iter().map(String::as_str)) else {
+                let Some(parsed_stage) = Stage::from_labels(issue.labels.iter().map(String::as_str)) else {
                     continue;
                 };
                 let priority = Priority::from_labels(issue.labels.iter().map(String::as_str));
                 let issue_type = infer_issue_type(&issue.labels, issue.issue_type.as_deref());
                 let open_blockers = self.list_open_blockers(issue.iid)?;
+                let (stage_actor, previous_stage) = if parsed_stage == Stage::Ready {
+                    let events = self.issue_label_events(issue.iid)?;
+                    (
+                        gitlab_stage_actor(parsed_stage, &events),
+                        gitlab_previous_stage(parsed_stage, &issue.labels, &events),
+                    )
+                } else {
+                    (None, None)
+                };
                 out.push(QueuedIssue {
                     repo: self.repo.clone(),
                     issue_id: IssueId::GitLab(issue.iid),
@@ -276,7 +290,8 @@ impl IssueTracker for GitLabAdapter {
                     created_at: issue.created_at,
                     branch_hint: None,
                     open_blockers,
-                    marked_ready_by: None,
+                    stage_actor,
+                    previous_stage,
                     label_actors: Vec::new(),
                 });
             }
@@ -378,12 +393,60 @@ impl IssueTracker for GitLabAdapter {
         Ok(())
     }
 
-    fn skip_triage(&self, _id: &IssueId, _note: &str) -> Result<()> {
-        Err(Error::Tracker("skipping issue triage is not supported on GitLab yet".to_owned()))
+    fn stage(&self, id: &IssueId) -> Result<IssueStageState> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let raw: GitLabIssue = self.rest_get(&path)?;
+        let events = self.issue_label_events(iid)?;
+        if raw.state.eq_ignore_ascii_case("closed") {
+            let previous_stage = events
+                .iter()
+                .rev()
+                .filter(|event| event.action == "add")
+                .filter_map(|event| event.label.as_ref().and_then(|label| stage_from_label_name(&label.name)))
+                .next();
+            return Ok(IssueStageState { stage: Stage::Closed, actor: None, previous_stage });
+        }
+        let stage = Stage::from_labels(raw.labels.iter().map(String::as_str))
+            .ok_or_else(|| Error::Tracker(format!("issue {}#{iid} carries no egregore stage label", self.repo)))?;
+        let actor = gitlab_stage_actor(stage, &events);
+        let previous_stage = gitlab_previous_stage(stage, &raw.labels, &events);
+        Ok(IssueStageState { stage, actor, previous_stage })
     }
 
-    fn refuse_label(&self, _id: &IssueId, _label: EgregoreLabel, _note: &str) -> Result<()> {
-        Err(Error::Tracker("refusing issue labels is not supported on GitLab yet".to_owned()))
+    fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let raw: GitLabIssue = self.rest_get(&path)?;
+        let target_label = stage.label();
+        let removed: Vec<&str> = EgregoreLabel::STAGE_LABELS
+            .into_iter()
+            .filter(|&label| Some(label) != target_label && raw.labels.iter().any(|l| l == label.name()))
+            .map(EgregoreLabel::name)
+            .collect();
+        let removed_owned: Vec<String> = removed.iter().map(|&name| name.to_owned()).collect();
+        match target_label {
+            Some(label) => {
+                self.update_issue_labels(iid, &[label.name()], &removed)?;
+                Ok(IssueTransition::Labels { removed: removed_owned, added: vec![label.name().to_owned()] })
+            }
+            None => {
+                let mut payload = serde_json::Map::new();
+                payload.insert("state_event".to_owned(), serde_json::Value::String("close".to_owned()));
+                if !removed.is_empty() {
+                    payload.insert("remove_labels".to_owned(), serde_json::Value::String(removed.join(",")));
+                }
+                self.update_issue(iid, &serde_json::Value::Object(payload))?;
+                Ok(IssueTransition::Labels { removed: removed_owned, added: Vec::new() })
+            }
+        }
+    }
+
+    fn revert_stage(&self, id: &IssueId, to: Stage, note: &str) -> Result<IssueTransition> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let transition = self.set_stage(id, to)?;
+        self.post_note(iid, note)?;
+        Ok(transition)
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
@@ -424,10 +487,22 @@ impl CodeForge for GitLabAdapter {
         &self.repo
     }
 
+    fn authenticated_actor(&self) -> Result<AuthenticatedActor> {
+        let user: GitLabUser = self.rest_get("/user")?;
+        Ok(AuthenticatedActor { login: user.username, is_bot: user.bot.unwrap_or(false) })
+    }
+
+    fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}/notes", self.encoded_project());
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
+        Ok(())
+    }
+
     fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
         let project = self.encoded_project();
         let mr_path = format!("/projects/{project}/merge_requests/{number}");
         let raw: GitLabMergeRequest = self.rest_get(&mr_path)?;
+        let origin = raw.origin();
 
         let head_sha = raw.diff_refs.as_ref().and_then(|d| d.head_sha.clone()).unwrap_or(raw.sha);
         let base_sha = raw.diff_refs.as_ref().and_then(|d| d.base_sha.clone()).unwrap_or_default();
@@ -442,6 +517,7 @@ impl CodeForge for GitLabAdapter {
             base_ref: raw.target_branch,
             base_sha,
             author: raw.author.username,
+            origin,
             labels: raw.labels,
             auto_merge_enabled: raw.merge_when_pipeline_succeeds,
         })
@@ -462,15 +538,15 @@ impl CodeForge for GitLabAdapter {
 
         let approvals_path = format!("/projects/{project}/merge_requests/{number}/approvals");
         let approvals: GitLabApprovals = self.rest_get(&approvals_path)?;
-        Ok(approvals
-            .approved_by
-            .into_iter()
-            .map(|entry| PrReview {
-                author: entry.user.username,
-                state: "APPROVED".to_owned(),
-                commit_id: head_sha.clone(),
-            })
-            .collect())
+        if approvals.approved_by.is_empty() {
+            return Ok(Vec::new());
+        }
+        // GitLab Free keeps approvals across later pushes, so compare approval notes against the newest diff version.
+        let versions_path = format!("/projects/{project}/merge_requests/{number}/versions");
+        let versions: Vec<GitLabMrVersion> = self.rest_get(&versions_path)?;
+        let notes_path = format!("/projects/{project}/merge_requests/{number}/notes?sort=desc&per_page=100");
+        let notes: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        Ok(resolve_approval_reviews(&head_sha, approvals.approved_by, &versions, &notes))
     }
 
     fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
@@ -629,7 +705,11 @@ impl CodeForge for GitLabAdapter {
         // GitLab sorts statuses oldest first, so the last match is the latest.
         let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
         Ok(statuses.into_iter().rfind(|status| status.name == context).map(|status| CommitStatus {
-            verdict: StatusVerdict { state: status.status, description: status.description.unwrap_or_default() },
+            verdict: StatusVerdict {
+                state: status.status,
+                description: status.description.unwrap_or_default(),
+                creator: None,
+            },
             target_url: status.target_url.unwrap_or_default(),
         }))
     }
@@ -786,10 +866,11 @@ impl GitLabAdapter {
         let name = crate::encode_path_segment(REVIEW_TRIAGE);
         let path = format!("/projects/{project}/repository/statuses/{sha}?name={name}&per_page=20");
         let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
-        Ok(statuses
-            .into_iter()
-            .max_by_key(|status| status.id)
-            .map(|status| StatusVerdict { state: status.status, description: status.description.unwrap_or_default() }))
+        Ok(statuses.into_iter().max_by_key(|status| status.id).map(|status| StatusVerdict {
+            state: status.status,
+            description: status.description.unwrap_or_default(),
+            creator: None,
+        }))
     }
 
     /// Returns whether a resolvable thread on merge request `iid` is unresolved.
@@ -898,11 +979,93 @@ fn infer_issue_type(labels: &[String], api_type: Option<&str>) -> Option<IssueTy
     api_type.filter(|t| !t.eq_ignore_ascii_case("issue")).map(IssueType::from_name)
 }
 
+fn stage_from_label_name(label: &str) -> Option<Stage> {
+    Stage::OPEN.into_iter().find(|stage| stage.label().map(EgregoreLabel::name) == Some(label))
+}
+
+fn gitlab_stage_actor(stage: Stage, events: &[GitLabLabelEvent]) -> Option<String> {
+    let target = stage.label()?.name();
+    events
+        .iter()
+        .rev()
+        .find(|event| event.action == "add" && event.label.as_ref().map(|l| l.name.as_str()) == Some(target))
+        .and_then(|event| event.user.as_ref().map(|user| user.username.clone()))
+}
+
+fn gitlab_previous_stage(current: Stage, labels: &[String], events: &[GitLabLabelEvent]) -> Option<Stage> {
+    if let Some(present) =
+        labels.iter().filter_map(|label| stage_from_label_name(label)).filter(|&stage| stage != current).max()
+    {
+        return Some(present);
+    }
+    events
+        .iter()
+        .rev()
+        .filter(|event| event.action == "add" || event.action == "remove")
+        .filter_map(|event| event.label.as_ref().and_then(|label| stage_from_label_name(&label.name)))
+        .find(|&stage| stage != current)
+}
+
+fn resolve_approval_reviews(
+    head_sha: &str,
+    approved_by: Vec<GitLabApprovalEntry>,
+    versions: &[GitLabMrVersion],
+    notes: &[GitLabNote],
+) -> Vec<PrReview> {
+    let latest_version_at = versions.first().and_then(|v| crate::parse_rfc3339_epoch_secs(&v.created_at));
+    approved_by
+        .into_iter()
+        .map(|entry| {
+            let username = entry.user.username;
+            let commit_id = approval_commit_id(head_sha, &username, versions, latest_version_at, notes);
+            PrReview { author: username, state: "APPROVED".to_owned(), commit_id }
+        })
+        .collect()
+}
+
+fn approval_commit_id(
+    head_sha: &str,
+    username: &str,
+    versions: &[GitLabMrVersion],
+    latest_version_at: Option<u64>,
+    notes: &[GitLabNote],
+) -> String {
+    let Some(latest_at) = latest_version_at else {
+        return head_sha.to_owned();
+    };
+    let latest_approval_at = notes
+        .iter()
+        .filter(|note| {
+            note.system
+                && note.author.username.eq_ignore_ascii_case(username)
+                && note.body.trim().eq_ignore_ascii_case("approved this merge request")
+        })
+        .filter_map(|note| crate::parse_rfc3339_epoch_secs(&note.created_at))
+        .max();
+    match latest_approval_at {
+        Some(approval_at) if approval_at >= latest_at => head_sha.to_owned(),
+        Some(approval_at) => versions
+            .iter()
+            .find(|v| {
+                v.head_commit_sha != head_sha
+                    && crate::parse_rfc3339_epoch_secs(&v.created_at).is_some_and(|at| at <= approval_at)
+            })
+            .map_or_else(|| "stale-approval".to_owned(), |v| v.head_commit_sha.clone()),
+        None if versions.len() <= 1 => head_sha.to_owned(),
+        None => versions
+            .iter()
+            .find(|v| v.head_commit_sha != head_sha)
+            .map_or_else(|| "stale-approval".to_owned(), |v| v.head_commit_sha.clone()),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct GitLabIssue {
     iid: u64,
     title: String,
     description: Option<String>,
+    #[serde(default)]
+    state: String,
     labels: Vec<String>,
     issue_type: Option<String>,
     created_at: String,
@@ -1014,6 +1177,18 @@ struct GitLabMergeRequest {
     diff_refs: Option<GitLabDiffRefs>,
     #[serde(default)]
     merge_when_pipeline_succeeds: bool,
+    source_project_id: Option<u64>,
+    target_project_id: Option<u64>,
+}
+
+impl GitLabMergeRequest {
+    /// Treats a merge request without both project IDs as coming from a fork, so it still needs the review label.
+    fn origin(&self) -> PullRequestOrigin {
+        match (self.source_project_id, self.target_project_id) {
+            (Some(source), Some(target)) if source == target => PullRequestOrigin::SameRepository,
+            _ => PullRequestOrigin::Fork,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1144,6 +1319,12 @@ struct GitLabApprovals {
 #[derive(Debug, Deserialize)]
 struct GitLabApprovalEntry {
     user: GitLabUser,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabMrVersion {
+    head_commit_sha: String,
+    created_at: String,
 }
 
 #[derive(Debug, Deserialize)]

@@ -74,7 +74,7 @@ const LINTS: Group = Group {
 /// Tells a reader that `max_diff_lines = 0` held nothing for its size, rather than that the change was under a limit.
 pub const SIZE_LIMIT_OFF: &str = "Size limit off: max_diff_lines = 0 holds no change for its size.";
 
-const BYPASS_NOTE: &str = "> **Override:** Approve the head commit or add the `egregore:bypass` label to merge anyway.";
+const APPROVAL_NOTE: &str = "> **Override:** Approve the head commit to merge anyway.";
 
 /// Renders the action-first Markdown summary review triage writes to its job summary.
 ///
@@ -98,7 +98,7 @@ pub fn render_summary(
             push_scores(&mut out, group, summary);
         }
         if !judgement.passed() {
-            push_line(&mut out, &format!("{BYPASS_NOTE}\n"));
+            push_line(&mut out, &format!("{APPROVAL_NOTE}\n"));
         }
         for (group, summary) in judgement.groups() {
             push_breakdown(&mut out, group, summary);
@@ -110,7 +110,7 @@ pub fn render_summary(
                 push_line(&mut out, &format!("  - {finding}"));
             }
         }
-        push_line(&mut out, &format!("\n{BYPASS_NOTE}"));
+        push_line(&mut out, &format!("\n{APPROVAL_NOTE}"));
     }
 
     out
@@ -293,7 +293,8 @@ mod tests {
         assert!(summary.contains("**1 of 1 check fell below the 80% merge threshold:**"), "{summary}");
         assert!(summary.contains("- **`diff`** - **25%** toward merging *(top concern: `restates` at 75%)*"));
         assert!(summary.contains("  > Changes something else."));
-        assert!(summary.contains("egregore:bypass"));
+        assert!(summary.contains("Approve the head commit to merge anyway."));
+        assert!(!summary.contains("egregore:bypass"));
         assert!(summary.contains("<summary>Full classifier breakdown (jev-1.14.0 · 1200 tokens)</summary>"));
         assert!(summary.contains("| Hold | `diff` |"));
         assert!(!summary.contains("lint"), "a repository without lints shows none: {summary}");
