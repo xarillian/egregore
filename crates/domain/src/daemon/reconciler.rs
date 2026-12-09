@@ -9,14 +9,14 @@ use crate::daemon::effect::{
 };
 use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::merge_queue::MergeQueue;
+use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::stall::StallWatch;
 use crate::daemon::world::{
     HARNESS_LABEL, Observed, ProjectWorld, STAGE_LABEL, StackedPullRequest, WorktreeState, WorldView,
 };
 use crate::daemon::{
-    DispatchForecast, DispatchPlan, QueuedIssue, Stage, select_ci_repairs, select_issue_harness, select_next_dispatch,
-    waiting_issues,
+    DispatchForecast, DispatchPlan, QueuedIssue, Stage, select_ci_repairs, select_next_dispatch, waiting_issues,
 };
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::EgregoreLabel;
@@ -411,11 +411,16 @@ impl Reconciler for CiRepair {
             if !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone())) {
                 continue;
             }
-            let Some((harness, model, effort)) = slots.take_repair_harness(world, &candidate.repo) else {
-                continue;
+            let entry = match slots.take(world, Role::Implementation, &candidate.repo) {
+                Ok(entry) => entry,
+                Err(reason) => {
+                    let work = MessagePurpose::CiRepair(Box::new(candidate.clone())).describe();
+                    intents.push(Intent::launch_waiting(candidate.repo, work, reason));
+                    continue;
+                }
             };
             let checkout = world.checkout_for_branch(&candidate.repo, &candidate.head_ref).map(|c| c.path.clone());
-            intents.push(Intent::repair_ci(candidate, checkout, harness, model, effort));
+            intents.push(Intent::repair_ci(candidate, checkout, entry));
         }
         intents
     }
@@ -493,18 +498,15 @@ impl Reconciler for SpecHandover {
                 },
                 _ => None,
             };
-            let picked = select_issue_harness(
-                world.config,
-                &slots.harnesses,
-                &slots.repo_counts,
-                issue,
-                world.snapshot.current_hour,
-            );
-            let Some((harness, model, effort)) = picked else {
-                continue;
+            let entry = match slots.take(world, Role::Implementation, &issue.repo) {
+                Ok(entry) => entry,
+                Err(reason) => {
+                    let work = format!("spec hand-over for {}", issue.issue_id);
+                    intents.push(Intent::launch_waiting(issue.repo.clone(), work, reason));
+                    continue;
+                }
             };
-            slots.occupy(&harness, &issue.repo);
-            let plan = DispatchPlan { issue: issue.clone(), harness, model, effort };
+            let plan = DispatchPlan { issue: issue.clone(), entry };
             let addresses = spec_agents.iter().map(|t| t.address.clone()).collect();
             intents.push(Intent::hand_over_spec_with_bypass(plan, addresses, episode, bypass));
         }
@@ -567,8 +569,10 @@ impl Reconciler for Dispatch {
             let repo = plan.issue.repo.clone();
             let issue_id = plan.issue.issue_id.clone();
             let episode = world.claim_episode(&repo, &issue_id);
-            let launch =
-                if world.is_spec_enabled(&repo) { LaunchIntent::Spec(plan) } else { LaunchIntent::Implement(plan) };
+            let launch = match plan.entry.role {
+                Role::Spec => LaunchIntent::Spec(plan),
+                Role::Implementation | Role::Demiurge => LaunchIntent::Implement(plan),
+            };
             intents.push(Intent::launch_issue(repo.clone(), &issue_id, launch, episode));
             intents.push(Intent::claim_issue(repo, issue_id, episode));
         }
@@ -603,28 +607,22 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
         .cloned()
         .collect();
 
+    let spec_repos: BTreeSet<RepoId> = world
+        .snapshot
+        .projects
+        .iter()
+        .filter(|project| world.is_spec_enabled(&project.repo))
+        .map(|project| project.repo.clone())
+        .collect();
+    let hour = world.snapshot.current_hour;
     let mut slots = Slots::from_world(world);
     let mut dispatched = Vec::new();
-    while let Some(plan) = select_next_dispatch(
-        world.config,
-        &slots.harnesses,
-        &slots.repo_counts,
-        &green_repos,
-        &queued,
-        world.snapshot.current_hour,
-    ) {
-        slots.occupy(&plan.harness, &plan.issue.repo);
+    while let Some(plan) = select_next_dispatch(world.config, &slots, &green_repos, &spec_repos, &queued, hour) {
+        slots.occupy(&plan.entry, &plan.issue.repo);
         queued.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
         dispatched.push(plan);
     }
-    let waiting = waiting_issues(
-        world.config,
-        &slots.harnesses,
-        &slots.repo_counts,
-        &green_repos,
-        &queued,
-        world.snapshot.current_hour,
-    );
+    let waiting = waiting_issues(world.config, &slots, &green_repos, &spec_repos, &queued, hour);
     DispatchForecast { dispatched, waiting }
 }
 
@@ -635,6 +633,7 @@ mod tests {
 
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::effect::{Effect, EffectKey, Intent, LabelMove, LaunchIntent, MessagePurpose, PullRequestEvent};
+    use crate::daemon::roles::Role;
     use crate::daemon::world::{
         HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
         SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -653,7 +652,7 @@ mod tests {
         CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover,
         StackedPullRequests, StageGuard, WorktreeCleanup, forecast_dispatch,
     };
-    use crate::daemon::slots::{WaitingOn, waiting_on};
+    use crate::daemon::slots::{HoldReason, SkippedEntry, WaitingOn, waiting_on};
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
@@ -1390,7 +1389,7 @@ default_effort = "high"
             panic!("expected a handover, got {intents:?}");
         };
         assert_eq!(spec_agents, &["t-spec".to_owned()]);
-        assert_eq!((plan.issue.issue_id.clone(), plan.harness.as_str()), (IssueId::GitHub(5), "claude"));
+        assert_eq!((plan.issue.issue_id.clone(), plan.entry.harness.as_str()), (IssueId::GitHub(5), "claude"));
     }
 
     #[test]
@@ -1745,15 +1744,20 @@ default_effort = "high"
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         let intents = CiRepair.reconcile(&view);
 
-        // full-ready is messaged first and claims acme/full's 1 slot, so full-cold is skipped without blocking open-cold.
-        assert_eq!(intents.len(), 2);
+        // full-ready is messaged first and claims acme/full's 1 slot, so full-cold waits without blocking open-cold.
+        assert_eq!(intents.len(), 3);
+        assert!(matches!(
+            &intents[1].effect,
+            Effect::LaunchWaiting { work, reason: WaitReason::ProjectFull { limit: 1 } }
+                if work == "CI repair for pull request #10"
+        ));
         assert!(matches!(
             &intents[0].effect,
             Effect::MessageAgent { terminal, purpose: MessagePurpose::CiRepair(c), .. }
                 if terminal == "t-ready" && c.pr_number == 11
         ));
         assert!(matches!(
-            &intents[1].effect,
+            &intents[2].effect,
             Effect::LaunchAgent(launch)
                 if matches!(launch.as_ref(), LaunchIntent::CiRepair { candidate, checkout: None, .. } if candidate.pr_number == 20)
         ));
@@ -2140,7 +2144,7 @@ default_effort = "high"
             };
             let act = if matches!(launch.as_ref(), LaunchIntent::HandOver { .. }) { "hand over" } else { "launch" };
             let address = format!("new-{}", self.overlay.launched_agents.len());
-            let agent = term(&address, "/new", "working", Some(&plan.harness), Some(&intent.repo));
+            let agent = term(&address, "/new", "working", Some(&plan.entry.harness), Some(&intent.repo));
             self.overlay.launched_agents.push(agent);
             Some(format!("{act} {}", plan.issue.issue_id))
         }
@@ -2161,7 +2165,7 @@ default_effort = "high"
         let [LaunchIntent::Implement(plan)] = launches(&intents)[..] else {
             panic!("expected one implementing agent, got {intents:?}");
         };
-        assert_eq!((&plan.issue.issue_id, plan.harness.as_str()), (&IssueId::GitHub(8), "claude"));
+        assert_eq!((&plan.issue.issue_id, plan.entry.harness.as_str()), (&IssueId::GitHub(8), "claude"));
         assert_eq!(intents[1], Intent::claim_issue(green, IssueId::GitHub(8), 0));
         assert_eq!(waiting_on(&world.view(), &world.snapshot.terminals[0]), Some(WaitingOn::Ci));
     }
@@ -2186,7 +2190,9 @@ default_effort = "high"
         assert!(forecast.dispatched.is_empty(), "{forecast:?}");
         let waiting: Vec<(IssueId, WaitReason)> =
             forecast.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.reason)).collect();
-        assert_eq!(waiting, [(IssueId::GitHub(8), WaitReason::NoFreeHarness)]);
+        let full = HoldReason::HarnessFull { harness: "claude".to_owned(), held: 1, limit: 1 };
+        let skipped = vec![SkippedEntry { entry: "claude/sonnet".to_owned(), reason: full }];
+        assert_eq!(waiting, [(IssueId::GitHub(8), WaitReason::NoFreeSlot { role: Role::Implementation, skipped })]);
     }
 
     #[test]

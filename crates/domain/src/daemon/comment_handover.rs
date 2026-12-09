@@ -275,8 +275,10 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> O
             let repo = batch.repo.clone();
             Intent::hold_message(repo, &terminal, &MessagePurpose::Comments(Box::new(batch)), &reason)
         }
-        BranchHandover::Launch(checkout, harness, model, effort) => {
-            Intent::launch_for_comments(batch, checkout, harness, model, effort)
+        BranchHandover::Launch(checkout, entry) => Intent::launch_for_comments(batch, checkout, entry),
+        BranchHandover::Wait(reason) => {
+            let (repo, work) = (batch.repo.clone(), MessagePurpose::Comments(Box::new(batch)).describe());
+            Intent::launch_waiting(repo, work, reason)
         }
     })
 }
@@ -528,6 +530,7 @@ mod tests {
             | Effect::NotifyReapprovalNeeded { .. }
             | Effect::RevertReadyStage { .. }
             | Effect::HoldMessage(_)
+            | Effect::LaunchWaiting { .. }
             | Effect::StopAgent(_) => None,
         }
     }
@@ -704,7 +707,20 @@ mod tests {
             vec![agent("t-other", "/elsewhere", "working")],
         );
 
-        assert_eq!(world.hand_over(), []);
+        let waits: Vec<String> = world
+            .hand_over()
+            .into_iter()
+            .map(|intent| {
+                let Effect::LaunchWaiting { work, reason } = intent.effect else {
+                    panic!("expected a launch wait, got {intent:?}");
+                };
+                format!("{work}: {reason}")
+            })
+            .collect();
+        assert_eq!(
+            waits,
+            ["1 comment on issue #86: no free implementation slot: claude/sonnet (no free claude slot (1 of 1 held))"]
+        );
         assert_eq!(world.view().pending_comment_floor(&repo()), Some(500));
     }
 

@@ -178,6 +178,10 @@ impl Executor<'_> {
             Effect::ConcludeHandover => Applied::Done,
             Effect::SkipComment { comment, reason } => self.skip_comment(&intent.repo, comment, *reason, overlay)?,
             Effect::HoldMessage(held) => self.hold_message(&intent.repo, held, summary)?,
+            Effect::LaunchWaiting { work, reason } => {
+                self.log(&DaemonEvent::LaunchWaiting { repo: &intent.repo, work, reason })?;
+                Applied::Done
+            }
             Effect::MergePullRequest { pr_number, head_sha, method } => {
                 self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method)?
             }
@@ -421,9 +425,9 @@ impl Executor<'_> {
             title: servitor.title,
             heading: servitor.heading,
             repo: issue.repo.clone(),
-            harness: plan.harness.clone(),
-            model: plan.model.clone(),
-            effort: plan.effort.clone(),
+            harness: plan.entry.harness.clone(),
+            model: plan.entry.model.clone(),
+            effort: plan.entry.effort.clone(),
             work,
             prompt,
             worktree,

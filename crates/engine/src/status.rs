@@ -1,7 +1,7 @@
 //! Read-only factory status derived from the central resource mirrors without recording a pass.
 
 use egregore_domain::daemon::reconciler::forecast_dispatch;
-use egregore_domain::daemon::slots::{HarnessSlots, WaitingOn, harness_slots, waiting_on};
+use egregore_domain::daemon::slots::{HarnessSlots, RoleSlots, WaitingOn, harness_slots, role_slots, waiting_on};
 use egregore_domain::daemon::stall::{assess, format_duration, pull_request_state};
 use egregore_domain::daemon::triage_runs::failed_review_runs;
 use egregore_domain::daemon::world::{
@@ -25,6 +25,7 @@ use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, observe_world};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoryStatus {
     pub harness_slots: Vec<HarnessSlots>,
+    pub role_slots: Vec<RoleSlots>,
     pub projects: Vec<ProjectStatus>,
 }
 
@@ -145,7 +146,7 @@ pub fn collect_status(
         .iter()
         .map(|project| project_status(project, &view, &forecast, &pending_decisions, deps))
         .collect::<Result<_>>()?;
-    Ok(FactoryStatus { harness_slots: harness_slots(&view), projects })
+    Ok(FactoryStatus { harness_slots: harness_slots(&view), role_slots: role_slots(&view), projects })
 }
 
 fn project_status(
@@ -253,7 +254,7 @@ impl ProjectOutlook {
             .queue
             .dispatched
             .iter()
-            .map(|plan| queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.harness)));
+            .map(|plan| queue_line(&plan.issue, &format!("dispatches next pass on {}", plan.entry.harness)));
         let waiting = self.queue.waiting.iter().map(|w| queue_line(&w.issue, &w.reason.to_string()));
         dispatched.chain(waiting).collect()
     }
@@ -335,6 +336,12 @@ impl FactoryStatus {
         } else {
             std::iter::once("Harness slots".to_owned()).chain(slots.map(|line| format!("  {line}"))).collect()
         };
+        if self.role_slots.is_empty() {
+            lines.push("Role slots: none".to_owned());
+        } else {
+            lines.push("Role slots".to_owned());
+            lines.extend(self.role_slots.iter().map(|slots| format!("  {}", role_slots_line(slots))));
+        }
         lines.extend(self.projects.iter().flat_map(ProjectStatus::lines));
         lines
     }
@@ -345,6 +352,21 @@ fn harness_slots_line(slots: &HarnessSlots) -> String {
     let held = if holders.is_empty() { String::new() } else { format!(" ({})", holders.join(", ")) };
     let cooling = if *cooling { ", cooling down" } else { "" };
     format!("{harness}: {} of {limit} held{held}{cooling}", holders.len())
+}
+
+fn role_slots_line(slots: &RoleSlots) -> String {
+    match slots {
+        RoleSlots::Entry { role, entry, limit, holders, cooling, implicit } => {
+            let held = if holders.is_empty() { String::new() } else { format!(" ({})", holders.join(", ")) };
+            let implicit = if *implicit { ", from harness pools" } else { "" };
+            let cooling = if *cooling { ", cooling down" } else { "" };
+            format!("{role}: {entry} {} of {limit} held{held}{implicit}{cooling}", holders.len())
+        }
+        RoleSlots::Demiurge { terminal, model } => {
+            let model = model.as_deref().unwrap_or("default model");
+            format!("demiurge: {model} in {terminal}, holds no harness slot")
+        }
+    }
 }
 
 impl ProjectStatus {
@@ -463,11 +485,58 @@ fn pull_request_line(pr: &OpenPullRequest) -> String {
 
 #[cfg(test)]
 mod tests {
+    use egregore_domain::daemon::roles::{PoolEntry, Role};
+    use egregore_domain::daemon::slots::{HarnessSlots, RoleSlots};
     use egregore_domain::daemon::{DispatchForecast, DispatchPlan, QueuedIssue, Stage, WaitReason, WaitingIssue};
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
-    use super::{AgentSlot, ProjectOutlook, RunningAgent};
+    use super::{AgentSlot, FactoryStatus, ProjectOutlook, RunningAgent};
+
+    #[test]
+    fn status_lists_each_role_entry_with_its_holders_and_the_demiurge_beside_the_harness_slots() {
+        let entry = |role, entry: &str, holders: &[&str], implicit| RoleSlots::Entry {
+            role,
+            entry: entry.to_owned(),
+            limit: 1,
+            holders: holders.iter().map(|holder| (*holder).to_owned()).collect(),
+            cooling: false,
+            implicit,
+        };
+        let status = FactoryStatus {
+            harness_slots: vec![HarnessSlots {
+                harness: "claude".to_owned(),
+                limit: 2,
+                holders: vec!["t3".to_owned()],
+                cooling: false,
+            }],
+            role_slots: vec![
+                entry(Role::Spec, "claude/fable", &["t3"], false),
+                entry(Role::Implementation, "pi/qwen", &[], true),
+                RoleSlots::Demiurge { terminal: "t1".to_owned(), model: Some("fable".to_owned()) },
+            ],
+            projects: Vec::new(),
+        };
+
+        assert_eq!(
+            status.lines(),
+            [
+                "Harness slots",
+                "  claude: 1 of 2 held (t3)",
+                "Role slots",
+                "  spec: claude/fable 1 of 1 held (t3)",
+                "  implementation: pi/qwen 0 of 1 held, from harness pools",
+                "  demiurge: fable in t1, holds no harness slot",
+            ]
+        );
+    }
+
+    #[test]
+    fn status_says_no_role_slots_without_harnesses_or_a_live_demiurge() {
+        let status = FactoryStatus { harness_slots: Vec::new(), role_slots: Vec::new(), projects: Vec::new() };
+
+        assert_eq!(status.lines(), ["Harness slots: none", "Role slots: none"]);
+    }
 
     fn green() -> RepoId {
         RepoId::parse("acme/green").expect("repo")
@@ -523,9 +592,16 @@ mod tests {
         full.queue = DispatchForecast {
             dispatched: vec![DispatchPlan {
                 issue: issue(4, "Add a flag"),
-                harness: "claude".to_owned(),
-                model: "opus".to_owned(),
-                effort: "high".to_owned(),
+                entry: PoolEntry {
+                    role: Role::Implementation,
+                    harness: "claude".to_owned(),
+                    model: "opus".to_owned(),
+                    effort: "high".to_owned(),
+                    mode: None,
+                    daytime_slots: 1,
+                    nighttime_slots: 1,
+                    implicit: false,
+                },
             }],
             waiting: vec![WaitingIssue {
                 issue: issue(5, "Use it"),

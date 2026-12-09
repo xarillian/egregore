@@ -47,7 +47,9 @@ pub fn render_demiurge_prompt(config: &DaemonConfig, demiurge: &DemiurgeConfig) 
 
 /// Ensures a live `egregore-demiurge` terminal exists when `[demiurge]` is configured.
 ///
-/// Selects the first non-cooling candidate model, cools down and retries on real rate-limit or usage-limit refusals,
+/// `clock` is `(current_hour, now_epoch_secs)`. Takes the candidates the demiurge role pool opens at `current_hour`, or
+/// the `[demiurge]` chain. Selects the first non-cooling
+/// candidate model, cools down and retries on real rate-limit or usage-limit refusals,
 /// and leaves any existing live demiurge untouched.
 ///
 /// # Errors
@@ -59,10 +61,11 @@ pub fn ensure_demiurge_running(
     deps: &DaemonDeps<'_>,
     terminals: &[TerminalInfo],
     daemon_cwd: &Path,
-    now_epoch_secs: u64,
+    clock: (u8, u64),
     overlay: &mut PassOverlay,
     policy: ReadPolicy,
 ) -> Result<()> {
+    let (current_hour, now_epoch_secs) = clock;
     let Some(demiurge) = &config.demiurge else {
         return Ok(());
     };
@@ -70,7 +73,12 @@ pub fn ensure_demiurge_running(
         return Ok(());
     }
 
-    let candidates = demiurge.candidates()?;
+    let candidates = config.demiurge_candidates(current_hour)?;
+    if candidates.is_empty() {
+        return deps
+            .log
+            .record(&DaemonEvent::DemiurgeUnavailable { reason: "no demiurge role slot is open at this hour" });
+    }
     let prompt = render_demiurge_prompt(config, demiurge);
     let mut cooling_count = 0usize;
 

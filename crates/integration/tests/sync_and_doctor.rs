@@ -596,3 +596,36 @@ fn a_linear_project_on_a_personal_api_key_fails_agent_identity() -> Result<(), B
     assert_eq!(oauth.status, CheckStatus::Pass, "{}", oauth.detail);
     Ok(())
 }
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn machine_config_finding(machine: &str) -> TestResult<DoctorFinding> {
+    let dir = TempRepo::new("machine-config")?;
+    dir.write("config.toml", machine)?;
+    let error = DaemonConfig::load(&dir.path.join("config.toml")).err().ok_or("the machine config loaded")?;
+    let mut findings = check_decision_models(Err(&error.to_string()), None, None);
+    Ok(findings.remove(0))
+}
+
+#[test]
+fn a_machine_config_that_still_routes_fails_diagnose_pointing_at_role_pools() -> TestResult {
+    let finding = machine_config_finding(
+        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[routing]]\nharness = \"claude\"\n",
+    )?;
+
+    assert_eq!((finding.check.as_str(), finding.status), ("machine-config", CheckStatus::Fail));
+    assert!(finding.detail.contains("give each role a slot pool with [[role_slots]]"), "{}", finding.detail);
+    Ok(())
+}
+
+#[test]
+fn a_machine_config_with_an_unknown_role_fails_diagnose_naming_it() -> TestResult {
+    let finding = machine_config_finding(
+        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+         [[role_slots]]\nrole = \"reviewer\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+    )?;
+
+    assert_eq!((finding.check.as_str(), finding.status), ("machine-config", CheckStatus::Fail));
+    assert!(finding.detail.contains("unknown variant `reviewer`"), "{}", finding.detail);
+    Ok(())
+}

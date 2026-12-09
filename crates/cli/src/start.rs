@@ -13,7 +13,7 @@ use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, DEMIURGE_TERMINAL_NAME, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{HarnessLauncher as _, TerminalInfo};
-use egregore_engine::daemon::{DaemonDeps, ReadPolicy};
+use egregore_engine::daemon::{DaemonDeps, ReadPolicy, regina_hour};
 use egregore_engine::demiurge::ensure_demiurge_running;
 
 use crate::projects::ProjectScope;
@@ -48,7 +48,9 @@ fn ensure_demiurge(
     let deps = DaemonDeps { worktrees: &worktrees, launcher: &strata, ledger: &ledger, log: &log };
     let terminals = launcher.list_terminals()?;
     let mut overlay = PassOverlay::default();
-    ensure_demiurge_running(daemon_cfg, &deps, &terminals, cwd, now_epoch_secs(), &mut overlay, ReadPolicy::Strict)?;
+    let now = now_epoch_secs();
+    let clock = (regina_hour(now), now);
+    ensure_demiurge_running(daemon_cfg, &deps, &terminals, cwd, clock, &mut overlay, ReadPolicy::Strict)?;
 
     if launcher.list_terminals()?.iter().any(is_demiurge_terminal) {
         return Ok(());

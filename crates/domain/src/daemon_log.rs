@@ -198,6 +198,12 @@ pub enum DaemonEvent<'a> {
         title: &'a str,
         reason: &'a WaitReason,
     },
+    /// A launch for work with no live agent, such as a CI repair or a spec hand-over, waits for a slot.
+    LaunchWaiting {
+        repo: &'a RepoId,
+        work: &'a str,
+        reason: &'a WaitReason,
+    },
     ProjectPaused {
         repo: &'a RepoId,
         failed_run_url: &'a str,
@@ -515,6 +521,7 @@ impl DaemonEvent<'_> {
             Self::IssueWaiting { repo, issue_id, title, reason } => {
                 format!("Waiting: {} \"{title}\": {reason}.", issue_ref(repo, issue_id))
             }
+            Self::LaunchWaiting { repo, work, reason } => format!("Waiting: {work} on {repo}: {reason}."),
             Self::ProjectPaused { repo, failed_run_url } => {
                 format!(
                     "Paused dispatch, merges, and branch updates in {repo} because its default branch CI failed in {failed_run_url}."
@@ -834,6 +841,8 @@ mod tests {
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::effect::PullRequestEvent;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::roles::Role;
+    use crate::daemon::slots::{HoldReason, SkippedEntry};
     use crate::daemon::triage_runs::RunSubject;
     use crate::daemon::world::{
         AgentStatusChange, CiBaseline, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened,
@@ -1676,6 +1685,46 @@ mod tests {
 
         assert_eq!(released, "Released closed acme/green#5: removed egregore:in-progress.");
         assert_eq!(waiting, "Waiting: acme/green#6 \"Add a flag\": blocked by #3, acme/other#4.");
+    }
+
+    #[test]
+    fn a_wait_for_a_role_slot_names_each_skipped_entry_and_why() {
+        let reason = WaitReason::NoFreeSlot {
+            role: Role::Implementation,
+            skipped: vec![
+                SkippedEntry {
+                    entry: "pi/qwen".to_owned(),
+                    reason: HoldReason::RoleFull {
+                        role: Role::Implementation,
+                        entry: "pi/qwen".to_owned(),
+                        held: 1,
+                        limit: 1,
+                    },
+                },
+                SkippedEntry {
+                    entry: "claude/sonnet".to_owned(),
+                    reason: HoldReason::HarnessCooling { harness: "claude".to_owned() },
+                },
+            ],
+        };
+        let green = repo("acme/green");
+
+        let issue = describe(&DaemonEvent::IssueWaiting {
+            repo: &green,
+            issue_id: &IssueId::GitHub(6),
+            title: "Add a flag",
+            reason: &reason,
+        });
+        let launch = describe(&DaemonEvent::LaunchWaiting {
+            repo: &green,
+            work: "CI repair for pull request #9",
+            reason: &reason,
+        });
+
+        let skipped = "no free implementation slot: pi/qwen (1 of 1 held); claude/sonnet (claude is cooling down after \
+                       a rate limit)";
+        assert_eq!(issue, format!("Waiting: acme/green#6 \"Add a flag\": {skipped}."));
+        assert_eq!(launch, format!("Waiting: CI repair for pull request #9 on acme/green: {skipped}."));
     }
 
     #[test]

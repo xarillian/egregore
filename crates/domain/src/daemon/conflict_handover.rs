@@ -90,8 +90,10 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair)
             let repo = conflict.repo.clone();
             Intent::hold_message(repo, &terminal, &MessagePurpose::Conflict(Box::new(conflict)), &reason)
         }
-        BranchHandover::Launch(checkout, harness, model, effort) => {
-            Intent::repair_conflict(conflict, checkout, harness, model, effort)
+        BranchHandover::Launch(checkout, entry) => Intent::repair_conflict(conflict, checkout, entry),
+        BranchHandover::Wait(reason) => {
+            let (repo, work) = (conflict.repo.clone(), MessagePurpose::Conflict(Box::new(conflict)).describe());
+            Intent::launch_waiting(repo, work, reason)
         }
     })
 }

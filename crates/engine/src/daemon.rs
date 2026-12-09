@@ -218,7 +218,7 @@ pub fn run_pass_with_context(
         deps,
         &observed.snapshot.terminals,
         daemon_cwd,
-        now_epoch_secs,
+        (current_hour, now_epoch_secs),
         &mut initial_overlay,
         context.policy,
     )?;
