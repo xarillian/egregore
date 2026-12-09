@@ -1,9 +1,9 @@
 //! Harness rate and usage limits: in `hc` launch output, and as a notice on the screen of an agent that rests at its
 //! harness's usage limit.
 
-use jiff::Timestamp;
 use jiff::civil::Time;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 
 use egregore_domain::ports::UsageLimit;
 
@@ -93,24 +93,10 @@ fn after<'a>(text: &'a str, cue: &str) -> Option<&'a str> {
     text.split_once(cue).map(|(_, rest)| rest)
 }
 
-/// Reads a countdown of `<n>h`, `<n>m`, and `<n>s` parts in that order, each optional and at least one present.
+/// Reads a countdown such as `50m29s` or `2h`, up to the space or full stop after it.
 fn countdown_secs(text: &str) -> Option<u64> {
-    let mut rest = text;
-    let mut total = None;
-    for (unit, unit_secs) in [('h', 3600), ('m', 60), ('s', 1)] {
-        let Some((count, after_count)) = leading_number(rest) else {
-            break;
-        };
-        let Some(after_unit) = after_count.strip_prefix(unit) else {
-            continue;
-        };
-        total = Some(count.checked_mul(unit_secs)?.checked_add(total.unwrap_or(0))?);
-        rest = after_unit;
-    }
-    if rest.starts_with(char::is_alphanumeric) {
-        return None;
-    }
-    total
+    let countdown = text.split([' ', '.']).next()?;
+    u64::try_from(countdown.parse::<SignedDuration>().ok()?.as_secs()).ok()
 }
 
 /// Reads a clock time, `7pm`, `7 pm`, `7:30pm`, or 24-hour `19:00`, and returns it with the text after it.

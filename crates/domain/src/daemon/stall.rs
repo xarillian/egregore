@@ -1,6 +1,8 @@
 //! Stall watch: judges each daemon-launched agent by its stage and what its session shows, nudges a stalled agent
 //! once per stall, and stops it when it is still stalled a stall window after the nudge.
 
+use std::fmt;
+
 use crate::daemon::Stage;
 use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
 use crate::daemon::implementing_agent::innermost_checkout;
@@ -9,7 +11,7 @@ use crate::daemon::slots::Slots;
 use crate::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, REPO_LABEL, STAGE_LABEL, WorldView, is_busy_status,
 };
-use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, RepoId, TerminalInfo, UsageLimit};
+use crate::ports::{AgentStage, HeadCi, IssueId, OpenPullRequest, RepoId, TerminalInfo};
 
 mod activity;
 #[cfg(test)]
@@ -48,6 +50,16 @@ pub enum Work {
     PullRequest(u64),
 }
 
+impl fmt::Display for Work {
+    /// Writes the work as log lines name it: `#21`, `OPS-7`, or `pull request #47`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Issue(issue) => f.write_str(issue),
+            Self::PullRequest(number) => write!(f, "pull request #{number}"),
+        }
+    }
+}
+
 /// What the daemon saw of an agent in one pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
@@ -62,7 +74,8 @@ pub struct Observation {
     pub issue: Option<(IssueId, Stage)>,
     /// The branch checked out where the agent works, or `None` when no checkout holds its working directory.
     pub branch: Option<BranchObservation>,
-    pub usage_limit: Option<UsageLimit>,
+    /// When the harness's usage limit resets, if the agent rests at one and its screen shows the time.
+    pub usage_limit_resets_at: Option<u64>,
 }
 
 /// A branch, its head commit, and its open pull request.
@@ -203,7 +216,7 @@ pub fn assess(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Assessme
         observed_at: world.snapshot.now_epoch_secs,
         issue,
         branch,
-        usage_limit: terminal.activity.usage_limit.clone(),
+        usage_limit_resets_at: terminal.activity.usage_limit.as_ref().and_then(|limit| limit.resets_at),
     };
     let verdict = judge(world, &observation, open_prs);
     Some(Assessment { observation, verdict })
@@ -303,7 +316,7 @@ impl Observation {
     /// Returns whether the agent rests at its harness's usage limit and the reset time it shows is still ahead.
     #[must_use]
     pub fn waits_out_usage_limit(&self) -> bool {
-        self.usage_limit.as_ref().and_then(|limit| limit.resets_at).is_some_and(|at| at > self.observed_at)
+        self.usage_limit_resets_at.is_some_and(|at| at > self.observed_at)
     }
 
     /// Returns the agent's issue while the tracker shows it claimed.

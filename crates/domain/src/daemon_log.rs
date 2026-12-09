@@ -8,7 +8,7 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
 use crate::daemon::merge_queue::BranchUpdateNotice;
-use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause, Work};
+use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::triage_runs::RunSubject;
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
@@ -793,14 +793,11 @@ fn describe_usage_limit_pause(
     local_time: &dyn Fn(u64) -> String,
 ) -> String {
     let agent = &pause.agent;
-    let work = match &agent.work {
-        Work::Issue(issue) => issue.clone(),
-        Work::PullRequest(number) => format!("pull request #{number}"),
-    };
     let paused = format!(
-        "Agent in terminal {} ({}, {work}) is paused at {}'s usage limit",
+        "Agent in terminal {} ({}, {}) is paused at {}'s usage limit",
         agent.terminal,
         agent.stage.as_str(),
+        agent.work,
         agent.harness
     );
     match pause.limit.resets_at {

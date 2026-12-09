@@ -165,7 +165,7 @@ impl Executor<'_> {
                 self.release_issue(&intent.repo, issue_id, labels, summary)?
             }
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
-            Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay, summary)?,
+            Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
             Effect::MoveIssueLabels(relabel) => self.move_issue_labels(&intent.repo, relabel, overlay, summary)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =
@@ -729,7 +729,7 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
-        let cooldown_ends_at = self.default_cooldown_end();
+        let cooldown_ends_at = self.config.default_cooldown_end(self.now_epoch_secs);
         self.record_cooldown(harness, cooldown_ends_at, reason, overlay)?;
         self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
         summary.note_rate_limited(harness);
@@ -737,23 +737,15 @@ impl Executor<'_> {
     }
 
     /// Cools the harness down until the limit resets. It returns `Done` rather than `RateLimited`, so the pause's key is
-    /// recorded and its line written once, and the reconcilers are not planned again.
-    fn pause_at_usage_limit(
-        &self,
-        pause: &UsageLimitPause,
-        overlay: &mut PassOverlay,
-        summary: &mut PassSummary,
-    ) -> Outcome<Applied> {
+    /// recorded and its line written once, and the reconcilers are not planned again. The pass counts the harness as
+    /// rate-limited from the live terminals, not here.
+    fn pause_at_usage_limit(&self, pause: &UsageLimitPause, overlay: &mut PassOverlay) -> Outcome<Applied> {
         let harness = &pause.agent.harness;
-        let cooldown_ends_at = pause.limit.resets_at.unwrap_or_else(|| self.default_cooldown_end());
+        let cooldown_ends_at =
+            pause.limit.resets_at.unwrap_or_else(|| self.config.default_cooldown_end(self.now_epoch_secs));
         self.record_cooldown(harness, cooldown_ends_at, &pause.limit.notice, overlay)?;
         self.log(&DaemonEvent::AgentPausedAtUsageLimit { pause, cooldown_ends_at })?;
-        summary.note_rate_limited(harness);
         Ok(Applied::Done)
-    }
-
-    fn default_cooldown_end(&self) -> u64 {
-        self.now_epoch_secs.saturating_add(self.config.default_cooldown_minutes.saturating_mul(60))
     }
 
     fn record_cooldown(&self, harness: &str, until: u64, reason: &str, overlay: &mut PassOverlay) -> Outcome<()> {
