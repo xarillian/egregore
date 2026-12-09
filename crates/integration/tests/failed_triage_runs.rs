@@ -90,13 +90,13 @@ impl Factory {
         Ok(())
     }
 
-    /// Returns the logged lines that report a failed triage run, with a local time that names `RUN_CREATED_AT`
-    /// written as `<run time>`.
+    /// Returns the logged lines that report a failed triage run, with the run's local creation time
+    /// written as `<local time>`.
     fn run_lines(&self) -> TestResult<Vec<String>> {
         Ok(logged_messages(&self.repo.path)?
             .into_iter()
             .filter(|line| line.contains(" triage on acme/app"))
-            .map(|line| mark_run_time(&line))
+            .map(|line| mark_local_time(&line))
             .collect())
     }
 
@@ -121,35 +121,18 @@ fn current<T: Clone>(slot: &Mutex<T>) -> T {
     }
 }
 
-/// Writes the `(created ...)` time in `line` as `<run time>` when it is a local time that names `RUN_CREATED_AT`.
-fn mark_run_time(line: &str) -> String {
+/// Writes the `(created ...)` time in `line` as `<local time>` when it is a local time. The domain's line tests pin which
+/// time the line renders.
+fn mark_local_time(line: &str) -> String {
     let Some((before, rest)) = line.split_once(" (created ") else {
         return line.to_owned();
     };
     match rest.split_once(')') {
-        Some((stamp, after)) if names_run_creation(stamp) => format!("{before} (created <run time>){after}"),
+        Some((stamp, after)) if is_local_time(stamp) => format!("{before} (created <local time>){after}"),
         _ => line.to_owned(),
     }
 }
 
-/// Returns whether the local time `stamp`, such as `2026-12-05T10:00:00-06:00`, names 2026-12-05T16:00:00Z.
-fn names_run_creation(stamp: &str) -> bool {
-    let field = |at: usize| stamp.get(at..at + 2).and_then(|digits| digits.parse::<i64>().ok());
-    let (Some(hour), Some(minute), Some(second), Some(offset_hours), Some(offset_minutes)) =
-        (field(11), field(14), field(17), field(20), field(23))
-    else {
-        return false;
-    };
-    let sign = if stamp.get(19..20) == Some("-") { -1 } else { 1 };
-    let utc = hour * 3600 + minute * 60 + second - sign * (offset_hours * 3600 + offset_minutes * 60);
-    let local_date = match utc.div_euclid(86_400) {
-        -1 => "2026-12-06",
-        0 => "2026-12-05",
-        1 => "2026-12-04",
-        _ => return false,
-    };
-    is_local_time(stamp) && stamp.starts_with(local_date) && utc.rem_euclid(86_400) == 16 * 3600
-}
 /// Run whose jobs the fake forge fails to list.
 const UNREADABLE_RUN: u64 = 9;
 
@@ -326,7 +309,7 @@ fn a_failed_review_triage_run_after_a_passing_status_says_the_verdict_may_not_ha
     assert_eq!(
         factory.run_lines()?,
         vec![format!(
-            "Review triage on acme/app pull request #151 failed in {} (created <run time>): {FORGE_ERROR}. The Review \
+            "Review triage on acme/app pull request #151 failed in {} (created <local time>): {FORGE_ERROR}. The Review \
              triage status on this head (success: May merge on its own) may not have taken full effect.",
             run_url(48_159_287_168)
         )]
@@ -345,7 +328,7 @@ fn a_failed_issue_triage_run_with_no_later_verdict_names_the_issue_and_when_the_
     assert_eq!(
         factory.run_lines()?,
         vec![format!(
-            "Issue triage on acme/app#162 failed in {} (created <run time>): Error: max_tokens_exceeded.",
+            "Issue triage on acme/app#162 failed in {} (created <local time>): Error: max_tokens_exceeded.",
             run_url(48_159_287_001)
         )]
     );
@@ -393,7 +376,7 @@ fn a_failed_review_triage_run_keeps_its_line_when_the_later_status_is_its_own() 
     assert_eq!(
         factory.run_lines()?,
         vec![format!(
-            "Review triage on acme/app pull request #151 failed in {} (created <run time>): {FORGE_ERROR}. The Review \
+            "Review triage on acme/app pull request #151 failed in {} (created <local time>): {FORGE_ERROR}. The Review \
              triage status on this head (success: May merge on its own) may not have taken full effect.",
             run_url(48_159_287_168)
         )]
@@ -461,7 +444,7 @@ fn a_run_on_an_untracked_head_logs_no_line_until_it_matches_a_pull_request() -> 
 
     assert_eq!(
         factory.run_lines()?,
-        vec![format!("Review triage on acme/app pull request #151 failed in {} (created <run time>).", run_url(7))],
+        vec![format!("Review triage on acme/app pull request #151 failed in {} (created <local time>).", run_url(7))],
         "a run left unrecorded is matched again, and the status on another head is not its verdict"
     );
     Ok(())
@@ -479,7 +462,7 @@ fn a_run_whose_log_cannot_be_read_is_still_logged_once() -> TestResult {
     let run_lines = factory.run_lines()?;
     assert_eq!(run_lines.len(), 1, "{run_lines:?}");
     assert!(run_lines[0].starts_with(&format!(
-        "Review triage on acme/app pull request #151 failed in {} (created <run time>). ",
+        "Review triage on acme/app pull request #151 failed in {} (created <local time>). ",
         run_url(UNREADABLE_RUN)
     )));
     assert_eq!(lines.iter().filter(|line| line.starts_with("read triage run log failed for acme/app")).count(), 1);

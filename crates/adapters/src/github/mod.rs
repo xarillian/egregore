@@ -1295,8 +1295,7 @@ impl Posted {
         since: u64,
         location: Option<CodeLocation>,
     ) -> Result<Option<ForgeComment>> {
-        let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(created_at)
-            .ok_or_else(|| Error::Forge(format!("comment {} has an unreadable time {created_at}", self.url)))?;
+        let created_at_epoch_secs = crate::forge_epoch_secs(&format_args!("comment {}", self.url), created_at)?;
         if created_at_epoch_secs < since {
             return Ok(None);
         }
@@ -1613,9 +1612,8 @@ struct RestCommitStatus {
 
 impl RestCommitStatus {
     fn into_commit_status(self) -> Result<CommitStatus> {
-        let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(&self.created_at).ok_or_else(|| {
-            Error::Forge(format!("status {} has an unreadable time {}", self.context, self.created_at))
-        })?;
+        let created_at_epoch_secs =
+            crate::forge_epoch_secs(&format_args!("status {}", self.context), &self.created_at)?;
         Ok(CommitStatus {
             verdict: StatusVerdict {
                 state: self.state,
@@ -1710,9 +1708,8 @@ struct RestTriageRun {
 
 impl RestTriageRun {
     fn into_failed_run(self) -> Result<FailedTriageRun> {
-        let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(&self.created_at).ok_or_else(|| {
-            Error::Forge(format!("triage run {} has an unreadable time {}", self.html_url, self.created_at))
-        })?;
+        let created_at_epoch_secs =
+            crate::forge_epoch_secs(&format_args!("triage run {}", self.html_url), &self.created_at)?;
         Ok(FailedTriageRun {
             id: self.id,
             url: self.html_url,
@@ -1944,9 +1941,8 @@ fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> 
         if latest.iter().any(|seen| seen.label == label.name) {
             continue;
         }
-        let at_epoch_secs = crate::parse_rfc3339_epoch_secs(&event.created_at).ok_or_else(|| {
-            Error::Forge(format!("label event for {} has an unreadable time {}", label.name, event.created_at))
-        })?;
+        let at_epoch_secs =
+            crate::forge_epoch_secs(&format_args!("label event for {}", label.name), &event.created_at)?;
         latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor), at_epoch_secs });
     }
     Ok(latest)

@@ -60,12 +60,12 @@ fn log_run_once(
     if deps.check(Some(repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
         return Ok(());
     }
-    match superseded(deps, forge, repo, run, subject)? {
-        None => return Ok(()),
-        Some(true) => {
+    match supersession(deps, forge, repo, run, subject)? {
+        Supersession::Unknown => return Ok(()),
+        Supersession::Superseded => {
             return deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs));
         }
-        Some(false) => {}
+        Supersession::Standing => {}
     }
     let error = first_error_line(deps, forge, repo, run.id)?;
     let verdict = verdict_on_run_head(run, subject);
@@ -73,17 +73,30 @@ fn log_run_once(
     deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs))
 }
 
-/// Returns whether a later verdict covers `run`, or `None` when the `Review triage` status on its head could not be
-/// read, which is logged.
-fn superseded(
+/// Whether a later verdict covers a failed run.
+enum Supersession {
+    Superseded,
+    Standing,
+    /// The `Review triage` status on the run's head could not be read, so the next pass decides.
+    Unknown,
+}
+
+impl From<bool> for Supersession {
+    fn from(superseded: bool) -> Self {
+        if superseded { Self::Superseded } else { Self::Standing }
+    }
+}
+
+/// Returns whether a later verdict covers `run`. A failed status read is logged.
+fn supersession(
     deps: &DaemonDeps<'_>,
     forge: &dyn CodeForge,
     repo: &RepoId,
     run: &FailedTriageRun,
     subject: RunSubject<'_>,
-) -> Result<Option<bool>> {
+) -> Result<Supersession> {
     match subject {
-        RunSubject::Issue(issue) => Ok(Some(issue_verdict_after_run(issue, run))),
+        RunSubject::Issue(issue) => Ok(issue_verdict_after_run(issue, run).into()),
         RunSubject::PullRequest(_) => review_status_supersedes(deps, forge, repo, run),
     }
 }
@@ -93,16 +106,16 @@ fn review_status_supersedes(
     forge: &dyn CodeForge,
     repo: &RepoId,
     run: &FailedTriageRun,
-) -> Result<Option<bool>> {
+) -> Result<Supersession> {
     match forge.commit_status(&run.head_sha, REVIEW_TRIAGE) {
-        Ok(status) => Ok(Some(status.is_some_and(|status| status_supersedes_run(&status, run)))),
+        Ok(status) => Ok(status.is_some_and(|status| status_supersedes_run(&status, run)).into()),
         Err(error) => {
             deps.log.record(&DaemonEvent::CallFailed {
                 repo: Some(repo),
                 call: "read review triage status",
                 error: &error,
             })?;
-            Ok(None)
+            Ok(Supersession::Unknown)
         }
     }
 }
