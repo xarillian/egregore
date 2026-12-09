@@ -5,9 +5,10 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::iter;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use egregore_domain::config::{ProbabilityFloor, ProjectConfig};
+use egregore_domain::config::{ProbabilityFloor, ProjectConfig, ReviewConfig};
 use egregore_domain::diff::ChangeDiff;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::guardrails::{covered_paths, listed_patterns};
@@ -235,9 +236,11 @@ pub fn run_review_triage(deps: &ReviewDeps<'_>, input: &ReviewTriageInput) -> Re
     match decide_review(deps, input, &config)? {
         ReviewDecision::Stale { head_sha } => Ok(ReviewOutcome::Stale { head_sha }),
         ReviewDecision::Decided { pr, verdict } => {
-            publish_verdict(deps, input, &pr, &verdict).map(ReviewOutcome::Concluded)
+            publish_verdict(deps, input, &pr, &verdict, config.review.max_diff_lines).map(ReviewOutcome::Concluded)
         }
-        ReviewDecision::Unclassified { pr, failure } => Err(publish_classifier_failure(deps, &pr, input, failure)),
+        ReviewDecision::Unclassified { pr, failure } => {
+            Err(publish_classifier_failure(deps, &pr, input, failure, config.review.max_diff_lines))
+        }
     }
 }
 
@@ -519,19 +522,7 @@ fn change_rules(
     change: &Change<'_>,
 ) -> Result<Vec<HoldReason>> {
     let mut reasons = Vec::new();
-    let max_lines = config.review.max_diff_lines.get();
-    let size = change.diff.size(&config.review.size_exclude);
-    if size.code > max_lines {
-        let uncounted =
-            change.diff.generated_files().map_or_else(String::new, |files| format!(" ({files} not counted)"));
-        reasons.push(HoldReason {
-            reason: format!(
-                "changes {} code lines ({} in all), over the limit of {max_lines}{uncounted}",
-                size.code, size.all
-            ),
-            findings: Vec::new(),
-        });
-    }
+    reasons.extend(size_hold(&config.review, change.diff));
 
     let touched_paths = git.changed_paths(change.repo_path, change.merge_base, change.head)?;
     for (list, reason) in [("guardrails", "changes guardrail files"), ("protected", "changes protected files")] {
@@ -553,6 +544,23 @@ fn change_rules(
         reasons.extend(rules.run_review_rules(change.repo_path, cmd, change.merge_base, change.head)?);
     }
     Ok(reasons)
+}
+
+/// Holds a change whose code lines exceed `max_diff_lines`. Without a limit, nothing is counted and nothing holds.
+fn size_hold(review: &ReviewConfig, diff: &ChangeDiff) -> Option<HoldReason> {
+    let max_lines = review.max_diff_lines?.get();
+    let size = diff.size(&review.size_exclude);
+    if size.code <= max_lines {
+        return None;
+    }
+    let uncounted = diff.generated_files().map_or_else(String::new, |files| format!(" ({files} not counted)"));
+    Some(HoldReason {
+        reason: format!(
+            "changes {} code lines ({} in all), over the limit of {max_lines}{uncounted}",
+            size.code, size.all
+        ),
+        findings: Vec::new(),
+    })
 }
 
 fn classify_change(
@@ -596,6 +604,7 @@ fn publish_verdict(
     input: &ReviewTriageInput,
     pr: &PullRequest,
     verdict: &ReviewVerdict,
+    size_limit: Option<NonZeroUsize>,
 ) -> Result<CheckConclusion> {
     let repo_label = deps.forge.repo_id().to_string();
     if let ReviewVerdict::SignedOff(sign_off) = verdict {
@@ -604,7 +613,18 @@ fn publish_verdict(
     let conclusion = verdict.conclusion();
     let reasons = verdict.hold_reasons();
     let publish = || {
-        conclude_review(deps.forge, input, &pr.head_sha, conclusion, verdict.headline(), &reasons, verdict.judgement())
+        conclude_review(
+            deps.forge,
+            input,
+            &pr.head_sha,
+            &Conclusion {
+                conclusion,
+                verdict: verdict.headline(),
+                reasons: &reasons,
+                judgement: verdict.judgement(),
+                size_limit,
+            },
+        )
     };
     match conclusion {
         CheckConclusion::Success => publish()?,
@@ -662,6 +682,7 @@ fn publish_classifier_failure(
     pr: &PullRequest,
     input: &ReviewTriageInput,
     failure: Error,
+    size_limit: Option<NonZeroUsize>,
 ) -> Error {
     let reason = HoldReason { reason: failure.to_string(), findings: Vec::new() };
     let held = hold_pull_request(deps.forge, pr, || {
@@ -669,10 +690,13 @@ fn publish_classifier_failure(
             deps.forge,
             input,
             &pr.head_sha,
-            CheckConclusion::ActionRequired,
-            "Review triage could not classify",
-            std::slice::from_ref(&reason),
-            None,
+            &Conclusion {
+                conclusion: CheckConclusion::ActionRequired,
+                verdict: "Review triage could not classify",
+                reasons: std::slice::from_ref(&reason),
+                judgement: None,
+                size_limit,
+            },
         )
     });
     if let Err(hold_err) = held {
@@ -699,18 +723,26 @@ fn publish_classifier_failure(
     }
 }
 
+/// What review triage concluded about a head commit, as the job summary and the commit status report it.
+struct Conclusion<'a> {
+    conclusion: CheckConclusion,
+    verdict: &'a str,
+    reasons: &'a [HoldReason],
+    judgement: Option<&'a ReviewJudgement>,
+    /// The project's `max_diff_lines`, which only the job summary reports.
+    size_limit: Option<NonZeroUsize>,
+}
+
 fn conclude_review(
     forge: &dyn CodeForge,
     input: &ReviewTriageInput,
     head_sha: &str,
-    conclusion: CheckConclusion,
-    verdict: &str,
-    reasons: &[HoldReason],
-    judgement: Option<&ReviewJudgement>,
+    concluded: &Conclusion<'_>,
 ) -> Result<()> {
+    let Conclusion { conclusion, verdict, reasons, judgement, size_limit } = *concluded;
     if let Some(summary_path) = &input.step_summary {
         let mut file = OpenOptions::new().create(true).append(true).open(summary_path)?;
-        file.write_all(render_summary(verdict, reasons, judgement).as_bytes())?;
+        file.write_all(render_summary(verdict, reasons, judgement, size_limit).as_bytes())?;
     }
 
     // GitHub refuses a commit status description longer than 140 characters, so lint feedback goes last, where the cut

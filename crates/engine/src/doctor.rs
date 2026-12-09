@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig};
+use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, ReviewConfig};
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::ports::CodeForge;
@@ -44,7 +44,8 @@ impl DoctorFinding {
     }
 }
 
-/// Checks local repository configuration, guardrails, protected list, classifiers, triage secrets, and the merge rule.
+/// Checks local repository configuration, the review size limit, guardrails, protected list, classifiers, triage
+/// secrets, and the merge rule.
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
 /// unavailable.
@@ -59,6 +60,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
                 "manifest",
                 format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
             ));
+            findings.push(check_size_limit(&cfg.review));
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
         }
@@ -74,6 +76,15 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     findings.extend(check_classifiers(repo_path, backend));
 
     findings
+}
+
+/// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
+/// passes, `off` included.
+fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
+    let detail = review
+        .max_diff_lines
+        .map_or_else(|| "off (max_diff_lines = 0)".to_owned(), |lines| format!("{lines} code lines"));
+    DoctorFinding::pass("size-limit", detail)
 }
 
 fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {
