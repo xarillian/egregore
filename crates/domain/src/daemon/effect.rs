@@ -9,7 +9,7 @@ use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_messag
 use crate::daemon::slots::HoldReason;
 use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, stall_key};
 use crate::daemon::{CiRepairCandidate, DispatchPlan};
-use crate::daemon_log::CleanupReason;
+use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::labels::EgregoreLabel;
 use crate::ports::{ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, RepoId};
 
@@ -181,7 +181,7 @@ pub enum Effect {
     RemoveWorktree {
         worktree: ManagedWorktree,
         reason: CleanupReason,
-        terminals: Vec<String>,
+        terminals: Vec<ClosedTerminal>,
     },
     LaunchAgent(Box<LaunchIntent>),
     MessageAgent {
@@ -247,7 +247,7 @@ impl Intent {
         repo: RepoId,
         worktree: ManagedWorktree,
         reason: CleanupReason,
-        terminals: Vec<String>,
+        terminals: Vec<ClosedTerminal>,
     ) -> Self {
         let key = EffectKey {
             kind: "remove-worktree",

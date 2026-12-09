@@ -360,7 +360,10 @@ default_effort = "high"
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
     assert_eq!(
         messages[1],
-        format!("Removed worktree {} (branch egregore/issue-1) because its pull request merged.", clean_wt.display())
+        format!(
+            "Removed worktree {} (branch egregore/issue-1) because its pull request merged, closing no agent terminals.",
+            clean_wt.display()
+        )
     );
     assert_eq!(
         messages[2],
