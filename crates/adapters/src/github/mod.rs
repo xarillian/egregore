@@ -199,6 +199,34 @@ impl GitHubAdapter {
         Err(Error::Forge(format!("DELETE {path} failed after token refresh")))
     }
 
+    /// Returns the issue `node` describes, or `None` when it carries no open stage label.
+    fn queued_issue(&self, node: GraphQlOpenIssue) -> Result<Option<QueuedIssue>> {
+        let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
+        let Some(stage) = Stage::from_labels(labels.iter().map(String::as_str)) else {
+            return Ok(None);
+        };
+        let priority = Priority::from_labels(labels.iter().map(String::as_str));
+        let open_blockers = self.open_blocker_names(node.blocked_by);
+        let previous_stage = previous_stage_from_graphql(stage, &labels, &node.labeled.nodes, &node.unlabeled.nodes);
+        let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes)?;
+        let stage_actor = stage.label().and_then(|label| last_label_applier(&label_actors, label.name()));
+        Ok(Some(QueuedIssue {
+            repo: self.repo.clone(),
+            issue_id: IssueId::GitHub(node.number),
+            stage,
+            title: node.title,
+            priority,
+            issue_type: node.issue_type.map(|t| IssueType::from_name(&t.name)),
+            labels,
+            created_at: node.created_at,
+            branch_hint: None,
+            open_blockers,
+            stage_actor,
+            previous_stage,
+            label_actors,
+        }))
+    }
+
     fn open_blocker_names(&self, blockers: Nodes<BlockerNode>) -> Vec<String> {
         let own = self.repo.to_string();
         blockers
@@ -562,10 +590,10 @@ impl IssueTracker for GitHubAdapter {
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
                     labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
-                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                      nodes { ... on LabeledEvent { createdAt label { name } actor { __typename login } } }
                     }
                     unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 100) {
-                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
+                      nodes { ... on UnlabeledEvent { createdAt label { name } actor { __typename login } } }
                     }
                   }
                 }
@@ -581,34 +609,7 @@ impl IssueTracker for GitHubAdapter {
         });
         let data: GraphQlOpenIssuesData = self.graphql(query, &variables)?;
         let nodes = data.repository.map(|r| r.issues.nodes).unwrap_or_default();
-        Ok(nodes
-            .into_iter()
-            .filter_map(|node| {
-                let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
-                let stage = Stage::from_labels(labels.iter().map(String::as_str))?;
-                let priority = Priority::from_labels(labels.iter().map(String::as_str));
-                let open_blockers = self.open_blocker_names(node.blocked_by);
-                let previous_stage =
-                    previous_stage_from_graphql(stage, &labels, &node.labeled.nodes, &node.unlabeled.nodes);
-                let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes);
-                let stage_actor = stage.label().and_then(|label| last_label_applier(&label_actors, label.name()));
-                Some(QueuedIssue {
-                    repo: self.repo.clone(),
-                    issue_id: IssueId::GitHub(node.number),
-                    stage,
-                    title: node.title,
-                    priority,
-                    issue_type: node.issue_type.map(|t| IssueType::from_name(&t.name)),
-                    labels,
-                    created_at: node.created_at,
-                    branch_hint: None,
-                    open_blockers,
-                    stage_actor,
-                    previous_stage,
-                    label_actors,
-                })
-            })
-            .collect())
+        nodes.into_iter().filter_map(|node| self.queued_issue(node).transpose()).collect()
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
@@ -792,12 +793,11 @@ impl CodeForge for GitHubAdapter {
         let Some(raw) = self.rest_get_optional::<RestTriageRuns>(&path)? else {
             return Ok(Vec::new());
         };
-        Ok(raw
-            .workflow_runs
+        raw.workflow_runs
             .into_iter()
             .filter(|run| run.conclusion.as_deref() == Some("failure"))
             .map(RestTriageRun::into_failed_run)
-            .collect())
+            .collect()
     }
 
     fn first_error_line(&self, run_id: u64) -> Result<Option<String>> {
@@ -890,10 +890,10 @@ impl CodeForge for GitHubAdapter {
                     reviewThreads(first: 100) { totalCount nodes { isResolved } }
                     labels(first: 50) { nodes { name } }
                     labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 25) {
-                      nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+                      nodes { ... on LabeledEvent { createdAt label { name } actor { __typename login } } }
                     }
                     unlabeled: timelineItems(itemTypes: [UNLABELED_EVENT], last: 25) {
-                      nodes { ... on UnlabeledEvent { label { name } actor { __typename login } } }
+                      nodes { ... on UnlabeledEvent { createdAt label { name } actor { __typename login } } }
                     }
                     commits(last: 1) {
                       nodes {
@@ -936,7 +936,7 @@ impl CodeForge for GitHubAdapter {
                 ci,
                 review_triage,
                 body: pr.body,
-                label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes),
+                label_actors: latest_label_actors(pr.labeled.nodes, pr.unlabeled.nodes)?,
                 mergeable: if pr.is_draft { Mergeability::Blocked } else { parse_mergeable(pr.mergeable.as_deref()) },
                 unresolved_threads,
             });
@@ -963,14 +963,11 @@ impl CodeForge for GitHubAdapter {
         // The plural endpoint returns statuses newest-first with creator metadata; the singular `/status` omits creator.
         let path = format!("/repos/{}/{}/commits/{sha}/statuses?per_page=100", self.repo.owner, self.repo.name);
         let statuses: Vec<RestCommitStatus> = self.rest_json("GET", &path, Option::<&()>::None)?;
-        Ok(statuses.into_iter().find(|status| status.context == context).map(|status| CommitStatus {
-            verdict: StatusVerdict {
-                state: status.state,
-                description: status.description.unwrap_or_default(),
-                creator: status.creator.map(|actor| actor.login),
-            },
-            target_url: status.target_url.unwrap_or_default(),
-        }))
+        statuses
+            .into_iter()
+            .find(|status| status.context == context)
+            .map(RestCommitStatus::into_commit_status)
+            .transpose()
     }
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
@@ -1298,8 +1295,7 @@ impl Posted {
         since: u64,
         location: Option<CodeLocation>,
     ) -> Result<Option<ForgeComment>> {
-        let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(created_at)
-            .ok_or_else(|| Error::Forge(format!("comment {} has an unreadable time {created_at}", self.url)))?;
+        let created_at_epoch_secs = crate::forge_epoch_secs(&format_args!("comment {}", self.url), created_at)?;
         if created_at_epoch_secs < since {
             return Ok(None);
         }
@@ -1611,6 +1607,23 @@ struct RestCommitStatus {
     target_url: Option<String>,
     #[serde(default)]
     creator: Option<RestLogin>,
+    created_at: String,
+}
+
+impl RestCommitStatus {
+    fn into_commit_status(self) -> Result<CommitStatus> {
+        let created_at_epoch_secs =
+            crate::forge_epoch_secs(&format_args!("status {}", self.context), &self.created_at)?;
+        Ok(CommitStatus {
+            verdict: StatusVerdict {
+                state: self.state,
+                description: self.description.unwrap_or_default(),
+                creator: self.creator.map(|actor| actor.login),
+            },
+            target_url: self.target_url.unwrap_or_default(),
+            created_at_epoch_secs,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1690,18 +1703,22 @@ struct RestTriageRun {
     display_title: String,
     conclusion: Option<String>,
     pull_requests: Vec<RestRunPullRequest>,
+    created_at: String,
 }
 
 impl RestTriageRun {
-    fn into_failed_run(self) -> FailedTriageRun {
-        FailedTriageRun {
+    fn into_failed_run(self) -> Result<FailedTriageRun> {
+        let created_at_epoch_secs =
+            crate::forge_epoch_secs(&format_args!("triage run {}", self.html_url), &self.created_at)?;
+        Ok(FailedTriageRun {
             id: self.id,
             url: self.html_url,
             head_sha: self.head_sha,
             event: self.event,
             display_title: self.display_title,
             pull_requests: self.pull_requests.into_iter().map(|pr| pr.number).collect(),
-        }
+            created_at_epoch_secs,
+        })
     }
 }
 
@@ -1899,28 +1916,36 @@ struct GraphQlOpenIssue {
 struct GraphQlLabelEvent {
     label: Option<NamedNode>,
     actor: Option<GraphQlActor>,
+    #[serde(rename = "createdAt")]
+    created_at: String,
 }
 
-/// Returns who last applied and who last removed each label, from `labeled` and `unlabeled` events each listed oldest
-/// first, as the REST API names them.
-fn latest_label_actors(labeled: Vec<GraphQlLabelEvent>, unlabeled: Vec<GraphQlLabelEvent>) -> Vec<LabelActor> {
-    [(labeled, LabelChangeKind::Added), (unlabeled, LabelChangeKind::Removed)]
-        .into_iter()
-        .flat_map(|(events, change)| latest_per_label(events, change))
-        .collect()
+/// Returns who last applied and who last removed each label, and when, from `labeled` and `unlabeled` events each
+/// listed oldest first, as the REST API names them.
+///
+/// # Errors
+///
+/// Returns an error if an event's time is unreadable.
+fn latest_label_actors(labeled: Vec<GraphQlLabelEvent>, unlabeled: Vec<GraphQlLabelEvent>) -> Result<Vec<LabelActor>> {
+    let mut actors = latest_per_label(labeled, LabelChangeKind::Added)?;
+    actors.extend(latest_per_label(unlabeled, LabelChangeKind::Removed)?);
+    Ok(actors)
 }
 
-fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Vec<LabelActor> {
+fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Result<Vec<LabelActor>> {
     let mut latest: Vec<LabelActor> = Vec::new();
     for event in events.into_iter().rev() {
         let Some(label) = event.label else {
             continue;
         };
-        if !latest.iter().any(|seen| seen.label == label.name) {
-            latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor) });
+        if latest.iter().any(|seen| seen.label == label.name) {
+            continue;
         }
+        let at_epoch_secs =
+            crate::forge_epoch_secs(&format_args!("label event for {}", label.name), &event.created_at)?;
+        latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor), at_epoch_secs });
     }
-    latest
+    Ok(latest)
 }
 
 /// Returns who last applied `label`.
@@ -2169,36 +2194,60 @@ mod tests {
         assert!(failure.has_newer_run);
     }
 
+    /// 2026-12-05T16:00:00Z, when the first event in each `events` list happened.
+    const FIRST_EVENT_AT: u64 = 1_796_486_400;
+
+    /// Returns timeline events a minute apart, starting at `FIRST_EVENT_AT`.
     fn events(changes: &[(&str, &str, &str)]) -> Vec<GraphQlLabelEvent> {
         let nodes = changes
             .iter()
-            .map(|(label, actor_type, login)| {
-                serde_json::json!({ "label": { "name": label }, "actor": { "__typename": actor_type, "login": login } })
+            .enumerate()
+            .map(|(minute, (label, actor_type, login))| {
+                serde_json::json!({
+                    "createdAt": format!("2026-12-05T16:{minute:02}:00Z"),
+                    "label": { "name": label },
+                    "actor": { "__typename": actor_type, "login": login },
+                })
             })
             .collect();
         serde_json::from_value(serde_json::Value::Array(nodes)).expect("timeline events")
     }
 
-    fn actor(label: &str, change: LabelChangeKind, actor: &str) -> LabelActor {
-        LabelActor { label: label.to_owned(), change, actor: actor.to_owned() }
+    fn actor(label: &str, change: LabelChangeKind, actor: &str, minute: u64) -> LabelActor {
+        LabelActor {
+            label: label.to_owned(),
+            change,
+            actor: actor.to_owned(),
+            at_epoch_secs: FIRST_EVENT_AT + minute * 60,
+        }
     }
 
     #[test]
-    fn the_latest_application_and_removal_of_each_label_names_its_actor() {
+    fn the_latest_application_and_removal_of_each_label_names_its_actor_and_time() {
         let labeled =
             events(&[("egregore:triage", "User", "xarillian"), ("egregore:implementation", "Bot", "github-actions")]);
         let unlabeled = events(&[("egregore:triage", "User", "mallory"), ("egregore:triage", "Bot", "github-actions")]);
 
-        let actors = latest_label_actors(labeled, unlabeled);
+        let actors = latest_label_actors(labeled, unlabeled).expect("readable times");
 
         assert_eq!(
             actors,
             [
-                actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]"),
-                actor("egregore:triage", LabelChangeKind::Added, "xarillian"),
-                actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]"),
+                actor("egregore:implementation", LabelChangeKind::Added, "github-actions[bot]", 1),
+                actor("egregore:triage", LabelChangeKind::Added, "xarillian", 0),
+                actor("egregore:triage", LabelChangeKind::Removed, "github-actions[bot]", 1),
             ]
         );
+    }
+
+    #[test]
+    fn a_label_event_with_an_unreadable_time_fails_the_read() {
+        let labeled = serde_json::from_value(serde_json::json!([
+            { "createdAt": "yesterday", "label": { "name": "egregore:triage" }, "actor": null }
+        ]))
+        .expect("timeline events");
+
+        assert!(latest_label_actors(labeled, Vec::new()).is_err());
     }
 
     #[test]
@@ -2208,8 +2257,11 @@ mod tests {
         let unlabeled = events(&[("egregore:implementation", "User", "mallory")]);
 
         assert_eq!(
-            last_label_applier(&latest_label_actors(labeled, unlabeled), EgregoreLabel::Implementation.name())
-                .as_deref(),
+            last_label_applier(
+                &latest_label_actors(labeled, unlabeled).expect("readable times"),
+                EgregoreLabel::Implementation.name()
+            )
+            .as_deref(),
             Some("xarillian")
         );
         assert_eq!(last_label_applier(&[], EgregoreLabel::Implementation.name()), None);

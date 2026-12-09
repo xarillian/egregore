@@ -1,7 +1,11 @@
 //! Failed Egregore workflow runs and the tracked issue or pull request each one ran for.
 
 use crate::daemon::QueuedIssue;
-use crate::ports::{FailedTriageRun, OpenPullRequest, StatusVerdict, TriageJob};
+use crate::labels::EgregoreLabel;
+use crate::ports::{CommitStatus, FailedTriageRun, LabelChangeKind, OpenPullRequest, StatusVerdict, TriageJob};
+
+/// Labels that settle issue triage, whether issue triage or the maintainer applied them.
+const ISSUE_VERDICTS: [EgregoreLabel; 2] = [EgregoreLabel::Implementation, EgregoreLabel::UnderSpecified];
 
 /// Tracked issue or pull request a failed triage run ran for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +45,24 @@ pub fn verdict_on_run_head<'a>(run: &FailedTriageRun, subject: RunSubject<'a>) -
     }
 }
 
+/// Returns whether `issue` received a triage verdict label after `run` was created.
+///
+/// A label event does not say which run applied it, so a verdict the failed run applied itself counts too.
+#[must_use]
+pub fn issue_verdict_after_run(issue: &QueuedIssue, run: &FailedTriageRun) -> bool {
+    issue.label_actors.iter().any(|seen| {
+        seen.change == LabelChangeKind::Added
+            && seen.at_epoch_secs > run.created_at_epoch_secs
+            && ISSUE_VERDICTS.iter().any(|verdict| verdict.name() == seen.label)
+    })
+}
+
+/// Returns whether another run posted `status` after `run` was created. A status links to the run that posted it.
+#[must_use]
+pub fn status_supersedes_run(status: &CommitStatus, run: &FailedTriageRun) -> bool {
+    status.created_at_epoch_secs > run.created_at_epoch_secs && status.target_url != run.url
+}
+
 /// Returns the failed review triage runs on `pr`'s current head.
 pub fn failed_review_runs<'a>(
     pr: &'a OpenPullRequest,
@@ -51,10 +73,18 @@ pub fn failed_review_runs<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{RunSubject, failed_review_runs, run_subject, verdict_on_run_head};
+    use super::{
+        RunSubject, failed_review_runs, issue_verdict_after_run, run_subject, status_supersedes_run,
+        verdict_on_run_head,
+    };
     use crate::daemon::{QueuedIssue, Stage};
     use crate::labels::Priority;
-    use crate::ports::{FailedTriageRun, HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+    use crate::ports::{
+        CommitStatus, FailedTriageRun, HeadCi, IssueId, LabelActor, LabelChangeKind, Mergeability, OpenPullRequest,
+        RepoId, StatusVerdict,
+    };
+
+    const RUN_CREATED: u64 = 1_000;
 
     fn pr(number: u64, head_sha: &str) -> OpenPullRequest {
         OpenPullRequest {
@@ -103,6 +133,21 @@ mod tests {
             event: event.to_owned(),
             display_title: "Fix the parser".to_owned(),
             pull_requests,
+            created_at_epoch_secs: RUN_CREATED,
+        }
+    }
+
+    fn labelled(label: &str, change: LabelChangeKind, at_epoch_secs: u64) -> QueuedIssue {
+        let actor =
+            LabelActor { label: label.to_owned(), change, actor: "github-actions[bot]".to_owned(), at_epoch_secs };
+        QueuedIssue { label_actors: vec![actor], ..issue(4, "Fix the parser") }
+    }
+
+    fn review_status(target_url: &str, created_at_epoch_secs: u64) -> CommitStatus {
+        CommitStatus {
+            verdict: StatusVerdict { state: "success".to_owned(), description: String::new(), creator: None },
+            target_url: target_url.to_owned(),
+            created_at_epoch_secs,
         }
     }
 
@@ -150,6 +195,48 @@ mod tests {
         assert_eq!(verdict_on_run_head(&failed, RunSubject::PullRequest(&moved)), None);
         assert_eq!(verdict_on_run_head(&failed, RunSubject::PullRequest(&current)), current.review_triage.as_ref());
         assert_eq!(verdict_on_run_head(&failed, RunSubject::Issue(&issue(4, "Fix the parser"))), None);
+    }
+
+    #[test]
+    fn a_verdict_label_added_after_the_run_supersedes_it() {
+        let failed = run("issues", "sha-main", Vec::new());
+
+        assert!(issue_verdict_after_run(
+            &labelled("egregore:under-specified", LabelChangeKind::Added, RUN_CREATED + 1),
+            &failed
+        ));
+        assert!(issue_verdict_after_run(
+            &labelled("egregore:implementation", LabelChangeKind::Added, RUN_CREATED + 1),
+            &failed
+        ));
+    }
+
+    #[test]
+    fn an_earlier_verdict_a_non_verdict_label_or_a_removal_leaves_the_run_standing() {
+        let failed = run("issues", "sha-main", Vec::new());
+
+        assert!(!issue_verdict_after_run(
+            &labelled("egregore:under-specified", LabelChangeKind::Added, RUN_CREATED),
+            &failed
+        ));
+        assert!(!issue_verdict_after_run(
+            &labelled("egregore:triage", LabelChangeKind::Added, RUN_CREATED + 1),
+            &failed
+        ));
+        assert!(!issue_verdict_after_run(
+            &labelled("egregore:under-specified", LabelChangeKind::Removed, RUN_CREATED + 1),
+            &failed
+        ));
+    }
+
+    #[test]
+    fn only_a_later_status_from_another_run_supersedes_a_review_run() {
+        let failed =
+            FailedTriageRun { url: "https://ci.example/runs/1".to_owned(), ..run("workflow_run", "sha-a", Vec::new()) };
+
+        assert!(status_supersedes_run(&review_status("https://ci.example/runs/2", RUN_CREATED + 1), &failed));
+        assert!(!status_supersedes_run(&review_status("https://ci.example/runs/2", RUN_CREATED), &failed));
+        assert!(!status_supersedes_run(&review_status("https://ci.example/runs/1", RUN_CREATED + 1), &failed));
     }
 
     #[test]

@@ -299,8 +299,8 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
         | ("GET", "/projects/acme%2Fapp/repository/commits/sha-7/statuses?name=Review%20triage") => (
             200,
             serde_json::json!([
-                { "id": 1, "name": "Review triage", "status": "failed", "description": "Classifier held diff", "target_url": "https://gl.example/jobs/1" },
-                { "id": 2, "name": "Review triage", "status": "success", "description": "Approved by the maintainer", "target_url": null }
+                { "id": 1, "name": "Review triage", "status": "failed", "description": "Classifier held diff", "target_url": "https://gl.example/jobs/1", "created_at": "2026-12-05T16:00:00.000Z" },
+                { "id": 2, "name": "Review triage", "status": "success", "description": "Approved by the maintainer", "target_url": null, "created_at": "2026-12-05T16:05:00.000Z" }
             ])
             .to_string(),
         ),
@@ -336,6 +336,9 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             unresolved_threads: true,
         }]
     );
-    assert_eq!(latest, Some(CommitStatus { verdict: expected, target_url: String::new() }));
+    assert_eq!(
+        latest,
+        Some(CommitStatus { verdict: expected, target_url: String::new(), created_at_epoch_secs: 1_796_486_700 })
+    );
     assert_eq!(missing, None);
 }

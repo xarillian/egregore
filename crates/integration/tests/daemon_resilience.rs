@@ -527,7 +527,8 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
                 "state": "success",
                 "description": "Passed",
                 "target_url": "",
-                "creator": { "login": "github-actions[bot]" }
+                "creator": { "login": "github-actions[bot]" },
+                "created_at": "2026-12-04T00:00:00Z"
             }])
             .to_string(),
         ),
