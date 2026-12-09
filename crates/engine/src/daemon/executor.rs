@@ -16,7 +16,7 @@ use egregore_domain::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, QueueStep};
-use egregore_domain::demiurge::{DEMIURGE_REPORT_INSTRUCTION, is_demiurge_terminal};
+use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId,
@@ -25,6 +25,7 @@ use egregore_domain::ports::{
 use egregore_domain::servitor::Servitor;
 
 use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
+use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
 const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("../comment_handover_prompt.md");
