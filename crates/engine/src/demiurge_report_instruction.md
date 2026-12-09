@@ -1,0 +1,1 @@
+Message the demiurge with `hc send egregore-demiurge "<summary>"` only when you are stuck. Declare any departure from an acceptance criterion in the pull request description instead of messaging about it. The demiurge reads pull request opens, pushes, finishes, and review triage verdicts from `daemon.log` and the pull request, so do not report them.

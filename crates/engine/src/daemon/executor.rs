@@ -12,11 +12,11 @@ use egregore_domain::daemon::effect::{
     Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PriorApproval, PullRequestEvent, StackOutcome, StageMove,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
-use egregore_domain::daemon::stall::StallReport;
+use egregore_domain::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, QueueStep};
-use egregore_domain::demiurge::{DEMIURGE_REPORT_INSTRUCTION, is_demiurge_terminal};
+use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId,
@@ -25,6 +25,7 @@ use egregore_domain::ports::{
 use egregore_domain::servitor::Servitor;
 
 use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
+use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
@@ -168,6 +169,7 @@ impl Executor<'_> {
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
+            Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =
                     self.deps.ledger.record_stacked_base(&intent.repo, *pr_number, base_ref, self.now_epoch_secs);
@@ -748,14 +750,29 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
-        let cooldown_ends_at =
-            self.now_epoch_secs.saturating_add(self.config.default_cooldown_minutes.saturating_mul(60));
-        let recorded = self.deps.ledger.set_harness_cooldown(harness, cooldown_ends_at, reason);
-        attempt("record harness cooldown", recorded)?;
-        overlay.cool_down(harness);
+        let cooldown_ends_at = self.config.default_cooldown_end(self.now_epoch_secs);
+        self.record_cooldown(harness, cooldown_ends_at, reason, overlay)?;
         self.log(&DaemonEvent::HarnessRateLimited { harness, cooldown_ends_at, reason })?;
-        summary.rate_limited_harnesses.push(harness.to_owned());
+        summary.note_rate_limited(harness);
         Ok(Applied::RateLimited)
+    }
+
+    /// Cools the harness down until the limit resets. It returns `Done` rather than `RateLimited`, so the pause's key is
+    /// recorded and its line written once, and the reconcilers are not planned again. The pass counts the harness as
+    /// rate-limited from the live terminals, not here.
+    fn pause_at_usage_limit(&self, pause: &UsageLimitPause, overlay: &mut PassOverlay) -> Outcome<Applied> {
+        let harness = &pause.agent.harness;
+        let cooldown_ends_at =
+            pause.limit.resets_at.unwrap_or_else(|| self.config.default_cooldown_end(self.now_epoch_secs));
+        self.record_cooldown(harness, cooldown_ends_at, &pause.limit.notice, overlay)?;
+        self.log(&DaemonEvent::AgentPausedAtUsageLimit { pause, cooldown_ends_at })?;
+        Ok(Applied::Done)
+    }
+
+    fn record_cooldown(&self, harness: &str, until: u64, reason: &str, overlay: &mut PassOverlay) -> Outcome<()> {
+        attempt("record harness cooldown", self.deps.ledger.set_harness_cooldown(harness, until, reason))?;
+        overlay.cool_down(harness);
+        Ok(())
     }
 
     /// Builds the launch spec of a repair agent on `target`, writing its prompt with the branch's agent marker.

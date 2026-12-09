@@ -23,6 +23,7 @@ A terminal has an address such as `t7`, or a name. A terminal also carries **lab
 | Message an agent | `hc send <terminal> <text>`, which pastes the text and presses enter |
 | Read a terminal's state, status message, and foreground command | `hc get <terminal>` (`--json` for machines) |
 | List live terminals | `hc ls` |
+| Read a resting agent's screen for a usage-limit notice | `hc read --json <terminal>` |
 | End an agent and remove its terminal | `hc kill`, then `hc rm` |
 | Put the maintainer's terminal on an agent | `hc attach` |
 | Name an agent's tab | `herdr-app do tab.rename` |

@@ -13,6 +13,8 @@ If you are not already in a task worktree, open one under `.agents/worktrees` of
 
 Review triage size limits, `max_diff_lines` and the decision model's context, are hold reasons for the maintainer, not targets. Never split, trim, compress, or restack a change to fit them, and never propose doing so. A size hold means the maintainer reviews the change as it is, so leave the pull request alone.
 
+When the work calls for a follow-up issue, write it by `issue-authoring`.
+
 The daemon keeps the issue In progress while you work on it. Do not change its labels or status.
 
 Begin with `branch-standards` (unless a branch already exists), follow `commit-standards` for commits, verify everything locally, and finish with `pr-authoring`.

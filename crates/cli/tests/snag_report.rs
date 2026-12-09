@@ -1,5 +1,6 @@
 //! Runs `egregore report` as a subprocess to check where each project's snags are filed.
 
+mod isolated;
 mod support;
 
 use std::env;
@@ -60,7 +61,7 @@ impl ScratchProject {
     /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
         let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_egregore"));
+        let mut command = isolated::egregore(&self.path);
         command.args(["report", "--kind", "repair", "--project"]).arg(project).arg("--ledger").arg(self.ledger());
         command.args(extra).arg(SUMMARY).env("PATH", path);
         for var in CREDENTIAL_VARS {
@@ -283,4 +284,15 @@ fn report_with_an_invalid_snags_repo_fails_before_recording() {
 
     assert!(!output.status.success(), "an invalid snags.repo is an error: {output:?}");
     assert!(!project.ledger().exists(), "nothing was recorded");
+}
+
+#[test]
+fn report_help_asks_for_observations_and_labels_the_hypothesis_as_inference() {
+    let output =
+        support::run(Command::new(env!("CARGO_BIN_EXE_egregore")).args(["report", "--help"])).expect("run egregore");
+
+    assert!(output.status.success(), "{output:?}");
+    let help = stdout(&output);
+    assert!(help.contains("What you observed"), "{help}");
+    assert!(help.contains("unverified inference"), "{help}");
 }

@@ -1,8 +1,9 @@
 # Description
 {{summary}}
 
+Observed by the reporting agent, `{{model}}`, and filed before the maintainer reviewed it.
+
 Source repository: `{{repo}}`
-Reported by model: `{{model}}`
 Kind: `{{kind}}`
 
 # Suspected Cause

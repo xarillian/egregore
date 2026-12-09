@@ -76,16 +76,23 @@ pub fn report_snag(
 }
 
 fn render_snag_issue_body(record: &SnagRecord) -> String {
-    let hypothesis =
-        record.hypothesis.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("No hypothesis provided yet.");
+    let hypothesis = suspected_cause(record.hypothesis.as_deref());
     SNAG_ISSUE_TEMPLATE
         .replace("{{summary}}", &record.summary)
         .replace("{{repo}}", &record.repo)
         .replace("{{model}}", &record.model)
         .replace("{{kind}}", record.kind.as_str())
-        .replace("{{hypothesis}}", hypothesis)
+        .replace("{{hypothesis}}", &hypothesis)
         .replace("{{occurrences}}", &record.occurrences.to_string())
         .replace("{{fingerprint}}", &record.fingerprint)
+}
+
+/// Labels a hypothesis as the reporter's unverified inference, so the maintainer never reads it as a finding.
+fn suspected_cause(hypothesis: Option<&str>) -> String {
+    match hypothesis.filter(|text| !text.trim().is_empty()) {
+        Some(text) => format!("The reporting agent's inference, not verified:\n{text}"),
+        None => "No hypothesis provided yet.".to_owned(),
+    }
 }
 
 fn single_line_summary(summary: &str, max_chars: usize) -> String {
@@ -96,5 +103,49 @@ fn single_line_summary(summary: &str, max_chars: usize) -> String {
     } else {
         let prefix: String = joined.chars().take(max_chars.saturating_sub(3)).collect();
         format!("{prefix}...")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::ports::{SnagKind, SnagRecord};
+    use egregore_domain::triage::issue_rules::open_entries;
+
+    use super::render_snag_issue_body;
+
+    fn record(hypothesis: Option<&str>) -> SnagRecord {
+        SnagRecord {
+            fingerprint: "0123456789abcdef".into(),
+            kind: SnagKind::Repair,
+            repo: "acme/widgets".into(),
+            model: "claude-sonnet".into(),
+            summary: "cargo is not on PATH in daemon-launched shells".into(),
+            hypothesis: hypothesis.map(str::to_owned),
+            occurrences: 1,
+            github_issue_number: None,
+            updated_at: "2026-12-09T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn snag_issue_marks_the_summary_as_observed_and_the_hypothesis_as_inference() {
+        let body = render_snag_issue_body(&record(Some("rustup installs no proxies")));
+
+        assert!(
+            body.contains(
+                "cargo is not on PATH in daemon-launched shells\n\nObserved by the reporting agent, `claude-sonnet`, and filed before the maintainer reviewed it."
+            ),
+            "{body}"
+        );
+        assert!(body.contains("The reporting agent's inference, not verified:\nrustup installs no proxies"), "{body}");
+        assert!(open_entries(&body).is_empty(), "{body}");
+    }
+
+    #[test]
+    fn snag_issue_without_a_hypothesis_says_so_without_calling_it_an_inference() {
+        let body = render_snag_issue_body(&record(None));
+
+        assert!(body.contains("# Suspected Cause\nNo hypothesis provided yet."), "{body}");
+        assert!(!body.contains("inference"), "{body}");
     }
 }

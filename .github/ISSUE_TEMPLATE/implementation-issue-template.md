@@ -19,9 +19,9 @@ AC1. <<A result a reviewer can confirm from the diff, a test or a command.>>
 AC2. ...
 
 <<Add these sections only when the card needs them. Write each as a level-two heading.
-Decided: a choice already made, with its reason or the issue that made it. Move an Open entry here once it is answered.
+Decided: a choice the maintainer made, with where they said so. Move an Open entry here once the maintainer answers it.
 Out of Scope: the nearest work an agent might also take on, so the change has an edge.
-Open: a question nobody has answered.>>
+Open: a choice the maintainer has not made, with the author's recommendation and what would change it.>>
 
 <details>
 <summary>Notes for Agents</summary>
