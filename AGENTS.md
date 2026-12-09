@@ -23,7 +23,7 @@ Read [the specification](docs/SPEC.md) before designing or implementing factory 
 
 # Versioning
 
-The workspace `version` in `Cargo.toml` is the Egregore version. Bump it in the same pull request as the change, and commit the matching `Cargo.lock` update. Pull requests that touch more than docs, CI, or skills must raise it; CI compares it with `main`.
+The `version` file at the repository root is the Egregore version. Bump it in the same pull request as the change. `Cargo.toml` and `Cargo.lock` carry a fixed placeholder, so a bump touches neither. Pull requests that touch more than docs, CI, or skills must raise it; CI compares it with `main`.
 
 - **Minor:** any new or changed behavior a user can see, including commands, flags, daemon behavior, configuration, and the SPEC contract. Reset the patch number.
 - **Patch:** fixes, refactors, and tweaks that change nothing a user can see.
