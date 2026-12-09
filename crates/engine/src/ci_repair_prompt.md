@@ -9,8 +9,4 @@ Review triage size limits, `max_diff_lines` and the decision model's context, ar
 Once you have pushed, end your turn. egregore tells you when CI fails again or a new comment arrives.
 End every comment you post on the forge with `{{agent_marker}}`.
 
-## Decisions
-
-Decide implementation, tooling, and verification choices yourself and note non-obvious ones in the pull request description.
-
-Call `egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...` only when the issue, `## Decided`, and spec leave a genuine product or behavioral ambiguity where guessing wrong builds the wrong thing. Keep working on unrelated parts while waiting.
+{{decisions}}

@@ -783,6 +783,8 @@ pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: u
     if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
 }
 
+/// Holds the `## Decisions` section shared by the kickoff and CI repair prompts, with `{{issue_arg}}` left for the caller.
+pub(crate) const DECISIONS_PROMPT: &str = include_str!("decisions_prompt.md").trim_ascii_end();
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");
 const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("daemon_spec_prompt.md");
 
@@ -843,6 +845,7 @@ impl IssueKickoff<'_> {
     fn fill(&self, template: &str) -> String {
         let issue_id = self.issue.issue_id.to_string();
         template
+            .replace("{{decisions}}", DECISIONS_PROMPT)
             .replace("{{agent_marker}}", &AgentMarker::for_issue(&self.issue.issue_id).to_string())
             .replace("{{issue_id}}", &issue_id)
             .replace("{{issue_arg}}", issue_id.trim_start_matches('#'))
@@ -950,6 +953,8 @@ mod tests {
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
         assert!(prompt.contains("leave a genuine product or behavioral ambiguity"), "{prompt}");
+        assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
+        assert!(prompt.contains("Do not ask or message about it; review triage holds it"), "{prompt}");
         assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
         assert!(!prompt.contains("ask about every decision"), "{prompt}");
         assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");

@@ -389,9 +389,11 @@ watch_minutes = 15
         assert!(communication < d1, "{prompt}");
         for servitor_report_rule in [
             "Read routine lifecycle state (PR opens, pushes, merges, finishes, review triage verdicts) from `daemon.log`",
-            "Find departures from acceptance criteria in the pull request description and the diff",
+            "Find departures in the pull request description and the diff",
             "only when stuck.",
-            "that hold is the maintainer's review, so do not raise it to the operator as a decision",
+            "would be surprised by what the software does",
+            "shows no `egregore ask` for it, raise it as a decision",
+            "Never raise behavior added beyond the criteria",
         ] {
             assert!(prompt.contains(servitor_report_rule), "{prompt}");
         }
