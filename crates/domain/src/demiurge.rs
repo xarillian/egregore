@@ -26,9 +26,6 @@ pub const DEFAULT_SPEC_REVIEW_MINUTES: u64 = 15;
 /// Default interval in minutes between demiurge factory watch passes.
 pub const DEFAULT_WATCH_MINUTES: u64 = 15;
 
-/// Instruction appended to servitor prompts and hand-overs while a demiurge terminal is live.
-pub const DEMIURGE_REPORT_INSTRUCTION: &str = "Report to the demiurge with `hc send egregore-demiurge \"<summary>\"` when you open or update a pull request, finish, get stuck, or depart from an acceptance criterion.";
-
 /// Single model entry in `[demiurge.models.<harness>]`, either a bare model name or `{ model, mode }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
