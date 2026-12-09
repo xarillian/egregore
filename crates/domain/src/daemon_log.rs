@@ -582,9 +582,14 @@ impl DaemonEvent<'_> {
                 format!("Review triage on {repo} pull request #{pr_number} is now {}", verdict.describe())
             }
             Self::AgentStateChanged { change } => describe_agent_change(change),
-            Self::TriageRunFailed { repo, run, subject, error, verdict } => {
-                describe_failed_triage_run(repo, run, *subject, *error, *verdict)
-            }
+            Self::TriageRunFailed { repo, run, subject, error, verdict } => describe_failed_triage_run(
+                repo,
+                run,
+                *subject,
+                &local_time(run.created_at_epoch_secs),
+                *error,
+                *verdict,
+            ),
             Self::TriageRunsUnsupported { repo } => {
                 format!("{repo} is on GitLab, where the daemon does not report failed triage runs.")
             }
@@ -814,6 +819,7 @@ fn describe_failed_triage_run(
     repo: &RepoId,
     run: &FailedTriageRun,
     subject: RunSubject<'_>,
+    created_at: &str,
     error: Option<&str>,
     verdict: Option<&StatusVerdict>,
 ) -> String {
@@ -821,7 +827,7 @@ fn describe_failed_triage_run(
         RunSubject::PullRequest(pr) => format!("{repo} pull request #{}", pr.number),
         RunSubject::Issue(issue) => issue_ref(repo, &issue.issue_id),
     };
-    let failed = format!("{} on {subject} failed in {}", run.job().name(), run.url);
+    let failed = format!("{} on {subject} failed in {} (created {created_at})", run.job().name(), run.url);
     let failed = match error {
         Some(error) => format!("{failed}: {}", one_line(error)),
         None => failed,
@@ -1043,6 +1049,7 @@ mod tests {
             event: "workflow_run".to_owned(),
             display_title: String::new(),
             pull_requests: Vec::new(),
+            created_at_epoch_secs: 1_700,
         };
         let line = |error| {
             describe(&DaemonEvent::TriageRunFailed {
@@ -1056,10 +1063,13 @@ mod tests {
 
         assert_eq!(
             line(Some("Error: the diff is too large.\n  Split it.")),
-            "Review triage on acme/green pull request #151 failed in https://ci.example/5: Error: the diff is too \
-             large. Split it."
+            "Review triage on acme/green pull request #151 failed in https://ci.example/5 (created <1700>): Error: the \
+             diff is too large. Split it."
         );
-        assert_eq!(line(None), "Review triage on acme/green pull request #151 failed in https://ci.example/5.");
+        assert_eq!(
+            line(None),
+            "Review triage on acme/green pull request #151 failed in https://ci.example/5 (created <1700>)."
+        );
     }
 
     #[test]

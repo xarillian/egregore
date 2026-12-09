@@ -528,8 +528,14 @@ fn gitlab(pr: &Shared) -> TestResult<(MockServer, GitLabAdapter)> {
             }
             ("GET", p) if p.contains("/statuses") && p.contains(&pr.head) && pr.has(Fact::TriagePassed) => (
                 200,
-                serde_json::json!([{ "id": 1, "name": "Review triage", "status": "success", "description": "Passed" }])
-                    .to_string(),
+                serde_json::json!([{
+                    "id": 1,
+                    "name": "Review triage",
+                    "status": "success",
+                    "description": "Passed",
+                    "created_at": "2026-12-04T00:00:00Z"
+                }])
+                .to_string(),
             ),
             ("GET", p) if p.contains("/discussions?") => (
                 200,

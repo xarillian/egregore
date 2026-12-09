@@ -37,6 +37,15 @@ pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
     u64::try_from(ts.as_second()).ok()
 }
 
+/// Parses the RFC 3339 time the forge wrote on `what` into Unix epoch seconds.
+///
+/// # Errors
+///
+/// Returns [`Error::Forge`] naming `what` when the time is unreadable.
+pub(crate) fn forge_epoch_secs(what: &dyn std::fmt::Display, iso: &str) -> Result<u64> {
+    parse_rfc3339_epoch_secs(iso).ok_or_else(|| Error::Forge(format!("{what} has an unreadable time {iso}")))
+}
+
 /// Formats `epoch_secs` (Unix epoch seconds) as an RFC 3339 UTC timestamp string.
 pub(crate) fn format_rfc3339_utc(epoch_secs: u64) -> Result<String> {
     let secs = i64::try_from(epoch_secs).map_err(|err| Error::Validation(format!("time out of range: {err}")))?;

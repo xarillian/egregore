@@ -829,6 +829,8 @@ pub struct CommitStatus {
     pub verdict: StatusVerdict,
     /// Where the status links for details, or empty when it links nowhere.
     pub target_url: String,
+    /// When the forge recorded this status.
+    pub created_at_epoch_secs: u64,
 }
 
 /// Open pull or merge request observed by a pass's pull request mirror.
@@ -858,13 +860,15 @@ pub enum LabelChangeKind {
     Removed,
 }
 
-/// Who last applied, or last removed, one label, as the forge reports it.
+/// Who last applied, or last removed, one label, and when, as the forge reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelActor {
     pub label: String,
     pub change: LabelChangeKind,
     /// Login as GitHub's REST API writes it (`github-actions[bot]` for a bot).
     pub actor: String,
+    /// When the change happened.
+    pub at_epoch_secs: u64,
 }
 
 /// Whether the forge can merge a pull request into its base without conflicts.
@@ -935,6 +939,8 @@ pub struct FailedTriageRun {
     pub display_title: String,
     /// Pull requests the forge links to the run. GitHub links them only to `pull_request_review` runs.
     pub pull_requests: Vec<u64>,
+    /// When the forge created the run. A re-run attempt keeps the original creation time.
+    pub created_at_epoch_secs: u64,
 }
 
 impl FailedTriageRun {
