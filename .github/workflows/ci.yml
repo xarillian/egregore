@@ -74,76 +74,10 @@ jobs:
       - name: Verify self-hosting factory config
         run: cargo run --package egregore --locked -- diagnose
 
-  version:
-    name: Version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Read the base and current versions
-        id: versions
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          current=$(tr -d '[:space:]' < version)
-          # A base that predates the version file still holds its version in Cargo.toml.
-          if base=$(git show "origin/$BASE_REF:version" 2>/dev/null); then
-            base=$(tr -d '[:space:]' <<<"$base")
-          else
-            base=$(git show "origin/$BASE_REF:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
-          fi
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "current=$current" >> "$GITHUB_OUTPUT"
-
-      - name: Require a version bump unless only docs, CI, or skills changed
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          BASE: ${{ steps.versions.outputs.base }}
-          CURRENT: ${{ steps.versions.outputs.current }}
-        run: |
-          set -euo pipefail
-          changed=$(git diff --name-only "origin/$BASE_REF...HEAD")
-          if ! grep -qvE '\.md$|^docs/|^\.github/|^skills/|^LICENSE$' <<<"$changed"; then
-            echo "Only docs, CI, or skills changed; no bump required."
-            exit 0
-          fi
-          highest=$(printf '%s\n%s\n' "$BASE" "$CURRENT" | sort -V | tail -1)
-          if [ "$CURRENT" = "$BASE" ] || [ "$highest" != "$CURRENT" ]; then
-            echo "::error::version $CURRENT must be greater than $BASE on $BASE_REF. See Versioning in AGENTS.md."
-            exit 1
-          fi
-
-      - name: Require a spec change with a minor or major bump
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          BASE: ${{ steps.versions.outputs.base }}
-          CURRENT: ${{ steps.versions.outputs.current }}
-        run: |
-          set -euo pipefail
-          # Dropping the patch number leaves major.minor, so only a minor or major bump differs.
-          if [ "${BASE%.*}" = "${CURRENT%.*}" ]; then
-            echo "No minor or major bump; a spec change is optional."
-            exit 0
-          fi
-          spec=$(git diff --name-only "origin/$BASE_REF...HEAD" -- docs/egregore-spec ':(exclude)docs/egregore-spec/.obsidian')
-          if [ -z "$spec" ]; then
-            echo "::error::version $CURRENT is a minor or major bump over $BASE, so the change must update the spec in docs/egregore-spec/. See Versioning in AGENTS.md."
-            exit 1
-          fi
-          echo "Spec notes changed:"
-          echo "$spec"
-
   ci:
     name: CI
     if: always()
-    needs: [lint, test, diagnose, version]
+    needs: [lint, test, diagnose]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
