@@ -151,8 +151,7 @@ const fn role(stage: AgentStage) -> &'static str {
 fn work_ref(agent: &LabelledAgent) -> String {
     match &agent.work {
         Work::Issue(issue) if issue.starts_with('#') => format!("{}{issue}", agent.repo),
-        Work::Issue(issue) => format!("{} {issue}", agent.repo),
-        Work::PullRequest(number) => format!("{} pull request #{number}", agent.repo),
+        work @ (Work::Issue(_) | Work::PullRequest(_)) => format!("{} {work}", agent.repo),
     }
 }
 

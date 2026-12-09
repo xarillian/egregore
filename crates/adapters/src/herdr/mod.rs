@@ -7,21 +7,24 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 
-use egregore_domain::daemon::world::HARNESS_LABEL;
+use egregore_domain::daemon::world::{HARNESS_LABEL, is_busy_status};
 use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TabNaming, TerminalActivity,
-    TerminalInfo,
+    TerminalInfo, UsageLimit,
 };
 
 use app::{AppTab, HerdrApp};
+use usage_limit::{looks_rate_limited, usage_limit_on_screen};
 
 mod app;
 mod child;
 mod harness;
+mod usage_limit;
 
 pub use child::ChildSpec;
 pub use harness::{AgentIdentityConfig, GitHubAppLaunchIdentity, default_gh_config_dir};
@@ -40,6 +43,8 @@ pub struct HerdrAdapter {
     start_timeout: Duration,
     poll_interval: Duration,
     identity: AgentIdentityConfig,
+    /// Zone that reads a usage-limit notice's clock time, unless the notice names its own.
+    zone: TimeZone,
 }
 
 impl Default for HerdrAdapter {
@@ -59,6 +64,7 @@ impl HerdrAdapter {
             start_timeout,
             poll_interval,
             identity: AgentIdentityConfig::default(),
+            zone: TimeZone::system(),
         }
     }
 
@@ -91,6 +97,34 @@ impl HerdrAdapter {
     pub fn inside_terminal(mut self, address: impl Into<String>) -> Self {
         self.own_terminal = Some(address.into());
         self
+    }
+
+    /// Reads usage-limit clock times in `zone` in place of the system's (for tests).
+    #[must_use]
+    pub fn in_time_zone(mut self, zone: TimeZone) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    /// Returns the usage-limit notice on a resting agent's screen. Working agents and the demiurge are not read,
+    /// which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
+    /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
+    fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
+        if !terminal.labels.contains_key(HARNESS_LABEL) || is_busy_status(&terminal.status_state) {
+            return None;
+        }
+        let rested_at = terminal.activity.status_since_epoch_secs?;
+        let screen = self.read_screen(&terminal.address)?;
+        usage_limit_on_screen(&screen, rested_at, &self.zone)
+    }
+
+    /// Returns the terminal's screen, or `None` when `hc read` fails or prints something unreadable.
+    fn read_screen(&self, id: &str) -> Option<String> {
+        let output = Command::new(&self.hc_bin).args(["read", "--json", id]).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        serde_json::from_slice::<HcScreen>(&output.stdout).ok().map(|screen| screen.text)
     }
 
     fn get_terminal_detail(&self, id: &str) -> Option<HcTerminalDetail> {
@@ -184,16 +218,19 @@ impl HarnessLauncher for HerdrAdapter {
                         status_since_epoch_secs: detail.status_ms.map(|ms| ms / 1000),
                         status_message: detail.status.as_ref().and_then(HcStatusField::msg).map(str::to_owned),
                         foreground: detail.foreground.as_ref().and_then(HcForeground::command),
+                        usage_limit: None,
                     };
                 }
-                TerminalInfo {
+                let mut terminal = TerminalInfo {
                     address: t.address,
                     name: t.name,
                     cwd: PathBuf::from(t.cwd),
                     status_state,
                     labels,
                     activity,
-                }
+                };
+                terminal.activity.usage_limit = self.usage_limit_shown(&terminal);
+                terminal
             })
             .collect())
     }
@@ -362,20 +399,6 @@ impl HarnessLauncher for HerdrAdapter {
     }
 }
 
-fn looks_rate_limited(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("429")
-        || lower.contains("quota")
-        || lower.contains("usage limit")
-        || lower.contains("usage allowance")
-        || lower.contains("overloaded")
-        || lower.contains("hit your limit")
-        || lower.contains("out of extra usage")
-        || lower.contains("resource_exhausted")
-}
-
 /// Maps an `hc send` failure to [`Error::TerminalGone`] when `hc` reports `not_found` (3) or `finished` (11).
 fn classify_send_failure(address: &str, exit_code: Option<i32>, stderr_bytes: &[u8]) -> Error {
     let stderr = String::from_utf8_lossy(stderr_bytes);
@@ -415,6 +438,12 @@ struct HcTerminalEntry {
     status: Option<HcStatusField>,
     #[serde(default)]
     labels: BTreeMap<String, String>,
+}
+
+/// What `hc read --json` prints.
+#[derive(Debug, Deserialize)]
+struct HcScreen {
+    text: String,
 }
 
 #[derive(Debug, Deserialize)]

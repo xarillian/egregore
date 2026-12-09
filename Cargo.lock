@@ -334,6 +334,7 @@ dependencies = [
  "egregore-adapters",
  "egregore-domain",
  "egregore-engine",
+ "jiff",
  "serde_json",
  "serde_yaml_ng",
 ]

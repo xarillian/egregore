@@ -496,6 +496,17 @@ pub struct TerminalActivity {
     pub status_message: Option<String>,
     /// Command line of the process in the terminal's foreground, in full.
     pub foreground: Option<String>,
+    /// The usage-limit notice on the screen. Only resting agent terminals carry one.
+    pub usage_limit: Option<UsageLimit>,
+}
+
+/// A harness usage-limit notice on a resting agent's screen, and when the harness resumes, if the screen says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLimit {
+    /// The notice line as the screen shows it, trimmed.
+    pub notice: String,
+    /// When the limit resets (Unix epoch seconds), or `None` when the screen shows no reset time.
+    pub resets_at: Option<u64>,
 }
 
 /// What an agent terminal showed when the daemon last saw it change, and since when (Unix epoch seconds).
