@@ -613,7 +613,11 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             .to_string(),
         ),
         ("GET", "/api/v4/projects/group%2Fapp/repository/statuses/sha-8?name=Review%20triage&per_page=20") => {
-            (200, serde_json::json!([{ "id": 1, "status": "success", "description": "Pass" }]).to_string())
+            (
+                200,
+                serde_json::json!([{ "id": 1, "status": "success", "description": "Pass", "created_at": "2026-12-07T00:00:00Z" }])
+                    .to_string(),
+            )
         }
         ("GET", "/api/v4/projects/group%2Fapp/merge_requests/8/discussions?per_page=100&page=1") => {
             (200, serde_json::json!([{ "notes": [{ "resolvable": true, "resolved": true }] }]).to_string())
@@ -714,7 +718,11 @@ fn claim_release_removes_stage_labels_from_closed_issues_once() {
 }
 
 fn label_event(label: &str, actor_type: &str, login: &str) -> serde_json::Value {
-    serde_json::json!({ "label": { "name": label }, "actor": { "__typename": actor_type, "login": login } })
+    serde_json::json!({
+        "createdAt": "2026-12-04T00:00:00Z",
+        "label": { "name": label },
+        "actor": { "__typename": actor_type, "login": login },
+    })
 }
 
 #[test]

@@ -1,4 +1,5 @@
-//! The daemon logs each failed triage workflow run on a tracked issue or pull request once.
+//! The daemon logs each failed triage workflow run on a tracked issue or pull request once, unless a later verdict
+//! superseded it.
 
 mod support;
 
@@ -15,7 +16,9 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::{CodeForge, IssueTracker, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass, run_pass_with};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+use support::{
+    ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time, logged_messages,
+};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -23,13 +26,24 @@ const PR_HEAD: &str = "sha-151";
 const ISSUE_TITLE: &str = "Log failed triage workflow runs in the daemon log";
 const FORGE_ERROR: &str = "Error: Code forge error: GraphQL errors: Resource not accessible by integration";
 
-/// Failed runs the fake forge lists, shared with the mock server.
-type Runs = Arc<Mutex<Vec<serde_json::Value>>>;
+/// When every run in these tests was created, as GitHub writes it.
+const RUN_CREATED_AT: &str = "2026-12-05T16:00:00Z";
+const BEFORE_THE_RUN: &str = "2026-12-05T15:00:00Z";
+const AFTER_THE_RUN: &str = "2026-12-05T17:00:00Z";
+
+/// What the fake forge lists, shared with the mock server.
+struct Listed {
+    runs: Mutex<Vec<serde_json::Value>>,
+    /// Timeline `LabeledEvent`s on issue #162.
+    issue_labels: Mutex<Vec<serde_json::Value>>,
+    /// Commit statuses on every head, or `None` while reading them fails.
+    statuses: Mutex<Option<Vec<serde_json::Value>>>,
+}
 
 /// A project with open pull request #151, whose head passed review triage, and issue #162 waiting in triage.
 struct Factory {
     repo: TempRepo,
-    runs: Runs,
+    listed: Arc<Listed>,
     github: MockServer,
 }
 
@@ -39,16 +53,25 @@ impl Factory {
         support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
         repo.init_git_with_base("main")?;
         write_fake_hc(&repo.path)?;
-        let runs: Runs = Arc::new(Mutex::new(Vec::new()));
-        let github = github_with_runs(Arc::clone(&runs))?;
-        Ok(Self { repo, runs, github })
+        let listed = Arc::new(Listed {
+            runs: Mutex::new(Vec::new()),
+            issue_labels: Mutex::new(Vec::new()),
+            statuses: Mutex::new(Some(Vec::new())),
+        });
+        let github = github_with(Arc::clone(&listed))?;
+        Ok(Self { repo, listed, github })
     }
 
     fn list_runs(&self, runs: Vec<serde_json::Value>) {
-        match self.runs.lock() {
-            Ok(mut guard) => *guard = runs,
-            Err(poisoned) => *poisoned.into_inner() = runs,
-        }
+        replace(&self.listed.runs, runs);
+    }
+
+    fn label_issue(&self, events: Vec<serde_json::Value>) {
+        replace(&self.listed.issue_labels, events);
+    }
+
+    fn list_statuses(&self, statuses: Option<Vec<serde_json::Value>>) {
+        replace(&self.listed.statuses, statuses);
     }
 
     /// Runs one daemon pass on a freshly opened ledger file, as a restarted daemon would.
@@ -67,9 +90,14 @@ impl Factory {
         Ok(())
     }
 
-    /// Returns the logged lines that report a failed triage run.
+    /// Returns the logged lines that report a failed triage run, with a local time that names `RUN_CREATED_AT`
+    /// written as `<run time>`.
     fn run_lines(&self) -> TestResult<Vec<String>> {
-        Ok(logged_messages(&self.repo.path)?.into_iter().filter(|line| line.contains(" triage on acme/app")).collect())
+        Ok(logged_messages(&self.repo.path)?
+            .into_iter()
+            .filter(|line| line.contains(" triage on acme/app"))
+            .map(|line| mark_run_time(&line))
+            .collect())
     }
 
     fn requested(&self, path: &str) -> bool {
@@ -78,6 +106,50 @@ impl Factory {
 }
 
 const NOW: u64 = 1_796_385_600;
+
+fn replace<T>(slot: &Mutex<T>, value: T) {
+    match slot.lock() {
+        Ok(mut guard) => *guard = value,
+        Err(poisoned) => *poisoned.into_inner() = value,
+    }
+}
+
+fn current<T: Clone>(slot: &Mutex<T>) -> T {
+    match slot.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+/// Writes the `(created ...)` time in `line` as `<run time>` when it is a local time that names `RUN_CREATED_AT`.
+fn mark_run_time(line: &str) -> String {
+    let Some((before, rest)) = line.split_once(" (created ") else {
+        return line.to_owned();
+    };
+    match rest.split_once(')') {
+        Some((stamp, after)) if names_run_creation(stamp) => format!("{before} (created <run time>){after}"),
+        _ => line.to_owned(),
+    }
+}
+
+/// Returns whether the local time `stamp`, such as `2026-12-05T10:00:00-06:00`, names 2026-12-05T16:00:00Z.
+fn names_run_creation(stamp: &str) -> bool {
+    let field = |at: usize| stamp.get(at..at + 2).and_then(|digits| digits.parse::<i64>().ok());
+    let (Some(hour), Some(minute), Some(second), Some(offset_hours), Some(offset_minutes)) =
+        (field(11), field(14), field(17), field(20), field(23))
+    else {
+        return false;
+    };
+    let sign = if stamp.get(19..20) == Some("-") { -1 } else { 1 };
+    let utc = hour * 3600 + minute * 60 + second - sign * (offset_hours * 3600 + offset_minutes * 60);
+    let local_date = match utc.div_euclid(86_400) {
+        -1 => "2026-12-06",
+        0 => "2026-12-05",
+        1 => "2026-12-04",
+        _ => return false,
+    };
+    is_local_time(stamp) && stamp.starts_with(local_date) && utc.rem_euclid(86_400) == 16 * 3600
+}
 /// Run whose jobs the fake forge fails to list.
 const UNREADABLE_RUN: u64 = 9;
 
@@ -133,10 +205,32 @@ fn run(id: u64, event: &str, head_sha: &str, conclusion: &str) -> serde_json::Va
         "display_title": display_title,
         "conclusion": conclusion,
         "pull_requests": [],
+        "created_at": RUN_CREATED_AT,
     })
 }
 
-fn github_with_runs(runs: Runs) -> std::io::Result<MockServer> {
+/// A timeline `LabeledEvent` in which issue triage applied `label` at `at`.
+fn labelled(label: &str, at: &str) -> serde_json::Value {
+    serde_json::json!({
+        "createdAt": at,
+        "label": { "name": label },
+        "actor": { "__typename": "Bot", "login": "github-actions" },
+    })
+}
+
+/// A passing `Review triage` status that the run at `run_url` posted at `at`.
+fn review_triage_status(run_url: &str, at: &str) -> serde_json::Value {
+    serde_json::json!({
+        "context": "Review triage",
+        "state": "success",
+        "description": "May merge on its own",
+        "target_url": run_url,
+        "creator": { "login": "github-actions[bot]" },
+        "created_at": at,
+    })
+}
+
+fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
     MockServer::start(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
@@ -144,11 +238,13 @@ fn github_with_runs(runs: Runs) -> std::io::Result<MockServer> {
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", "/repos/acme/app/actions/workflows/egregore.yml/runs?status=failure&per_page=100") => {
-            let listed = match runs.lock() {
-                Ok(guard) => guard.clone(),
-                Err(poisoned) => poisoned.into_inner().clone(),
-            };
-            (200, serde_json::json!({ "workflow_runs": listed }).to_string())
+            (200, serde_json::json!({ "workflow_runs": current(&listed.runs) }).to_string())
+        }
+        ("GET", p) if p.starts_with("/repos/acme/app/commits/") && p.ends_with("/statuses?per_page=100") => {
+            match current(&listed.statuses) {
+                Some(statuses) => (200, serde_json::json!(statuses).to_string()),
+                None => (500, r#"{"message":"outage"}"#.to_owned()),
+            }
         }
         ("GET", p) if p.starts_with("/repos/acme/app/actions/runs/") && p.ends_with("/jobs") => {
             let run_id = p.trim_start_matches("/repos/acme/app/actions/runs/").trim_end_matches("/jobs");
@@ -188,7 +284,8 @@ fn github_with_runs(runs: Runs) -> std::io::Result<MockServer> {
                 "createdAt": "2026-12-08T00:00:00Z",
                 "issueType": null,
                 "labels": { "nodes": [{ "name": "egregore:triage" }] },
-                "blockedBy": { "nodes": [] }
+                "blockedBy": { "nodes": [] },
+                "labeled": { "nodes": current(&listed.issue_labels) }
             }] } } } })
             .to_string(),
         ),
@@ -222,14 +319,15 @@ fn pull_request_151() -> serde_json::Value {
 fn a_failed_review_triage_run_after_a_passing_status_says_the_verdict_may_not_have_taken_effect() -> TestResult {
     let factory = Factory::new("failed-review-triage")?;
     factory.list_runs(vec![run(48_159_287_168, "workflow_run", PR_HEAD, "failure")]);
+    factory.list_statuses(Some(vec![review_triage_status(&run_url(1), BEFORE_THE_RUN)]));
 
     factory.pass()?;
 
     assert_eq!(
         factory.run_lines()?,
         vec![format!(
-            "Review triage on acme/app pull request #151 failed in {}: {FORGE_ERROR}. The Review triage status on this \
-             head (success: May merge on its own) may not have taken full effect.",
+            "Review triage on acme/app pull request #151 failed in {} (created <run time>): {FORGE_ERROR}. The Review \
+             triage status on this head (success: May merge on its own) may not have taken full effect.",
             run_url(48_159_287_168)
         )]
     );
@@ -237,19 +335,90 @@ fn a_failed_review_triage_run_after_a_passing_status_says_the_verdict_may_not_ha
 }
 
 #[test]
-fn a_failed_issue_triage_run_names_the_issue_with_its_title() -> TestResult {
+fn a_failed_issue_triage_run_with_no_later_verdict_names_the_issue_and_when_the_run_was_created() -> TestResult {
     let factory = Factory::new("failed-issue-triage")?;
     factory.list_runs(vec![run(48_159_287_001, "issues", "sha-main", "failure")]);
+    factory.label_issue(vec![labelled("egregore:under-specified", BEFORE_THE_RUN)]);
 
     factory.pass()?;
 
     assert_eq!(
         factory.run_lines()?,
         vec![format!(
-            "Issue triage on acme/app#162 failed in {}: Error: max_tokens_exceeded.",
+            "Issue triage on acme/app#162 failed in {} (created <run time>): Error: max_tokens_exceeded.",
             run_url(48_159_287_001)
         )]
     );
+    Ok(())
+}
+
+#[test]
+fn a_failed_issue_triage_run_followed_by_a_verdict_logs_no_line_and_stays_handled() -> TestResult {
+    let factory = Factory::new("superseded-issue-triage")?;
+    factory.list_runs(vec![run(48_159_287_001, "issues", "sha-main", "failure")]);
+    factory.label_issue(vec![labelled("egregore:under-specified", AFTER_THE_RUN)]);
+
+    factory.pass()?;
+    factory.label_issue(Vec::new());
+    factory.pass()?;
+
+    assert_eq!(factory.run_lines()?, Vec::<String>::new(), "the run recorded in the first pass is not revisited");
+    assert!(!factory.requested("/repos/acme/app/actions/runs/48159287001/jobs"), "a superseded run's log is not read");
+    Ok(())
+}
+
+#[test]
+fn a_failed_review_triage_run_followed_by_another_runs_status_logs_no_line_and_stays_handled() -> TestResult {
+    let factory = Factory::new("superseded-review-triage")?;
+    factory.list_runs(vec![run(48_159_287_168, "workflow_run", PR_HEAD, "failure")]);
+    factory.list_statuses(Some(vec![review_triage_status(&run_url(48_159_287_200), AFTER_THE_RUN)]));
+
+    factory.pass()?;
+    factory.list_statuses(Some(Vec::new()));
+    factory.pass()?;
+
+    assert_eq!(factory.run_lines()?, Vec::<String>::new(), "the run recorded in the first pass is not revisited");
+    assert!(!factory.requested("/repos/acme/app/actions/runs/48159287168/jobs"), "a superseded run's log is not read");
+    Ok(())
+}
+
+#[test]
+fn a_failed_review_triage_run_keeps_its_line_when_the_later_status_is_its_own() -> TestResult {
+    let factory = Factory::new("own-review-status")?;
+    factory.list_runs(vec![run(48_159_287_168, "workflow_run", PR_HEAD, "failure")]);
+    factory.list_statuses(Some(vec![review_triage_status(&run_url(48_159_287_168), AFTER_THE_RUN)]));
+
+    factory.pass()?;
+
+    assert_eq!(
+        factory.run_lines()?,
+        vec![format!(
+            "Review triage on acme/app pull request #151 failed in {} (created <run time>): {FORGE_ERROR}. The Review \
+             triage status on this head (success: May merge on its own) may not have taken full effect.",
+            run_url(48_159_287_168)
+        )]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_failed_status_read_leaves_the_run_for_the_next_pass_to_decide() -> TestResult {
+    let factory = Factory::new("unreadable-review-status")?;
+    factory.list_runs(vec![run(48_159_287_168, "workflow_run", PR_HEAD, "failure")]);
+    factory.list_statuses(None);
+
+    factory.pass()?;
+    assert_eq!(factory.run_lines()?, Vec::<String>::new());
+    let failed_reads = logged_messages(&factory.repo.path)?
+        .into_iter()
+        .filter(|line| line.starts_with("read review triage status failed for acme/app"))
+        .count();
+    assert_eq!(failed_reads, 1);
+
+    factory.list_statuses(Some(Vec::new()));
+    factory.pass()?;
+
+    assert_eq!(factory.run_lines()?.len(), 1, "{:?}", factory.run_lines()?);
     Ok(())
 }
 
@@ -292,7 +461,7 @@ fn a_run_on_an_untracked_head_logs_no_line_until_it_matches_a_pull_request() -> 
 
     assert_eq!(
         factory.run_lines()?,
-        vec![format!("Review triage on acme/app pull request #151 failed in {}.", run_url(7))],
+        vec![format!("Review triage on acme/app pull request #151 failed in {} (created <run time>).", run_url(7))],
         "a run left unrecorded is matched again, and the status on another head is not its verdict"
     );
     Ok(())
@@ -309,12 +478,10 @@ fn a_run_whose_log_cannot_be_read_is_still_logged_once() -> TestResult {
     let lines = logged_messages(&factory.repo.path)?;
     let run_lines = factory.run_lines()?;
     assert_eq!(run_lines.len(), 1, "{run_lines:?}");
-    assert!(
-        run_lines[0].starts_with(&format!(
-            "Review triage on acme/app pull request #151 failed in {}. ",
-            run_url(UNREADABLE_RUN)
-        ))
-    );
+    assert!(run_lines[0].starts_with(&format!(
+        "Review triage on acme/app pull request #151 failed in {} (created <run time>). ",
+        run_url(UNREADABLE_RUN)
+    )));
     assert_eq!(lines.iter().filter(|line| line.starts_with("read triage run log failed for acme/app")).count(), 1);
     Ok(())
 }

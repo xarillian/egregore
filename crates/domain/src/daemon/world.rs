@@ -1036,6 +1036,7 @@ mod tests {
             label: "egregore:implementation".to_owned(),
             change: LabelChangeKind::Added,
             actor: "github-actions[bot]".to_owned(),
+            at_epoch_secs: 150,
         }];
         let now = queued(12, &["egregore:implementation", "p2"], actors);
 

@@ -713,14 +713,11 @@ impl CodeForge for GitLabAdapter {
         );
         // GitLab sorts statuses oldest first, so the last match is the latest.
         let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
-        Ok(statuses.into_iter().rfind(|status| status.name == context).map(|status| CommitStatus {
-            verdict: StatusVerdict {
-                state: status.status,
-                description: status.description.unwrap_or_default(),
-                creator: None,
-            },
-            target_url: status.target_url.unwrap_or_default(),
-        }))
+        statuses
+            .into_iter()
+            .rfind(|status| status.name == context)
+            .map(GitLabCommitStatus::into_commit_status)
+            .transpose()
     }
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
@@ -1311,6 +1308,23 @@ struct GitLabCommitStatus {
     status: String,
     description: Option<String>,
     target_url: Option<String>,
+    created_at: String,
+}
+
+impl GitLabCommitStatus {
+    fn into_commit_status(self) -> Result<CommitStatus> {
+        let created_at_epoch_secs = crate::parse_rfc3339_epoch_secs(&self.created_at)
+            .ok_or_else(|| Error::Forge(format!("status {} has an unreadable time {}", self.id, self.created_at)))?;
+        Ok(CommitStatus {
+            verdict: StatusVerdict {
+                state: self.status,
+                description: self.description.unwrap_or_default(),
+                creator: None,
+            },
+            target_url: self.target_url.unwrap_or_default(),
+            created_at_epoch_secs,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
