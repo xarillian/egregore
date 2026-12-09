@@ -26,6 +26,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::notify::discord::DiscordNotifier;
 use egregore_adapters::sleep::SystemSleepInhibitor;
+use egregore_adapters::strata::{StrataLauncher, StrataServer};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind,
@@ -966,7 +967,8 @@ pub(crate) fn handle_run(
     let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?)?;
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
-    let launcher = HerdrAdapter::default();
+    let herdr = HerdrAdapter::default();
+    let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), StrataServer::for_machine()?);
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let start_dir = env::current_dir()?;
     let discord_reader = daemon_cfg

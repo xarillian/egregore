@@ -1,0 +1,112 @@
+//! Runs a command with its output in a log file until it exits or a deadline passes.
+
+use std::fs::{self, File};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use egregore_domain::error::{Error, Result};
+
+/// Log lines quoted back when a command fails.
+const TAIL_LINES: usize = 5;
+
+/// How a logged command ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Exit {
+    Success,
+    /// Why the command failed, with the log path and its last lines.
+    Failed(String),
+}
+
+/// Runs `argv` with stdin closed and stdout and stderr written to a fresh `log`, killing it at `deadline`.
+///
+/// The output goes to a file rather than a pipe because `strata launch` leaves a detached engine holding the
+/// inherited descriptors, and a pipe would then never reach end of file.
+pub(super) fn run_logged(argv: &[String], log: &Path, deadline: Instant, poll: Duration) -> Result<Exit> {
+    let (program, args) =
+        argv.split_first().ok_or_else(|| Error::Validation("a command needs a program".to_owned()))?;
+    let out = File::create(log)?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(out.try_clone()?)
+        .stderr(out)
+        .spawn()
+        .map_err(|err| Error::Config(format!("cannot run `{program}`: {err}")))?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if status.success() {
+                return Ok(Exit::Success);
+            }
+            return Ok(Exit::Failed(format!("`{program}` exited with {status}{}", tail(log))));
+        }
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Ok(Exit::Failed(format!("`{program}` did not finish in time and was stopped{}", tail(log))));
+        }
+        thread::sleep(poll);
+    }
+}
+
+/// Returns the log path and its last lines, to append to a failure.
+fn tail(log: &Path) -> String {
+    let text = fs::read_to_string(log).unwrap_or_else(|err| format!("(unreadable: {err})"));
+    let lines: Vec<&str> = text.lines().collect();
+    let last = lines.get(lines.len().saturating_sub(TAIL_LINES)..).unwrap_or_default();
+    format!("; log {}:\n{}", log.display(), last.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{Exit, run_logged};
+
+    fn argv(script: &str) -> Vec<String> {
+        vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]
+    }
+
+    fn log_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("egregore-strata-process-{name}-{}.log", std::process::id()))
+    }
+
+    #[test]
+    fn a_failing_command_reports_its_status_and_last_log_lines() {
+        let log = log_path("failing");
+
+        let exit =
+            run_logged(&argv("echo loading; echo out of memory >&2; exit 6"), &log, far(), short()).expect("ran");
+
+        let Exit::Failed(reason) = exit else { panic!("expected a failure, got {exit:?}") };
+        assert!(reason.contains("exit status: 6") && reason.contains("out of memory"), "{reason}");
+        drop(std::fs::remove_file(log));
+    }
+
+    #[test]
+    fn a_command_past_its_deadline_is_stopped() {
+        let log = log_path("slow");
+
+        let exit = run_logged(&argv("sleep 5"), &log, Instant::now(), short()).expect("ran");
+
+        assert!(matches!(exit, Exit::Failed(ref reason) if reason.contains("did not finish in time")), "{exit:?}");
+        drop(std::fs::remove_file(log));
+    }
+
+    #[test]
+    fn a_succeeding_command_succeeds() {
+        let log = log_path("ok");
+
+        assert_eq!(run_logged(&argv("true"), &log, far(), short()).expect("ran"), Exit::Success);
+        drop(std::fs::remove_file(log));
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(10)
+    }
+
+    fn short() -> Duration {
+        Duration::from_millis(10)
+    }
+}

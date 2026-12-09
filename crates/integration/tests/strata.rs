@@ -1,0 +1,370 @@
+//! A pi launch on a `[[strata]]` model waits for its Strata server: egregore starts the server when nothing listens
+//! and the host has RAM to spare, reuses one that serves the model, refreshes pi's catalog once, and refuses the launch
+//! otherwise without cooling pi down.
+
+mod support;
+
+use std::fs;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::ledger::SqliteLedger;
+use egregore_adapters::strata::{StrataLauncher, StrataServer};
+use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::error::Result;
+use egregore_domain::ports::{
+    AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
+    RepoId, TabNaming, TerminalInfo,
+};
+use egregore_domain::strata::StrataModel;
+use egregore_engine::daemon::{DaemonDeps, PassContext, run_pass_with_context};
+use support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
+
+const MODEL: &str = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs";
+const SERVED_ID: &str = "qwen4-35b-a3b-gsq-rco-iq3_xxs";
+
+type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// A scratch directory with a fake `serve` that counts its runs and a fake `pi` whose catalog is a file.
+struct Machine {
+    dir: TempRepo,
+}
+
+impl Machine {
+    fn new(prefix: &str) -> TestResult<Self> {
+        let dir = TempRepo::new(prefix)?;
+        let root = dir.path.display();
+        create_executable_script(
+            &dir.path,
+            "serve.sh",
+            &format!("#!/bin/sh\nsleep 0.2\necho run >> '{root}/serve.calls'\ntouch '{root}/serve.done'\n"),
+        )?;
+        create_executable_script(
+            &dir.path,
+            "pi.sh",
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  --list-models) cat '{root}/catalog' 2>/dev/null || true ;;\n  \
+                 update) echo run >> '{root}/update.calls'\n          \
+                 if [ -f '{root}/catalog.fresh' ]; then cp '{root}/catalog.fresh' '{root}/catalog'; fi ;;\nesac\n"
+            ),
+        )?;
+        Ok(Self { dir })
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path.join(name)
+    }
+
+    fn list_in_catalog(&self, file: &str) -> TestResult {
+        fs::write(self.path(file), format!("provider   model  context\nllama.cpp  {SERVED_ID}  262.1K\n"))?;
+        Ok(())
+    }
+
+    fn calls(&self, name: &str) -> usize {
+        fs::read_to_string(self.path(name)).map_or(0, |text| text.lines().count())
+    }
+
+    fn entry(&self, base_url: &str, ready_timeout_secs: u64) -> StrataModel {
+        StrataModel {
+            model: MODEL.to_owned(),
+            serve: vec![self.path("serve.sh").display().to_string()],
+            base_url: base_url.to_owned(),
+            ready_timeout_secs,
+            min_free_ram_gib: 12,
+        }
+    }
+
+    fn server(&self, mem_available_gib: fn() -> Result<u64>) -> StrataServer {
+        StrataServer::new(
+            self.path("state/strata"),
+            self.path("pi.sh").display().to_string(),
+            Duration::from_millis(20),
+            mem_available_gib,
+        )
+    }
+}
+
+fn plenty_of_ram() -> Result<u64> {
+    Ok(20)
+}
+
+fn little_ram() -> Result<u64> {
+    Ok(4)
+}
+
+/// Returns the URL of a port nothing listens on yet.
+fn closed_port() -> TestResult<(String, String)> {
+    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string();
+    Ok((format!("http://{addr}"), addr))
+}
+
+fn serving(ids: &'static [&'static str]) -> impl Fn(&support::RecordedRequest) -> (u16, String) + Send + Sync {
+    move |_| {
+        (
+            200,
+            serde_json::json!({ "data": ids.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>() })
+                .to_string(),
+        )
+    }
+}
+
+/// Starts a Strata stand-in on `addr` once the fake `serve` has run, as a real launch leaves its engine listening.
+fn listen_after_serve(machine: &Machine, addr: String) -> thread::JoinHandle<Option<MockServer>> {
+    let done = machine.path("serve.done");
+    thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        MockServer::start_on(&addr, serving(&[SERVED_ID])).ok()
+    })
+}
+
+/// Launcher that records each launch it is handed.
+#[derive(Default)]
+struct RecordingLauncher {
+    launched: Mutex<Vec<String>>,
+}
+
+impl RecordingLauncher {
+    fn launches(&self) -> usize {
+        self.launched.lock().map_or(0, |launched| launched.len())
+    }
+
+    fn record(&self, name: &str) -> Result<LaunchOutcome> {
+        if let Ok(mut launched) = self.launched.lock() {
+            launched.push(name.to_owned());
+        }
+        Ok(LaunchOutcome::Launched { terminal_address: "t1".to_owned(), tab: TabNaming::Named })
+    }
+}
+
+impl HarnessLauncher for RecordingLauncher {
+    fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
+        Ok(Vec::new())
+    }
+
+    fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
+        self.record(&spec.name)
+    }
+
+    fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+        self.record(&spec.name)
+    }
+
+    fn send(&self, _address: &str, _text: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn kill_and_remove(&self, _address: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn name_pending_tabs(&self, _terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+        Ok(Vec::new())
+    }
+}
+
+fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
+    Ok(AgentLaunchSpec {
+        name: "servitor".to_owned(),
+        title: "#200: Strata".to_owned(),
+        heading: "(#200) Strata".to_owned(),
+        repo: RepoId::parse("acme/app")?,
+        harness: "pi".to_owned(),
+        model: model.to_owned(),
+        effort: String::new(),
+        work: AgentWork::Implement(IssueId::GitHub(200)),
+        worktree: PathBuf::from("/wt/issue-200"),
+        branch: "egregore/issue-200".to_owned(),
+        prompt: "Implement #200".to_owned(),
+        cargo_target_dir: None,
+    })
+}
+
+#[test]
+fn a_pi_launch_starts_the_server_when_nothing_listens() -> TestResult {
+    let machine = Machine::new("strata-start")?;
+    machine.list_in_catalog("catalog")?;
+    let (base_url, addr) = closed_port()?;
+    let _server = listen_after_serve(&machine, addr);
+    let inner = RecordingLauncher::default();
+    let launcher = StrataLauncher::new(&inner, vec![machine.entry(&base_url, 10)], machine.server(plenty_of_ram));
+
+    launcher.launch(&pi_agent(MODEL)?)?;
+
+    assert_eq!(machine.calls("serve.calls"), 1);
+    assert_eq!(inner.launches(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_running_server_on_the_model_is_reused() -> TestResult {
+    let machine = Machine::new("strata-reuse")?;
+    machine.list_in_catalog("catalog")?;
+    let strata = MockServer::start(serving(&["other", SERVED_ID]))?;
+    let inner = RecordingLauncher::default();
+    let launcher =
+        StrataLauncher::new(&inner, vec![machine.entry(&strata.base_url, 10)], machine.server(plenty_of_ram));
+
+    launcher.launch(&pi_agent(MODEL)?)?;
+
+    assert_eq!(machine.calls("serve.calls"), 0);
+    assert_eq!(inner.launches(), 1);
+    assert_eq!(strata.requests()[0].path, "/v1/models");
+    Ok(())
+}
+
+#[test]
+fn too_little_ram_refuses_the_launch_without_running_serve() -> TestResult {
+    let machine = Machine::new("strata-low-ram")?;
+    let (base_url, _addr) = closed_port()?;
+    let inner = RecordingLauncher::default();
+    let launcher = StrataLauncher::new(&inner, vec![machine.entry(&base_url, 10)], machine.server(little_ram));
+
+    let refusal = launcher.launch(&pi_agent(MODEL)?).expect_err("refused").to_string();
+
+    assert!(refusal.contains("4 GiB") && refusal.contains("12 GiB") && refusal.contains(MODEL), "{refusal}");
+    assert_eq!(machine.calls("serve.calls"), 0);
+    assert_eq!(inner.launches(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_server_on_another_model_refuses_the_launch_and_is_left_alone() -> TestResult {
+    let machine = Machine::new("strata-mismatch")?;
+    let strata = MockServer::start(serving(&["other-model"]))?;
+    let inner = RecordingLauncher::default();
+    let launcher =
+        StrataLauncher::new(&inner, vec![machine.entry(&strata.base_url, 10)], machine.server(plenty_of_ram));
+
+    let refusal = launcher.launch(&pi_agent(MODEL)?).expect_err("refused").to_string();
+
+    assert!(refusal.contains("other-model") && refusal.contains(SERVED_ID), "{refusal}");
+    assert_eq!(machine.calls("serve.calls"), 0);
+    assert_eq!(inner.launches(), 0);
+    assert!(strata.requests().iter().all(|req| req.method == "GET"), "egregore only reads the other server");
+    Ok(())
+}
+
+#[test]
+fn launches_on_other_models_and_harnesses_skip_the_check() -> TestResult {
+    let machine = Machine::new("strata-skip")?;
+    let (base_url, _addr) = closed_port()?;
+    let inner = RecordingLauncher::default();
+    let launcher = StrataLauncher::new(&inner, vec![machine.entry(&base_url, 10)], machine.server(little_ram));
+
+    launcher.launch(&pi_agent("openrouter/deepseek")?)?;
+    launcher.launch(&AgentLaunchSpec { harness: "claude".to_owned(), ..pi_agent(MODEL)? })?;
+
+    assert_eq!(inner.launches(), 2);
+    assert_eq!(machine.calls("serve.calls"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_model_missing_from_the_catalog_is_refreshed_once() -> TestResult {
+    let machine = Machine::new("strata-catalog")?;
+    machine.list_in_catalog("catalog.fresh")?;
+    let strata = MockServer::start(serving(&[SERVED_ID]))?;
+    let inner = RecordingLauncher::default();
+    let launcher =
+        StrataLauncher::new(&inner, vec![machine.entry(&strata.base_url, 10)], machine.server(plenty_of_ram));
+
+    launcher.launch(&pi_agent(MODEL)?)?;
+
+    assert_eq!(machine.calls("update.calls"), 1);
+    assert_eq!(inner.launches(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_model_still_missing_after_the_refresh_refuses_the_launch() -> TestResult {
+    let machine = Machine::new("strata-catalog-missing")?;
+    let strata = MockServer::start(serving(&[SERVED_ID]))?;
+    let inner = RecordingLauncher::default();
+    let launcher =
+        StrataLauncher::new(&inner, vec![machine.entry(&strata.base_url, 10)], machine.server(plenty_of_ram));
+
+    let refusal = launcher.launch(&pi_agent(MODEL)?).expect_err("refused").to_string();
+
+    assert!(refusal.contains("pi does not list the model"), "{refusal}");
+    assert_eq!(machine.calls("update.calls"), 1);
+    assert_eq!(inner.launches(), 0);
+    Ok(())
+}
+
+#[test]
+fn concurrent_launches_run_serve_once() -> TestResult {
+    let machine = Machine::new("strata-concurrent")?;
+    machine.list_in_catalog("catalog")?;
+    let (base_url, addr) = closed_port()?;
+    let _server = listen_after_serve(&machine, addr);
+    let entry = machine.entry(&base_url, 10);
+
+    let outcomes: Vec<std::result::Result<(), String>> = thread::scope(|scope| {
+        let launches: Vec<_> = (0..2)
+            .map(|_| {
+                let server = machine.server(plenty_of_ram);
+                let entry = &entry;
+                scope.spawn(move || server.ensure_ready(entry).map_err(|err| err.to_string()))
+            })
+            .collect();
+        launches.into_iter().map(|launch| launch.join().unwrap_or_else(|_| Err("panicked".to_owned()))).collect()
+    });
+
+    assert_eq!(outcomes, [Ok(()), Ok(())]);
+    assert_eq!(machine.calls("serve.calls"), 1);
+    Ok(())
+}
+
+#[test]
+fn a_server_that_never_serves_refuses_the_demiurge_without_a_cooldown() -> TestResult {
+    let machine = Machine::new("strata-timeout")?;
+    machine.list_in_catalog("catalog")?;
+    let (base_url, _addr) = closed_port()?;
+    write_fake_hc(&machine.dir.path)?;
+    let config = DaemonConfig::parse(&format!(
+        "[demiurge]\nharness = \"pi\"\n[demiurge.models]\npi = [\"{MODEL}\"]\n\n\
+         [[strata]]\nmodel = \"{MODEL}\"\nserve = [\"{serve}\"]\nbase_url = \"{base_url}\"\nready_timeout_secs = 1\n",
+        serve = machine.path("serve.sh").display()
+    ))?;
+    let herdr = HerdrAdapter::with_bin(
+        machine.path("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(10),
+    );
+    let launcher = StrataLauncher::new(&herdr, config.strata.clone(), machine.server(plenty_of_ram));
+    let ledger = SqliteLedger::open_in_memory()?;
+    let log = daemon_log_in(&machine.dir.path)?;
+    let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger: &ledger, log: &log };
+    let ctx = PassContext { daemon_cwd: Some(&machine.dir.path), ..PassContext::default() };
+
+    let refusal = run_pass_with_context(&config, &[], &deps, 14, 10_000, &ctx).expect_err("refused").to_string();
+
+    assert!(refusal.contains("did not serve"), "{refusal}");
+    let messages = logged_messages(&machine.dir.path)?;
+    assert!(messages.iter().any(|m| m.contains("did not serve") && m.contains(MODEL)), "{messages:?}");
+    assert_eq!(machine.calls("serve.calls"), 1);
+    assert!(!machine.path("runs.log").exists(), "pi never launched");
+    assert!(!ledger.is_harness_in_cooldown("pi", 10_050)?);
+    assert!(!ledger.is_model_in_cooldown("pi", MODEL, 10_050)?);
+    Ok(())
+}
+
+fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
+    let root = dir.display();
+    create_executable_script(
+        dir,
+        "fake_hc.sh",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n  ls) echo '{{\"terminals\":[]}}' ;;\n  \
+             run) echo run >> '{root}/runs.log' ;;\nesac\n"
+        ),
+    )
+}
