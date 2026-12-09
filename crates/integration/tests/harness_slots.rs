@@ -94,7 +94,13 @@ impl Factory {
             Duration::from_millis(20),
         );
         let log = daemon_log_in(&self.repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         Ok(run_pass(&config, &projects, &deps, 14, NOW)?)
     }
 
@@ -126,13 +132,14 @@ fn agent(address: &str, cwd: &Path, status: &str, stage: &str, issue: &str) -> s
     })
 }
 
-fn issue_node(number: u64, title: &str, stage: &str) -> serde_json::Value {
+fn issue_node(number: u64, title: &str, status: &str) -> serde_json::Value {
     serde_json::json!({
         "number": number,
         "title": title,
         "createdAt": "2026-12-01T00:00:00Z",
         "issueType": null,
-        "labels": { "nodes": [{ "name": stage }] },
+        "status": { "name": status },
+        "labels": { "nodes": [] },
         "blockedBy": { "nodes": [] }
     })
 }
@@ -218,7 +225,7 @@ fn github_with_red_pull_request(issues: serde_json::Value) -> std::io::Result<Mo
             .to_string(),
         ),
         ("POST", "/graphql") => {
-            (200, serde_json::json!({ "data": { "repository": { "issues": { "nodes": issues } } } }).to_string())
+            (200, serde_json::json!({ "data": { "search": { "nodes": issues } } }).to_string())
         }
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -274,10 +281,8 @@ fn a_ci_repair_for_an_idle_agent_waits_for_a_slot_across_passes_and_costs_no_att
 
 #[test]
 fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issue_wait() -> TestResult {
-    let issues = serde_json::json!([
-        issue_node(6, "Specced work", "egregore:in-progress"),
-        issue_node(8, "Ready work", "egregore:implementation"),
-    ]);
+    let issues =
+        serde_json::json!([issue_node(6, "Specced work", "In progress"), issue_node(8, "Ready work", "Todo"),]);
     let factory = Factory::new("slots-order", issues, "default_branch = \"main\"\n\n[spec]\nenabled = true\n")?;
     let repairing = factory.add_worktree("issue-22", REPAIR_BRANCH)?;
     let specced = factory.add_worktree("issue-6", "egregore/issue-6")?;

@@ -8,13 +8,12 @@ use std::process::ExitCode;
 use clap::{Args, ValueEnum};
 
 use egregore_adapters::git::{checkout_root, origin_url};
-use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::config::{ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_engine::snags::{SnagReportOutcome, report_snag};
 
-use crate::github_token::resolve_github_auth;
+use crate::github_adapter;
 use crate::{build_linear_tracker, build_tracker, linear_adapter, load_optional_daemon_config, open_ledger};
 
 #[derive(Args)]
@@ -109,12 +108,10 @@ impl SnagProject {
                 root.display()
             )),
             SnagTarget::GitHub(repo) => {
-                let app_cfg = load_optional_daemon_config(None).ok().flatten().and_then(|c| c.github_app);
+                let machine = load_optional_daemon_config(None).ok().flatten();
                 SnagFiling::reach(
                     repo.to_string(),
-                    resolve_github_auth(app_cfg.as_ref()).map(|auth| -> Box<dyn IssueTracker> {
-                        Box::new(GitHubAdapter::with_auth(repo.clone(), auth))
-                    }),
+                    github_adapter(repo, machine.as_ref()).map(|github| -> Box<dyn IssueTracker> { Box::new(github) }),
                 )
             }
             SnagTarget::Linear { team_key, project } => linear_filing(team_key, project.as_deref()),

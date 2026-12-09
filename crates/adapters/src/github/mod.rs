@@ -2,10 +2,12 @@
 
 pub mod app_auth;
 mod job_log;
+mod retire;
+mod status;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -13,21 +15,22 @@ use serde::{Deserialize, Serialize};
 use egregore_domain::config::MergeMethod;
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
+use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedIssue, ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadCi, HeadGuarded,
-    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition,
-    LabelActor, LabelChangeKind, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
-    PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue,
-    WatchedTargets,
+    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, LabelActor,
+    LabelChangeKind, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
+    PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_domain::triage::review_rules::{CheckConclusion, REVIEW_TRIAGE};
 
 pub use app_auth::GitHubAppTokenProvider;
+pub use retire::RetireReport;
 
 const DEFAULT_REST_URL: &str = "https://api.github.com";
 const DEFAULT_GRAPHQL_URL: &str = "https://api.github.com/graphql";
@@ -73,6 +76,7 @@ pub struct GitHubAdapter {
     graphql_url: String,
     auth: GitHubAuth,
     agent: ureq::Agent,
+    statuses: OnceLock<Vec<status::PlanningStatus>>,
 }
 
 impl fmt::Debug for GitHubAdapter {
@@ -126,6 +130,7 @@ impl GitHubAdapter {
             graphql_url: graphql_url.into(),
             auth,
             agent: config.into(),
+            statuses: OnceLock::new(),
         }
     }
 
@@ -169,14 +174,18 @@ impl GitHubAdapter {
         Ok(())
     }
 
+    /// Removes `label` from the issue. A label the issue does not carry is already removed.
     fn remove_label(&self, number: u64, label: &str) -> Result<()> {
-        let _removed = self.remove_label_if_present(number, label)?;
-        Ok(())
+        let encoded = crate::encode_path_segment(label);
+        self.delete_if_present(&format!(
+            "/repos/{}/{}/issues/{number}/labels/{encoded}",
+            self.repo.owner, self.repo.name
+        ))
+        .map(drop)
     }
 
-    fn remove_label_if_present(&self, number: u64, label: &str) -> Result<bool> {
-        let encoded = crate::encode_path_segment(label);
-        let path = format!("/repos/{}/{}/issues/{number}/labels/{encoded}", self.repo.owner, self.repo.name);
+    /// Sends a DELETE to `path` and returns whether it found something to delete.
+    fn delete_if_present(&self, path: &str) -> Result<bool> {
         let url = format!("{}{path}", self.rest_base_url);
         for attempt in 0..2_u8 {
             let token = self.bearer_token()?;
@@ -199,17 +208,16 @@ impl GitHubAdapter {
         Err(Error::Forge(format!("DELETE {path} failed after token refresh")))
     }
 
-    /// Returns the issue `node` describes, or `None` when it carries no open stage label.
+    /// Returns the issue `node` describes, or `None` when its status holds no stage the daemon tracks.
     fn queued_issue(&self, node: GraphQlOpenIssue) -> Result<Option<QueuedIssue>> {
-        let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
-        let Some(stage) = Stage::from_labels(labels.iter().map(String::as_str)) else {
+        let status = node.status.as_ref().and_then(|status| IssueStatus::from_name(&status.name));
+        let Some(stage) = status.and_then(IssueStatus::stage) else {
             return Ok(None);
         };
+        let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
         let priority = Priority::from_labels(labels.iter().map(String::as_str));
         let open_blockers = self.open_blocker_names(node.blocked_by);
-        let previous_stage = previous_stage_from_graphql(stage, &labels, &node.labeled.nodes, &node.unlabeled.nodes);
         let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes)?;
-        let stage_actor = stage.label().and_then(|label| last_label_applier(&label_actors, label.name()));
         Ok(Some(QueuedIssue {
             repo: self.repo.clone(),
             issue_id: IssueId::GitHub(node.number),
@@ -221,8 +229,8 @@ impl GitHubAdapter {
             created_at: node.created_at,
             branch_hint: None,
             open_blockers,
-            stage_actor,
-            previous_stage,
+            stage_actor: None,
+            previous_stage: None,
             label_actors,
         }))
     }
@@ -238,13 +246,6 @@ impl GitHubAdapter {
                 _ => format!("#{}", b.number),
             })
             .collect()
-    }
-
-    fn closed_issues_labelled(&self, label: &str) -> Result<Vec<RestClosedIssue>> {
-        let (owner, name, encoded) = (&self.repo.owner, &self.repo.name, crate::encode_path_segment(label));
-        let path = format!("/repos/{owner}/{name}/issues?state=closed&labels={encoded}&per_page=100");
-        let issues: Vec<RestClosedIssue> = self.rest_json("GET", &path, Option::<&()>::None)?;
-        Ok(issues.into_iter().filter(|issue| issue.pull_request.is_none()).collect())
     }
 
     fn upsert_feedback_comment(&self, number: u64, body: &str) -> Result<()> {
@@ -411,6 +412,7 @@ impl IssueTracker for GitHubAdapter {
                   title
                   body
                   issueType { name }
+                  status { name }
                   labels(first: 50) { nodes { name } }
                   blockedBy(first: 50) { nodes { number state repository { nameWithOwner } } }
                   comments(first: 100) {
@@ -439,11 +441,7 @@ impl IssueTracker for GitHubAdapter {
             .ok_or_else(|| Error::Tracker(format!("issue {}#{number} was not found", self.repo)))?;
 
         let labels: Vec<String> = raw.labels.nodes.into_iter().map(|l| l.name).collect();
-        let readiness_state = if labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
-            IssueReadinessState::ReadyForTriage
-        } else {
-            IssueReadinessState::Other(format!("does not carry the `{}` label", EgregoreLabel::Triage.name()))
-        };
+        let readiness_state = readiness_state(raw.status.as_ref().map(|status| status.name.as_str()));
 
         let comments = raw
             .comments
@@ -479,11 +477,10 @@ impl IssueTracker for GitHubAdapter {
         })
     }
 
+    /// Leaves the issue in Todo, since the daemon claims an issue that passes triage in the same pass.
     fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
         let number = Self::require_github_number(id)?;
-        self.remove_label(number, EgregoreLabel::Triage.name())?;
         self.remove_label(number, EgregoreLabel::UnderSpecified.name())?;
-        self.add_labels(number, &[EgregoreLabel::Implementation.name()])?;
         match note {
             Some(note) => self.upsert_feedback_comment(number, &format!("{FEEDBACK_MARKER}\n{note}")),
             None => Ok(()),
@@ -491,21 +488,19 @@ impl IssueTracker for GitHubAdapter {
     }
 
     fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
-        let number = Self::require_github_number(id)?;
-        self.remove_label(number, EgregoreLabel::Triage.name())?;
-        self.remove_label(number, EgregoreLabel::InProgress.name())?;
-        self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
+        self.set_stage(id, Stage::UnderSpecified)?;
 
         let mut body = String::from(FEEDBACK_MARKER);
         body.push_str(&format!(
-            "\n{} moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`:\n",
+            "\n{} moved this issue to Backlog and `egregore:under-specified`. Address these and move the issue back \
+             to Todo:\n",
             by.name()
         ));
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
-        self.upsert_feedback_comment(number, &body)
+        self.upsert_feedback_comment(Self::require_github_number(id)?, &body)
     }
 
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
@@ -522,51 +517,21 @@ impl IssueTracker for GitHubAdapter {
         self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
-    fn stage(&self, id: &IssueId) -> Result<IssueStageState> {
-        let number = Self::require_github_number(id)?;
-        let raw: RestIssueState = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
-        let events = self.list_issue_events(number)?;
-        let labels: Vec<String> = raw.labels.into_iter().map(|label| label.name).collect();
-        if raw.state.eq_ignore_ascii_case("closed") {
-            let actor = events.iter().rev().find(|event| event.event == "closed").and_then(|event| event.actor.clone());
-            let previous_stage = events
-                .iter()
-                .rev()
-                .filter(|event| event.event == "labeled")
-                .filter_map(|event| event.label.as_deref().and_then(stage_from_label_name))
-                .next();
-            return Ok(IssueStageState { stage: Stage::Closed, actor, previous_stage });
-        }
-        let stage = Stage::from_labels(labels.iter().map(String::as_str))
-            .ok_or_else(|| Error::Tracker(format!("issue {}#{number} carries no egregore stage label", self.repo)))?;
-        let target_label = stage.label().map(EgregoreLabel::name);
-        let actor = events
-            .iter()
-            .rev()
-            .find(|event| event.event == "labeled" && event.label.as_deref() == target_label)
-            .and_then(|event| event.actor.clone());
-        let previous_stage = previous_stage_from_rest(stage, &labels, &events);
-        Ok(IssueStageState { stage, actor, previous_stage })
-    }
-
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
         let number = Self::require_github_number(id)?;
-        let target_label = stage.label();
-        let mut removed = Vec::new();
-        for label in EgregoreLabel::STAGE_LABELS {
-            if Some(label) != target_label && self.remove_label_if_present(number, label.name())? {
-                removed.push(label.name().to_owned());
-            }
-        }
-        match target_label {
-            Some(label) => {
-                self.add_labels(number, &[label.name()])?;
-                Ok(IssueTransition::Labels { removed, added: vec![label.name().to_owned()] })
-            }
-            None => {
+        let status = IssueStatus::for_stage(stage).ok_or_else(|| {
+            Error::Tracker("GitHub holds no ready status; the daemon triages Todo issues at pickup".to_owned())
+        })?;
+        match stage {
+            Stage::Closed => {
                 self.update_issue(number, &serde_json::json!({ "state": "closed" }))?;
-                Ok(IssueTransition::Labels { removed, added: Vec::new() })
+                Ok(IssueTransition::State { to: status.name().to_owned() })
             }
+            Stage::UnderSpecified => {
+                self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
+                self.set_status(number, status)
+            }
+            Stage::Ready | Stage::Triage | Stage::InProgress | Stage::InReview => self.set_status(number, status),
         }
     }
 
@@ -579,14 +544,15 @@ impl IssueTracker for GitHubAdapter {
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let query = r"
-            query($owner: String!, $name: String!, $labels: [String!]) {
-              repository(owner: $owner, name: $name) {
-                issues(first: 100, states: OPEN, labels: $labels) {
-                  nodes {
+            query($search: String!) {
+              search(query: $search, type: ISSUE, first: 100) {
+                nodes {
+                  ... on Issue {
                     number
                     title
                     createdAt
                     issueType { name }
+                    status { name }
                     labels(first: 20) { nodes { name } }
                     blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } }
                     labeled: timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
@@ -600,63 +566,28 @@ impl IssueTracker for GitHubAdapter {
               }
             }
         ";
-        let open_labels: Vec<&str> =
-            Stage::OPEN.into_iter().filter_map(|stage| stage.label().map(EgregoreLabel::name)).collect();
-        let variables = serde_json::json!({
-            "owner": self.repo.owner,
-            "name": self.repo.name,
-            "labels": open_labels,
-        });
-        let data: GraphQlOpenIssuesData = self.graphql(query, &variables)?;
-        let nodes = data.repository.map(|r| r.issues.nodes).unwrap_or_default();
-        nodes.into_iter().filter_map(|node| self.queued_issue(node).transpose()).collect()
+        let search = format!("repo:{}/{} is:issue is:open -status:Backlog", self.repo.owner, self.repo.name);
+        let data: GraphQlOpenIssuesData = self.graphql(query, &serde_json::json!({ "search": search }))?;
+        data.search.nodes.into_iter().filter_map(|node| self.queued_issue(node).transpose()).collect()
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
-        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
-    }
-
-    fn move_issue_labels(
-        &self,
-        id: &IssueId,
-        removed: &[EgregoreLabel],
-        added: &[EgregoreLabel],
-    ) -> Result<IssueTransition> {
-        let number = Self::require_github_number(id)?;
-        for label in removed {
-            self.remove_label(number, label.name())?;
-        }
-        let added_names: Vec<&str> = added.iter().map(|label| label.name()).collect();
-        self.add_labels(number, &added_names)?;
-        Ok(IssueTransition::moved(removed, added))
+        self.set_stage(id, Stage::InProgress)
     }
 
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
-        self.remove_label(number, EgregoreLabel::InProgress.name())?;
+        self.set_status(number, IssueStatus::Backlog)?;
         self.post_comment(number, note)
     }
 
     fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
-        let stage_labels = [EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name()];
-        let mut closed: Vec<ClosedIssue> = Vec::new();
-        for label in stage_labels {
-            for issue in self.closed_issues_labelled(label)? {
-                let id = IssueId::GitHub(issue.number);
-                if closed.iter().any(|seen| seen.id == id) {
-                    continue;
-                }
-                let labels =
-                    issue.labels.into_iter().map(|l| l.name).filter(|name| stage_labels.contains(&name.as_str()));
-                closed.push(ClosedIssue { id, closed_at: issue.closed_at, labels: labels.collect() });
-            }
-        }
-        Ok(closed)
+        // Closing an issue sets its status to Done, so nothing is left to release.
+        Ok(Vec::new())
     }
 
-    fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()> {
-        let number = Self::require_github_number(id)?;
-        labels.iter().try_for_each(|label| self.remove_label(number, label))
+    fn release_issue(&self, id: &IssueId, _labels: &[String]) -> Result<()> {
+        Err(Error::Tracker(format!("GitHub issue {id} needs no release: closing it sets its status")))
     }
 
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
@@ -664,9 +595,6 @@ impl IssueTracker for GitHubAdapter {
         let mut labels = draft.labels.clone();
         if let Some(priority_label) = draft.priority.name() {
             labels.push(priority_label.to_owned());
-        }
-        if draft.ready_for_triage {
-            labels.push(EgregoreLabel::Triage.name().to_owned());
         }
         let mut payload = serde_json::json!({
             "title": draft.title,
@@ -679,17 +607,19 @@ impl IssueTracker for GitHubAdapter {
             obj.insert("type".to_owned(), serde_json::Value::String(issue_type.as_str().to_owned()));
         }
         let created: RestCreatedIssue = self.rest_json("POST", &path, Some(&payload))?;
+        if draft.ready_for_triage {
+            self.set_status_of_node(&created.node_id, IssueStatus::Todo)?;
+        }
         Ok(IssueId::GitHub(created.number))
     }
+}
 
-    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-        let number = Self::require_github_number(id)?;
-        self.add_labels(number, &[EgregoreLabel::AwaitingDecision.name()])
-    }
-
-    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-        let number = Self::require_github_number(id)?;
-        self.remove_label(number, EgregoreLabel::AwaitingDecision.name())
+/// Returns whether issue triage may judge an issue with `status`: only an issue offered in Todo.
+fn readiness_state(status: Option<&str>) -> IssueReadinessState {
+    match status {
+        Some(name) if IssueStatus::from_name(name) == Some(IssueStatus::Todo) => IssueReadinessState::ReadyForTriage,
+        Some(name) => IssueReadinessState::Other(format!("has status `{name}`, not `Todo`")),
+        None => IssueReadinessState::Other("has no status, not `Todo`".to_owned()),
     }
 }
 
@@ -1447,6 +1377,7 @@ struct GraphQlIssue {
     title: String,
     body: Option<String>,
     issue_type: Option<NamedNode>,
+    status: Option<NamedNode>,
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
     comments: Nodes<GraphQlComment>,
@@ -1480,15 +1411,6 @@ struct BlockerNode {
 #[serde(rename_all = "camelCase")]
 struct BlockerRepository {
     name_with_owner: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RestClosedIssue {
-    number: u64,
-    closed_at: String,
-    labels: Vec<NamedNode>,
-    #[serde(default)]
-    pull_request: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1631,12 +1553,6 @@ struct RestAuthenticatedUser {
     login: String,
     #[serde(rename = "type", default)]
     kind: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RestIssueState {
-    state: String,
-    labels: Vec<NamedNode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1857,6 +1773,7 @@ impl RestBypassActor {
 #[derive(Debug, Deserialize)]
 struct RestCreatedIssue {
     number: u64,
+    node_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1887,12 +1804,7 @@ struct RestCreatedPullRequest {
 
 #[derive(Debug, Deserialize)]
 struct GraphQlOpenIssuesData {
-    repository: Option<GraphQlOpenIssuesRepository>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GraphQlOpenIssuesRepository {
-    issues: Nodes<GraphQlOpenIssue>,
+    search: Nodes<GraphQlOpenIssue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1902,6 +1814,7 @@ struct GraphQlOpenIssue {
     title: String,
     created_at: String,
     issue_type: Option<NamedNode>,
+    status: Option<NamedNode>,
     labels: Nodes<NamedNode>,
     blocked_by: Nodes<BlockerNode>,
     #[serde(default)]
@@ -1946,51 +1859,6 @@ fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> 
         latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor), at_epoch_secs });
     }
     Ok(latest)
-}
-
-/// Returns who last applied `label`.
-fn last_label_applier(label_actors: &[LabelActor], label: &str) -> Option<String> {
-    label_actors
-        .iter()
-        .find(|seen| seen.label == label && seen.change == LabelChangeKind::Added)
-        .map(|seen| seen.actor.clone())
-}
-
-fn stage_from_label_name(label: &str) -> Option<Stage> {
-    Stage::OPEN.into_iter().find(|stage| stage.label().map(EgregoreLabel::name) == Some(label))
-}
-
-fn previous_stage_from_present_labels(current: Stage, labels: &[String]) -> Option<Stage> {
-    labels.iter().filter_map(|label| stage_from_label_name(label)).filter(|&stage| stage != current).max()
-}
-
-fn previous_stage_from_rest(current: Stage, labels: &[String], events: &[IssueEvent]) -> Option<Stage> {
-    if let Some(stage) = previous_stage_from_present_labels(current, labels) {
-        return Some(stage);
-    }
-    events
-        .iter()
-        .rev()
-        .filter(|event| event.event == "labeled" || event.event == "unlabeled")
-        .filter_map(|event| event.label.as_deref().and_then(stage_from_label_name))
-        .find(|&stage| stage != current)
-}
-
-fn previous_stage_from_graphql(
-    current: Stage,
-    labels: &[String],
-    labeled: &[GraphQlLabelEvent],
-    unlabeled: &[GraphQlLabelEvent],
-) -> Option<Stage> {
-    if let Some(stage) = previous_stage_from_present_labels(current, labels) {
-        return Some(stage);
-    }
-    labeled
-        .iter()
-        .rev()
-        .chain(unlabeled.iter().rev())
-        .filter_map(|event| event.label.as_ref().and_then(|label| stage_from_label_name(&label.name)))
-        .find(|&stage| stage != current)
 }
 
 /// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is
@@ -2119,12 +1987,9 @@ struct GraphQlWorkflowRun {
 
 #[cfg(test)]
 mod tests {
-    use egregore_domain::labels::EgregoreLabel;
     use egregore_domain::ports::{HeadCi, LabelActor, LabelChangeKind};
 
-    use super::{
-        GraphQlLabelEvent, GraphQlPrHeadCommit, last_label_applier, latest_label_actors, parse_graphql_head_ci,
-    };
+    use super::{GraphQlLabelEvent, GraphQlPrHeadCommit, latest_label_actors, parse_graphql_head_ci};
 
     /// Builds a head commit from `(workflow, status, conclusion, updated_at)` suites.
     fn head(suites: &[(&str, &str, Option<&str>, &str)]) -> GraphQlPrHeadCommit {
@@ -2248,22 +2113,5 @@ mod tests {
         .expect("timeline events");
 
         assert!(latest_label_actors(labeled, Vec::new()).is_err());
-    }
-
-    #[test]
-    fn the_ready_marker_is_whoever_last_applied_implementation_not_whoever_removed_it() {
-        let labeled =
-            events(&[("egregore:implementation", "User", "mallory"), ("egregore:implementation", "User", "xarillian")]);
-        let unlabeled = events(&[("egregore:implementation", "User", "mallory")]);
-
-        assert_eq!(
-            last_label_applier(
-                &latest_label_actors(labeled, unlabeled).expect("readable times"),
-                EgregoreLabel::Implementation.name()
-            )
-            .as_deref(),
-            Some("xarillian")
-        );
-        assert_eq!(last_label_applier(&[], EgregoreLabel::Implementation.name()), None);
     }
 }

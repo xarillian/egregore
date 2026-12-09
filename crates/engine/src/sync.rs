@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::error::Result;
 use egregore_domain::labels::canonical_labels;
 use egregore_domain::ports::CodeForge;
@@ -17,18 +18,18 @@ pub struct SyncReport {
     pub workflows_written: Vec<PathBuf>,
 }
 
-/// Creates or updates all canonical `egregore:*` and `p0`-`p3` labels on `forge`.
+/// Creates or updates the canonical `egregore:*` and `p0`-`p3` labels a project tracked on `tracker` uses on `forge`.
 ///
 /// # Errors
 ///
 /// Returns [`egregore_domain::error::Error::Forge`] or [`egregore_domain::error::Error::Http`] on API failure.
-pub fn sync_labels(forge: &dyn CodeForge) -> Result<SyncReport> {
+pub fn sync_labels(forge: &dyn CodeForge, tracker: TrackerKind) -> Result<SyncReport> {
     let existing = forge.list_labels()?;
     let by_name: BTreeMap<String, _> =
         existing.into_iter().map(|label| (label.name.to_ascii_lowercase(), label)).collect();
 
     let mut report = SyncReport::default();
-    for spec in canonical_labels() {
+    for spec in canonical_labels(tracker) {
         match by_name.get(&spec.name.to_ascii_lowercase()) {
             None => {
                 forge.create_label(spec)?;
@@ -57,8 +58,6 @@ pub fn render_workflow_stubs(egregore_ref: &str, triage_environment: &str) -> Ve
     const TEMPLATE: &str = r#"name: Egregore
 
 on:
-  issues:
-    types: [labeled]
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -76,23 +75,6 @@ on:
 permissions: {}
 
 jobs:
-  issue-triage:
-    if: >-
-      github.event_name == 'issues'
-      && contains(fromJSON('["egregore:triage", "egregore:implementation"]'), github.event.label.name)
-    uses: xarillian/egregore/.github/workflows/issue-triage.yml@__EGREGORE_REF__
-    permissions:
-      contents: read
-      issues: write
-    with:
-      issue_number: ${{ github.event.issue.number || 0 }}
-      label: ${{ github.event.label.name }}
-      sender: ${{ github.event.sender.login }}
-      egregore_ref: __EGREGORE_REF__
-      environment: "__TRIAGE_ENVIRONMENT__"
-    secrets:
-      TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-
   review-triage:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')

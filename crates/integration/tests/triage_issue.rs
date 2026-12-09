@@ -11,7 +11,10 @@ use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::LinearStates;
 use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
-use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
+use support::{
+    ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, github_status_moves,
+    github_status_reply, write_standard_classifiers,
+};
 
 fn github_issue_graphql(
     number: u64,
@@ -30,6 +33,7 @@ fn github_issue_graphql(
                     "title": title,
                     "body": body,
                     "issueType": { "name": issue_type },
+                    "status": { "name": "Todo" },
                     "labels": { "nodes": label_nodes },
                     "blockedBy": { "nodes": [] },
                     "comments": { "nodes": comments }
@@ -71,26 +75,29 @@ fn linear_issue_graphql(identifier: &str, title: &str, description: &str, state:
 }
 
 #[test]
-fn ready_github_issue_transitions_to_implementation_with_jev() {
+fn ready_github_issue_passes_jev_and_stays_in_todo_without_under_specified() {
     let repo = TempRepo::new("gh-issue-ready").expect("temp repo");
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
 
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") => (
-            200,
-            github_issue_graphql(
-                12,
-                "Add sync command",
-                "# Description\n\nSync labels.\n\n# Acceptance Criteria\n\nAC1. Creates missing labels.",
-                &["egregore:triage", "egregore:under-specified"],
-                "Feature",
-                &serde_json::json!([]),
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    12,
+                    "Add sync command",
+                    "# Description\n\nSync labels.\n\n# Acceptance Criteria\n\nAC1. Creates missing labels.",
+                    &["egregore:under-specified"],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
             ),
-        ),
-        ("DELETE", "/repos/xarillian/egregore/issues/12/labels/egregore%3Atriage")
-        | ("DELETE", "/repos/xarillian/egregore/issues/12/labels/egregore%3Aunder-specified") => (204, String::new()),
-        ("POST", "/repos/xarillian/egregore/issues/12/labels") => (200, "[]".to_owned()),
-        _ => (404, "{}".to_owned()),
+            ("DELETE", "/repos/xarillian/egregore/issues/12/labels/egregore%3Aunder-specified") => (204, String::new()),
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
 
@@ -127,12 +134,14 @@ fn ready_github_issue_transitions_to_implementation_with_jev() {
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert_eq!(jev_server.requests().len(), 1);
-    let add_call = github_server
-        .requests()
-        .into_iter()
-        .find(|r| r.method == "POST" && r.path.ends_with("/labels"))
-        .expect("added label");
-    assert!(add_call.body.contains("egregore:implementation"));
+    let requests = github_server.requests();
+    assert!(requests.iter().any(|r| r.method == "DELETE" && r.path.ends_with("/labels/egregore%3Aunder-specified")));
+    assert!(!requests.iter().any(adds_labels), "a ready issue gains no label: {requests:?}");
+    assert!(github_status_moves(&requests).is_empty(), "the daemon claims a ready issue, so triage leaves it in Todo");
+}
+
+fn adds_labels(request: &RecordedRequest) -> bool {
+    request.method == "POST" && request.path.ends_with("/labels")
 }
 
 #[test]
@@ -252,23 +261,27 @@ fi\n",
     )
     .expect("write config");
 
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") => (
-            200,
-            github_issue_graphql(
-                20,
-                "Split vote issue",
-                "# Description\n\nBorderline scope.",
-                &["egregore:triage"],
-                "Feature",
-                &serde_json::json!([]),
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    20,
+                    "Split vote issue",
+                    "# Description\n\nBorderline scope.",
+                    &[],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
             ),
-        ),
-        ("DELETE", "/repos/xarillian/work/issues/20/labels/egregore%3Atriage") => (204, String::new()),
-        ("POST", "/repos/xarillian/work/issues/20/labels") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/work/issues/20/comments?per_page=100") => (200, "[]".to_owned()),
-        ("POST", "/repos/xarillian/work/issues/20/comments") => (201, "{}".to_owned()),
-        _ => (404, "{}".to_owned()),
+            ("POST", "/repos/xarillian/work/issues/20/labels") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/20/comments?per_page=100") => (200, "[]".to_owned()),
+            ("POST", "/repos/xarillian/work/issues/20/comments") => (201, "{}".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
 
@@ -301,22 +314,25 @@ fn fixed_rules_only_backend_passes_clean_issue_without_model_call() {
     repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
         .expect("write config");
 
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") => (
-            200,
-            github_issue_graphql(
-                21,
-                "Simple task",
-                "# Description\n\nNo open section.",
-                &["egregore:triage"],
-                "Feature",
-                &serde_json::json!([]),
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    21,
+                    "Simple task",
+                    "# Description\n\nNo open section.",
+                    &[],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
             ),
-        ),
-        ("DELETE", "/repos/xarillian/work/issues/21/labels/egregore%3Atriage")
-        | ("DELETE", "/repos/xarillian/work/issues/21/labels/egregore%3Aunder-specified") => (204, String::new()),
-        ("POST", "/repos/xarillian/work/issues/21/labels") => (200, "[]".to_owned()),
-        _ => (404, "{}".to_owned()),
+            ("DELETE", "/repos/xarillian/work/issues/21/labels/egregore%3Aunder-specified") => (204, String::new()),
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
 
@@ -341,42 +357,47 @@ fn jev_hold_updates_existing_feedback_comment_and_excludes_bot_comments() {
     let patched = Arc::new(Mutex::new(false));
     let patched_ref = Arc::clone(&patched);
 
-    let github_server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") => (
-            200,
-            github_issue_graphql(
-                14,
-                "Vague task",
-                "# Description\n\nImprove things.",
-                &["egregore:triage"],
-                "Enhancement",
-                &serde_json::json!([
-                    {
-                        "body": "prior bot verdict",
-                        "createdAt": "2026-12-04T00:00:00Z",
-                        "author": { "__typename": "Bot", "login": "github-actions" }
-                    },
-                    {
-                        "body": "human clarification",
-                        "createdAt": "2026-12-04T01:00:00Z",
-                        "author": { "__typename": "User", "login": "xarillian" }
-                    }
-                ]),
-            ),
-        ),
-        ("DELETE", "/repos/xarillian/egregore/issues/14/labels/egregore%3Atriage") => (204, String::new()),
-        ("POST", "/repos/xarillian/egregore/issues/14/labels") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/egregore/issues/14/comments?per_page=100") => (
-            200,
-            serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }]).to_string(),
-        ),
-        ("PATCH", "/repos/xarillian/egregore/issues/comments/777") => {
-            if let Ok(mut guard) = patched_ref.lock() {
-                *guard = true;
-            }
-            (200, "{}".to_owned())
+    let github_server = MockServer::start(move |req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
         }
-        _ => (404, "{}".to_owned()),
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    14,
+                    "Vague task",
+                    "# Description\n\nImprove things.",
+                    &[],
+                    "Enhancement",
+                    &serde_json::json!([
+                        {
+                            "body": "prior bot verdict",
+                            "createdAt": "2026-12-04T00:00:00Z",
+                            "author": { "__typename": "Bot", "login": "github-actions" }
+                        },
+                        {
+                            "body": "human clarification",
+                            "createdAt": "2026-12-04T01:00:00Z",
+                            "author": { "__typename": "User", "login": "xarillian" }
+                        }
+                    ]),
+                ),
+            ),
+            ("POST", "/repos/xarillian/egregore/issues/14/labels") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/egregore/issues/14/comments?per_page=100") => (
+                200,
+                serde_json::json!([{ "id": 777, "body": "<!-- egregore:triage-feedback -->\nOld feedback" }])
+                    .to_string(),
+            ),
+            ("PATCH", "/repos/xarillian/egregore/issues/comments/777") => {
+                if let Ok(mut guard) = patched_ref.lock() {
+                    *guard = true;
+                }
+                (200, "{}".to_owned())
+            }
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
 
@@ -429,7 +450,7 @@ fn jev_server_error_leaves_issue_labels_and_comments_untouched() {
                 15,
                 "Good title",
                 "# Description\n\nClear scope.",
-                &["egregore:triage"],
+                &[],
                 "Feature",
                 &serde_json::json!([]),
             ),
@@ -458,23 +479,27 @@ fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_sa
     write_standard_classifiers(&repo, ClassifierSet::IssuesOnly).expect("classifiers");
     repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[classifier]\nbackend = \"none\"\n")
         .expect("write config");
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/graphql") => (
-            200,
-            github_issue_graphql(
-                22,
-                "Wide issue",
-                "# Description\n\nEverything.",
-                &["egregore:triage"],
-                "Feature",
-                &serde_json::json!([]),
+    let github_server = MockServer::start(|req| {
+        if let Some(reply) = github_status_reply(req) {
+            return reply;
+        }
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/graphql") => (
+                200,
+                github_issue_graphql(
+                    22,
+                    "Wide issue",
+                    "# Description\n\nEverything.",
+                    &[],
+                    "Feature",
+                    &serde_json::json!([]),
+                ),
             ),
-        ),
-        ("DELETE", "/repos/xarillian/work/issues/22/labels/egregore%3Atriage") => (204, String::new()),
-        ("POST", "/repos/xarillian/work/issues/22/labels") => (200, "[]".to_owned()),
-        ("GET", "/repos/xarillian/work/issues/22/comments?per_page=100") => (200, "[]".to_owned()),
-        ("POST", "/repos/xarillian/work/issues/22/comments") => (201, "{}".to_owned()),
-        _ => (404, "{}".to_owned()),
+            ("POST", "/repos/xarillian/work/issues/22/labels") => (200, "[]".to_owned()),
+            ("GET", "/repos/xarillian/work/issues/22/comments?per_page=100") => (200, "[]".to_owned()),
+            ("POST", "/repos/xarillian/work/issues/22/comments") => (201, "{}".to_owned()),
+            _ => (404, "{}".to_owned()),
+        }
     })
     .expect("github mock");
     let jev_server = MockServer::start(|_req| {

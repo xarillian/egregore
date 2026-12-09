@@ -17,7 +17,9 @@ use egregore_engine::daemon::{DaemonDeps, ReadPolicy};
 use egregore_engine::demiurge::ensure_demiurge_running;
 
 use crate::projects::ProjectScope;
-use crate::{RunMode, build_herdr_launcher, handle_run, load_daemon_config, now_epoch_secs, open_ledger};
+use crate::{
+    RunMode, build_herdr_launcher, decision_model, handle_run, load_daemon_config, now_epoch_secs, open_ledger,
+};
 
 /// Starts the demiurge and the daemon beneath it, then shows the maintainer the demiurge.
 ///
@@ -45,7 +47,9 @@ fn ensure_demiurge(
     let ledger = open_ledger(None)?;
     let log = DaemonLogWriter::console_only(io::stderr());
     let strata = StrataLauncher::new(launcher, daemon_cfg.strata.clone(), StrataServer::for_machine()?);
-    let deps = DaemonDeps { worktrees: &worktrees, launcher: &strata, ledger: &ledger, log: &log };
+    let judge = decision_model(None, None);
+    let deps =
+        DaemonDeps { worktrees: &worktrees, launcher: &strata, ledger: &ledger, log: &log, decision_model: &judge };
     let terminals = launcher.list_terminals()?;
     let mut overlay = PassOverlay::default();
     ensure_demiurge_running(daemon_cfg, &deps, &terminals, cwd, now_epoch_secs(), &mut overlay, ReadPolicy::Strict)?;

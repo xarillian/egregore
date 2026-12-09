@@ -6,7 +6,7 @@ tags: [egregore/commands]
 
 Commands: `egregore file` and `egregore open`
 
-`file` creates an issue in the configured tracker with a title, a body file, and optional priority label, issue type, and extra labels. It adds `egregore:triage` only with `--triage`, so follow-ups that coding agents file wait for the maintainer. `open` runs the `preflight` body checks and the advisory lints locally, then opens the pull request on the forge.
+`file` creates an issue in the configured tracker with a title, a body file, and optional priority label, issue type, and extra labels. It queues the issue for triage only with `--triage`, so follow-ups that coding agents file wait for the maintainer. On GitHub, `--triage` moves the new issue to Todo, where the daemon triages it. On GitLab it adds `egregore:triage`, and on Linear it uses the triage state. Without the flag, a GitHub issue stays in Backlog. `open` runs the `preflight` body checks and the advisory lints locally, then opens the pull request on the forge.
 
 ## See also
 

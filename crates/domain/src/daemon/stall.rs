@@ -323,7 +323,7 @@ impl Observation {
     /// Returns the agent's issue while the tracker shows it claimed.
     #[must_use]
     pub fn claimed_issue(&self) -> Option<&IssueId> {
-        self.issue.as_ref().filter(|(_, stage)| *stage == Stage::InProgress).map(|(issue, _)| issue)
+        self.issue.as_ref().filter(|(_, stage)| stage.is_claimed()).map(|(issue, _)| issue)
     }
 }
 

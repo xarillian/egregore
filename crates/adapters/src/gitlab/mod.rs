@@ -15,9 +15,9 @@ use egregore_domain::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue,
     ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
     CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueComment,
-    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition, Mergeability,
-    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel,
-    RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest,
+    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId,
+    RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -300,19 +300,10 @@ impl IssueTracker for GitLabAdapter {
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
-        self.move_issue_labels(id, &[EgregoreLabel::Implementation], &[EgregoreLabel::InProgress])
-    }
-
-    fn move_issue_labels(
-        &self,
-        id: &IssueId,
-        removed: &[EgregoreLabel],
-        added: &[EgregoreLabel],
-    ) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
-        let names = |labels: &[EgregoreLabel]| labels.iter().map(|label| label.name()).collect::<Vec<_>>();
-        self.update_issue_labels(iid, &names(added), &names(removed))?;
-        Ok(IssueTransition::moved(removed, added))
+        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
+        self.update_issue_labels(iid, &[added], &[removed])?;
+        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
     }
 
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
@@ -393,29 +384,11 @@ impl IssueTracker for GitLabAdapter {
         Ok(())
     }
 
-    fn stage(&self, id: &IssueId) -> Result<IssueStageState> {
-        let iid = Self::require_gitlab_iid(id)?;
-        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
-        let raw: GitLabIssue = self.rest_get(&path)?;
-        let events = self.issue_label_events(iid)?;
-        if raw.state.eq_ignore_ascii_case("closed") {
-            let previous_stage = events
-                .iter()
-                .rev()
-                .filter(|event| event.action == "add")
-                .filter_map(|event| event.label.as_ref().and_then(|label| stage_from_label_name(&label.name)))
-                .next();
-            return Ok(IssueStageState { stage: Stage::Closed, actor: None, previous_stage });
-        }
-        let stage = Stage::from_labels(raw.labels.iter().map(String::as_str))
-            .ok_or_else(|| Error::Tracker(format!("issue {}#{iid} carries no egregore stage label", self.repo)))?;
-        let actor = gitlab_stage_actor(stage, &events);
-        let previous_stage = gitlab_previous_stage(stage, &raw.labels, &events);
-        Ok(IssueStageState { stage, actor, previous_stage })
-    }
-
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
         let iid = Self::require_gitlab_iid(id)?;
+        if stage == Stage::InReview {
+            return Err(Error::Tracker(format!("GitLab issue {}#{iid} holds no review stage", self.repo)));
+        }
         let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
         let raw: GitLabIssue = self.rest_get(&path)?;
         let target_label = stage.label();
@@ -469,16 +442,6 @@ impl IssueTracker for GitLabAdapter {
         });
         let created: GitLabCreatedIssue = self.rest_post(&path, &payload)?;
         Ok(IssueId::GitLab(created.iid))
-    }
-
-    fn mark_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-        let iid = Self::require_gitlab_iid(id)?;
-        self.update_issue_labels(iid, &[EgregoreLabel::AwaitingDecision.name()], &[])
-    }
-
-    fn clear_awaiting_decision(&self, id: &IssueId) -> Result<()> {
-        let iid = Self::require_gitlab_iid(id)?;
-        self.update_issue_labels(iid, &[], &[EgregoreLabel::AwaitingDecision.name()])
     }
 }
 
@@ -1069,8 +1032,6 @@ struct GitLabIssue {
     iid: u64,
     title: String,
     description: Option<String>,
-    #[serde(default)]
-    state: String,
     labels: Vec<String>,
     issue_type: Option<String>,
     created_at: String,

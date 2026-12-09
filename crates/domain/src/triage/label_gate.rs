@@ -1,51 +1,21 @@
-//! Who may move an issue to [`Stage::Ready`] across trackers.
+//! Who may move an issue to [`Stage::Ready`] on the trackers that store it.
 
-use crate::config::TrackerKind;
-use crate::labels::EgregoreLabel;
 use crate::ports::Stage;
 
-/// The login GitHub gives issue triage, which applies labels with a workflow's `GITHUB_TOKEN`.
-pub const ISSUE_TRIAGE_LOGIN: &str = "github-actions[bot]";
-
-/// Returns whether `applier` may mark an issue ready on GitHub: only `maintainer` or issue triage may.
-/// GitHub logins ignore case.
-#[must_use]
-pub fn may_mark_ready(applier: &str, maintainer: &str) -> bool {
-    may_mark_ready_on(applier, maintainer, TrackerKind::GitHub)
-}
-
-/// Returns whether `actor` may move an issue to `Ready` on `tracker`.
+/// Returns whether `actor` may move an issue to `Ready`: only `maintainer` may. Logins ignore case.
 ///
-/// The maintainer may always move an issue to `Ready`. On GitHub, `github-actions[bot]` (issue triage) may as well.
-/// Every other actor, including the agent identity, is untrusted.
+/// Every other actor, including the agent identity, is untrusted. GitHub stores no ready stage, so this applies to GitLab
+/// and Linear.
 #[must_use]
-pub fn may_mark_ready_on(actor: &str, maintainer: &str, tracker: TrackerKind) -> bool {
-    actor.eq_ignore_ascii_case(maintainer) || (tracker == TrackerKind::GitHub && actor == ISSUE_TRIAGE_LOGIN)
+pub fn may_mark_ready(actor: &str, maintainer: &str) -> bool {
+    actor.eq_ignore_ascii_case(maintainer)
 }
 
-/// A label applied to an issue, who applied it, and who maintains the repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppliedLabel<'a> {
-    pub label: EgregoreLabel,
-    pub sender: &'a str,
-    pub maintainer: &'a str,
-}
-
-impl AppliedLabel<'_> {
-    /// Returns whether the maintainer applied the label. Logins ignore case.
-    #[must_use]
-    pub fn by_maintainer(&self) -> bool {
-        self.sender.eq_ignore_ascii_case(self.maintainer)
-    }
-}
-
-/// What egregore does about an issue reaching [`Stage::Ready`] (or another label being applied).
+/// What egregore does about an issue reaching [`Stage::Ready`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StageGate {
-    /// The transition stands without further writes (for example, issue triage moving the issue to `Ready`).
+    /// The maintainer moved the issue to `Ready`, so the move stands.
     Allow,
-    /// The maintainer moved the issue to `Ready`, skipping triage; strip any other stage labels to keep one stage.
-    AllowMaintainerSkip,
     /// An unauthorized actor moved the issue to `Ready`; revert it to `target` and post `note`.
     Revert { target: Stage, note: String },
 }
@@ -54,21 +24,15 @@ pub enum StageGate {
 ///
 /// Falls back to [`Stage::Triage`] when `previous` is absent or is not a pre-ready stage.
 #[must_use]
-pub fn gate_ready_transition(
-    actor: Option<&str>,
-    maintainer: &str,
-    previous: Option<Stage>,
-    tracker: TrackerKind,
-) -> StageGate {
+pub fn gate_ready_transition(actor: Option<&str>, maintainer: &str, previous: Option<Stage>) -> StageGate {
     match actor {
-        Some(who) if who.eq_ignore_ascii_case(maintainer) => StageGate::AllowMaintainerSkip,
-        Some(who) if tracker == TrackerKind::GitHub && who == ISSUE_TRIAGE_LOGIN => StageGate::Allow,
+        Some(who) if may_mark_ready(who, maintainer) => StageGate::Allow,
         other => {
             let target = revert_target(previous);
             let who = other.unwrap_or("an unknown actor");
             let note = format!(
-                "Only the maintainer or issue triage may move an issue to ready. `{who}` moved this issue to ready, \
-                 so egregore reverted it to `{}`.",
+                "Only the maintainer may move an issue to ready. `{who}` moved this issue to ready, so egregore \
+                 reverted it to `{}`.",
                 target.as_str()
             );
             StageGate::Revert { target, note }
@@ -76,64 +40,34 @@ pub fn gate_ready_transition(
     }
 }
 
-/// Decides what egregore does when `applied` arrives on an issue whose prior stage was `previous`.
-#[must_use]
-pub fn gate_issue_label(applied: AppliedLabel<'_>, previous: Option<Stage>, tracker: TrackerKind) -> StageGate {
-    match applied.label {
-        EgregoreLabel::Implementation => {
-            gate_ready_transition(Some(applied.sender), applied.maintainer, previous, tracker)
-        }
-        EgregoreLabel::Triage
-        | EgregoreLabel::UnderSpecified
-        | EgregoreLabel::InProgress
-        | EgregoreLabel::Review
-        | EgregoreLabel::Duplicate
-        | EgregoreLabel::AwaitingDecision => StageGate::Allow,
-    }
-}
-
 const fn revert_target(previous: Option<Stage>) -> Stage {
     match previous {
         Some(Stage::UnderSpecified) => Stage::UnderSpecified,
-        Some(Stage::Triage | Stage::Ready | Stage::InProgress | Stage::Closed) | None => Stage::Triage,
+        Some(Stage::Triage | Stage::Ready | Stage::InProgress | Stage::InReview | Stage::Closed) | None => {
+            Stage::Triage
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AppliedLabel, ISSUE_TRIAGE_LOGIN, StageGate, gate_issue_label, gate_ready_transition, may_mark_ready_on,
-    };
-    use crate::config::TrackerKind;
-    use crate::labels::EgregoreLabel;
+    use super::{StageGate, gate_ready_transition, may_mark_ready};
     use crate::ports::Stage;
 
-    fn applied(label: EgregoreLabel, sender: &str, previous: Option<Stage>) -> StageGate {
-        gate_issue_label(AppliedLabel { label, sender, maintainer: "xarillian" }, previous, TrackerKind::GitHub)
+    #[test]
+    fn the_maintainer_moving_an_issue_to_ready_stands_whatever_the_case_of_their_login() {
+        assert_eq!(gate_ready_transition(Some("xarillian"), "xarillian", Some(Stage::Triage)), StageGate::Allow);
+        assert_eq!(gate_ready_transition(Some("Xarillian"), "xarillian", Some(Stage::Triage)), StageGate::Allow);
     }
 
     #[test]
-    fn maintainer_implementation_label_skips_triage_whatever_its_case() {
-        assert_eq!(
-            applied(EgregoreLabel::Implementation, "xarillian", Some(Stage::Triage)),
-            StageGate::AllowMaintainerSkip
-        );
-        assert_eq!(
-            applied(EgregoreLabel::Implementation, "Xarillian", Some(Stage::Triage)),
-            StageGate::AllowMaintainerSkip
-        );
-    }
-
-    #[test]
-    fn issue_triage_implementation_label_stays_on_github_only() {
-        assert_eq!(applied(EgregoreLabel::Implementation, ISSUE_TRIAGE_LOGIN, Some(Stage::Triage)), StageGate::Allow);
-        assert!(!may_mark_ready_on(ISSUE_TRIAGE_LOGIN, "xarillian", TrackerKind::GitLab));
-        assert!(!may_mark_ready_on(ISSUE_TRIAGE_LOGIN, "xarillian", TrackerKind::Linear));
+    fn the_triage_bot_is_no_longer_trusted_to_mark_an_issue_ready() {
+        assert!(!may_mark_ready("github-actions[bot]", "xarillian"));
     }
 
     #[test]
     fn agent_or_other_actor_moving_to_ready_reverts_to_previous_stage_and_names_them() {
-        let gate = applied(EgregoreLabel::Implementation, "egregore-servitor[bot]", Some(Stage::UnderSpecified));
+        let gate = gate_ready_transition(Some("egregore-servitor[bot]"), "xarillian", Some(Stage::UnderSpecified));
         let StageGate::Revert { target, note } = gate else { panic!("expected revert, got {gate:?}") };
 
         assert_eq!(target, Stage::UnderSpecified);
@@ -143,24 +77,10 @@ mod tests {
 
     #[test]
     fn revert_defaults_to_triage_without_a_prior_stage() {
-        let gate = gate_ready_transition(Some("mallory"), "xarillian", None, TrackerKind::Linear);
+        let gate = gate_ready_transition(Some("mallory"), "xarillian", None);
         let StageGate::Revert { target, note } = gate else { panic!("expected revert, got {gate:?}") };
 
         assert_eq!(target, Stage::Triage);
         assert!(note.contains("`mallory`"), "{note}");
-    }
-
-    #[test]
-    fn a_user_named_like_the_triage_bot_without_its_suffix_is_reverted() {
-        assert!(matches!(
-            applied(EgregoreLabel::Implementation, "github-actions", Some(Stage::Triage)),
-            StageGate::Revert { .. }
-        ));
-    }
-
-    #[test]
-    fn other_labels_stay_whoever_applies_them() {
-        assert_eq!(applied(EgregoreLabel::Triage, "mallory", None), StageGate::Allow);
-        assert_eq!(applied(EgregoreLabel::Duplicate, "mallory", None), StageGate::Allow);
     }
 }

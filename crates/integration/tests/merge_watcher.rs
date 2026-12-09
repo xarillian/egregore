@@ -137,7 +137,13 @@ impl Factory {
             Duration::from_millis(20),
         );
         let log = daemon_log_in(&self.repo.path)?;
-        let deps = DaemonDeps { worktrees: &LocalWorktreeManager, launcher: &launcher, ledger, log: &log };
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
         run_pass(&config, &projects, &deps, 14, NOW)?;
         Ok(())
     }
@@ -235,7 +241,7 @@ fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
             ("POST", "/graphql") if req.body.contains("pullRequests(") => {
                 (200, github_open_pull_requests(&pr).to_string())
             }
-            ("POST", "/graphql") => (200, r#"{"data":{"repository":{"issues":{"nodes":[]}}}}"#.to_owned()),
+            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
             ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
             _ => (404, "{}".to_owned()),
         }
