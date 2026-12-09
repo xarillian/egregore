@@ -8,7 +8,7 @@ use egregore_adapters::git::{LocalGit, LocalRuleRunner};
 use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{IssueTracker, RepoId};
+use egregore_domain::ports::{ClassificationRequest, ClassificationResponse, ClassifierBackend, IssueTracker, RepoId};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
     ReviewVerdict, TrackerConnector, WorkingTreeDeps, WorkingTreeReview, review_working_tree,
@@ -175,8 +175,58 @@ fn uncommitted_lines_count_toward_the_size_limit() {
     assert_eq!(
         lines(&verdict),
         [
-            "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500",
+            "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500, so the maintainer reviews it",
             "Verdict: Requires maintainer review"
+        ]
+    );
+}
+
+/// A local decision model whose context is smaller than any request.
+struct TinyContextModel;
+
+impl ClassifierBackend for TinyContextModel {
+    fn label(&self) -> &str {
+        "t-decision"
+    }
+
+    fn evaluate(&self, _request: &ClassificationRequest) -> Result<ClassificationResponse> {
+        Err(Error::TooLargeForModel(
+            "the request is about 900 tokens, more than the model's 8-token context".to_owned(),
+        ))
+    }
+}
+
+#[test]
+fn change_too_large_for_the_model_is_held_for_the_maintainer_naming_its_size() {
+    let repo = repo_with_change("review-wt-too-large").expect("repo");
+    let tracker_server = issue_tracker().expect("tracker");
+    let connect = || -> Result<Box<dyn IssueTracker>> {
+        Ok(Box::new(GitHubAdapter::with_urls(
+            RepoId::parse("xarillian/egregore")?,
+            &tracker_server.base_url,
+            format!("{}/graphql", tracker_server.base_url),
+            "tok",
+        )))
+    };
+    let deps = WorkingTreeDeps {
+        tracker: &connect,
+        classifier: Some(&TinyContextModel),
+        git: &LocalGit::default(),
+        rules: &LocalRuleRunner,
+    };
+    let config = ProjectConfig::load_from_repo(&repo.path).expect("config");
+    let review =
+        WorkingTreeReview { repo_path: &repo.path, base: None, issue: None, head_ref: BRANCH, description: "" };
+
+    let verdict = review_working_tree(&deps, &config, &review).expect("a size hold is a verdict");
+
+    assert_eq!(verdict.conclusion(), CheckConclusion::ActionRequired);
+    assert_eq!(
+        lines(&verdict),
+        [
+            "[FAIL] fixed rules          changes 2 code lines (2 in all), more than t-decision can judge in one \
+             request, so the maintainer reviews it",
+            "Verdict: Requires maintainer review",
         ]
     );
 }
@@ -221,7 +271,7 @@ fn a_change_cannot_mark_its_own_files_generated() {
 
     assert_eq!(
         lines(&verdict)[0],
-        "[FAIL] fixed rules          changes 502 code lines (502 in all), over the limit of 500"
+        "[FAIL] fixed rules          changes 502 code lines (502 in all), over the limit of 500, so the maintainer reviews it"
     );
 }
 
@@ -237,7 +287,7 @@ fn the_size_hold_says_how_many_generated_files_it_left_uncounted() {
 
     assert_eq!(
         lines(&verdict)[0],
-        "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500 (1 generated file not counted)"
+        "[FAIL] fixed rules          changes 501 code lines (501 in all), over the limit of 500 (1 generated file not counted), so the maintainer reviews it"
     );
 }
 

@@ -88,7 +88,12 @@ impl ClassifierBackend for JevAdapter {
         let status = response.status().as_u16();
         if status != 200 {
             let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
-            return Err(Error::Classifier(format!("Jev answered HTTP {status}: {}", self.redact(&body))));
+            let failure = format!("Jev answered HTTP {status}: {}", self.redact(&body));
+            return Err(if exceeds_context(&body) {
+                Error::TooLargeForModel(failure)
+            } else {
+                Error::Classifier(failure)
+            });
         }
 
         response
@@ -96,6 +101,12 @@ impl ClassifierBackend for JevAdapter {
             .read_json::<ClassificationResponse>()
             .map_err(|err| Error::Classifier(format!("invalid Jev JSON response: {err}")))
     }
+}
+
+/// Checks whether Jev's error body says the request was longer than its model's context.
+fn exceeds_context(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|answer| answer["detail"]["error_type"] == "max_tokens_exceeded")
 }
 
 #[cfg(test)]

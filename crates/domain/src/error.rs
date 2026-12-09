@@ -12,6 +12,8 @@ pub enum Error {
     Io(io::Error),
     Config(String),
     Classifier(String),
+    /// The decision model refused a request larger than it can judge at once.
+    TooLargeForModel(String),
     Http(String),
     Tracker(String),
     Forge(String),
@@ -28,6 +30,7 @@ impl fmt::Display for Error {
             Self::Io(err) => write!(f, "I/O error: {err}"),
             Self::Config(msg) => write!(f, "Configuration error: {msg}"),
             Self::Classifier(msg) => write!(f, "Classifier error: {msg}"),
+            Self::TooLargeForModel(msg) => write!(f, "Too large for the decision model: {msg}"),
             Self::Http(msg) => write!(f, "HTTP error: {msg}"),
             Self::Tracker(msg) => write!(f, "Issue tracker error: {msg}"),
             Self::Forge(msg) => write!(f, "Code forge error: {msg}"),
@@ -46,6 +49,7 @@ impl std::error::Error for Error {
             Self::Io(err) => Some(err),
             Self::Config(_)
             | Self::Classifier(_)
+            | Self::TooLargeForModel(_)
             | Self::Http(_)
             | Self::Tracker(_)
             | Self::Forge(_)
