@@ -912,6 +912,47 @@ pub struct ObservedPr {
     pub review_triage: Option<StatusVerdict>,
 }
 
+/// Run of the Egregore workflow that finished as failed, as the forge lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTriageRun {
+    pub id: u64,
+    pub url: String,
+    pub head_sha: String,
+    /// Event that started the run, such as `issues` or `workflow_run`.
+    pub event: String,
+    /// Run title. For an `issues` run, the issue's title.
+    pub display_title: String,
+    /// Pull requests the forge links to the run. GitHub links them only to `pull_request_review` runs.
+    pub pull_requests: Vec<u64>,
+}
+
+impl FailedTriageRun {
+    /// Returns the triage job the run carried. The Egregore workflow runs issue triage only on `issues` events and
+    /// review triage on every other event.
+    #[must_use]
+    pub fn job(&self) -> TriageJob {
+        if self.event == "issues" { TriageJob::Issue } else { TriageJob::Review }
+    }
+}
+
+/// Triage job of an Egregore workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriageJob {
+    Issue,
+    Review,
+}
+
+impl TriageJob {
+    /// Returns the job's name as the daemon log writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Issue => "Issue triage",
+            Self::Review => "Review triage",
+        }
+    }
+}
+
 /// Kind of forge comment. GitHub numbers each kind in its own ID space, so a comment's kind is part of its identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CommentKind {
@@ -1436,6 +1477,21 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>>;
+
+    /// Lists the Egregore workflow runs that finished as failed, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>>;
+
+    /// Returns the first `Error:` line of run `run_id`'s failed job log, or `None` when the forge holds no such log or
+    /// the log has no error line.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Forge`] or [`Error::Http`] on failure.
+    fn first_error_line(&self, run_id: u64) -> Result<Option<String>>;
 
     /// Returns the state of pull requests for `branch`.
     ///

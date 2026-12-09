@@ -1,6 +1,7 @@
 //! GitHub REST and GraphQL adapter implementing [`CodeForge`] and [`IssueTracker`].
 
 pub mod app_auth;
+mod job_log;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,10 +17,11 @@ use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedIssue, ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget,
-    CommitStatus, CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft,
-    IssueEvent, IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition, LabelActor,
-    LabelChangeKind, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft,
-    PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadCi, HeadGuarded,
+    IssueComment, IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition,
+    LabelActor, LabelChangeKind, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue,
+    WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -784,6 +786,32 @@ impl CodeForge for GitHubAdapter {
         Ok(latest_ci.filter(|run| run.conclusion.as_deref() != Some("success")).map(|run| run.html_url))
     }
 
+    /// Lists the newest hundred failed runs of the `Egregore` workflow. A repository without the workflow has none.
+    fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
+        let path = format!("{}/actions/workflows/egregore.yml/runs?status=failure&per_page=100", self.repo_path());
+        let Some(raw) = self.rest_get_optional::<RestTriageRuns>(&path)? else {
+            return Ok(Vec::new());
+        };
+        Ok(raw
+            .workflow_runs
+            .into_iter()
+            .filter(|run| run.conclusion.as_deref() == Some("failure"))
+            .map(RestTriageRun::into_failed_run)
+            .collect())
+    }
+
+    fn first_error_line(&self, run_id: u64) -> Result<Option<String>> {
+        let jobs_path = format!("{}/actions/runs/{run_id}/jobs", self.repo_path());
+        let Some(jobs) = self.rest_get_optional::<RestRunJobs>(&jobs_path)? else {
+            return Ok(None);
+        };
+        let Some(failed) = jobs.jobs.into_iter().find(|job| job.conclusion.as_deref() == Some("failure")) else {
+            return Ok(None);
+        };
+        let log_path = format!("{}/actions/jobs/{}/logs", self.repo_path(), failed.id);
+        Ok(self.rest_get_text_optional(&log_path)?.as_deref().and_then(job_log::first_error_line))
+    }
+
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
         let prs: Vec<RestBranchPr> = self.pulls_for_branch(branch)?;
         if prs.iter().any(|pr| pr.state == "open") {
@@ -1197,6 +1225,20 @@ impl GitHubAdapter {
 
     /// Reads `path` as JSON, or `None` when GitHub answers 404.
     fn rest_get_optional<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Option<T>> {
+        self.rest_get_body(path, |body| {
+            body.read_json().map_err(|err| Error::Forge(format!("GET {path} returned invalid JSON: {err}")))
+        })
+    }
+
+    /// Reads `path` as text, or `None` when GitHub answers 404.
+    fn rest_get_text_optional(&self, path: &str) -> Result<Option<String>> {
+        self.rest_get_body(path, |body| {
+            body.read_to_string().map_err(|err| Error::Forge(format!("GET {path} returned unreadable text: {err}")))
+        })
+    }
+
+    /// Reads `path`'s body with `read`, or `None` when GitHub answers 404.
+    fn rest_get_body<T>(&self, path: &str, read: impl FnOnce(&mut ureq::Body) -> Result<T>) -> Result<Option<T>> {
         let url = format!("{}{path}", self.rest_base_url);
         for attempt in 0..2_u8 {
             let token = self.bearer_token()?;
@@ -1213,11 +1255,7 @@ impl GitHubAdapter {
                 let body = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
                 return Err(Error::Forge(format!("GET {path} failed with HTTP {status}: {body}")));
             }
-            let parsed = response
-                .body_mut()
-                .read_json()
-                .map_err(|err| Error::Forge(format!("GET {path} returned invalid JSON: {err}")))?;
-            return Ok(Some(parsed));
+            return read(response.body_mut()).map(Some);
         }
         Err(Error::Forge(format!("GET {path} failed after token refresh")))
     }
@@ -1636,6 +1674,51 @@ struct RestIssueEvent {
     label: Option<NamedNode>,
     actor: Option<RestLogin>,
     created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestTriageRuns {
+    workflow_runs: Vec<RestTriageRun>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestTriageRun {
+    id: u64,
+    html_url: String,
+    head_sha: String,
+    event: String,
+    display_title: String,
+    conclusion: Option<String>,
+    pull_requests: Vec<RestRunPullRequest>,
+}
+
+impl RestTriageRun {
+    fn into_failed_run(self) -> FailedTriageRun {
+        FailedTriageRun {
+            id: self.id,
+            url: self.html_url,
+            head_sha: self.head_sha,
+            event: self.event,
+            display_title: self.display_title,
+            pull_requests: self.pull_requests.into_iter().map(|pr| pr.number).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RestRunPullRequest {
+    number: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestRunJobs {
+    jobs: Vec<RestRunJob>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RestRunJob {
+    id: u64,
+    conclusion: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

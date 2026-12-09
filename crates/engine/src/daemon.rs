@@ -29,6 +29,7 @@ use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
 
 mod executor;
+mod failed_runs;
 pub mod mirror;
 mod observations;
 mod verdict_handover;
@@ -196,6 +197,7 @@ pub fn run_pass_with_context(
         now_epoch_secs,
     )?;
     observations::log_observations(deps.log, &observed.diff)?;
+    failed_runs::log_failed_triage_runs(deps, projects, &observed.snapshot)?;
     let mut summary = PassSummary::default();
     for project in &observed.snapshot.projects {
         if matches!(project.default_branch_failure, Observed::Fresh(Some(_))) {

@@ -294,6 +294,7 @@ mod tests {
                 default_tip: TIP.to_owned(),
                 current: current.iter().copied().collect(),
             }),
+            failed_runs: Observed::Skipped,
         }
     }
 

@@ -28,6 +28,7 @@ pub mod merge_queue;
 pub mod reconciler;
 pub mod slots;
 pub mod stall;
+pub mod triage_runs;
 pub mod world;
 
 pub mod implementing_agent;

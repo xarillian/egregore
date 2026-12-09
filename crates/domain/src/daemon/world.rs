@@ -13,9 +13,9 @@ use crate::daemon_log::ClosedTerminal;
 use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use crate::ports::{
     ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue,
-    ClosedPullRequest, DemiurgeLaunchSpec, ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind, ManagedWorktree,
-    ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity,
-    TerminalInfo, WatchedState,
+    ClosedPullRequest, DemiurgeLaunchSpec, FailedTriageRun, ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind,
+    ManagedWorktree, ObservedPr, OpenPullRequest, ProjectMirrorState, PullRequestBranchState, RepoId, StatusVerdict,
+    TerminalActivity, TerminalInfo, WatchedState,
 };
 use crate::triage::review_rules::linked_issue_number;
 
@@ -44,6 +44,7 @@ pub enum Resource {
     Worktrees,
     StackedPrs,
     MergeState,
+    FailedRuns,
 }
 
 impl Resource {
@@ -58,6 +59,7 @@ impl Resource {
             Self::Worktrees => 1 << 6,
             Self::StackedPrs => 1 << 7,
             Self::MergeState => 1 << 8,
+            Self::FailedRuns => 1 << 9,
         }
     }
 }
@@ -77,12 +79,17 @@ impl ResourceSet {
             | Resource::ClosedPrs.bit()
             | Resource::Worktrees.bit()
             | Resource::StackedPrs.bit()
-            | Resource::MergeState.bit(),
+            | Resource::MergeState.bit()
+            | Resource::FailedRuns.bit(),
     );
 
     /// Lightweight resource set inspected by read-only status reporting.
     pub const STATUS: Self = Self(
-        Resource::BranchCi.bit() | Resource::OpenIssues.bit() | Resource::OpenPrs.bit() | Resource::Worktrees.bit(),
+        Resource::BranchCi.bit()
+            | Resource::OpenIssues.bit()
+            | Resource::OpenPrs.bit()
+            | Resource::Worktrees.bit()
+            | Resource::FailedRuns.bit(),
     );
 
     /// Returns whether `resource` is included in this refresh set.
@@ -177,6 +184,8 @@ pub struct ProjectWorld {
     pub stacked_prs: Observed<Vec<StackedPullRequest>>,
     /// Read only when a clean merge candidate or a conflicting pull request needs it, and `Skipped` otherwise.
     pub merge_state: Observed<MergeState>,
+    /// The Egregore workflow runs that finished as failed, newest first.
+    pub failed_runs: Observed<Vec<FailedTriageRun>>,
 }
 
 impl ProjectWorld {
@@ -986,6 +995,7 @@ mod tests {
             stacked_prs: Observed::Skipped,
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
         }
     }
 
@@ -1189,6 +1199,7 @@ mod tests {
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -1347,6 +1358,7 @@ mod tests {
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -1467,6 +1479,7 @@ mod tests {
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -1560,6 +1573,7 @@ mod tests {
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,

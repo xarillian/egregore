@@ -9,11 +9,12 @@ use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
 use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::stall::{StallNotice, StallReport};
+use crate::daemon::triage_runs::RunSubject;
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
-    AgentStage, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind, RepoId,
+    AgentStage, FailedTriageRun, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition, LabelChangeKind, RepoId,
     SpecReviewOutcome, Stage, StatusVerdict,
 };
 
@@ -266,6 +267,18 @@ pub enum DaemonEvent<'a> {
     },
     AgentStateChanged {
         change: &'a AgentStatusChange,
+    },
+    TriageRunFailed {
+        repo: &'a RepoId,
+        run: &'a FailedTriageRun,
+        subject: RunSubject<'a>,
+        /// First error line of the run's log, when the forge provides one.
+        error: Option<&'a str>,
+        /// `Review triage` status already on the head the run judged.
+        verdict: Option<&'a StatusVerdict>,
+    },
+    TriageRunsUnsupported {
+        repo: &'a RepoId,
     },
     DemiurgeLaunched {
         address: &'a str,
@@ -561,6 +574,12 @@ impl DaemonEvent<'_> {
                 format!("Review triage on {repo} pull request #{pr_number} is now {}", verdict.describe())
             }
             Self::AgentStateChanged { change } => describe_agent_change(change),
+            Self::TriageRunFailed { repo, run, subject, error, verdict } => {
+                describe_failed_triage_run(repo, run, *subject, *error, *verdict)
+            }
+            Self::TriageRunsUnsupported { repo } => {
+                format!("{repo} is on GitLab, where the daemon does not report failed triage runs.")
+            }
             Self::DemiurgeLaunched { address, harness, model, effort } => {
                 let effort_note = if effort.is_empty() { String::new() } else { format!(", effort {effort}") };
                 format!("Launched demiurge in terminal {address} with {harness}, model {model}{effort_note}.")
@@ -760,6 +779,32 @@ fn describe_agent_change(change: &AgentStatusChange) -> String {
     }
 }
 
+fn describe_failed_triage_run(
+    repo: &RepoId,
+    run: &FailedTriageRun,
+    subject: RunSubject<'_>,
+    error: Option<&str>,
+    verdict: Option<&StatusVerdict>,
+) -> String {
+    let subject = match subject {
+        RunSubject::PullRequest(pr) => format!("{repo} pull request #{}", pr.number),
+        RunSubject::Issue(issue) => issue_ref(repo, &issue.issue_id),
+    };
+    let failed = format!("{} on {subject} failed in {}", run.job().name(), run.url);
+    let failed = match error {
+        Some(error) => format!("{failed}: {}", one_line(error)),
+        None => failed,
+    };
+    let stop = if failed.ends_with('.') { "" } else { "." };
+    match verdict {
+        Some(verdict) => format!(
+            "{failed}{stop} The Review triage status on this head ({}) may not have taken full effect.",
+            verdict.describe()
+        ),
+        None => format!("{failed}{stop}"),
+    }
+}
+
 fn describe_pr_opened(opened: &PrOpened) -> String {
     let PrOpened { pr_number, head_ref, head_sha, issue } = opened;
     let head = short_sha(head_sha);
@@ -789,14 +834,15 @@ mod tests {
     use crate::daemon::conflict_handover::ConflictRepair;
     use crate::daemon::effect::PullRequestEvent;
     use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::triage_runs::RunSubject;
     use crate::daemon::world::{
         AgentStatusChange, CiBaseline, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened,
     };
     use crate::error::Error;
     use crate::labels::Priority;
     use crate::ports::{
-        AgentStage, CiFailure, CommentKind, CommentTarget, ForgeComment, HeadCi, HeldMessage, IssueId, IssueTransition,
-        LabelChangeKind, RepoId, StatusVerdict,
+        AgentStage, CiFailure, CommentKind, CommentTarget, FailedTriageRun, ForgeComment, HeadCi, HeldMessage, IssueId,
+        IssueTransition, LabelChangeKind, Mergeability, OpenPullRequest, RepoId, StatusVerdict,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -939,6 +985,49 @@ mod tests {
         let line = describe(&DaemonEvent::CiChanged { repo: &green, change: &change, previous: None });
 
         assert_eq!(line, "CI on acme/green pull request #167 at b8c019e is now passed.");
+    }
+
+    #[test]
+    fn a_failed_triage_line_keeps_one_full_stop_and_one_line_whatever_the_error_ends_with() {
+        let green = repo("acme/green");
+        let pr = OpenPullRequest {
+            number: 151,
+            title: String::new(),
+            head_sha: "sha-151".to_owned(),
+            head_ref: "egregore/issue-150".to_owned(),
+            base_ref: "main".to_owned(),
+            labels: Vec::new(),
+            ci: HeadCi::Passed,
+            review_triage: None,
+            body: String::new(),
+            label_actors: Vec::new(),
+            mergeable: Mergeability::Clean,
+            unresolved_threads: false,
+        };
+        let run = FailedTriageRun {
+            id: 5,
+            url: "https://ci.example/5".to_owned(),
+            head_sha: "sha-151".to_owned(),
+            event: "workflow_run".to_owned(),
+            display_title: String::new(),
+            pull_requests: Vec::new(),
+        };
+        let line = |error| {
+            describe(&DaemonEvent::TriageRunFailed {
+                repo: &green,
+                run: &run,
+                subject: RunSubject::PullRequest(&pr),
+                error,
+                verdict: None,
+            })
+        };
+
+        assert_eq!(
+            line(Some("Error: the diff is too large.\n  Split it.")),
+            "Review triage on acme/green pull request #151 failed in https://ci.example/5: Error: the diff is too \
+             large. Split it."
+        );
+        assert_eq!(line(None), "Review triage on acme/green pull request #151 failed in https://ci.example/5.");
     }
 
     #[test]

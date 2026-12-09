@@ -14,10 +14,10 @@ use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
 use egregore_domain::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue,
     ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
-    CommitStatusRequest, CreatedPullRequest, ForgeComment, HeadCi, HeadGuarded, IssueComment, IssueDraft, IssueEvent,
-    IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition, Mergeability, OpenPullRequest,
-    PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId,
-    RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
+    CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueComment,
+    IssueDraft, IssueEvent, IssueId, IssueReadinessState, IssueStageState, IssueTracker, IssueTransition, Mergeability,
+    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel,
+    RepoId, RequiredCheck, SentBackBy, StatusVerdict, TrackerIssue, WatchedTargets,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -582,6 +582,15 @@ impl CodeForge for GitLabAdapter {
         let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
         let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"));
         Ok(latest.filter(|p| p.status != "success").map(|p| p.web_url))
+    }
+
+    /// Returns no runs: GitLab runs triage in `.gitlab-ci.yml` pipelines, whose jobs the adapter does not read yet.
+    fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
+        Ok(Vec::new())
+    }
+
+    fn first_error_line(&self, _run_id: u64) -> Result<Option<String>> {
+        Err(Error::Forge("failed triage run reporting is not supported on GitLab yet".to_owned()))
     }
 
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {

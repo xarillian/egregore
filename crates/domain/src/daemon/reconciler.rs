@@ -708,6 +708,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -1029,6 +1030,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -1098,6 +1100,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
@@ -1166,6 +1169,7 @@ default_effort = "high"
                 ProjectWorld {
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
+                    failed_runs: Observed::Skipped,
                     repo: red.clone(),
                     maintainer: red.owner.clone(),
                     spec_enabled: false,
@@ -1199,6 +1203,7 @@ default_effort = "high"
                 ProjectWorld {
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
+                    failed_runs: Observed::Skipped,
                     repo: green.clone(),
                     maintainer: green.owner.clone(),
                     spec_enabled: false,
@@ -1276,6 +1281,7 @@ default_effort = "high"
         ProjectWorld {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
             repo: repo.clone(),
             maintainer: repo.owner.clone(),
             spec_enabled: false,
@@ -1431,6 +1437,7 @@ default_effort = "high"
                 ProjectWorld {
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
+                    failed_runs: Observed::Skipped,
                     repo: red.clone(),
                     maintainer: red.owner.clone(),
                     spec_enabled: false,
@@ -1464,6 +1471,7 @@ default_effort = "high"
                 ProjectWorld {
                     auto_merge: AutoMergeMode::Off,
                     merge_state: Observed::Skipped,
+                    failed_runs: Observed::Skipped,
                     repo: green.clone(),
                     maintainer: green.owner.clone(),
                     spec_enabled: false,
@@ -1563,6 +1571,7 @@ default_effort = "high"
         ProjectWorld {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
             repo,
             maintainer,
             spec_enabled: false,
@@ -1800,6 +1809,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 open_prs: Observed::Fresh(vec![open_pr(105, STACKED_BRANCH, current_base)]),
                 worktrees: Observed::Fresh(vec![managed(STACKED_WORKTREE, STACKED_BRANCH)]),
                 checkouts: Observed::Fresh(vec![Checkout {
@@ -1962,6 +1972,7 @@ default_effort = "high"
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
+                failed_runs: Observed::Skipped,
                 open_prs: Observed::Fresh(vec![
                     open_pr(87, RECORDED_BASE, "main"),
                     open_pr(105, STACKED_BRANCH, RECORDED_BASE),

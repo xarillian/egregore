@@ -435,6 +435,7 @@ mod tests {
         ProjectWorld {
             auto_merge: AutoMergeMode::Off,
             merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
             forge: crate::config::ForgeKind::GitHub,
