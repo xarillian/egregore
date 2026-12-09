@@ -20,7 +20,10 @@ use egregore_domain::ports::{
 use app::{AppTab, HerdrApp};
 
 mod app;
+mod child;
 mod harness;
+
+pub use child::ChildSpec;
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);

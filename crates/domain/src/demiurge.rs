@@ -11,6 +11,9 @@ use crate::ports::TerminalInfo;
 /// Fixed terminal name for the long-lived demiurge agent.
 pub const DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
 
+/// Fixed terminal name for the daemon that `egregore` starts under the demiurge.
+pub const DAEMON_TERMINAL_NAME: &str = "egregore";
+
 /// Terminal label key marking the demiurge role without claiming a harness slot.
 pub const DEMIURGE_ROLE_LABEL: &str = "egregore.role";
 
