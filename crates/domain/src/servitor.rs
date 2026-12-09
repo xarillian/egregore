@@ -134,3 +134,54 @@ mod tests {
         assert_eq!(Servitor::for_pull_request(22, "...", &BTreeSet::new()).name, "pr-22");
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
+    use super::{Servitor, is_consonant, sigil};
+
+    proptest! {
+        #[test]
+        fn a_sigil_holds_at_most_eight_distinct_consonants(title in any::<String>()) {
+            let letters: Vec<char> = sigil(&title).chars().collect();
+            let distinct: BTreeSet<char> = letters.iter().copied().collect();
+
+            prop_assert!(letters.len() <= 8, "{letters:?}");
+            prop_assert_eq!(distinct.len(), letters.len());
+            prop_assert!(letters.iter().all(is_consonant), "{letters:?}");
+        }
+
+        #[test]
+        fn a_sigil_is_the_first_distinct_consonants_of_the_title_in_order(title in "[a-zA-Z .,!-]{0,60}") {
+            let mut expected = Vec::new();
+            for letter in title.chars().map(|c| c.to_ascii_lowercase()).filter(is_consonant) {
+                if !expected.contains(&letter) {
+                    expected.push(letter);
+                }
+            }
+            expected.truncate(8);
+
+            prop_assert_eq!(sigil(&title), expected.into_iter().collect::<String>());
+        }
+
+        #[test]
+        fn a_servitor_name_is_never_already_taken(
+            number in any::<u64>(),
+            title in "[a-zA-Z .]{0,30}",
+            collisions in 0_u32..6,
+            others in prop::collection::btree_set("[a-z-]{1,10}", 0..6),
+        ) {
+            let base = Servitor::for_pull_request(number, &title, &BTreeSet::new()).name;
+            let mut taken = others;
+            taken.insert(base.clone());
+            taken.extend((2..=collisions + 1).map(|suffix| format!("{base}-{suffix}")));
+
+            let name = Servitor::for_pull_request(number, &title, &taken).name;
+
+            prop_assert!(!taken.contains(&name), "{name} is taken");
+        }
+    }
+}
