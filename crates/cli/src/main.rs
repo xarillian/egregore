@@ -26,7 +26,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::notify::discord::DiscordNotifier;
 use egregore_adapters::sleep::SystemSleepInhibitor;
-use egregore_adapters::strata::{StrataLauncher, StrataServer};
+use egregore_adapters::strata::{StrataLauncher, StrataServer, mem_available_gib, probe_models};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind,
@@ -48,7 +48,7 @@ use egregore_engine::daemon::{
 use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
 use egregore_engine::doctor::{
     CheckStatus, CredentialStatus, DoctorFinding, check_decision_models, check_demiurge_config, check_github_token,
-    run_doctor,
+    check_strata, run_doctor,
 };
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
@@ -1111,10 +1111,20 @@ fn diagnose_decision_models(machine_config: Option<&Path>, project: Option<&Proj
                     CredentialStatus::Missing
                 };
             findings.extend(check_demiurge_config(Ok(machine.as_ref()), discord_status));
+            findings.extend(diagnose_strata(machine.as_ref(), search_path.as_deref()));
             findings
         }
         Err(err) => check_decision_models(Err(&err.to_string()), backend, search_path.as_deref()),
     }
+}
+
+fn diagnose_strata(machine: Option<&DaemonConfig>, search_path: Option<&std::ffi::OsStr>) -> Vec<DoctorFinding> {
+    let entries = machine.map_or(&[][..], |cfg| cfg.strata.as_slice());
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let available = mem_available_gib().map_err(|err| err.to_string());
+    check_strata(entries, search_path, available.as_ref().copied().map_err(String::as_str), probe_models)
 }
 
 fn describe_merge_rule(outcome: &MergeRuleSync, branch: &str) -> String {
