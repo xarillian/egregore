@@ -94,11 +94,16 @@ jobs:
             echo "Only docs, CI, or skills changed; no bump required."
             exit 0
           fi
-          current=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          base=$(git show "origin/$BASE_REF:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
+          current=$(tr -d '[:space:]' < version)
+          # A base that predates the version file still holds its version in Cargo.toml.
+          if base=$(git show "origin/$BASE_REF:version" 2>/dev/null); then
+            base=$(tr -d '[:space:]' <<<"$base")
+          else
+            base=$(git show "origin/$BASE_REF:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
+          fi
           highest=$(printf '%s\n%s\n' "$base" "$current" | sort -V | tail -1)
           if [ "$current" = "$base" ] || [ "$highest" != "$current" ]; then
-            echo "::error::Cargo.toml version $current must be greater than $base on $BASE_REF. See Versioning in AGENTS.md."
+            echo "::error::version $current must be greater than $base on $BASE_REF. See Versioning in AGENTS.md."
             exit 1
           fi
 

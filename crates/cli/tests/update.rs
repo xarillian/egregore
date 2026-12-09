@@ -133,7 +133,7 @@ fn version_names_the_commit_it_was_built_from() {
 
     let version = version().expect("run egregore");
 
-    assert_eq!(version, format!("egregore {} ({commit})\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(version, format!("egregore {} ({commit})\n", env!("EGREGORE_VERSION")));
 }
 
 #[test]
