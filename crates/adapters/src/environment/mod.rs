@@ -18,7 +18,7 @@ use ring::digest;
 use serde_json::{Map, Value};
 
 use egregore_domain::environment::{
-    AgentEnvironment, COMMANDS, CONTEXT_FILES, DeclaredPath, McpServer, PathKind, SKILLS, existing_manifest_path,
+    AgentEnvironment, COMMANDS, CONTEXT_FILES, DeclaredPath, McpServer, PathKind, existing_manifest_path, role_skills,
 };
 use egregore_domain::error::{Error, Result};
 
@@ -213,7 +213,7 @@ impl<'a> Contents<'a> {
     fn read(environment: &'a AgentEnvironment, machine: &'a Machine) -> Result<Self> {
         let declared = &environment.declared;
         let manifest = ManifestPaths { environment, home: &machine.home };
-        let skills = manifest.existing_all(&declared.skills, SKILLS, PathKind::Skill)?;
+        let skills = role_skills(declared, environment.role, environment.repo_root.as_deref(), &machine.home)?;
         let commands = manifest.existing_all(&declared.commands, COMMANDS, PathKind::File)?;
         let context_files = manifest
             .existing_all(&declared.context_files, CONTEXT_FILES, PathKind::File)?

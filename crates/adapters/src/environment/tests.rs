@@ -459,6 +459,44 @@ fn a_role_that_lists_nothing_still_gets_the_whole_baseline() {
 }
 
 #[test]
+fn a_directory_of_skills_gives_every_skill_in_it_except_the_excluded_ones() {
+    let fixture = Fixture::new();
+    fixture.write("home/.agents/skills/unslop/SKILL.md", "---\nname: unslop\n---\n");
+    fixture.write("home/.agents/profiles/laptop/truesight/SKILL.md", "---\nname: truesight\n---\n");
+    std::os::unix::fs::symlink(
+        fixture.root.join("home/.agents/profiles/laptop/truesight"),
+        fixture.root.join("home/.agents/skills/truesight"),
+    )
+    .expect("link");
+    let declared = RoleEnvironment {
+        skills: vec!["~/.agents/skills".to_owned()],
+        exclude_skills: vec!["~/.agents/profiles/laptop/truesight".to_owned()],
+        ..RoleEnvironment::default()
+    };
+
+    let (_, dir) = fixture.build(&fixture.environment(Role::Spec, declared), Harness::Claude);
+
+    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(&["unslop"]));
+}
+
+#[test]
+fn an_exclusion_that_removes_nothing_fails_the_build() {
+    let fixture = Fixture::new();
+    fixture.write("home/.agents/skills/unslop/SKILL.md", "---\nname: unslop\n---\n");
+    let declared = RoleEnvironment {
+        skills: vec!["~/.agents/skills".to_owned()],
+        exclude_skills: vec!["skills/prompting-models".to_owned()],
+        ..RoleEnvironment::default()
+    };
+
+    let err = prepare(&fixture.environment(Role::Spec, declared), Harness::Pi, &fixture.machine)
+        .expect_err("unmatched exclusion")
+        .to_string();
+
+    assert!(err.contains("exclude_skills lists skills/prompting-models, but no skills entry gives"), "{err}");
+}
+
+#[test]
 fn a_manifest_path_that_does_not_exist_fails_the_build_naming_its_key_and_path() {
     let fixture = Fixture::new();
     let environment = fixture.environment(

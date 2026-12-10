@@ -12,7 +12,9 @@ use egregore_domain::config::{
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::roles::Role;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
-use egregore_domain::environment::{AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice};
+use egregore_domain::environment::{
+    AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice, role_skills,
+};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::pickup::MISSING_PICKUP;
@@ -120,11 +122,16 @@ fn check_agent_environment(
             format!("{role} agents get only the baseline: {}", missing_table_notice(role)),
         );
     };
-    let problems: Vec<String> = declared
+    let mut problems: Vec<String> = declared
         .declared_paths()
         .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())
         .map(|err| err.to_string())
         .collect();
+    if problems.is_empty()
+        && let Err(err) = role_skills(declared, role, Some(repo_path), home)
+    {
+        problems.push(err.to_string());
+    }
     if problems.is_empty() {
         DoctorFinding::pass(check, format!("every path [agents.{role}] names is present"))
     } else {

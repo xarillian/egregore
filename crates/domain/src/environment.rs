@@ -20,9 +20,12 @@ pub type AgentsConfig = BTreeMap<Role, RoleEnvironment>;
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleEnvironment {
-    /// Skill directories, each holding a `SKILL.md`.
+    /// Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Skills, or directories of them, taken back out of what `skills` gives.
+    #[serde(default)]
+    pub exclude_skills: Vec<String>,
     /// Slash command or prompt template files.
     #[serde(default)]
     pub commands: Vec<String>,
@@ -53,7 +56,8 @@ impl RoleEnvironment {
         }
         let hooks = self.antigravity.iter().filter_map(|agy| agy.hooks.as_deref());
         let extensions = self.pi.iter().flat_map(|pi| listed(PI_EXTENSIONS, &pi.extensions, PathKind::Any));
-        listed(SKILLS, &self.skills, PathKind::Skill)
+        listed(SKILLS, &self.skills, PathKind::Skills)
+            .chain(listed(EXCLUDE_SKILLS, &self.exclude_skills, PathKind::Skills))
             .chain(listed(COMMANDS, &self.commands, PathKind::File))
             .chain(listed(CONTEXT_FILES, &self.context_files, PathKind::File))
             .chain(hooks.map(|raw| DeclaredPath { key: ANTIGRAVITY_HOOKS, raw, kind: PathKind::File }))
@@ -63,6 +67,7 @@ impl RoleEnvironment {
 
 /// Manifest keys of the paths a role table names.
 pub const SKILLS: &str = "skills";
+pub const EXCLUDE_SKILLS: &str = "exclude_skills";
 pub const COMMANDS: &str = "commands";
 pub const CONTEXT_FILES: &str = "context_files";
 pub const ANTIGRAVITY_HOOKS: &str = "antigravity.hooks";
@@ -79,8 +84,8 @@ pub struct DeclaredPath<'a> {
 /// What a manifest path must be on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
-    /// A directory holding `SKILL.md`.
-    Skill,
+    /// A directory holding `SKILL.md`, or a directory with at least one such subdirectory.
+    Skills,
     File,
     /// A file or a directory.
     Any,
@@ -90,11 +95,68 @@ impl PathKind {
     /// Returns what is wrong with `path` for this kind, or `None` when it is fine.
     fn problem(self, path: &Path) -> Option<&'static str> {
         match self {
-            Self::Skill => (!path.join("SKILL.md").is_file()).then_some("holds no SKILL.md"),
+            Self::Skills => skills_in(path).is_empty().then_some("holds no SKILL.md and no skill directories"),
             Self::File => (!path.is_file()).then_some("is not a file"),
             Self::Any => (!path.exists()).then_some("does not exist"),
         }
     }
+}
+
+/// Returns `path` when it is a skill, or else the subdirectories of `path` that are skills, sorted by name.
+fn skills_in(path: &Path) -> Vec<PathBuf> {
+    let is_skill = |dir: &Path| dir.join("SKILL.md").is_file();
+    if is_skill(path) {
+        return vec![path.to_path_buf()];
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut skills: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|dir| is_skill(dir)).collect();
+    skills.sort();
+    skills
+}
+
+/// Returns the skill directories a role receives: every skill its `skills` entries give, minus every skill its
+/// `exclude_skills` entries give. Paths are compared once links are resolved, so an exclusion written through a
+/// link still matches.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when an entry is missing or holds no skill, or when an exclusion removes nothing, which
+/// is most likely a typo that would otherwise let the skill through.
+pub fn role_skills(
+    declared: &RoleEnvironment,
+    role: Role,
+    repo_root: Option<&Path>,
+    home: &Path,
+) -> Result<Vec<PathBuf>> {
+    let expand = |key: &'static str, raws: &[String]| -> Result<Vec<(String, Vec<PathBuf>)>> {
+        raws.iter()
+            .map(|raw| {
+                let declared = DeclaredPath { key, raw, kind: PathKind::Skills };
+                Ok((raw.clone(), skills_in(&existing_manifest_path(declared, role, repo_root, home)?)))
+            })
+            .collect()
+    };
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let included: Vec<PathBuf> = expand(SKILLS, &declared.skills)?.into_iter().flat_map(|(_, skills)| skills).collect();
+    let included_resolved: Vec<PathBuf> = included.iter().map(|skill| resolved(skill)).collect();
+    let mut excluded = Vec::new();
+    for (raw, skills) in expand(EXCLUDE_SKILLS, &declared.exclude_skills)? {
+        let skills: Vec<PathBuf> = skills.iter().map(|skill| resolved(skill)).collect();
+        if !skills.iter().any(|skill| included_resolved.contains(skill)) {
+            return Err(Error::Config(format!(
+                "[agents.{role}] {EXCLUDE_SKILLS} lists {raw}, but no {SKILLS} entry gives that skill"
+            )));
+        }
+        excluded.extend(skills);
+    }
+    Ok(included
+        .into_iter()
+        .zip(included_resolved)
+        .filter(|(_, real)| !excluded.contains(real))
+        .map(|(skill, _)| skill)
+        .collect())
 }
 
 /// Returns the sentence telling the maintainer a role has no table and how to silence the warning.

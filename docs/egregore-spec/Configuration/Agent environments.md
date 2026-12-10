@@ -12,7 +12,8 @@ One optional table per role. The roles are the ones the daemon launches: `spec`,
 
 ```toml
 [agents.implementation]
-skills = ["skills/prompting-models", "~/.agents/skills/pangram"]  # skill directories, each holding SKILL.md
+skills = ["skills/prompting-models", "~/.agents/skills"]         # a skill, or a directory of skills
+exclude_skills = ["~/.agents/skills/truesight"]                  # taken back out of what skills gives
 commands = ["commands/mend.md"]                                  # slash commands and prompt templates
 context_files = ["~/.agents/build/AGENTS.md"]                    # extra instruction files
 # no_context = true                                              # silences the "baseline only" warning
@@ -33,6 +34,7 @@ extensions = ["~/.pi/agent/packages/memory"]
 
 - A path is relative to the repository root (the agent's worktree), absolute, or starts with `~/`.
 - Skills, commands, context files, and MCP servers mean the same thing on every harness. Plugins and other harness-specific settings go in the harness's own sub-table.
+- A `skills` entry is a skill directory holding `SKILL.md`, or a directory whose subdirectories holding `SKILL.md` are each a skill. `exclude_skills` entries take the same forms and remove those skills again; an exclusion written through a link matches the skill it resolves to. An exclusion that removes nothing fails the launch, since a typo there would let the skill through. Exclusions apply to the manifest's skills only: the baseline is always given.
 - An MCP server takes a `command` (with optional `env`) or a `url` (with optional `headers`), never both.
 - A role whose table is absent, or names nothing and leaves `no_context` unset, is unconfigured. Its agents get the baseline alone, and the daemon logs a warning before each launch naming the project and the role. `no_context = true` silences it. `no_context` defaults to `false`.
 - A path that does not exist fails the launch with an error naming the key and the path, instead of launching the agent with less than its role asks for. `egregore diagnose` warns about missing paths and unconfigured roles ahead of time.
