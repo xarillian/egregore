@@ -67,6 +67,8 @@ The demiurge serves every project of a pass and runs in the daemon's directory. 
 | `antigravity` | `env ANTIGRAVITY_CONFIG_REL_DIR=<env> agy ...` | A copy of `~/.gemini`: `AGENTS.md` (Herdr instructions, the role's context files, and the repository's `CLAUDE.md` when it has no `AGENTS.md`, since agy reads the workspace's `AGENTS.md` itself), `config/skills/` (commands become skills named after their file), `config/mcp_config.json`, `config/hooks.json` (the user's hooks with the role's `hooks` file merged in), `config/config.json` (the user's without `plugins`, under the role's `settings`). Every other entry links back to `~/.gemini`, so sign-in and history carry over |
 | `pi` | `--agent-dir <env>`, `--no-skills` with one `--skill` per skill, `--no-context-files`, `--append-system-prompt <env>/context.md`, `--no-prompt-templates` (with `--prompt-template <env>/prompts` when the role names commands), `--no-mcp` when it names no MCP server, and `-e` per role extension | `skills/`, `prompts/`, `mcp.json`, and `context.md`. Every other entry, including `auth.json`, `models.json`, `settings.json`, and the user's packages and extensions, links back to pi's agent directory. pi's hooks are extensions, so the user's packages stay; the skills and prompt templates they bundle are cut by `--no-skills` and `--no-prompt-templates` |
 
+Every environment also carries the [[Secret guard]]: a `PreToolUse` hook with `disableAllHooks: false` in claude's `settings.json`, the named hook `egregore-secret-guard` in agy's `config/hooks.json`, and `secret-guard.ts` loaded with `-e` and `--egregore-bin` on pi. A role's settings cannot remove it.
+
 Claude Code namespaces plugin skills, so an agent sees `egregore:implementation-flow`. It still resolves a prompt's "Follow `implementation-flow`" to it.
 
 ## See also
@@ -76,3 +78,4 @@ Claude Code namespaces plugin skills, so an agent sees `egregore:implementation-
 - [[Shared skills]]
 - [[Daemon log and console]]
 - [[Demiurge configuration]]
+- [[Secret guard]]

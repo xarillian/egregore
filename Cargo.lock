@@ -300,6 +300,7 @@ name = "egregore-adapters"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "egregore-betterleaks",
  "egregore-domain",
  "jiff",
  "ring",
@@ -307,6 +308,14 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "egregore-betterleaks"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -742,6 +751,7 @@ name = "oneironautics"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "egregore-betterleaks",
  "rusqlite",
  "serde",
  "serde_json",

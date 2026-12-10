@@ -554,3 +554,30 @@ fn a_claude_md_linked_to_agents_md_enters_the_context_once() {
     let context = fs::read_to_string(dir.join("context.md")).expect("context");
     assert_eq!(context.matches("Crate boundaries").count(), 1, "{context}");
 }
+
+#[test]
+fn every_harness_environment_runs_the_secret_guard_and_a_repository_cannot_switch_it_off() {
+    let fixture = Fixture::new();
+    fixture.write("repo/.claude/settings.json", r#"{"disableAllHooks":true}"#);
+    let environment = fixture.restricted();
+
+    let (_, claude) = fixture.build(&environment, Harness::Claude);
+    let (_, agy) = fixture.build(&environment, Harness::Antigravity);
+    let (pi_launch, pi) = fixture.build(&environment, Harness::Pi);
+
+    let settings: Value = serde_json::from_str(&fs::read_to_string(claude.join("settings.json")).expect("settings"))
+        .expect("settings json");
+    assert_eq!(settings["disableAllHooks"], false);
+    let claude_hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().expect("claude hook");
+    assert!(claude_hook.ends_with(" hook claude secrets"), "{claude_hook}");
+    assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "memory ingest");
+    let hooks: Value =
+        serde_json::from_str(&fs::read_to_string(agy.join("config/hooks.json")).expect("hooks")).expect("hooks json");
+    let agy_hook = hooks["egregore-secret-guard"]["PreToolUse"][0]["hooks"][0]["command"].as_str().expect("agy hook");
+    assert!(agy_hook.ends_with(" hook antigravity secrets"), "{agy_hook}");
+    assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
+    let extension = pi.join("secret-guard.ts");
+    assert!(fs::read_to_string(&extension).expect("extension").contains("\"hook\", \"pi\", \"secrets\""));
+    assert_eq!(flag_value(&pi_launch.flags, "--egregore-bin").map(Path::new), std::env::current_exe().ok().as_deref());
+    assert!(pi_launch.flags.windows(2).any(|pair| pair[0] == "-e" && Path::new(&pair[1]) == extension));
+}

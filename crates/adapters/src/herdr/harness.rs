@@ -11,7 +11,7 @@ use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
 use crate::environment::{self, Harness, LaunchEnvironment, Machine};
 use crate::git::egregore_credential_helper;
 use crate::github::GitHubAppTokenProvider;
-use crate::xdg_path;
+use crate::{shell_quote, xdg_path};
 
 /// Credentials and environment isolation applied to spawned agent and demiurge terminals.
 #[derive(Debug, Clone, Default)]
@@ -325,11 +325,6 @@ fn write_if_changed(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// Quotes `text` as one POSIX shell word, so an issue title cannot run as shell code.
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -344,8 +339,9 @@ mod tests {
     use super::{
         AgentIdentityConfig, DEMIURGE_WAIT_INSTRUCTION, GitHubAppLaunchIdentity, agent_command, antigravity_command,
         antigravity_demiurge_command, build_agent_command, claude_command, claude_demiurge_command, pi_command,
-        pi_demiurge_command, shell_quote, write_if_changed,
+        pi_demiurge_command, write_if_changed,
     };
+    use crate::shell_quote;
 
     fn bare() -> LaunchEnvironment {
         LaunchEnvironment::default()

@@ -18,7 +18,8 @@ use egregore_domain::environment::{
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::pickup::MISSING_PICKUP;
-use egregore_domain::ports::CodeForge;
+use egregore_domain::ports::{CodeForge, ScanFailure};
+use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
 use egregore_domain::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
 
@@ -265,6 +266,18 @@ pub fn check_github_token(source: std::result::Result<&str, &str>) -> DoctorFind
     match source {
         Ok(source) => DoctorFinding::pass("github-token", format!("read from {source}")),
         Err(reason) => DoctorFinding::skip("github-token", reason),
+    }
+}
+
+/// Checks that the secret scanner the agents' secret guard needs runs, failing with how to install it when it is missing.
+#[must_use]
+pub fn check_secret_scanner(probe: std::result::Result<(), ScanFailure>) -> DoctorFinding {
+    match probe {
+        Ok(()) => DoctorFinding::pass("secret-scanner", "betterleaks runs"),
+        Err(ScanFailure::NotInstalled) => DoctorFinding::fail("secret-scanner", BETTERLEAKS_MISSING),
+        Err(ScanFailure::Failed(reason)) => {
+            DoctorFinding::fail("secret-scanner", format!("betterleaks fails: {reason}"))
+        }
     }
 }
 
@@ -634,7 +647,22 @@ mod tests {
     use egregore_domain::daemon::DaemonConfig;
     use egregore_domain::strata::{ServerAnswer, StrataModel};
 
-    use super::{CheckStatus, CredentialStatus, check_demiurge_config, check_issue_statuses, check_strata};
+    use egregore_domain::ports::ScanFailure;
+    use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
+
+    use super::{
+        CheckStatus, CredentialStatus, check_demiurge_config, check_issue_statuses, check_secret_scanner, check_strata,
+    };
+
+    #[test]
+    fn the_secret_scanner_check_fails_with_the_install_message_when_betterleaks_is_missing() {
+        let missing = check_secret_scanner(Err(ScanFailure::NotInstalled));
+        let broken = check_secret_scanner(Err(ScanFailure::Failed("exited with 1".to_owned())));
+
+        assert_eq!(check_secret_scanner(Ok(())).status, CheckStatus::Pass);
+        assert_eq!((missing.status, missing.detail.as_str()), (CheckStatus::Fail, BETTERLEAKS_MISSING));
+        assert_eq!(broken.status, CheckStatus::Fail);
+    }
 
     #[test]
     fn issue_statuses_pass_only_when_every_status_the_daemon_moves_issues_through_exists() {

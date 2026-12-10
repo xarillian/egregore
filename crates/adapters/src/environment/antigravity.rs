@@ -8,6 +8,7 @@ use serde_json::Value;
 use egregore_domain::environment::{ANTIGRAVITY_HOOKS, PathKind};
 use egregore_domain::error::{Error, Result};
 
+use super::secret_guard::SecretGuard;
 use super::{
     Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, mcp_servers_json, merge_into,
     read_json_object, write_file, write_json,
@@ -18,7 +19,12 @@ const CONTEXT_BEARING_ROOT: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config"];
 /// Entries of `~/.gemini/config` Egregore writes itself instead of linking.
 const CONTEXT_BEARING_CONFIG: [&str; 4] = ["skills", "mcp_config.json", "hooks.json", "config.json"];
 
-pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchPlan> {
+pub(super) fn write(
+    staging: &Path,
+    contents: &Contents<'_>,
+    machine: &Machine,
+    guard: &SecretGuard,
+) -> Result<LaunchPlan> {
     let config = staging.join("config");
     link_entries_except(&machine.gemini_dir, staging, &CONTEXT_BEARING_ROOT)?;
     link_entries_except(&machine.gemini_dir.join("config"), &config, &CONTEXT_BEARING_CONFIG)?;
@@ -27,12 +33,13 @@ pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) 
     contents.write_skills(&skills)?;
     write_commands_as_skills(contents, &skills)?;
 
-    let hooks = hooks(contents, machine)?;
+    let mut hooks = hooks(contents, machine)?;
     // agy reads the workspace's AGENTS.md itself, so only a CLAUDE.md the repository has instead needs passing on.
     let repo_files: Vec<_> =
         if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
-    write_file(&staging.join("AGENTS.md"), &contents.context(&hooks, "agy -i", &repo_files))?;
-    write_json(&config.join("hooks.json"), &hooks)?;
+    write_file(&staging.join("AGENTS.md"), &contents.context(&Value::Object(hooks.clone()), "agy -i", &repo_files))?;
+    guard.join_antigravity_hooks(&mut hooks);
+    write_json(&config.join("hooks.json"), &Value::Object(hooks))?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
     write_json(&config.join("mcp_config.json"), &mcp_servers_json(contents.mcp_servers(), "serverUrl", None))?;
 
@@ -40,13 +47,13 @@ pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) 
 }
 
 /// Returns the user's hooks with the role's hooks file merged over them.
-fn hooks(contents: &Contents<'_>, machine: &Machine) -> Result<Value> {
+fn hooks(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Map<String, Value>> {
     let mut hooks = read_json_object(&machine.gemini_dir.join("config/hooks.json"))?;
     let declared = contents.environment.declared.antigravity.as_ref().and_then(|agy| agy.hooks.clone());
     for path in contents.manifest.existing_all(declared.as_slice(), ANTIGRAVITY_HOOKS, PathKind::File)? {
         merge_into(&mut hooks, &read_json_object(&path)?);
     }
-    Ok(Value::Object(hooks))
+    Ok(hooks)
 }
 
 /// Returns the user's `config.json` without its plugins, under the role's antigravity settings.

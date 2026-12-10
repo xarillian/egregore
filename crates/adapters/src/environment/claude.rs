@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use egregore_domain::error::Result;
 
+use super::secret_guard::SecretGuard;
 use super::{
     Contents, LaunchPlan, Machine, Word, mcp_servers_json, merge_into, read_json_object, write_file, write_json,
 };
@@ -16,15 +17,21 @@ const CONTEXT_BEARING_SETTINGS: [&str; 3] = ["enabledPlugins", "extraKnownMarket
 
 const PLUGIN_MANIFEST: &str = r#"{"name":"egregore","description":"Skills and commands Egregore gives this agent"}"#;
 
-pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchPlan> {
+pub(super) fn write(
+    staging: &Path,
+    contents: &Contents<'_>,
+    machine: &Machine,
+    guard: &SecretGuard,
+) -> Result<LaunchPlan> {
     let plugin = staging.join("plugin");
     write_file(&plugin.join(".claude-plugin/plugin.json"), PLUGIN_MANIFEST)?;
     contents.write_skills(&plugin.join("skills"))?;
     contents.write_commands(&plugin.join("commands"))?;
 
-    let settings = settings(contents, machine)?;
+    let mut settings = settings(contents, machine)?;
     // With the user and project setting sources off, Claude reads neither CLAUDE.md nor AGENTS.md itself.
     let context = contents.context(settings.get("hooks").unwrap_or(&Value::Null), "claude", &contents.repo_files());
+    guard.join_claude_settings(&mut settings)?;
     write_file(&staging.join("context.md"), &context)?;
     write_json(&staging.join("settings.json"), &Value::Object(settings))?;
     write_json(&staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", Some("http")))?;

@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -15,6 +17,7 @@ use serde::Serialize;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::HeadGuarded;
 
+pub mod betterleaks;
 pub mod chorus;
 pub mod daemon_log;
 pub mod email;
@@ -69,6 +72,35 @@ pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, 
         path.push(segment);
     }
     Ok(path.join("egregore").join(leaf))
+}
+
+/// Quotes `text` as one POSIX shell word, so nothing in it runs as shell code.
+pub(crate) fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Reads the JSON at `path`, or an empty object when there is no file.
+pub(crate) fn read_json(path: &Path) -> Result<serde_json::Value> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|err| Error::Config(format!("{} is not valid JSON: {err}", path.display()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Object(serde_json::Map::new())),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Replaces the file at `path` with `text` in one rename, creating its directory.
+pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // Name the staging file per process and call, so concurrent launches never write into one another's.
+    static STAGED: AtomicU64 = AtomicU64::new(0);
+    let staged =
+        path.with_extension(format!("egregore-tmp-{}-{}", process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
+    fs::write(&staged, text)?;
+    fs::rename(&staged, path)?;
+    Ok(())
 }
 
 /// Writes `value` as JSON to `path` atomically with mode `0600` on Unix so cached tokens stay private.

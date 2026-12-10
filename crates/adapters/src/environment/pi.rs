@@ -9,13 +9,19 @@ use serde_json::Value;
 use egregore_domain::environment::{PI_EXTENSIONS, PathKind};
 use egregore_domain::error::Result;
 
+use super::secret_guard::{PI_EXTENSION, PI_EXTENSION_ENTRY, SecretGuard};
 use super::{Contents, LaunchPlan, Machine, Word, link_entries_except, mcp_servers_json, write_file, write_json};
 
 /// Entries of pi's agent directory Egregore writes itself instead of linking.
-const CONTEXT_BEARING: [&str; 7] =
-    ["AGENTS.md", "CLAUDE.md", "SYSTEM.md", "APPEND_SYSTEM.md", "skills", "prompts", "mcp.json"];
+const CONTEXT_BEARING: [&str; 8] =
+    ["AGENTS.md", "CLAUDE.md", "SYSTEM.md", "APPEND_SYSTEM.md", "skills", "prompts", "mcp.json", PI_EXTENSION_ENTRY];
 
-pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchPlan> {
+pub(super) fn write(
+    staging: &Path,
+    contents: &Contents<'_>,
+    machine: &Machine,
+    guard: &SecretGuard,
+) -> Result<LaunchPlan> {
     link_entries_except(&machine.pi_agent_dir, staging, &CONTEXT_BEARING)?;
     let skills = contents.write_skills(&staging.join("skills"))?;
     contents.write_commands(&staging.join("prompts"))?;
@@ -23,6 +29,7 @@ pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) 
     let context = contents.context(&Value::Null, "pi", &contents.repo_files());
     write_file(&staging.join("context.md"), &context)?;
     write_json(&staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", None))?;
+    write_file(&staging.join(PI_EXTENSION_ENTRY), PI_EXTENSION)?;
 
     let mut flags = vec![Word::plain("--agent-dir"), Word::dir(""), Word::plain("--no-skills")];
     for name in &skills {
@@ -44,5 +51,6 @@ pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) 
     for extension in contents.manifest.existing_all(declared, PI_EXTENSIONS, PathKind::Any)? {
         flags.extend([Word::plain("-e"), Word::Plain(extension.display().to_string())]);
     }
+    flags.extend(guard.pi_flags());
     Ok(LaunchPlan { prefix: Vec::new(), flags })
 }

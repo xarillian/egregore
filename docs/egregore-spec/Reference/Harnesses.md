@@ -8,9 +8,9 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 
 | Harness | How Egregore gives it the issue heading | Notes |
 |---|---|---|
-| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. |
-| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge |
-| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory, and passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
+| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. The environment's `settings.json` holds the [[Secret guard]] hook |
+| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge. The environment's `config/hooks.json` holds the [[Secret guard]] hook |
+| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory. The environment holds the [[Secret guard]] extension, loaded the same way with `--egregore-bin`. Egregore passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
 
 ## What a harness config sets
 
@@ -41,3 +41,4 @@ Each program documents itself. Egregore only starts it and sends it messages thr
 - [[Local coding model]]
 - [[Usage optimization]]
 - [[Agent terminals and Herdr]]
+- [[Secret guard]]

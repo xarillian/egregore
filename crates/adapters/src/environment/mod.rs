@@ -7,6 +7,7 @@ mod antigravity;
 mod baseline;
 mod claude;
 mod pi;
+mod secret_guard;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -24,6 +25,7 @@ use egregore_domain::error::{Error, Result};
 
 use crate::xdg_path;
 use baseline::BASELINE_SKILLS;
+use secret_guard::SecretGuard;
 
 /// The words a harness launch gains from its environment.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -120,13 +122,14 @@ pub(crate) fn prepare(
     machine: &Machine,
 ) -> Result<LaunchEnvironment> {
     let contents = Contents::read(environment, machine)?;
+    let guard = SecretGuard::installed()?;
     let root = environment_root(machine, environment, harness);
     let staging = root.join(format!(".staging-{}", unique_suffix()));
     fs::create_dir_all(&staging)?;
     let written = match harness {
-        Harness::Claude => claude::write(&staging, &contents, machine),
-        Harness::Antigravity => antigravity::write(&staging, &contents, machine),
-        Harness::Pi => pi::write(&staging, &contents, machine),
+        Harness::Claude => claude::write(&staging, &contents, machine, &guard),
+        Harness::Antigravity => antigravity::write(&staging, &contents, machine, &guard),
+        Harness::Pi => pi::write(&staging, &contents, machine, &guard),
     };
     let plan = match written {
         Ok(plan) => plan,

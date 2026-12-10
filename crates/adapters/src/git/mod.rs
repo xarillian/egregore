@@ -9,6 +9,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{CommitMessage, GitInspector, RuleRunner};
 use egregore_domain::triage::review_rules::{HoldReason, parse_rule_command_output};
 
+use crate::shell_quote;
+
 /// Executes `git` commands against a local checkout.
 #[derive(Debug, Clone, Default)]
 pub struct LocalGit {
@@ -39,10 +41,6 @@ pub fn egregore_credential_helper(egregore_bin: &Path, config_path: Option<&Path
         Some(cfg) => format!("!{bin} token --config {} --git-credential", shell_quote(&cfg.display().to_string())),
         None => format!("!{bin} token --git-credential"),
     }
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl GitInspector for LocalGit {

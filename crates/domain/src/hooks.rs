@@ -20,6 +20,8 @@ pub enum HookEvent {
     Preflight,
     CommitMsg,
     Stop,
+    /// Checks a tool call for secrets before it runs.
+    Secrets,
 }
 
 /// Result of evaluating a hook rule.
