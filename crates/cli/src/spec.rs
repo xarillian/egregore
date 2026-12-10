@@ -17,6 +17,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome};
 use egregore_engine::digest::epoch_secs_to_iso;
 use egregore_engine::spec::{PendingSpecReview, SpecDesk, pending_spec_reviews};
+use egregore_engine::spec_folder::SpecFolder;
 
 use crate::decisions::issue_link;
 use crate::issue_command::IssueCommand;
@@ -91,8 +92,8 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
     }
 }
 
-/// Lists specs waiting for review. Each card's issue link comes from its project's checkout, and its agent from the
-/// live spec agent labelled with the issue.
+/// Lists specs waiting for review. Each card's links come from its project's checkout, as its `[spec]` destination
+/// allows, and its agent from the live spec agent labelled with the issue.
 fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
     let config = load_optional_daemon_config(args.config.as_deref())?;
@@ -116,6 +117,7 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
                 repo: review.repo.to_string(),
                 issue: review.issue.to_string(),
                 issue_url: project.and_then(|p| p.issue_url(&review.issue)),
+                spec_file: project.and_then(|p| p.spec_file(&review.issue)),
                 episode: review.episode,
                 agent: spec_agent(&agents, review),
                 requested_at: epoch_secs_to_iso(review.requested_at_epoch_secs),
@@ -183,8 +185,9 @@ fn print_pending(format: OutputFormat, ledger: &Path, views: &[SpecReviewView]) 
     Ok(ExitCode::SUCCESS)
 }
 
-/// A configured project's slug, manifest, and remote, read from its checkout to link its issues.
+/// A configured project's slug, manifest, and remote, read from its checkout to link its specs.
 struct ProjectLinks {
+    path: PathBuf,
     repo: RepoId,
     config: ProjectConfig,
     origin: String,
@@ -193,11 +196,40 @@ struct ProjectLinks {
 impl ProjectLinks {
     fn read(path: &Path) -> Result<Self> {
         let origin = origin_url(path)?;
-        Ok(Self { repo: RepoId::from_remote_url(&origin)?, config: ProjectConfig::load_from_repo(path)?, origin })
+        Ok(Self {
+            path: path.to_path_buf(),
+            repo: RepoId::from_remote_url(&origin)?,
+            config: ProjectConfig::load_from_repo(path)?,
+            origin,
+        })
     }
 
+    /// Links the issue unless the `[spec]` destination keeps the spec out of it.
     fn issue_url(&self, issue: &IssueId) -> Option<String> {
-        issue_link(&self.config, &self.origin, &self.repo, issue)
+        if self.config.spec.destination.writes_issue() {
+            issue_link(&self.config, &self.origin, &self.repo, issue)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the path of the issue's spec file when the `[spec]` destination writes one and it exists. The file
+    /// sits in the main checkout, on no remote branch, so a path is the only link that resolves while the review
+    /// is pending. An unreadable folder warns and leaves the card without this link only.
+    fn spec_file(&self, issue: &IssueId) -> Option<String> {
+        let dir = self.config.spec.destination.dir()?;
+        match self.find_spec_file(dir, issue) {
+            Ok(file) => file,
+            Err(err) => {
+                drop(writeln!(io::stderr().lock(), "warning: no link to the spec file of {issue}: {err}"));
+                None
+            }
+        }
+    }
+
+    fn find_spec_file(&self, dir: &Path, issue: &IssueId) -> Result<Option<String>> {
+        let folder = SpecFolder::new(&main_checkout_root(&self.path)?, dir);
+        Ok(folder.read(issue)?.map(|file| file.path.display().to_string()))
     }
 }
 
@@ -207,6 +239,8 @@ struct SpecReviewView {
     repo: String,
     issue: String,
     issue_url: Option<String>,
+    /// Path of the spec file, for a `[spec]` destination of `file` or `both`.
+    spec_file: Option<String>,
     episode: u64,
     /// Live spec agent terminal working on the issue, if any.
     agent: Option<String>,
