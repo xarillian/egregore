@@ -28,7 +28,7 @@ The crate builds with the workspace, and `cargo install --path oneironautics` pu
 
 ## Dependencies
 
-The crate depends on `clap`, `rusqlite`, `serde`, and `serde_json`, and follows the workspace lints. The `unused_crate_dependencies` rule of the `egregore` crates applies here as well.
+The crate depends on `clap`, `egregore-betterleaks` (the shared `betterleaks` invocation), `rusqlite`, `serde`, and `serde_json`, and follows the workspace lints. The `unused_crate_dependencies` rule of the `egregore` crates applies here as well.
 
 ## Tests
 

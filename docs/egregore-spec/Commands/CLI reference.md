@@ -10,7 +10,7 @@ tags: [egregore/commands]
 | `egregore triage review` | [[triage review]] |
 | `egregore run` | [[run]] |
 | `egregore status` | [[status]] |
-| `egregore hook` | [[hook]] |
+| `egregore hook` | [[hook]], [[Secret guard]] |
 | `egregore file`, `egregore open` | [[file and open]] |
 | `egregore report` | [[report]] |
 | `egregore lint` | [[Decision-model lints]] |

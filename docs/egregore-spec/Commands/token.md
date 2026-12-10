@@ -19,6 +19,8 @@ private_key_path = "~/.config/egregore/egregore-servitor.2026-12-08.private-key.
 
 `egregore token --git-credential` speaks the git credential-helper protocol. On `get` for `host=github.com`, it prints `username=x-access-token` and the installation token as the password. It prints nothing for other hosts, and `store` and `erase` do nothing. An agent that runs longer than an hour can still push, because git asks the helper for a fresh token on each push.
 
+Inside an agent Egregore launched, the [[Secret guard]] refuses `egregore token` unless it is the whole value of a variable assignment prefixing a command, such as `GH_TOKEN="$(egregore token)" gh pr edit 12 --body-file body.md`. The token then reaches that command's environment and never the agent's view or text it sends. Git runs `--git-credential` itself, outside the agent's tool calls, so the guard does not see it.
+
 ## Interactive sessions
 
 An interactive agent session moves onto the App identity the same way a launched agent does. The maintainer installs a `gh` wrapper that sets three things before it runs the real `gh`:
@@ -32,4 +34,5 @@ The maintainer signs off pull requests only in the GitHub web UI or the mobile a
 
 - [[Forge and tracker contract]]
 - [[Agent terminals and Herdr]]
+- [[Secret guard]]
 - [[sync, diagnose, brief, tally]]

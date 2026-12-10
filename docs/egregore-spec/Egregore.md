@@ -36,8 +36,9 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 How Egregore is built and where its boundaries sit.
 
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
-- [[Workspace and distribution]]: The five-crate workspace, the public repository, and the caller stub each GitHub repository carries.
+- [[Workspace and distribution]]: The six-crate workspace, the public repository, and the caller stub each GitHub repository carries.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
+- [[Secret guard]]: The pre-tool-use hook every launched agent runs, which refuses tool calls that would send a secret to a forge or tracker or print a credential.
 
 ### Forge
 
@@ -84,7 +85,7 @@ One note per `egregore` command.
 - [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
 - [[run]]: Starts the dispatch and cleanup daemon, and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
-- [[hook]]: The uniform hook handler for Claude, Antigravity, and pi: start, guard, commit-msg, preflight, stop.
+- [[hook]]: The uniform hook handler for Claude, Antigravity, and pi: start, guard, commit-msg, preflight, stop, secrets.
 - [[file and open]]: Files an issue in the configured tracker and opens a pull request after local checks.
 - [[report]]: Records tool failures, stale docs, and workflow friction in the ledger and files snag issues.
 - [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks, the digest, and tuning metrics.

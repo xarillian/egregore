@@ -8,9 +8,9 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 
 | Harness | How Egregore gives it the issue heading | Notes |
 |---|---|---|
-| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. The [[Demiurge]] alone also gets `--settings` that switch off the `truesight` skill |
-| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge |
-| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory, and passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
+| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. Every agent gets `--settings` holding the [[Secret guard]] hook. The [[Demiurge]]'s settings also switch off the `truesight` skill |
+| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge. Egregore writes the [[Secret guard]] hook into agy's global `config/hooks.json` before each launch |
+| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory. A second extension, loaded the same way with `--egregore-bin`, runs the [[Secret guard]]. Egregore passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
 
 ## What a harness config sets
 
@@ -38,3 +38,4 @@ Each program documents itself. Egregore only starts it and sends it messages thr
 - [[Local coding model]]
 - [[Usage optimization]]
 - [[Agent terminals and Herdr]]
+- [[Secret guard]]

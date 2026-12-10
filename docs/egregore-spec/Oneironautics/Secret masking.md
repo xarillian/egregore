@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Secret masking
 
-Agents see tokens, keys, and credentials, and transcripts record them. `oneironautics` scans every text with `betterleaks` before it is stored.
+Agents see tokens, keys, and credentials, and transcripts record them. `oneironautics` scans every text with `betterleaks` before it is stored. The `betterleaks` arguments live in the shared `egregore-betterleaks` crate, which the agents' [[Secret guard]] also scans with, so both find the same secrets.
 
 ## What is masked
 
@@ -30,3 +30,4 @@ If `betterleaks` is missing, exits with an error, or returns output that is not 
 - [[Facts and pins]]
 - [[memory CLI]]
 - [[Memory setup]]
+- [[Secret guard]]
