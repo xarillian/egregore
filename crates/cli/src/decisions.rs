@@ -9,7 +9,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use egregore_adapters::daemon_log::{self, DaemonLogWriter, parse_time};
-use egregore_adapters::git::{checkout_root, origin_url};
+use egregore_adapters::git::{checkout_root, main_checkout_root, origin_url};
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::notify::{discord::DiscordNotifier, herdr::HerdrNotifier};
@@ -156,7 +156,7 @@ pub(crate) fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
     let root = checkout_root(&args.repo_path)?;
     let origin = origin_url(&root)?;
     let repo = RepoId::from_remote_url(&origin)?;
-    let config = ProjectConfig::load_from_repo(&root)?;
+    let config = ProjectConfig::load_from_repo(&main_checkout_root(&root)?)?;
     let issue = IssueId::parse_for_tracker(&args.issue, config.tracker.kind)?;
     let files = requested_files(&args.files, &root)?;
     let links = decision_links(&config, &origin, &repo, &issue);
@@ -319,7 +319,7 @@ fn show_decision(ledger: &SqliteLedger, id: u64, now: u64) -> Result<ExitCode> {
 fn record_decision(ledger: &SqliteLedger, args: &RecordArgs, now: u64) -> Result<ExitCode> {
     let root = checkout_root(&args.repo_path)?;
     let repo = RepoId::from_remote_url(&origin_url(&root)?)?;
-    let config = ProjectConfig::load_from_repo(&root)?;
+    let config = ProjectConfig::load_from_repo(&main_checkout_root(&root)?)?;
     let issue = IssueId::parse_for_tracker(&args.issue, config.tracker.kind)?;
     let decision = record_answered_decision(
         ledger,
