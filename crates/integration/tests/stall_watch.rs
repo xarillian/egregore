@@ -10,7 +10,7 @@ use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::config::{LinearStates, ProjectConfig, SpecDestination};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::error::Result;
@@ -328,9 +328,15 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     // The nudge works: the agent submits its spec and rests again.
     let cli_logs = TempRepo::new("stall-spec-cli").expect("cli log dir");
     let cli_log = daemon_log_in(&cli_logs.path).expect("cli log");
-    SpecDesk { tracker: &adapter, ledger: &ledger, log: &cli_log }
-        .submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123")
-        .expect("submit");
+    SpecDesk {
+        tracker: &adapter,
+        ledger: &ledger,
+        log: &cli_log,
+        destination: &SpecDestination::Issue,
+        checkout: Path::new("."),
+    }
+    .submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000)
+    .expect("submit");
     factory.show_agent("t-spec", "spec", "idle", "Submitted the spec", &spec_argv).expect("agent");
 
     let handed = pass(T0 + 62 * MINUTE);

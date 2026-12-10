@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{ProjectConfig, SpecDestination};
 use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::slots::Slots;
@@ -29,6 +29,7 @@ use crate::demiurge::{
     DEMIURGE_REPORT_INSTRUCTION, ensure_demiurge_running, poll_decision_replies, prompt_demiurge_watch,
 };
 use crate::digest::{DigestDelivery, send_due_digest};
+use crate::spec_folder::SpecFile;
 use crate::status::ProjectOutlook;
 
 mod executor;
@@ -823,12 +824,24 @@ struct IssueKickoff<'a> {
     default_branch: &'a str,
     demiurge_live: bool,
     review_passes: Vec<String>,
+    /// Where the project keeps its specs, and the main checkout its files sit under.
+    spec_destination: &'a SpecDestination,
+    checkout: &'a Path,
+    /// The issue's spec as its file holds it, when the description carries none.
+    spec_file: Option<SpecFile>,
 }
 
 impl IssueKickoff<'_> {
     fn implement_prompt(&self) -> String {
         let mut rendered = self.fill(DAEMON_KICKOFF_PROMPT_TEMPLATE);
         let mut extras = Vec::new();
+        if let Some(SpecFile { path, text }) = &self.spec_file {
+            extras.push(format!(
+                "## Spec\n\nA spec agent wrote this as your pathway and saved it in `{}`. The issue's acceptance \
+                 criteria still decide what done means.\n\n{text}",
+                path.display()
+            ));
+        }
         if !self.review_passes.is_empty() {
             let list = self.review_passes.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n");
             let base = self.default_branch;
@@ -867,10 +880,25 @@ impl IssueKickoff<'_> {
         rendered
     }
 
+    /// Tells the spec agent where `egregore spec submit` puts the spec.
+    fn spec_landing(&self) -> String {
+        let section = "a collapsed section at the bottom of the issue description";
+        let folder =
+            |dir: &Path| format!("a Markdown file in `{}`, which stays uncommitted", self.checkout.join(dir).display());
+        match self.spec_destination {
+            SpecDestination::Issue => format!("It puts the spec in {section}."),
+            SpecDestination::File { dir } => {
+                format!("It puts the spec in {} and leaves the issue description as it is.", folder(dir))
+            }
+            SpecDestination::Both { dir } => format!("It puts the spec in {section} and in {}.", folder(dir)),
+        }
+    }
+
     /// Fills the description in last, so placeholder-like text a maintainer wrote in it stays as written.
     fn fill(&self, template: &str) -> String {
         let issue_id = self.issue.issue_id.to_string();
         template
+            .replace("{{spec_landing}}", &self.spec_landing())
             .replace("{{decisions}}", DECISIONS_PROMPT)
             .replace("{{agent_marker}}", &AgentMarker::for_issue(&self.issue.issue_id).to_string())
             .replace("{{issue_id}}", &issue_id)
@@ -888,6 +916,7 @@ impl IssueKickoff<'_> {
 mod tests {
     use std::path::Path;
 
+    use egregore_domain::config::SpecDestination;
     use egregore_domain::daemon::{QueuedIssue, Stage};
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{IssueId, RepoId};
@@ -921,6 +950,9 @@ mod tests {
             default_branch: "trunk",
             demiurge_live: false,
             review_passes: Vec::new(),
+            spec_destination: &SpecDestination::Issue,
+            checkout: Path::new("/work/acme"),
+            spec_file: None,
         }
     }
 

@@ -1,4 +1,63 @@
-//! The spec section a spec agent writes at the bottom of an issue description, in the tracker's collapsible syntax.
+//! The spec section a spec agent writes at the bottom of an issue description, in the tracker's collapsible syntax, and
+//! the names of the Markdown files a spec lands in when a project keeps its specs there.
+
+use crate::ports::IssueId;
+
+const SPEC_FILE_EXTENSION: &str = ".md";
+const SPEC_FILE_SLUG_CHARS: usize = 60;
+
+/// Names the file holding `issue`'s spec: `<date>-<issue key>-<slug of title>.md`, all lowercase, such as
+/// `2026-12-10-vcm-435-count-a-texts-characters.md`. `date` is `YYYY-MM-DD`.
+#[must_use]
+pub fn spec_file_name(date: &str, issue: &IssueId, title: &str) -> String {
+    let key = issue.worktree_slug();
+    match slug(title) {
+        slug if slug.is_empty() => format!("{date}-{key}{SPEC_FILE_EXTENSION}"),
+        slug => format!("{date}-{key}-{slug}{SPEC_FILE_EXTENSION}"),
+    }
+}
+
+/// Returns whether `file_name` is a spec file of `issue`, whatever date and title slug it was named with.
+#[must_use]
+pub fn is_spec_file_of(file_name: &str, issue: &IssueId) -> bool {
+    let Some(stem) = file_name.strip_suffix(SPEC_FILE_EXTENSION) else {
+        return false;
+    };
+    let after_date = stem.get(..10).filter(|date| is_iso_date(date)).and_then(|_| stem.get(10..)?.strip_prefix('-'));
+    after_date
+        .and_then(|rest| rest.strip_prefix(issue.worktree_slug().as_str()))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+fn is_iso_date(text: &str) -> bool {
+    text.bytes()
+        .enumerate()
+        .all(|(index, byte)| if matches!(index, 4 | 7) { byte == b'-' } else { byte.is_ascii_digit() })
+}
+
+/// Lowercases `title` into hyphen-joined ASCII words, cut at a word boundary to keep file names short. An apostrophe
+/// joins its word, so "text's" becomes `texts`.
+fn slug(title: &str) -> String {
+    let words: Vec<String> = title
+        .replace(['\'', '\u{2019}'], "")
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut slug = String::new();
+    for word in words {
+        let joined = if slug.is_empty() { word.len() } else { slug.len() + 1 + word.len() };
+        if joined > SPEC_FILE_SLUG_CHARS && !slug.is_empty() {
+            break;
+        }
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.push_str(&word);
+    }
+    slug.truncate(SPEC_FILE_SLUG_CHARS);
+    slug
+}
 
 /// Collapsible block syntax an issue tracker renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,8 +259,45 @@ fn append(description: &str, section: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Collapsible, check_spec_alignment, extract_spec, with_spec};
+    use super::{Collapsible, check_spec_alignment, extract_spec, is_spec_file_of, spec_file_name, with_spec};
+    use crate::ports::IssueId;
     use crate::triage::issue_rules::open_entries;
+
+    #[test]
+    fn a_spec_file_is_named_by_date_lowercased_issue_key_and_title_slug() {
+        let linear = IssueId::Linear("VCM-435".to_owned());
+
+        assert_eq!(
+            spec_file_name("2026-12-10", &linear, "Count a text's characters"),
+            "2026-12-10-vcm-435-count-a-texts-characters.md"
+        );
+        assert_eq!(
+            spec_file_name("2026-12-10", &IssueId::GitHub(21), "Add: a flag!"),
+            "2026-12-10-issue-21-add-a-flag.md"
+        );
+        assert_eq!(spec_file_name("2026-12-10", &IssueId::GitHub(21), "???"), "2026-12-10-issue-21.md");
+    }
+
+    #[test]
+    fn a_long_title_is_cut_at_a_word_boundary() {
+        let title = "word ".repeat(30);
+
+        let name = spec_file_name("2026-12-10", &IssueId::GitHub(1), &title);
+
+        assert!(name.len() <= "2026-12-10-issue-1-.md".len() + 60, "{name}");
+        assert!(name.ends_with("-word.md"), "{name}");
+    }
+
+    #[test]
+    fn a_spec_file_belongs_to_the_issue_named_in_it_whatever_its_date_and_slug() {
+        let issue = IssueId::GitHub(2);
+
+        assert!(is_spec_file_of("2026-12-10-issue-2-add-a-flag.md", &issue));
+        assert!(is_spec_file_of("2026-11-01-issue-2.md", &issue));
+        assert!(!is_spec_file_of("2026-12-10-issue-21-add-a-flag.md", &issue), "issue 21 is another issue");
+        assert!(!is_spec_file_of("2026-12-10-issue-2-add-a-flag.txt", &issue));
+        assert!(!is_spec_file_of("notes-issue-2-add-a-flag.md", &issue));
+    }
 
     const DESCRIPTION: &str = "# Description\n\nAdd a flag.\n\n## Open\n";
 

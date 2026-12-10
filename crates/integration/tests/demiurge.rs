@@ -2,6 +2,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use egregore_adapters::notify::discord::DiscordNotifier;
 use egregore_adapters::notify::herdr::HerdrNotifier;
 use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{ProjectConfig, SpecDestination};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
@@ -542,8 +543,14 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
             900,
         )
         .expect("claim");
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, log: &log };
-    desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef").expect("submit");
+    let desk = SpecDesk {
+        tracker: &adapter,
+        ledger: &ledger,
+        log: &log,
+        destination: &SpecDestination::Issue,
+        checkout: Path::new("."),
+    };
+    desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
     // Pass 1: requests spec review from demiurge and waits (no implementing agent launched).
     run_pass_with_context(&cfg, &projects, &deps, 14, 1_000, &ctx).expect("pass 1");
@@ -578,8 +585,14 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
             900,
         )
         .expect("claim");
-    let desk_timeout = SpecDesk { tracker: &adapter, ledger: &ledger_timeout, log: &log_timeout };
-    desk_timeout.submit(&repo, &issue_id, "Timeout spec for AC1.", "deadbeef").expect("submit timeout");
+    let desk_timeout = SpecDesk {
+        tracker: &adapter,
+        ledger: &ledger_timeout,
+        log: &log_timeout,
+        destination: &SpecDestination::Issue,
+        checkout: Path::new("."),
+    };
+    desk_timeout.submit(&repo, &issue_id, "Timeout spec for AC1.", "deadbeef", 1_700_000_000).expect("submit timeout");
     run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_000, &ctx).expect("timeout pass 1 requests review");
     run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_900, &ctx).expect("timeout pass 2 hands over");
     let timeout_msgs = logged_messages(&work.path).expect("log");

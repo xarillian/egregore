@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 
 use serde::Serialize;
 
-use egregore_adapters::git::{commit_of, origin_url};
+use egregore_adapters::git::{commit_of, main_checkout_root, origin_url};
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::stall::{LabelledAgent, Work};
@@ -24,7 +24,7 @@ use crate::{OutputFormat, load_optional_daemon_config, now_epoch_secs, open_ledg
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
-    /// Write the spec into a collapsed section at the bottom of the issue description, or send the issue back.
+    /// Write the spec where the project's `[spec]` destination says (the issue description, a file, or both), or send the issue back.
     Submit(SubmitArgs),
     /// Approve or revise a submitted spec before hand-over to an implementing agent.
     Review(ReviewArgs),
@@ -72,7 +72,7 @@ pub(crate) struct ReviewArgs {
     /// Approve the submitted spec as written.
     #[arg(long)]
     approve: bool,
-    /// Replace the issue's spec section with this Markdown file and approve it.
+    /// Replace the issue's spec, in the description or the file, with this Markdown file and approve it.
     #[arg(long)]
     revise: Option<PathBuf>,
     /// Checkout of the project the issue belongs to.
@@ -219,7 +219,14 @@ fn submit(args: SubmitArgs) -> Result<ExitCode> {
     let SubmitArgs { issue, file, blocked, repo_path, ledger } = args;
     let IssueCommand { root, repo, config, issue, tracker, ledger, log } =
         IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
-    let desk = SpecDesk { tracker: tracker.as_ref(), ledger: &ledger, log: &log };
+    let checkout = main_checkout_root(&root)?;
+    let desk = SpecDesk {
+        tracker: tracker.as_ref(),
+        ledger: &ledger,
+        log: &log,
+        destination: &config.spec.destination,
+        checkout: &checkout,
+    };
 
     match (file, blocked) {
         (_, Some(reason)) => {
@@ -229,7 +236,7 @@ fn submit(args: SubmitArgs) -> Result<ExitCode> {
         (Some(path), None) => {
             let spec = fs::read_to_string(&path)?;
             let commit = commit_of(&root, &format!("origin/{}", config.default_branch))?;
-            desk.submit(&repo, &issue, &spec, &commit)?;
+            desk.submit(&repo, &issue, &spec, &commit, now_epoch_secs())?;
             writeln!(io::stdout().lock(), "Stop here: the daemon hands {issue} to an implementing agent.")?;
         }
         (None, None) => return Err(Error::Validation("pass --file <path> or --blocked <reason>".to_owned())),
@@ -239,9 +246,16 @@ fn submit(args: SubmitArgs) -> Result<ExitCode> {
 
 fn review(args: ReviewArgs) -> Result<ExitCode> {
     let ReviewArgs { issue, approve, revise, repo_path, ledger } = args;
-    let IssueCommand { root: _, repo, config: _, issue, tracker, ledger, log } =
+    let IssueCommand { root, repo, config, issue, tracker, ledger, log } =
         IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
-    let desk = SpecDesk { tracker: tracker.as_ref(), ledger: &ledger, log: &log };
+    let checkout = main_checkout_root(&root)?;
+    let desk = SpecDesk {
+        tracker: tracker.as_ref(),
+        ledger: &ledger,
+        log: &log,
+        destination: &config.spec.destination,
+        checkout: &checkout,
+    };
     let now = now_epoch_secs();
     let result = match (approve, revise) {
         (true, None) => desk.review_approve(&repo, &issue, now)?,
