@@ -25,9 +25,11 @@ use egregore_domain::ports::{
     LaunchOutcome, ManagedWorktree, RepoId, RunRecord, Stage, TabNaming,
 };
 use egregore_domain::servitor::Servitor;
+use egregore_domain::spec::extract_spec;
 
 use super::{DECISIONS_PROMPT, DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
+use crate::spec_folder::{SpecFile, SpecFolder};
 use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
 
 const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
@@ -69,6 +71,18 @@ fn attempt<T>(call: &'static str, result: Result<T>) -> Outcome<T> {
 }
 
 type Scope = (&'static str, RepoId);
+
+/// Reads the issue's spec from its file when the description carries none, as under a `file` spec destination.
+fn spec_missing_from_issue(
+    project: &ProjectHandle<'_>,
+    issue: &IssueId,
+    description: &str,
+) -> Result<Option<SpecFile>> {
+    let Some(dir) = project.config.spec.destination.dir().filter(|_| extract_spec(description).is_none()) else {
+        return Ok(None);
+    };
+    SpecFolder::new(&project.path, dir).read(issue)
+}
 
 impl Executor<'_> {
     /// Runs `reconcilers` in order and returns both the in-pass overlay and every repository that saw an error.
@@ -414,6 +428,12 @@ impl Executor<'_> {
             .as_ref()
             .map(|d| d.effective_review_passes(issue.priority, &issue.labels))
             .unwrap_or_default();
+        let spec_file = match stage {
+            AgentStage::Spec => None,
+            AgentStage::Implement | AgentStage::Repair => {
+                attempt("read spec file", spec_missing_from_issue(project, &issue.issue_id, &description))?
+            }
+        };
         let kickoff = IssueKickoff {
             issue,
             description: &description,
@@ -422,6 +442,9 @@ impl Executor<'_> {
             default_branch: &project.config.default_branch,
             demiurge_live: is_demiurge_live(snapshot, overlay),
             review_passes,
+            spec_destination: &project.config.spec.destination,
+            checkout: &project.path,
+            spec_file,
         };
         let (work, prompt) = match stage {
             AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), kickoff.spec_prompt()),

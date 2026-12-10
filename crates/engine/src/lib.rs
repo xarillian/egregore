@@ -17,6 +17,7 @@ pub mod resolve;
 pub mod secret_guard;
 pub mod snags;
 pub mod spec;
+pub mod spec_folder;
 pub mod status;
 pub mod sync;
 pub mod triage;

@@ -19,7 +19,7 @@ Leave the pull request open once you open it, whatever review triage decides. Ne
 Review triage size limits, `max_diff_lines` and the decision model's context, are hold reasons for the maintainer, not targets. Never split, trim, compress, or restack a change to fit them, and never propose doing so. A size hold means the maintainer reviews the change as it is, so leave the pull request alone.
 Once the pull request is open, end your turn instead of watching CI or review triage. egregore messages you when CI fails, when review triage changes its verdict, and when someone comments.
 End every comment you post on the forge with `{{agent_marker}}`.
-When the description ends in a Spec section, a spec agent wrote it as your pathway. The issue's acceptance criteria still decide what done means.
+When the description ends in a Spec section, or a Spec section precedes it, a spec agent wrote it as your pathway. The issue's acceptance criteria still decide what done means.
 
 {{decisions}}
 
