@@ -440,6 +440,7 @@ mod tests {
             failed_runs: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
+            triage_on_fail: crate::config::TriageOnFail::default(),
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
             maintainer: "acme".to_owned(),

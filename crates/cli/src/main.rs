@@ -60,7 +60,7 @@ use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
 use egregore_engine::merge_rule::{MergeRuleSync, REVIEW_TRIAGE, sync_merge_rule};
 use egregore_engine::status::collect_status;
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
-use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_engine::triage::issue::{IssueTriageOutcome, run_logged_issue_triage};
 
 mod decisions;
 mod github_token;
@@ -740,10 +740,12 @@ fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             let ledger_conn = open_optional_ledger(ledger.as_deref())?;
             let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
 
-            let outcome = run_issue_triage(
+            let log = DaemonLogWriter::new(io::stderr(), daemon_log::default_path()?)?;
+            let outcome = run_logged_issue_triage(
+                &log,
                 tracker.as_ref(),
                 classifier.as_deref(),
-                &repo_id.to_string(),
+                &repo_id,
                 &parsed_id,
                 &repo_path,
                 ledger_ref,

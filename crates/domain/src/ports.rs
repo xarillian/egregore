@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ForgeKind, MergeMethod, TrackerKind};
+use crate::config::{ForgeKind, MergeMethod, TrackerKind, TriageOnFail};
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
@@ -215,6 +215,9 @@ pub struct AuthenticatedActor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueReadinessState {
     ReadyForTriage,
+    /// The issue sits outside the stage triage reads from, and a verdict would move it out of a stage the maintainer
+    /// chose. Triage refuses it without writing to the tracker.
+    OutsideTriageStage(String),
     Other(String),
 }
 
@@ -1372,12 +1375,22 @@ pub trait IssueTracker: Sync {
     /// Returns [`Error::Tracker`], [`Error::Forge`], or [`Error::Http`] on transition or comment failure.
     fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()>;
 
-    /// Moves `id` back to human refinement, dropping any claim, and posts or updates `reasons` in `by`'s name.
+    /// Applies a failing verdict to `id` as `on_fail` says: moves it back to human refinement, dropping any claim, and
+    /// posts or updates `reasons` in `by`'s name. An action that only comments leaves the issue's status where it is;
+    /// GitHub then marks it `egregore:under-specified` so the daemon does not judge it again until the maintainer lifts
+    /// the label.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Tracker`] or [`Error::Http`] if state update or commenting fails.
-    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()>;
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()>;
+
+    /// Posts `body` on `id` as a new comment and changes nothing else.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] or [`Error::Http`] if commenting fails.
+    fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()>;
 
     /// Posts `comment` on `id`, adds `egregore:duplicate`, and closes it as completed. Posts the comment first and
     /// closes last, so a failure partway leaves the issue open for the maintainer to see.

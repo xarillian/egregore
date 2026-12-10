@@ -4,11 +4,13 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::harness::HarnessClassifierAdapter;
 use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::LinearStates;
+use egregore_domain::error::Error;
 use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use support::{
@@ -530,4 +532,70 @@ fn classifier_handed_to_triage_runs_with_its_own_model_even_when_the_manifest_sa
     assert!(reasons[0].contains("Jev put 0.30"), "{reasons:?}");
     let sent: serde_json::Value = serde_json::from_str(&jev_server.requests()[0].body).expect("request JSON");
     assert_eq!(sent["model"], "jev-2.0.0");
+}
+
+#[test]
+fn linear_issue_outside_the_triage_stage_is_refused_with_a_comment_and_no_state_move() {
+    let repo = TempRepo::new("linear-outside-triage").expect("temp repo");
+    repo.write(
+        ".agents/egregore.toml",
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"CHR\"\n",
+    )
+    .expect("config");
+    let server = MockServer::start(|req| {
+        if req.body.contains("commentCreate") {
+            return (200, serde_json::json!({ "data": { "commentCreate": { "success": true } } }).to_string());
+        }
+        (200, linear_issue_graphql("CHR-197", "Ready Linear task", "## Description\n\nBounded work.", "Todo"))
+    })
+    .expect("linear mock");
+    let tracker = LinearAdapter::with_graphql_url(
+        LinearAuth::ApiKey("lin_api_key".to_owned()),
+        &server.base_url,
+        LinearStates::default(),
+    );
+
+    let refused =
+        run_issue_triage(&tracker, None, "acme/app", &IssueId::Linear("CHR-197".to_owned()), &repo.path, None);
+
+    let Err(Error::Validation(message)) = refused else { panic!("expected a refusal, got {refused:?}") };
+    assert!(message.contains("is in Todo, not Queued"), "{message}");
+    let requests = server.requests();
+    let comments: Vec<_> = requests.iter().filter(|r| r.body.contains("commentCreate")).collect();
+    assert_eq!(comments.len(), 1, "{requests:?}");
+    assert!(comments[0].body.contains("is in Todo, not Queued"), "{:?}", comments[0]);
+    assert!(requests.iter().all(|r| !r.body.contains("issueUpdate")), "{requests:?}");
+}
+
+#[test]
+fn gitlab_issue_without_the_triage_label_is_refused_with_a_note_and_no_label_change() {
+    let repo = TempRepo::new("gitlab-outside-triage").expect("temp repo");
+    repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[tracker]\nkind = \"gitlab\"\n").expect("config");
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/projects/acme%2Fapp/issues/5") => (
+            200,
+            serde_json::json!({
+                "iid": 5,
+                "title": "Add GitLab sync",
+                "description": "# Description\n\nSync labels.",
+                "labels": ["Enhancement"],
+                "issue_type": "issue",
+                "created_at": "2026-12-04T00:00:00Z"
+            })
+            .to_string(),
+        ),
+        ("GET", _) => (200, "[]".to_owned()),
+        ("POST", "/projects/acme%2Fapp/issues/5/notes") => (201, "{}".to_owned()),
+        _ => (500, "{}".to_owned()),
+    })
+    .expect("gitlab mock");
+    let tracker = GitLabAdapter::with_api_base(RepoId::parse("acme/app").expect("repo"), &server.base_url, "gl-tok");
+
+    let refused = run_issue_triage(&tracker, None, "acme/app", &IssueId::GitLab(5), &repo.path, None);
+
+    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    let requests = server.requests();
+    let writes: Vec<_> = requests.iter().filter(|r| r.method != "GET").collect();
+    assert_eq!(writes.len(), 1, "{requests:?}");
+    assert!(writes[0].path.ends_with("/notes") && writes[0].body.contains("does not carry"), "{writes:?}");
 }

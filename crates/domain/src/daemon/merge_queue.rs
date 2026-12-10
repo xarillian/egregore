@@ -276,6 +276,7 @@ mod tests {
         ProjectWorld {
             repo: repo(),
             spec_enabled: false,
+            triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Squash,
             default_branch: "main".to_owned(),
             forge: crate::config::ForgeKind::GitHub,

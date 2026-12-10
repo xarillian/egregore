@@ -485,6 +485,7 @@ mod tests {
             let project = ProjectWorld {
                 repo: green(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 auto_merge: AutoMergeMode::Off,
                 default_branch: "main".to_owned(),
                 forge: ForgeKind::GitHub,

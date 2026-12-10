@@ -84,6 +84,16 @@ dir = "docs/specs"
 # GitHub Actions environment in this repository that holds TYPESAFE_API_KEY.
 # `egregore sync` writes it into the caller stub. Defaults to "Triage".
 environment = "Triage"
+# What a failing issue verdict does to the issue. Defaults to "move_and_comment".
+#   "move_and_comment": move it back to the maintainer (GitHub Backlog, Linear not_ready_state, GitLab
+#                       `egregore:under-specified`) and comment the reasons.
+#   "move":             move it back and write the reasons to the daemon log only, with no comment.
+#   "comment":          comment the reasons and leave its status where it is. On GitHub it also gains
+#                       `egregore:under-specified`, which keeps the daemon from triaging it again until the label is removed.
+#   "none":             change nothing on the issue: no move, no label, no comment. The verdict reaches the maintainer
+#                       in the daemon log only. Nothing marks the issue as judged, so while it stays where triage found
+#                       it, the daemon triages it again on later passes.
+on_fail = "move_and_comment"
 
 [snags]
 # Where `egregore report` files issues for snags met in this repository.

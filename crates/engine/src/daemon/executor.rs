@@ -773,7 +773,12 @@ impl Executor<'_> {
             IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),
             IssueTriageOutcome::NotReady(_) => overlay.send_back(repo, issue_id),
         }
-        self.log(&DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outcome })?;
+        self.log(&DaemonEvent::IssueTriaged {
+            repo,
+            issue_id,
+            outcome: &outcome,
+            on_fail: project.config.triage.on_fail,
+        })?;
         Ok(Applied::Done)
     }
 

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::{LinearStates, TrackerConfig};
+use egregore_domain::config::{LinearStates, TrackerConfig, TriageOnFail};
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
@@ -490,7 +490,7 @@ impl IssueTracker for LinearAdapter {
         let readiness_state = if raw.state.name == self.states.triage {
             IssueReadinessState::ReadyForTriage
         } else {
-            IssueReadinessState::Other(format!("is in {}, not {}", raw.state.name, self.states.triage))
+            IssueReadinessState::OutsideTriageStage(format!("is in {}, not {}", raw.state.name, self.states.triage))
         };
 
         let labels: Vec<String> = raw.labels.nodes.into_iter().map(|l| l.name).collect();
@@ -550,22 +550,32 @@ impl IssueTracker for LinearAdapter {
         }
     }
 
-    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
-        self.move_to_state(&raw, &self.states.not_ready)?;
+        if on_fail.moves() {
+            self.move_to_state(&raw, &self.states.not_ready)?;
+        }
+        if !on_fail.comments() {
+            return Ok(());
+        }
 
-        let mut body = format!(
-            "{} moved this issue back to {}. It is not ready for an agent:\n",
-            by.name(),
-            self.states.not_ready
-        );
+        let mut body = if on_fail.moves() {
+            format!("{} moved this issue back to {}. It is not ready for an agent:\n", by.name(), self.states.not_ready)
+        } else {
+            format!("{} left this issue in {}. It is not ready for an agent:\n", by.name(), raw.state.name)
+        };
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
         body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
         self.create_comment(&raw, &body)
+    }
+
+    fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
+        let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
+        self.create_comment(&raw, body)
     }
 
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {

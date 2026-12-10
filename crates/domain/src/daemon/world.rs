@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
+use crate::config::{AutoMergeMode, ForgeKind, TrackerKind, TriageOnFail};
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
@@ -11,6 +11,7 @@ use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_age
 use crate::daemon::{DaemonConfig, QueuedIssue};
 use crate::daemon_log::ClosedTerminal;
 use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
+use crate::labels::EgregoreLabel;
 use crate::ports::{
     ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue,
     ClosedPullRequest, DemiurgeLaunchSpec, FailedTriageRun, ForgeComment, HeadCi, IssueId, LabelActor, LabelChangeKind,
@@ -170,6 +171,8 @@ pub struct ProjectWorld {
     pub default_branch: String,
     pub forge: ForgeKind,
     pub tracker: TrackerKind,
+    /// What issue triage does to an issue it fails, from the manifest's `[triage].on_fail`.
+    pub triage_on_fail: TriageOnFail,
     /// Maintainer login/name for this project (`[tracker].maintainer` or `repo.owner`).
     pub maintainer: String,
     pub default_branch_failure: Observed<Option<String>>,
@@ -189,6 +192,15 @@ pub struct ProjectWorld {
 }
 
 impl ProjectWorld {
+    /// Returns whether issue triage already judged `issue` and left it in Todo: the project only comments on a failed
+    /// issue, which GitHub marks `egregore:under-specified`. The maintainer lifts the label to have it triaged again.
+    #[must_use]
+    pub fn left_judged_in_place(&self, issue: &QueuedIssue) -> bool {
+        self.tracker.triages_at_pickup()
+            && self.triage_on_fail == TriageOnFail::Comment
+            && issue.labels.iter().any(|label| label == EgregoreLabel::UnderSpecified.name())
+    }
+
     /// Returns whether the default branch's CI was read and passed.
     #[must_use]
     pub const fn is_default_branch_green(&self) -> bool {
@@ -1014,6 +1026,7 @@ mod tests {
         ProjectWorld {
             repo: repo("acme/green"),
             spec_enabled: false,
+            triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,
@@ -1238,6 +1251,7 @@ mod tests {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
                 forge: crate::config::ForgeKind::GitHub,
@@ -1397,6 +1411,7 @@ mod tests {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
                 forge: crate::config::ForgeKind::GitHub,
@@ -1520,6 +1535,7 @@ mod tests {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
                 forge: crate::config::ForgeKind::GitHub,
@@ -1614,6 +1630,7 @@ mod tests {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
                 forge: crate::config::ForgeKind::GitHub,

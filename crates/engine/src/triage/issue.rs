@@ -3,9 +3,11 @@
 use std::path::Path;
 
 use egregore_domain::config::ProjectConfig;
-use egregore_domain::error::Result;
+use egregore_domain::daemon_log::DaemonEvent;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueTracker, LedgerStore, SentBackBy,
+    ClassificationRequest, ClassifierBackend, CommentAuthorKind, DaemonLog, IssueId, IssueReadinessState, IssueTracker,
+    LedgerStore, RepoId, SentBackBy,
 };
 pub use egregore_domain::triage::IssueTriageOutcome;
 use egregore_domain::triage::blocker_note::blocker_note;
@@ -14,13 +16,34 @@ use egregore_domain::triage::issue_rules::check_issue;
 
 use super::{VerdictRecord, record_verdict};
 
+/// Runs [`run_issue_triage`] and writes the verdict to the daemon log, the line the daemon writes for the same verdict.
+///
+/// # Errors
+///
+/// Returns what [`run_issue_triage`] returns, or [`Error::Io`] if the log line cannot be written.
+pub fn run_logged_issue_triage(
+    log: &dyn DaemonLog,
+    tracker: &dyn IssueTracker,
+    classifier: Option<&dyn ClassifierBackend>,
+    repo: &RepoId,
+    issue_id: &IssueId,
+    repo_path: &Path,
+    ledger: Option<&dyn LedgerStore>,
+) -> Result<IssueTriageOutcome> {
+    let outcome = run_issue_triage(tracker, classifier, &repo.to_string(), issue_id, repo_path, ledger)?;
+    let on_fail = ProjectConfig::load_from_repo(repo_path)?.triage.on_fail;
+    log.record(&DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outcome, on_fail })?;
+    Ok(outcome)
+}
+
 /// Evaluates `issue_id` against fixed rules and `.agents/classifiers/issues/*.yml`.
 ///
 /// Updates issue readiness state via `tracker` and optionally records the verdict in `ledger`.
 ///
 /// # Errors
 ///
-/// Returns an error if config, classifiers, tracker queries, or classifier backends fail.
+/// Returns an error if config, classifiers, tracker queries, or classifier backends fail, or
+/// [`Error::Validation`] when the tracker reports the issue outside the triage stage. Nothing is written then.
 pub fn run_issue_triage(
     tracker: &dyn IssueTracker,
     classifier: Option<&dyn ClassifierBackend>,
@@ -31,6 +54,15 @@ pub fn run_issue_triage(
 ) -> Result<IssueTriageOutcome> {
     let config = ProjectConfig::load_from_repo(repo_path)?;
     let issue = tracker.get_issue(issue_id)?;
+    if let IssueReadinessState::OutsideTriageStage(description) = &issue.readiness_state {
+        tracker.comment_on_issue(
+            issue_id,
+            &format!("Issue triage did not judge this issue because it {description}. Its status was left as it is."),
+        )?;
+        return Err(Error::Validation(format!(
+            "{issue_id} {description}; triage only judges an issue in the triage stage, so it was not judged and its status was left as it is"
+        )));
+    }
 
     let mut reasons = check_issue(&issue);
     let mut held_classifiers = Vec::new();
@@ -85,7 +117,7 @@ pub fn run_issue_triage(
         )?;
         Ok(IssueTriageOutcome::Ready)
     } else {
-        tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, &reasons)?;
+        tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, &reasons, config.triage.on_fail)?;
         record_verdict(
             ledger,
             &VerdictRecord {

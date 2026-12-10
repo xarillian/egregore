@@ -627,6 +627,7 @@ fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &Qu
         && issue.untrusted_ready_marker(&project.maintainer).is_none()
         && !world.is_issue_reverted(&project.repo, &issue.issue_id)
         && !world.was_sent_back(&project.repo, &issue.issue_id)
+        && !project.left_judged_in_place(issue)
         && !world.is_issue_claimed(&issue.repo, &issue.issue_id)
 }
 
@@ -676,7 +677,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use crate::config::{AutoMergeMode, TrackerKind};
+    use crate::config::{AutoMergeMode, TrackerKind, TriageOnFail};
     use crate::daemon::effect::{Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PullRequestEvent, StageMove};
     use crate::daemon::issue_triage::IssueTriage;
     use crate::daemon::roles::Role;
@@ -757,6 +758,7 @@ default_effort = "high"
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
                 forge: crate::config::ForgeKind::GitHub,
@@ -1149,6 +1151,7 @@ default_effort = "high"
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 forge: crate::config::ForgeKind::GitHub,
                 tracker: TrackerKind::GitHub,
@@ -1219,6 +1222,7 @@ default_effort = "high"
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
                 forge: crate::config::ForgeKind::GitHub,
@@ -1288,6 +1292,7 @@ default_effort = "high"
                     repo: red.clone(),
                     maintainer: red.owner.clone(),
                     spec_enabled: false,
+                    triage_on_fail: crate::config::TriageOnFail::default(),
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
@@ -1322,6 +1327,7 @@ default_effort = "high"
                     repo: green.clone(),
                     maintainer: green.owner.clone(),
                     spec_enabled: false,
+                    triage_on_fail: crate::config::TriageOnFail::default(),
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
@@ -1400,6 +1406,7 @@ default_effort = "high"
             repo: repo.clone(),
             maintainer: repo.owner.clone(),
             spec_enabled: false,
+            triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
             forge: crate::config::ForgeKind::GitHub,
@@ -1556,6 +1563,7 @@ default_effort = "high"
                     repo: red.clone(),
                     maintainer: red.owner.clone(),
                     spec_enabled: false,
+                    triage_on_fail: crate::config::TriageOnFail::default(),
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
@@ -1590,6 +1598,7 @@ default_effort = "high"
                     repo: green.clone(),
                     maintainer: green.owner.clone(),
                     spec_enabled: false,
+                    triage_on_fail: crate::config::TriageOnFail::default(),
                     default_branch: "main".to_owned(),
                     stacked_prs: Observed::Skipped,
                     forge: crate::config::ForgeKind::GitHub,
@@ -1690,6 +1699,7 @@ default_effort = "high"
             repo,
             maintainer,
             spec_enabled: false,
+            triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
             forge: crate::config::ForgeKind::GitHub,
@@ -2593,6 +2603,28 @@ default_effort = "high"
         let intents = world.run(&IssueTriage);
 
         assert_eq!(triaged(&intents), vec![&IssueId::GitHub(8)]);
+    }
+
+    #[test]
+    fn a_todo_issue_triage_commented_on_and_left_in_place_is_not_triaged_again_until_its_label_is_lifted() {
+        let green = repo("acme/green");
+        let judged = QueuedIssue {
+            labels: vec![EgregoreLabel::UnderSpecified.name().to_owned()],
+            ..issue_at(&green, 8, Stage::Triage)
+        };
+        let project = |on_fail, issues| ProjectWorld { triage_on_fail: on_fail, ..github_project(&green, issues) };
+        let comment_only =
+            SlotWorld::new(claude_slots(1), project(TriageOnFail::Comment, vec![judged.clone()]), vec![]);
+        let lifted = SlotWorld::new(
+            claude_slots(1),
+            project(TriageOnFail::Comment, vec![issue_at(&green, 8, Stage::Triage)]),
+            vec![],
+        );
+        let moved_back = SlotWorld::new(claude_slots(1), project(TriageOnFail::MoveAndComment, vec![judged]), vec![]);
+
+        assert_eq!(triaged(&comment_only.run(&IssueTriage)), Vec::<&IssueId>::new());
+        assert_eq!(triaged(&lifted.run(&IssueTriage)), vec![&IssueId::GitHub(8)]);
+        assert_eq!(triaged(&moved_back.run(&IssueTriage)), vec![&IssueId::GitHub(8)]);
     }
 
     #[test]

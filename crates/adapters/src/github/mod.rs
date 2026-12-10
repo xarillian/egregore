@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::MergeMethod;
+use egregore_domain::config::{MergeMethod, TriageOnFail};
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::issue_status::IssueStatus;
@@ -531,20 +531,38 @@ impl IssueTracker for GitHubAdapter {
         }
     }
 
-    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
-        self.set_stage(id, Stage::UnderSpecified)?;
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
+        let number = Self::require_github_number(id)?;
+        if on_fail.moves() {
+            self.set_stage(id, Stage::UnderSpecified)?;
+        } else if !on_fail.is_silent() {
+            self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
+        }
+        if !on_fail.comments() {
+            return Ok(());
+        }
 
         let mut body = String::from(FEEDBACK_MARKER);
         body.push_str(&format!(
-            "\n{} moved this issue to Backlog and `egregore:under-specified`. Address these and move the issue back \
-             to Todo:\n",
-            by.name()
+            "\n{} {}",
+            by.name(),
+            if on_fail.moves() {
+                "moved this issue to Backlog and `egregore:under-specified`. Address these and move the issue back \
+                 to Todo:\n"
+            } else {
+                "left this issue in Todo and added `egregore:under-specified`. Address these and remove the label \
+                 to have it triaged again:\n"
+            }
         ));
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
-        self.upsert_feedback_comment(Self::require_github_number(id)?, &body)
+        self.upsert_feedback_comment(number, &body)
+    }
+
+    fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
+        self.post_comment(Self::require_github_number(id)?, body)
     }
 
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
