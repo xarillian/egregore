@@ -24,7 +24,7 @@ daytime_slots = 1
 nighttime_slots = 1
 ```
 
-`[demiurge]` still turns the demiurge on and keeps `effort`, `review_passes`, `thorough_priorities`, `spec_review_minutes`, and `watch_minutes`. A `demiurge` entry that sets `effort` fails to load, and so do `demiurge` entries without a `[demiurge]` table. `demiurge` entries next to `[demiurge].harness` or `[demiurge.models]` fail to load too, since the two would disagree. Without `demiurge` entries, `[demiurge].harness` and `[demiurge.models]` work as above.
+`[demiurge]` still turns the demiurge on and keeps `effort`, `review_passes`, `thorough_priorities`, `spec_review_minutes`, and `watch_minutes`, the interval between the daemon's watch prompts to the demiurge (see [[Demiurge]]). A `demiurge` entry that sets `effort` fails to load, and so do `demiurge` entries without a `[demiurge]` table. `demiurge` entries next to `[demiurge].harness` or `[demiurge.models]` fail to load too, since the two would disagree. Without `demiurge` entries, `[demiurge].harness` and `[demiurge.models]` work as above.
 
 The demiurge carries no `egregore.harness`, so it holds no [[Harness slots|harness slot]] and no sleep block, and the stall watch skips it. A `demiurge` entry on a harness with one slot, such as `pi` on a single Strata request slot, shares that slot uncounted with the agents that hold it.
 

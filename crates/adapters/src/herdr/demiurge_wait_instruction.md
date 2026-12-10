@@ -1,0 +1,1 @@
+Load the standing instructions below as your instructions for this session. They are context, not a task: do not act on them now. Run no commands, read no files, and start no watch pass. Reply with one line saying you are ready, then wait for the operator's first message or the daemon's first watch prompt.

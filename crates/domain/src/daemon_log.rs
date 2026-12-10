@@ -311,6 +311,10 @@ pub enum DaemonEvent<'a> {
     DemiurgeUnavailable {
         reason: &'a str,
     },
+    DemiurgeWatchPrompted {
+        address: &'a str,
+        watch: u64,
+    },
     SpecReviewRequested {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
@@ -610,6 +614,9 @@ impl DaemonEvent<'_> {
                 local_time(*cooldown_ends_at)
             ),
             Self::DemiurgeUnavailable { reason } => format!("Could not launch demiurge this pass: {reason}"),
+            Self::DemiurgeWatchPrompted { address, watch } => {
+                format!("Sent demiurge terminal {address} watch prompt {watch}.")
+            }
             Self::SpecReviewRequested { repo, issue_id, episode, terminal } => format!(
                 "Asked demiurge terminal {terminal} to review the spec of {} (episode {episode}).",
                 issue_ref(repo, issue_id)
