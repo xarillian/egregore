@@ -6,7 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use egregore_domain::config::{
-    AssigneeFilter, ClassifierBackendKind, ForgeKind, ProjectConfig, ReviewConfig, TrackerConfig, TrackerKind,
+    AssigneeFilter, ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig,
+    TrackerConfig, TrackerKind,
 };
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
@@ -109,9 +110,9 @@ fn check_tracker_scope(tracker: &TrackerConfig) -> Vec<DoctorFinding> {
 }
 
 fn check_tracker_maintainer(tracker: &TrackerConfig) -> DoctorFinding {
-    match (tracker.require_maintainer(), tracker.maintainer.as_deref()) {
-        (Err(err), _) => DoctorFinding::fail("tracker:maintainer", err.to_string()),
-        (Ok(()), maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer.unwrap_or_default().to_owned()),
+    match tracker.maintainer.as_deref() {
+        Some(maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer),
+        None => DoctorFinding::fail("tracker:maintainer", MISSING_LINEAR_MAINTAINER),
     }
 }
 

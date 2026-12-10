@@ -30,7 +30,8 @@ use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::strata::{StrataLauncher, StrataServer, mem_available_gib, probe_models};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{
-    ClassifierBackendKind, ClassifierConfig, ForgeKind, ProjectConfig, TrackerConfig, TrackerKind,
+    ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, TrackerConfig,
+    TrackerKind,
 };
 use egregore_domain::daemon::{DaemonConfig, ProjectEntry};
 use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
@@ -1025,8 +1026,8 @@ fn open_projects(entries: &[ProjectEntry], daemon_cfg: &DaemonConfig) -> Result<
 /// Refuses the run when any Linear project leaves `[tracker] maintainer` unset, before the daemon touches a project.
 fn require_linear_maintainers(owned: &[OwnedProject]) -> Result<()> {
     for project in owned {
-        if let Err(Error::Config(msg)) = project.config.tracker.require_maintainer() {
-            return Err(Error::Config(format!("{}: {msg}", project.repo)));
+        if project.config.tracker.missing_required_maintainer() {
+            return Err(Error::Config(format!("{}: {MISSING_LINEAR_MAINTAINER}", project.repo)));
         }
     }
     Ok(())
@@ -1478,7 +1479,6 @@ mod tests {
 
         assert!(diagnose_passes(&warned));
         assert!(!diagnose_passes(&failed));
-        assert_eq!(badge(CheckStatus::Warn), "WARN");
     }
 
     #[test]

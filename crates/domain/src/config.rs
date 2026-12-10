@@ -255,6 +255,11 @@ pub enum AssigneeFilter {
     Viewer,
 }
 
+/// Explains why a Linear tracker without `[tracker] maintainer` is refused.
+pub const MISSING_LINEAR_MAINTAINER: &str = "tracker.maintainer is required when tracker.kind = \"linear\": set it to \
+                                             the maintainer's Linear email or name, since only the maintainer's moves \
+                                             to ready stand";
+
 /// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackerConfig {
@@ -272,26 +277,17 @@ pub struct TrackerConfig {
 impl TrackerConfig {
     /// Returns the configured maintainer identifier, falling back to `repo.owner`.
     ///
-    /// Linear projects must set `maintainer`: the daemon refuses to run them otherwise (see [`Self::require_maintainer`]).
+    /// Linear projects must set `maintainer`: the daemon refuses to run them otherwise (see [`Self::missing_required_maintainer`]).
     #[must_use]
     pub fn effective_maintainer<'a>(&'a self, repo: &'a RepoId) -> &'a str {
         self.maintainer.as_deref().unwrap_or(&repo.owner)
     }
 
-    /// Checks that a Linear tracker names its maintainer, since only the maintainer's moves to ready stand.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when `kind` is Linear and `maintainer` is unset.
-    pub fn require_maintainer(&self) -> Result<()> {
-        if self.kind == TrackerKind::Linear && self.maintainer.is_none() {
-            return Err(Error::Config(
-                "tracker.maintainer is required when tracker.kind = \"linear\": set it to the maintainer's Linear \
-                 email or name, since only the maintainer's moves to ready stand"
-                    .to_owned(),
-            ));
-        }
-        Ok(())
+    /// Returns whether this is a Linear tracker without `maintainer`, which the daemon refuses to run, since only the
+    /// maintainer's moves to ready stand.
+    #[must_use]
+    pub fn missing_required_maintainer(&self) -> bool {
+        self.kind == TrackerKind::Linear && self.maintainer.is_none()
     }
 }
 
@@ -1217,22 +1213,20 @@ shared_target_dir = false
     }
 
     #[test]
-    fn a_linear_tracker_without_a_maintainer_is_refused_by_require_maintainer() {
+    fn a_linear_tracker_without_a_maintainer_misses_its_required_maintainer() {
         let tracker = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker;
 
-        let err = tracker.require_maintainer().expect_err("missing maintainer");
-
-        assert!(err.to_string().contains("tracker.maintainer"), "{err}");
+        assert!(tracker.missing_required_maintainer());
     }
 
     #[test]
-    fn require_maintainer_passes_a_named_linear_maintainer_and_any_other_tracker_kind() {
+    fn a_named_linear_maintainer_or_another_tracker_kind_misses_nothing() {
         let named = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"";
         let manifests = [named, "[tracker]\nkind = \"github\"", "[tracker]\nkind = \"gitlab\""];
 
         for manifest in manifests {
             let tracker = ProjectConfig::parse(manifest).expect("manifest").tracker;
-            assert!(tracker.require_maintainer().is_ok(), "{manifest}");
+            assert!(!tracker.missing_required_maintainer(), "{manifest}");
         }
     }
 
