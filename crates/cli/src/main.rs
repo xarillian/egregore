@@ -1470,28 +1470,25 @@ fn require_typesafe_key() -> Result<String> {
 }
 
 fn linear_identity_mode() -> LinearIdentityMode {
-    let has_oauth = env::var("LINEAR_CLIENT_ID").ok().is_some_and(|id| !id.trim().is_empty())
-        && env::var("LINEAR_CLIENT_SECRET").ok().is_some_and(|secret| !secret.trim().is_empty());
-    if has_oauth {
+    if linear_oauth_pair().is_some() {
         return LinearIdentityMode::OAuthClientCredentials;
     }
-    if env::var("LINEAR_API_KEY").ok().is_some_and(|key| !key.trim().is_empty()) {
+    if resolve_secret("LINEAR_API_KEY").is_some() {
         return LinearIdentityMode::PersonalApiKey;
     }
     LinearIdentityMode::Unconfigured
 }
 
+fn linear_oauth_pair() -> Option<(String, String)> {
+    Some((resolve_secret("LINEAR_CLIENT_ID")?, resolve_secret("LINEAR_CLIENT_SECRET")?))
+}
+
 fn require_linear_auth() -> Result<LinearAuth> {
     // Prefer client-credentials OAuth so Linear attributes agent actions to the app rather than a personal account.
-    if let (Ok(id), Ok(secret)) = (env::var("LINEAR_CLIENT_ID"), env::var("LINEAR_CLIENT_SECRET"))
-        && !id.trim().is_empty()
-        && !secret.trim().is_empty()
-    {
+    if let Some((id, secret)) = linear_oauth_pair() {
         return Ok(LinearAuth::oauth(id, secret));
     }
-    if let Ok(key) = env::var("LINEAR_API_KEY")
-        && !key.trim().is_empty()
-    {
+    if let Some(key) = resolve_secret("LINEAR_API_KEY") {
         return Ok(LinearAuth::ApiKey(key));
     }
     Err(Error::Config("LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET (or LINEAR_API_KEY) must be set".to_owned()))

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
-use egregore_adapters::git::{checkout_root, origin_url};
+use egregore_adapters::git::{checkout_root, main_checkout_root, origin_url};
 use egregore_domain::config::{ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
@@ -95,9 +95,11 @@ impl SnagProject {
     }
 
     fn filing(&self) -> Result<SnagFiling> {
-        let Some(root) = &self.root else {
+        let Some(checkout) = &self.root else {
             return Ok(SnagFiling::LedgerOnly(format!("{} is not inside a git checkout", self.path.display())));
         };
+        // A worktree of a project whose `.agents/` is untracked has no manifest of its own.
+        let root = &main_checkout_root(checkout)?;
         if !root.join(".agents").join("egregore.toml").is_file() {
             return Ok(SnagFiling::LedgerOnly(format!("{} has no .agents/egregore.toml", root.display())));
         }

@@ -41,6 +41,18 @@ impl Drop for Project {
     }
 }
 
+/// Adds a linked worktree on its own branch, as an agent works in, which has no `.agents/` because the project keeps it
+/// untracked.
+fn add_worktree(project: &Project) -> io::Result<PathBuf> {
+    fs::write(project.0.join(".git/info/exclude"), ".agents/\n")?;
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    for args in [&["commit", "--quiet", "--allow-empty", "-m", "init"][..], &["worktree", "add", "--quiet", "wt"]] {
+        let status = Command::new("git").args(identity).args(args).current_dir(&project.0).status()?;
+        assert!(status.success(), "git {args:?}");
+    }
+    Ok(project.0.join("wt"))
+}
+
 fn text(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
@@ -54,6 +66,20 @@ fn spec_submit_refuses_a_file_destination_without_a_dir_and_writes_nothing() {
     assert!(!output.status.success(), "{output:?}");
     assert!(text(&output).contains("spec.dir is required when spec.destination is \"file\""), "{}", text(&output));
     assert!(!project.0.join("docs").exists());
+}
+
+#[test]
+fn spec_submit_in_a_worktree_reads_the_manifest_of_the_main_checkout() {
+    let project = Project::new("worktree", "destination = \"file\"\n").expect("project");
+    let worktree = add_worktree(&project).expect("worktree");
+    let spec = project.0.join("spec.md");
+
+    let mut command = isolated::egregore(&project.0);
+    command.args(["spec", "submit", "21", "--file"]).arg(&spec).current_dir(&worktree).env("GH_TOKEN", "token");
+    let output = command.output().expect("run egregore");
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(text(&output).contains("spec.dir is required when spec.destination is \"file\""), "{}", text(&output));
 }
 
 #[test]
