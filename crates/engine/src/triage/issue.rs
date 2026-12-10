@@ -3,10 +3,11 @@
 use std::path::Path;
 
 use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueReadinessState, IssueTracker,
-    LedgerStore, SentBackBy,
+    ClassificationRequest, ClassifierBackend, CommentAuthorKind, DaemonLog, IssueId, IssueReadinessState, IssueTracker,
+    LedgerStore, RepoId, SentBackBy,
 };
 pub use egregore_domain::triage::IssueTriageOutcome;
 use egregore_domain::triage::blocker_note::blocker_note;
@@ -14,6 +15,26 @@ use egregore_domain::triage::classifiers::{issue_choice_questions, load_issue_cl
 use egregore_domain::triage::issue_rules::check_issue;
 
 use super::{VerdictRecord, record_verdict};
+
+/// Runs [`run_issue_triage`] and writes the verdict to the daemon log, the line the daemon writes for the same verdict.
+///
+/// # Errors
+///
+/// Returns what [`run_issue_triage`] returns, or [`Error::Io`] if the log line cannot be written.
+pub fn run_logged_issue_triage(
+    log: &dyn DaemonLog,
+    tracker: &dyn IssueTracker,
+    classifier: Option<&dyn ClassifierBackend>,
+    repo: &RepoId,
+    issue_id: &IssueId,
+    repo_path: &Path,
+    ledger: Option<&dyn LedgerStore>,
+) -> Result<IssueTriageOutcome> {
+    let outcome = run_issue_triage(tracker, classifier, &repo.to_string(), issue_id, repo_path, ledger)?;
+    let on_fail = ProjectConfig::load_from_repo(repo_path)?.triage.on_fail;
+    log.record(&DaemonEvent::IssueTriaged { repo, issue_id, outcome: &outcome, on_fail })?;
+    Ok(outcome)
+}
 
 /// Evaluates `issue_id` against fixed rules and `.agents/classifiers/issues/*.yml`.
 ///

@@ -783,7 +783,9 @@ fn describe_triage(issue: &str, outcome: &IssueTriageOutcome, on_fail: TriageOnF
         IssueTriageOutcome::Ready => format!("Issue triage passed {issue}."),
         IssueTriageOutcome::NotReady(reasons) => {
             let reasons = one_line(&reasons.join("; "));
-            if on_fail.moves() {
+            if on_fail.is_silent() {
+                format!("Issue triage failed {issue} and changed nothing on it: {reasons}.")
+            } else if on_fail.moves() {
                 format!("Issue triage sent {issue} back to the maintainer: {reasons}.")
             } else {
                 format!("Issue triage held {issue} where it is and commented: {reasons}.")
@@ -1679,6 +1681,10 @@ mod tests {
                 "Issue triage sent acme/app#53 back to the maintainer: No acceptance criteria.; Too broad."
             );
         }
+        assert_eq!(
+            triaged(&failed, TriageOnFail::Nothing),
+            "Issue triage failed acme/app#53 and changed nothing on it: No acceptance criteria.; Too broad."
+        );
         assert_eq!(
             triaged(&failed, TriageOnFail::Comment),
             "Issue triage held acme/app#53 where it is and commented: No acceptance criteria.; Too broad."

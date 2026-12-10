@@ -535,7 +535,7 @@ impl IssueTracker for GitHubAdapter {
         let number = Self::require_github_number(id)?;
         if on_fail.moves() {
             self.set_stage(id, Stage::UnderSpecified)?;
-        } else {
+        } else if !on_fail.is_silent() {
             self.add_labels(number, &[EgregoreLabel::UnderSpecified.name()])?;
         }
         if !on_fail.comments() {

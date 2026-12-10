@@ -438,6 +438,10 @@ pub enum TriageOnFail {
     Move,
     /// Comments the reasons and leaves the issue's status where it is.
     Comment,
+    /// Changes nothing on the issue: no move, no label, no comment. The verdict reaches the maintainer through the
+    /// daemon log and the command's output alone.
+    #[serde(rename = "none")]
+    Nothing,
 }
 
 impl TriageOnFail {
@@ -445,6 +449,12 @@ impl TriageOnFail {
     #[must_use]
     pub const fn moves(self) -> bool {
         matches!(self, Self::MoveAndComment | Self::Move)
+    }
+
+    /// Returns whether a failed issue is left untouched on the tracker.
+    #[must_use]
+    pub const fn is_silent(self) -> bool {
+        matches!(self, Self::Nothing)
     }
 
     /// Returns whether a failed issue gets a feedback comment.
@@ -460,6 +470,7 @@ impl TriageOnFail {
             Self::MoveAndComment => "move_and_comment",
             Self::Move => "move",
             Self::Comment => "comment",
+            Self::Nothing => "none",
         }
     }
 }
@@ -1226,6 +1237,7 @@ shared_target_dir = false
         assert_eq!(on_fail("[triage]\non_fail = \"move_and_comment\""), TriageOnFail::MoveAndComment);
         assert_eq!(on_fail("[triage]\non_fail = \"move\""), TriageOnFail::Move);
         assert_eq!(on_fail("[triage]\non_fail = \"comment\""), TriageOnFail::Comment);
+        assert_eq!(on_fail("[triage]\non_fail = \"none\""), TriageOnFail::Nothing);
     }
 
     #[test]
@@ -1233,7 +1245,7 @@ shared_target_dir = false
         let err = ProjectConfig::parse("[triage]\non_fail = \"send_back\"").expect_err("unknown value");
 
         let message = err.to_string();
-        assert!(message.contains("move_and_comment") && message.contains("comment"), "{message}");
+        assert!(["move_and_comment", "comment", "none"].iter().all(|name| message.contains(name)), "{message}");
     }
 
     #[test]

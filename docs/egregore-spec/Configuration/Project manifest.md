@@ -90,6 +90,9 @@ environment = "Triage"
 #   "move":             move it back and write the reasons to the daemon log only, with no comment.
 #   "comment":          comment the reasons and leave its status where it is. On GitHub it also gains
 #                       `egregore:under-specified`, which keeps the daemon from triaging it again until the label is removed.
+#   "none":             change nothing on the issue: no move, no label, no comment. The verdict reaches the maintainer
+#                       in the daemon log only. Nothing marks the issue as judged, so while it stays where triage found
+#                       it, the daemon triages it again on later passes.
 on_fail = "move_and_comment"
 
 [snags]
