@@ -103,10 +103,10 @@ fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
 /// Checks that a Linear tracker names its maintainer and warns when no assignee filter limits which issues the daemon
 /// acts on. Other trackers produce no findings.
 fn check_tracker_scope(tracker: &TrackerConfig) -> Vec<DoctorFinding> {
-    if tracker.kind != TrackerKind::Linear {
+    let (TrackerKind::Linear, Some(team_key)) = (tracker.kind, tracker.team_key.as_deref()) else {
         return Vec::new();
-    }
-    vec![check_tracker_maintainer(tracker), check_tracker_assignee(tracker)]
+    };
+    vec![check_tracker_maintainer(tracker), check_tracker_assignee(tracker, team_key)]
 }
 
 fn check_tracker_maintainer(tracker: &TrackerConfig) -> DoctorFinding {
@@ -116,9 +116,9 @@ fn check_tracker_maintainer(tracker: &TrackerConfig) -> DoctorFinding {
     }
 }
 
-fn check_tracker_assignee(tracker: &TrackerConfig) -> DoctorFinding {
+fn check_tracker_assignee(tracker: &TrackerConfig, team_key: &str) -> DoctorFinding {
     match tracker.assignee {
-        AssigneeFilter::Any => DoctorFinding::warn("tracker:assignee", unfiltered_scope_warning(tracker)),
+        AssigneeFilter::Any => DoctorFinding::warn("tracker:assignee", unfiltered_scope_warning(tracker, team_key)),
         AssigneeFilter::ViewerOrNull => DoctorFinding::pass(
             "tracker:assignee",
             "viewer_or_null: issues assigned to the credentials' user or to nobody",
@@ -129,11 +129,10 @@ fn check_tracker_assignee(tracker: &TrackerConfig) -> DoctorFinding {
     }
 }
 
-fn unfiltered_scope_warning(tracker: &TrackerConfig) -> String {
-    let team = tracker.team_key.as_deref().unwrap_or_default();
+fn unfiltered_scope_warning(tracker: &TrackerConfig, team_key: &str) -> String {
     let project = tracker.project.as_deref().map(|name| format!(" and project `{name}`")).unwrap_or_default();
     format!(
-        "the daemon will act on every issue in team `{team}`{project}, whoever it is assigned to; set assignee = \
+        "the daemon will act on every issue in team `{team_key}`{project}, whoever it is assigned to; set assignee = \
          \"viewer\" to limit it to the credentials' own issues"
     )
 }

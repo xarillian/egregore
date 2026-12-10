@@ -686,6 +686,19 @@ fn daemon_pass_leaves_alone_an_unassigned_issue_a_colleague_moved_to_ready_under
 
     let pass = linear_pass("linear-viewer-unassigned", &viewer_only(), issue).expect("linear pass");
 
+    let listings = pass.requests_naming("issues(first");
+    assert!(!listings.is_empty(), "the pass lists the team");
+    let filters: Vec<serde_json::Value> = listings
+        .iter()
+        .map(|body| {
+            serde_json::from_str::<serde_json::Value>(body)
+                .map_or(serde_json::Value::Null, |v| v["variables"]["filter"].clone())
+        })
+        .collect();
+    assert!(
+        filters.iter().all(|f| f["assignee"] == serde_json::json!({ "isMe": { "eq": true } }) && f.get("or").is_none()),
+        "{filters:?}"
+    );
     assert!(pass.launched.is_empty(), "{:?}", pass.launched);
     assert!(pass.requests_naming("issueUpdate").is_empty(), "no claim or revert");
     assert!(pass.requests_naming("commentCreate").is_empty(), "no revert comment");
