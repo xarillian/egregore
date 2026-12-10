@@ -1,0 +1,72 @@
+---
+summary: The [pickup] manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
+tags: [egregore/configuration]
+---
+# Pickup filter
+
+The `[pickup]` section of `.agents/egregore.toml` says which unclaimed issues the daemon may list. The daemon acts only on listed issues: the stage guard, issue triage, claims and dispatch never see an issue the filter leaves out, so the filter is the one place to narrow what the daemon takes.
+
+```toml
+[pickup]
+assignee = ["@daemon", "@maintainer", "@none"] # any of these; the default
+labels = ["agent"]                         # every one of these
+exclude_labels = ["blocked"]               # none of these
+status = ["Todo"]                          # any of these GitHub statuses or Linear workflow states
+project = "Factory"                        # a Linear project name, or a GitHub Projects board as OWNER/NUMBER
+priority = ["p0", "p1"]                    # any of these
+creator = "alice"                          # the user who opened the issue
+raw = 'milestone:"v2"'                     # a filter in the tracker's own language
+# unfiltered = true                        # take every issue the tracker lists, apart from assignee
+```
+
+Every key is optional, but the section must set at least one. An issue must pass every setting, and `raw` as well.
+
+## Keys
+
+- `assignee` lists who may hold the issue. `"@daemon"` is the account the daemon logs in to the tracker as, `"@maintainer"` is the maintainer (`[tracker] maintainer`, or the repository owner), and `"@none"` is nobody. Any other entry names a user: a login on GitHub and GitLab, or an email, name or display name on Linear. Without the key the daemon takes issues assigned to `@daemon`, `@maintainer` or nobody, so it never picks up an issue someone else holds unless `assignee` names them.
+- `labels` and `exclude_labels` require every listed label, and forbid each excluded one.
+- `status` narrows pickup within the stages the daemon already lists: the GitHub status, or the Linear workflow state. It does not change which status stands for which stage.
+- `project` names a Linear project or a GitHub Projects board. On Linear, issues egregore files, such as snags with `target = "tracker"`, join the same project.
+- `priority` takes `p0` to `p3`.
+- `creator` names the user who opened the issue.
+- `raw` is GitHub search qualifiers, GitLab query parameters (`key=value&key=value`), or a Linear `IssueFilter` as a JSON object.
+- `unfiltered = true` says the project takes every issue the tracker lists. Only `assignee` may stand beside it.
+
+The manifest refuses `status` and `project` on GitLab: the REST issues API cannot filter on status, and a GitLab tracker is already one project. Use `labels` or `raw` (for example `milestone=v2`) there. A GitHub `raw` may not use `repo:`, `org:`, `user:` or `is:`, which would widen or contradict the listing. A GitLab `raw` may not set a parameter the adapter sets itself (`state`, `labels`, `not[labels]`, `scope`, `assignee_id`, `assignee_username`, `author_username`, `page`, `per_page`).
+
+## A project without the section
+
+`egregore run` refuses to start while any project it would poll has no `[pickup]` section, and names the project and the section. `egregore diagnose` fails its `pickup` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees.
+
+## Claimed issues stay listed
+
+Each tracker lists claimed issues (In progress and In review on GitHub, `egregore:in-progress` on GitLab, the claimed state on Linear) without the filter, and unclaimed issues with it. Work in flight stays in view when its assignee or labels change.
+
+## What each tracker receives
+
+The filter goes to the tracker; the daemon never fetches every issue to filter it locally.
+
+| Setting | GitHub search | GitLab issues query | Linear `IssueFilter` |
+|---|---|---|---|
+| `assignee` | one search per entry: `assignee:<login>` or `no:assignee` | one query per entry: `scope=assigned_to_me`, `assignee_id=None` or `assignee_username=<user>` | `or` of `isMe`, `null`, or a match on email, name or display name |
+| `labels` | `label:<name>` for each | added to `labels=`, which requires every label | `labels.some.name.eq` for each |
+| `exclude_labels` | `-label:<name>` for each | `not[labels]` | `labels.every.name.nin` |
+| `status` | `status:<name>` in place of `status:Todo`, one search per status | refused | `state.name.in` |
+| `project` | `project:OWNER/NUMBER` | refused | `project.id.eq`, looked up by name |
+| `priority` | `label:p0,p1` (any of) | one query per priority, adding its label to `labels=` | `priority.in`, `p0` as 1 through `p3` as 4 |
+| `creator` | `author:<login>` | `author_username` | a match on `creator` |
+| `raw` | appended last | appended last | joined with `and` |
+
+GitHub resolves `@daemon` to a login once per adapter, through the forge's authenticated actor, since search may not resolve its own `@me` under an App installation token. With `[github_app]`, the daemon's account is the App's bot. No issue can be assigned to a bot, so `@daemon` drops out of the search and the rest of the list still applies: the default takes the maintainer's issues and unassigned ones.
+
+On Linear, a triage pass assigns an unassigned issue to the credentials' user only when the manifest sets `assignee` itself and lists both `"@daemon"` and `"@none"`. Under the default nobody is assigned.
+
+Each listing call returns at most 100 issues. GitHub makes one search for claimed issues and one for each assignee and status pair. GitLab makes one call for each unclaimed stage label, assignee and priority, plus one for the claimed label.
+
+## See also
+
+- [[Project manifest]]
+- [[Daemon reconcilers]]
+- [[Forge and tracker contract]]
+- [[run]]
+- [[status]]

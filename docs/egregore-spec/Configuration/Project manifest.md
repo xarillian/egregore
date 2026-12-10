@@ -33,8 +33,18 @@ kind = "github" # "github" | "gitlab" | "linear"
 # closed_state = "Done"         # completed or closed
 # The five states must all differ.
 # maintainer = "austin@example.com" # optional: the maintainer's login, Linear email, or Linear name. Defaults to the repository owner. Only the maintainer's moves to ready stand.
-# project = "Factory"           # optional: only issues in this Linear project, looked up by name
-# assignee = "viewer_or_null"   # optional: "any" (the default) | "viewer_or_null" (assigned to the credentials' user or to nobody)
+
+[pickup]
+# Required for `egregore run`. Which unclaimed issues the daemon may list; see [[Pickup filter]].
+assignee = ["@daemon", "@maintainer", "@none"] # the default
+# labels = ["agent"]
+# exclude_labels = ["blocked"]
+# status = ["Todo"]
+# project = "Factory"          # a Linear project name, or a GitHub Projects board as OWNER/NUMBER
+# priority = ["p0", "p1"]
+# creator = "alice"
+# raw = 'milestone:"v2"'      # GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON
+# unfiltered = true            # every issue the tracker lists, apart from assignee
 
 [classifier]
 # Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.
@@ -79,8 +89,11 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
 # project = "Tech Debt"
 ```
 
+`[tracker] project` and `[tracker] assignee` were removed. A manifest that sets either fails to load and names `[pickup] project` or `[pickup] assignee`.
+
 ## See also
 
+- [[Pickup filter]]
 - [[Jev]]
 - [[Project boundary]]
 - [[Local decision models]]
