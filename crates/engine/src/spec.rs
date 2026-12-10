@@ -2,7 +2,9 @@
 
 use std::fmt;
 
+use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::comment_handover::AgentMarker;
+use egregore_domain::daemon::effect::SPEC_REVIEW_REQUEST;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
@@ -11,6 +13,56 @@ use egregore_domain::ports::{
 use egregore_domain::spec::{SpecCheckReport, check_spec_alignment, extract_spec};
 
 use crate::claim::current_episode;
+
+/// Spec the daemon asked the demiurge to review, still unreviewed and inside its review window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSpecReview {
+    pub repo: RepoId,
+    pub issue: IssueId,
+    pub episode: u64,
+    pub requested_at_epoch_secs: u64,
+    /// When the window closes and hand-over goes ahead without a review.
+    pub closes_at_epoch_secs: u64,
+}
+
+/// Lists the specs of `projects` (each with its tracker) waiting for review at `now_epoch_secs`, oldest request first.
+/// A spec waits from the daemon's review request until it is reviewed or `window_minutes` pass.
+///
+/// # Errors
+///
+/// Returns ledger errors.
+pub fn pending_spec_reviews(
+    ledger: &dyn LedgerStore,
+    projects: &[(RepoId, TrackerKind)],
+    window_minutes: u64,
+    now_epoch_secs: u64,
+) -> Result<Vec<PendingSpecReview>> {
+    let window_secs = window_minutes.saturating_mul(60);
+    let mut pending = Vec::new();
+    for request in ledger.effects_of_kind(SPEC_REVIEW_REQUEST)? {
+        let Some((repo, issue)) = projects.iter().find_map(|(repo, tracker)| {
+            let issue = request.subject.strip_prefix(&format!("{repo} "))?;
+            Some((repo, IssueId::parse_for_tracker(issue, *tracker).ok()?))
+        }) else {
+            continue;
+        };
+        let Some(episode) = request.event.strip_prefix("episode ").and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let closes_at_epoch_secs = request.applied_at.saturating_add(window_secs);
+        if now_epoch_secs >= closes_at_epoch_secs || ledger.spec_reviewed(repo, &issue, episode)? {
+            continue;
+        }
+        pending.push(PendingSpecReview {
+            repo: repo.clone(),
+            issue,
+            episode,
+            requested_at_epoch_secs: request.applied_at,
+            closes_at_epoch_secs,
+        });
+    }
+    Ok(pending)
+}
 
 /// Result of `egregore spec review`, carrying the reviewed episode, outcome, and alignment report.
 #[derive(Debug, Clone, PartialEq, Eq)]

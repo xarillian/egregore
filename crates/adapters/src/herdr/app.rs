@@ -37,6 +37,50 @@ impl HerdrApp {
         Ok(Some(listing.spaces.into_iter().flat_map(|space| space.tabs).collect()))
     }
 
+    /// Returns the pane showing terminal `address` in the open window, or `None` when no pane shows it.
+    pub(super) fn pane_of_terminal(&self, address: &str) -> Result<Option<String>> {
+        let tabs =
+            self.tabs()?.ok_or_else(|| Error::Config(format!("the Herdr window did not answer `{} ls`", self.bin)))?;
+        Ok(tabs
+            .into_iter()
+            .flat_map(|tab| tab.terminals)
+            .find(|terminal| terminal.terminal == address)
+            .map(|terminal| terminal.pane))
+    }
+
+    /// Opens mod `name` with `props` in a new pane `direction` ("right" or "down") of `pane`, and returns the new pane.
+    pub(super) fn split_pane(
+        &self,
+        pane: &str,
+        direction: &str,
+        name: &str,
+        props: &serde_json::Value,
+    ) -> Result<String> {
+        let args = serde_json::json!({ "pane": pane, "direction": direction, "mod": name, "props": props });
+        let stdout = self.run(&["do", "pane.split", &args.to_string()]).map_err(Error::Config)?;
+        let made: SplitPane = serde_json::from_slice(&stdout)
+            .map_err(|err| Error::Config(format!("invalid `{} do pane.split` output: {err}", self.bin)))?;
+        Ok(made.pane)
+    }
+
+    /// Names `pane`, or says why the app did not, such as that no pane has that id.
+    pub(super) fn rename_pane(&self, pane: &str, name: &str) -> std::result::Result<(), String> {
+        let args = serde_json::json!({ "pane": pane, "name": name });
+        self.run(&["do", "pane.rename", &args.to_string()]).map(drop)
+    }
+
+    /// Focuses the pane showing terminal `address`.
+    pub(super) fn focus_terminal(&self, address: &str) -> Result<()> {
+        let args = serde_json::json!({ "terminal": address });
+        self.run(&["do", "pane.focus", &args.to_string()]).map(drop).map_err(Error::Config)
+    }
+
+    /// Trades the places of `pane` and `target`.
+    pub(super) fn swap_panes(&self, pane: &str, target: &str) -> Result<()> {
+        let args = serde_json::json!({ "pane": pane, "target": target });
+        self.run(&["do", "pane.swap", &args.to_string()]).map(drop).map_err(Error::Config)
+    }
+
     fn run(&self, args: &[&str]) -> std::result::Result<Vec<u8>, String> {
         let output = Command::new(&self.bin).args(args).output().map_err(|err| {
             if err.kind() == ErrorKind::NotFound {
@@ -57,6 +101,8 @@ impl HerdrApp {
 pub(super) struct AppTab {
     pub(super) id: String,
     pub(super) name: String,
+    #[serde(default)]
+    terminals: Vec<AppTerminal>,
 }
 
 impl AppTab {
@@ -77,6 +123,18 @@ struct AppListing {
 struct AppSpace {
     #[serde(default)]
     tabs: Vec<AppTab>,
+}
+
+/// Terminal pane of a tab as `herdr-app ls` lists it.
+#[derive(Debug, Deserialize)]
+struct AppTerminal {
+    terminal: String,
+    pane: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SplitPane {
+    pane: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,7 +162,7 @@ mod tests {
     use super::{AppListing, AppTab, failure_reason};
 
     fn tab(name: &str) -> AppTab {
-        AppTab { id: "tb1".to_owned(), name: name.to_owned() }
+        AppTab { id: "tb1".to_owned(), name: name.to_owned(), terminals: Vec::new() }
     }
 
     #[test]

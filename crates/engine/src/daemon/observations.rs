@@ -65,6 +65,12 @@ mod tests {
             self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event.describe(&|_| String::new()));
             Ok(())
         }
+        fn local_time(&self, epoch_secs: u64) -> String {
+            epoch_secs.to_string()
+        }
+        fn path(&self) -> Option<&std::path::Path> {
+            None
+        }
     }
 
     fn project_diff(opened: Vec<PrOpened>, moved: Vec<PrHeadMoved>, ci: Vec<PrCiChange>) -> WorldDiff {

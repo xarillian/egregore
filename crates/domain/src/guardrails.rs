@@ -4,6 +4,8 @@ use std::ffi::OsStr;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
 
+use crate::error::{Error, Result};
+
 /// Parses non-empty, non-comment pattern lines from a guardrail or protected path list.
 #[must_use]
 pub fn listed_patterns(content: &str) -> Vec<&str> {
@@ -65,6 +67,30 @@ fn wildcard_matches(pattern: &str, name: &str) -> bool {
     starts.filter_map(|start| rest.get(start..)).any(|remainder| wildcard_matches(tail, remainder))
 }
 
+/// Checks that `path` names one file in the checkout, as an approval request must. `is_dir` reports whether a path
+/// names an existing directory there. A file that does not exist yet passes, since an agent may need to add one.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] telling the agent to name each file when `path` is empty, the checkout itself, a
+/// pattern, a directory, absolute, or outside the checkout.
+pub fn validate_requested_file(path: &str, is_dir: impl Fn(&str) -> bool) -> Result<()> {
+    let problem = if path.trim().is_empty() {
+        Some("is empty".to_owned())
+    } else if path.contains(['*', '?', '[', ']', '{', '}']) {
+        Some(format!("\"{path}\" is a pattern"))
+    } else if matches!(path, "." | "/") || path.ends_with('/') || is_dir(path) {
+        Some(format!("\"{path}\" is a directory"))
+    } else if Path::new(path).is_absolute() || Path::new(path).components().any(|c| c == Component::ParentDir) {
+        Some(format!("\"{path}\" is outside the checkout"))
+    } else {
+        None
+    };
+    problem.map_or(Ok(()), |problem| {
+        Err(Error::Validation(format!("--file must name one file; {problem}. Name each file you need to change.")))
+    })
+}
+
 /// Returns the subset of `paths` covered by at least one pattern in `patterns`.
 #[must_use]
 pub fn covered_paths<'a>(paths: &'a [PathBuf], patterns: &[&str]) -> Vec<&'a Path> {
@@ -75,7 +101,7 @@ pub fn covered_paths<'a>(paths: &'a [PathBuf], patterns: &[&str]) -> Vec<&'a Pat
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{covered_paths, covers, listed_patterns};
+    use super::{covered_paths, covers, listed_patterns, validate_requested_file};
 
     #[test]
     fn listed_patterns_skips_comments_and_blank_lines() {
@@ -136,6 +162,37 @@ mod tests {
             covered_paths(&paths, &patterns),
             vec![Path::new(".agents/guardrails"), Path::new("crates/a/Cargo.toml")]
         );
+    }
+
+    #[test]
+    fn an_approval_request_names_files_not_directories_or_patterns() {
+        let refused = [
+            (".agents/classifiers/", false),
+            (".agents/*", false),
+            (".", false),
+            ("/", false),
+            ("", false),
+            ("src/{a,b}.rs", false),
+            (".agents/lints", true),
+            ("/etc/passwd", false),
+            ("../other/file", false),
+        ];
+
+        for (path, is_dir) in refused {
+            let message = validate_requested_file(path, |_| is_dir).expect_err(path).to_string();
+            assert!(message.contains("Name each file you need to change."), "{path}: {message}");
+        }
+        assert!(validate_requested_file(".agents/guardrails", |_| false).is_ok());
+        assert!(validate_requested_file(".agents/lints/new_lint.toml", |_| false).is_ok());
+    }
+
+    #[test]
+    fn a_refusal_says_why_the_path_is_not_one_file() {
+        let directory = validate_requested_file(".agents/lints", |_| true).expect_err("directory").to_string();
+        let pattern = validate_requested_file("*", |_| false).expect_err("everything").to_string();
+
+        assert!(directory.contains("\".agents/lints\" is a directory"), "{directory}");
+        assert!(pattern.contains("\"*\" is a pattern"), "{pattern}");
     }
 }
 

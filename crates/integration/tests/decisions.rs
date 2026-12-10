@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
-use egregore_domain::ports::{DecisionFilter, DeliveryStatus, IssueId, LedgerStore, RepoId};
-use egregore_engine::decisions::{AskRequest, answer_decision, ask_decision};
+use egregore_domain::ports::{DecisionFilter, DecisionLinks, DeliveryStatus, IssueId, LedgerStore, RepoId};
+use egregore_engine::decisions::{AskRequest, Reply, answer_decision, ask_decision};
 use support::{TempRepo, create_executable_script};
 
 #[test]
@@ -53,15 +53,19 @@ exit 1
             issue: &IssueId::GitHub(14),
             terminal: Some("t111"),
             question: "Which option?",
+            why: "The schema blocks the next step.",
             options: &opts,
             recommendation: "Option A",
             context: "Needed for #14",
+            files: &[],
+            links: &DecisionLinks::default(),
             now_epoch_secs: 1_700_000_000,
         },
     )
     .expect("ask live");
 
-    let out = answer_decision(&ledger, &launcher, d1, "Choose Option A", 1_700_000_060).expect("answer live");
+    let out =
+        answer_decision(&ledger, &launcher, d1, Reply::Text("Choose Option A"), 1_700_000_060).expect("answer live");
     assert_eq!(out.delivery, DeliveryStatus::Delivered);
     let calls = fs::read_to_string(&calls_log).expect("read calls log");
     assert_eq!(calls.lines().collect::<Vec<_>>(), ["t111"]);
@@ -77,17 +81,21 @@ exit 1
             issue: &IssueId::GitHub(14),
             terminal: Some("t999"),
             question: "Gone terminal?",
+            why: "The schema blocks the next step.",
             options: &opts,
             recommendation: "Option B",
             context: "",
+            files: &[],
+            links: &DecisionLinks::default(),
             now_epoch_secs: 1_700_000_100,
         },
     )
     .expect("ask gone");
 
-    let gone_out = answer_decision(&ledger, &launcher, d2, "Choose Option B", 1_700_000_160).expect("answer gone");
+    let gone_out =
+        answer_decision(&ledger, &launcher, d2, Reply::Text("Choose Option B"), 1_700_000_160).expect("answer gone");
     assert_eq!(gone_out.delivery, DeliveryStatus::Undelivered);
-    let second = answer_decision(&ledger, &launcher, d2, "Choose Option A", 1_700_000_200)
+    let second = answer_decision(&ledger, &launcher, d2, Reply::Text("Choose Option A"), 1_700_000_200)
         .expect_err("second answer must fail")
         .to_string();
     assert!(second.contains("2023-11-14T22:16:00Z"), "{second}");

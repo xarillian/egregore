@@ -291,6 +291,7 @@ dependencies = [
  "egregore-adapters",
  "egregore-domain",
  "egregore-engine",
+ "serde",
  "serde_json",
 ]
 
