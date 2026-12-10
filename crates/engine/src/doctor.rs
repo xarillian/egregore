@@ -5,7 +5,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, ReviewConfig, TrackerKind};
+use egregore_domain::config::{
+    AssigneeFilter, ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig,
+    TrackerConfig, TrackerKind,
+};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
@@ -20,6 +23,8 @@ use crate::merge_rule::check_merge_rule;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
     Pass,
+    /// The check passed with a caveat the operator should read.
+    Warn,
     Fail,
     /// The check could not run, so it neither passed nor failed.
     Skip,
@@ -36,6 +41,10 @@ pub struct DoctorFinding {
 impl DoctorFinding {
     pub(crate) fn pass(check: impl Into<String>, detail: impl Into<String>) -> Self {
         Self { check: check.into(), status: CheckStatus::Pass, detail: detail.into() }
+    }
+
+    pub(crate) fn warn(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Warn, detail: detail.into() }
     }
 
     pub(crate) fn fail(check: impl Into<String>, detail: impl Into<String>) -> Self {
@@ -66,6 +75,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_size_limit(&cfg.review));
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
+            findings.extend(check_tracker_scope(&cfg.tracker));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -88,6 +98,43 @@ fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
         .max_diff_lines
         .map_or_else(|| "off (max_diff_lines = 0)".to_owned(), |lines| format!("{lines} code lines"));
     DoctorFinding::pass("size-limit", detail)
+}
+
+/// Checks that a Linear tracker names its maintainer and warns when no assignee filter limits which issues the daemon
+/// acts on. Other trackers produce no findings.
+fn check_tracker_scope(tracker: &TrackerConfig) -> Vec<DoctorFinding> {
+    let (TrackerKind::Linear, Some(team_key)) = (tracker.kind, tracker.team_key.as_deref()) else {
+        return Vec::new();
+    };
+    vec![check_tracker_maintainer(tracker), check_tracker_assignee(tracker, team_key)]
+}
+
+fn check_tracker_maintainer(tracker: &TrackerConfig) -> DoctorFinding {
+    match tracker.maintainer.as_deref() {
+        Some(maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer),
+        None => DoctorFinding::fail("tracker:maintainer", MISSING_LINEAR_MAINTAINER),
+    }
+}
+
+fn check_tracker_assignee(tracker: &TrackerConfig, team_key: &str) -> DoctorFinding {
+    match tracker.assignee {
+        AssigneeFilter::Any => DoctorFinding::warn("tracker:assignee", unfiltered_scope_warning(tracker, team_key)),
+        AssigneeFilter::ViewerOrNull => DoctorFinding::pass(
+            "tracker:assignee",
+            "viewer_or_null: issues assigned to the credentials' user or to nobody",
+        ),
+        AssigneeFilter::Viewer => {
+            DoctorFinding::pass("tracker:assignee", "viewer: only issues assigned to the credentials' user")
+        }
+    }
+}
+
+fn unfiltered_scope_warning(tracker: &TrackerConfig, team_key: &str) -> String {
+    let project = tracker.project.as_deref().map(|name| format!(" and project `{name}`")).unwrap_or_default();
+    format!(
+        "the daemon will act on every issue in team `{team_key}`{project}, whoever it is assigned to; set assignee = \
+         \"viewer\" to limit it to the credentials' own issues"
+    )
 }
 
 fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {

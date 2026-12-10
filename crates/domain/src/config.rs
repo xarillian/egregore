@@ -251,7 +251,14 @@ pub enum AssigneeFilter {
     Any,
     /// Picks up issues assigned to Linear's viewer, the user the credentials belong to, or to nobody.
     ViewerOrNull,
+    /// Picks up only issues assigned to Linear's viewer, the user the credentials belong to.
+    Viewer,
 }
+
+/// Explains why a Linear tracker without `[tracker] maintainer` is refused.
+pub const MISSING_LINEAR_MAINTAINER: &str = "tracker.maintainer is required when tracker.kind = \"linear\": set it to \
+                                             the maintainer's Linear email or name, since only the maintainer's moves \
+                                             to ready stand";
 
 /// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -262,16 +269,25 @@ pub struct TrackerConfig {
     pub project: Option<String>,
     pub assignee: AssigneeFilter,
     /// Maintainer account name, email, or login on trackers where `repo.owner` does not identify the maintainer
-    /// (such as Linear workspaces or GitLab groups). Defaults to `repo.owner` when omitted.
+    /// (such as Linear workspaces or GitLab groups). Required on Linear; defaults to `repo.owner` elsewhere.
     pub maintainer: Option<String>,
     pub states: LinearStates,
 }
 
 impl TrackerConfig {
     /// Returns the configured maintainer identifier, falling back to `repo.owner`.
+    ///
+    /// Linear projects must set `maintainer`: the daemon refuses to run them otherwise (see [`Self::missing_required_maintainer`]).
     #[must_use]
     pub fn effective_maintainer<'a>(&'a self, repo: &'a RepoId) -> &'a str {
         self.maintainer.as_deref().unwrap_or(&repo.owner)
+    }
+
+    /// Returns whether this is a Linear tracker without `maintainer`, which the daemon refuses to run, since only the
+    /// maintainer's moves to ready stand.
+    #[must_use]
+    pub fn missing_required_maintainer(&self) -> bool {
+        self.kind == TrackerKind::Linear && self.maintainer.is_none()
     }
 }
 
@@ -1175,7 +1191,6 @@ shared_target_dir = false
 
         assert!(ProjectConfig::parse(&format!("{linear}project = \"\"")).is_err());
         assert!(ProjectConfig::parse(&format!("{linear}project = \"  \"")).is_err());
-        assert!(ProjectConfig::parse(&format!("{linear}assignee = \"viewer\"")).is_err());
         assert!(ProjectConfig::parse(&format!("{linear}assignee = \"nobody\"")).is_err());
     }
 
@@ -1187,6 +1202,32 @@ shared_target_dir = false
             assert!(ProjectConfig::parse(&format!("{tracker}assignee = \"any\"")).is_err(), "{kind} assignee");
         }
         assert!(ProjectConfig::parse("[tracker]\nassignee = \"viewer_or_null\"").is_err(), "default github kind");
+        assert!(ProjectConfig::parse("[tracker]\nassignee = \"viewer\"").is_err(), "default github kind viewer");
+    }
+
+    #[test]
+    fn linear_tracker_reads_the_viewer_assignee_filter() {
+        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nassignee = \"viewer\"";
+
+        assert_eq!(ProjectConfig::parse(manifest).expect("viewer").tracker.assignee, AssigneeFilter::Viewer);
+    }
+
+    #[test]
+    fn a_linear_tracker_without_a_maintainer_misses_its_required_maintainer() {
+        let tracker = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker;
+
+        assert!(tracker.missing_required_maintainer());
+    }
+
+    #[test]
+    fn a_named_linear_maintainer_or_another_tracker_kind_misses_nothing() {
+        let named = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"";
+        let manifests = [named, "[tracker]\nkind = \"github\"", "[tracker]\nkind = \"gitlab\""];
+
+        for manifest in manifests {
+            let tracker = ProjectConfig::parse(manifest).expect("manifest").tracker;
+            assert!(!tracker.missing_required_maintainer(), "{manifest}");
+        }
     }
 
     #[test]

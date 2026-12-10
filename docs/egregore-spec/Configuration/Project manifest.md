@@ -32,9 +32,9 @@ kind = "github" # "github" | "gitlab" | "linear"
 # not_ready_state = "Todo"      # failed triage, with a comment saying why
 # closed_state = "Done"         # completed or closed
 # The five states must all differ.
-# maintainer = "austin@example.com" # optional: the maintainer's login, Linear email, or Linear name. Defaults to the repository owner. Only the maintainer's moves to ready stand.
+# maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Required when kind = "linear": without it, `egregore run` refuses to start and `egregore diagnose` fails. Elsewhere it defaults to the repository owner.
 # project = "Factory"           # optional: only issues in this Linear project, looked up by name
-# assignee = "viewer_or_null"   # optional: "any" (the default) | "viewer_or_null" (assigned to the credentials' user or to nobody)
+# assignee = "viewer"           # optional: "any" (the default) | "viewer" (assigned to the credentials' user only) | "viewer_or_null" (assigned to the credentials' user or to nobody)
 
 [classifier]
 # Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.

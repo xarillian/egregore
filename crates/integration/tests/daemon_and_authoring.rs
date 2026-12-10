@@ -443,20 +443,111 @@ struct LinearPass {
     messages: Vec<String>,
 }
 
-/// Runs one daemon pass over OPS-7, which sits in `Agent Queue` after `moved_by` moved it there from `Todo`.
+impl LinearPass {
+    fn requests_naming(&self, needle: &str) -> Vec<&str> {
+        self.linear_requests.iter().map(|r| r.body.as_str()).filter(|body| body.contains(needle)).collect()
+    }
+}
+
+const LINEAR_VIEWER_ID: &str = "user-viewer";
+const LINEAR_MAINTAINER: &str =
+    "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"\n";
+
+/// One issue sitting in `Agent Queue` on the fake team, moved there from `Todo` by `moved_by` (an `actor` or
+/// `botActor`).
+struct ReadyIssue {
+    number: u32,
+    assignee: Option<&'static str>,
+    moved_by: serde_json::Value,
+}
+
+impl ReadyIssue {
+    fn identifier(&self) -> String {
+        format!("OPS-{}", self.number)
+    }
+
+    fn history(&self) -> serde_json::Value {
+        serde_json::json!({ "nodes": [{
+            "createdAt": "2026-12-03T00:00:00Z",
+            "fromState": { "name": "Todo" },
+            "toState": { "name": "Agent Queue" },
+            "actor": self.moved_by.get("actor"),
+            "botActor": self.moved_by.get("botActor")
+        }] })
+    }
+
+    /// Answers the team listing the way Linear does, leaving the issue out when the filter's assignee clauses exclude it.
+    fn listing(&self, req: &support::RecordedRequest) -> serde_json::Value {
+        let body: serde_json::Value = serde_json::from_str(&req.body).unwrap_or(serde_json::Value::Null);
+        let listed = passes_assignee_filter(&body["variables"]["filter"], self.assignee);
+        let nodes: Vec<serde_json::Value> = listed
+            .then(|| {
+                serde_json::json!({
+                    "identifier": self.identifier(),
+                    "title": "Ready work",
+                    "priority": 2,
+                    "createdAt": "2026-12-02T00:00:00Z",
+                    "branchName": format!("ops-{}-ready-work", self.number),
+                    "state": { "name": "Agent Queue" },
+                    "labels": { "nodes": [] },
+                    "inverseRelations": { "nodes": [] },
+                    "history": self.history()
+                })
+            })
+            .into_iter()
+            .collect();
+        serde_json::json!({ "issues": { "nodes": nodes } })
+    }
+
+    fn fetched(&self) -> serde_json::Value {
+        serde_json::json!({ "issue": {
+            "id": format!("uuid-ops-{}", self.number),
+            "identifier": self.identifier(),
+            "title": "Ready work",
+            "description": "Bounded work.",
+            "state": { "name": "Agent Queue" },
+            "assignee": self.assignee.map(|id| serde_json::json!({ "id": id })),
+            "labels": { "nodes": [] },
+            "comments": { "nodes": [] },
+            "inverseRelations": { "nodes": [] },
+            "history": self.history(),
+            "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
+                { "id": "st-todo", "name": "Todo", "type": "unstarted" },
+                { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" },
+                { "id": "st-in-progress", "name": "In Progress", "type": "started" }
+            ] } }
+        } })
+    }
+}
+
+/// Applies an `IssueFilter`'s assignee clauses (`assignee` and `or`) to an issue's assignee.
+fn passes_assignee_filter(filter: &serde_json::Value, assignee: Option<&str>) -> bool {
+    let own = filter.get("assignee").is_none_or(|clause| matches_assignee(clause, assignee));
+    let either = filter
+        .get("or")
+        .and_then(serde_json::Value::as_array)
+        .is_none_or(|clauses| clauses.iter().any(|clause| passes_assignee_filter(clause, assignee)));
+    own && either
+}
+
+fn matches_assignee(clause: &serde_json::Value, assignee: Option<&str>) -> bool {
+    if clause["null"] == serde_json::json!(true) {
+        return assignee.is_none();
+    }
+    clause["isMe"]["eq"] == serde_json::json!(true) && assignee == Some(LINEAR_VIEWER_ID)
+}
+
+/// Runs one daemon pass over a Linear team holding only `issue`, under a manifest whose `[tracker]` table is `tracker`.
 fn linear_pass(
     name: &str,
-    moved_by: &serde_json::Value,
+    tracker: &str,
+    issue: ReadyIssue,
 ) -> std::result::Result<LinearPass, Box<dyn std::error::Error>> {
     let origin_bare = TempRepo::new(&format!("{name}-origin"))?;
     origin_bare.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
     let work = TempRepo::new(name)?;
     write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
-    work.write(
-        ".agents/egregore.toml",
-        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"\n",
-    )
-    ?;
+    work.write(".agents/egregore.toml", &format!("default_branch = \"main\"\n\n{tracker}"))?;
     work.init_git_with_base("main")?;
     work.git(&["remote", "add", "origin", &origin_bare.path.display().to_string()])?;
     work.git(&["push", "--quiet", "-u", "origin", "main"])?;
@@ -480,47 +571,17 @@ fn linear_pass(
         _ => (404, "{}".to_owned()),
     }
     })?;
-    let history = serde_json::json!({ "nodes": [{
-        "createdAt": "2026-12-03T00:00:00Z",
-        "fromState": { "name": "Todo" },
-        "toState": { "name": "Agent Queue" },
-        "actor": moved_by.get("actor"),
-        "botActor": moved_by.get("botActor")
-    }] });
     let linear_server = MockServer::start(move |req| {
         let data = if req.body.contains("issueUpdate") {
             serde_json::json!({ "issueUpdate": { "success": true } })
         } else if req.body.contains("commentCreate") {
             serde_json::json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("issues(first") {
-            serde_json::json!({ "issues": { "nodes": [{
-                "identifier": "OPS-7",
-                "title": "Ready work",
-                "priority": 2,
-                "createdAt": "2026-12-02T00:00:00Z",
-                "branchName": "ops-7-ready-work",
-                "state": { "name": "Agent Queue" },
-                "labels": { "nodes": [] },
-                "inverseRelations": { "nodes": [] },
-                "history": history
-            }] } })
+            issue.listing(req)
+        } else if req.body.contains("viewer {") {
+            serde_json::json!({ "viewer": { "id": LINEAR_VIEWER_ID } })
         } else {
-            serde_json::json!({ "issue": {
-                "id": "uuid-ops-7",
-                "identifier": "OPS-7",
-                "title": "Ready work",
-                "description": "Bounded work.",
-                "state": { "name": "Agent Queue" },
-                "labels": { "nodes": [] },
-                "comments": { "nodes": [] },
-                "inverseRelations": { "nodes": [] },
-                "history": history,
-                "team": { "id": "team-ops", "key": "OPS", "states": { "nodes": [
-                    { "id": "st-todo", "name": "Todo", "type": "unstarted" },
-                    { "id": "st-agent-queue", "name": "Agent Queue", "type": "unstarted" },
-                    { "id": "st-in-progress", "name": "In Progress", "type": "started" }
-                ] } }
-            } })
+            issue.fetched()
         };
         (200, serde_json::json!({ "data": data }).to_string())
     })?;
@@ -571,16 +632,18 @@ fn linear_pass(
 #[test]
 fn daemon_pass_launches_a_linear_issue_the_maintainer_moved_to_ready_and_claims_it() {
     let maintainer = serde_json::json!({ "actor": { "name": "Austin", "email": "austin@example.com" } });
+    let issue = ReadyIssue { number: 7, assignee: None, moved_by: maintainer };
 
-    let pass = linear_pass("daemon-linear", &maintainer).expect("linear pass");
+    let pass = linear_pass("daemon-linear", LINEAR_MAINTAINER, issue).expect("linear pass");
 
     let repo = RepoId::parse("acme/billing").expect("repo");
     assert_eq!(pass.launched, vec![(IssueId::Linear("OPS-7".to_owned()), repo)]);
-    let listed = pass.linear_requests.iter().find(|r| r.body.contains("issues(first")).expect("ready list query");
-    assert!(listed.body.contains("Agent Queue"), "lists the ready state: {}", listed.body);
-    let claim = pass.linear_requests.iter().find(|r| r.body.contains("issueUpdate")).expect("claim");
-    assert!(claim.body.contains("st-in-progress"), "claims into the claimed state: {}", claim.body);
-    assert!(!pass.linear_requests.iter().any(|r| r.body.contains("commentCreate")));
+    let listed = pass.requests_naming("issues(first");
+    assert!(listed.iter().any(|body| body.contains("Agent Queue")), "lists the ready state: {listed:?}");
+    let claim = pass.requests_naming("issueUpdate");
+    assert_eq!(claim.len(), 1, "{claim:?}");
+    assert!(claim[0].contains("st-in-progress"), "claims into the claimed state: {}", claim[0]);
+    assert!(pass.requests_naming("commentCreate").is_empty());
     let launch =
         pass.messages.iter().find(|m| m.starts_with("Launched acme/billing OPS-7 \"Ready work\"")).expect("launch");
     assert!(launch.contains("in terminal t5q (rdywk-2)"), "a live terminal already holds rdywk: {launch}");
@@ -590,16 +653,16 @@ fn daemon_pass_launches_a_linear_issue_the_maintainer_moved_to_ready_and_claims_
 #[test]
 fn daemon_pass_reverts_a_linear_issue_the_agent_moved_to_ready_and_launches_nothing() {
     let agent = serde_json::json!({ "botActor": { "name": "egregore-servitor", "type": "oauthClient" } });
+    let issue = ReadyIssue { number: 7, assignee: None, moved_by: agent };
 
-    let pass = linear_pass("daemon-linear-agent", &agent).expect("linear pass");
+    let pass = linear_pass("daemon-linear-agent", LINEAR_MAINTAINER, issue).expect("linear pass");
 
     assert!(pass.launched.is_empty(), "{:?}", pass.launched);
-    let updates: Vec<&str> =
-        pass.linear_requests.iter().filter(|r| r.body.contains("issueUpdate")).map(|r| r.body.as_str()).collect();
+    let updates = pass.requests_naming("issueUpdate");
     assert_eq!(updates.len(), 1, "{updates:?}");
     assert!(updates[0].contains("st-todo"), "moves back to the previous state: {}", updates[0]);
-    let comment = pass.linear_requests.iter().find(|r| r.body.contains("commentCreate")).expect("revert comment");
-    assert!(comment.body.contains("egregore-servitor[bot]"), "{}", comment.body);
+    let comments = pass.requests_naming("commentCreate");
+    assert!(comments.iter().any(|body| body.contains("egregore-servitor[bot]")), "{comments:?}");
     assert!(
         pass.messages.iter().any(|m| m
             == "Reverted acme/billing OPS-7 to under-specified because egregore-servitor[bot], not the maintainer, \
@@ -607,6 +670,69 @@ fn daemon_pass_reverts_a_linear_issue_the_agent_moved_to_ready_and_launches_noth
         "{:?}",
         pass.messages
     );
+}
+
+fn viewer_only() -> String {
+    format!("{LINEAR_MAINTAINER}assignee = \"viewer\"\n")
+}
+
+fn colleague() -> serde_json::Value {
+    serde_json::json!({ "actor": { "name": "Colleague", "email": "colleague@example.com" } })
+}
+
+#[test]
+fn daemon_pass_leaves_alone_an_unassigned_issue_a_colleague_moved_to_ready_under_the_viewer_filter() {
+    let issue = ReadyIssue { number: 8, assignee: None, moved_by: colleague() };
+
+    let pass = linear_pass("linear-viewer-unassigned", &viewer_only(), issue).expect("linear pass");
+
+    let listings = pass.requests_naming("issues(first");
+    assert!(!listings.is_empty(), "the pass lists the team");
+    let filters: Vec<serde_json::Value> = listings
+        .iter()
+        .map(|body| {
+            serde_json::from_str::<serde_json::Value>(body)
+                .map_or(serde_json::Value::Null, |v| v["variables"]["filter"].clone())
+        })
+        .collect();
+    assert!(
+        filters.iter().all(|f| f["assignee"] == serde_json::json!({ "isMe": { "eq": true } }) && f.get("or").is_none()),
+        "{filters:?}"
+    );
+    assert!(pass.launched.is_empty(), "{:?}", pass.launched);
+    assert!(pass.requests_naming("issueUpdate").is_empty(), "no claim or revert");
+    assert!(pass.requests_naming("commentCreate").is_empty(), "no revert comment");
+    assert!(pass.requests_naming("OPS-8").is_empty() && pass.requests_naming("uuid-ops-8").is_empty(), "never fetched");
+    assert!(!pass.messages.iter().any(|m| m.contains("OPS-8")), "{:?}", pass.messages);
+}
+
+#[test]
+fn daemon_pass_claims_the_viewers_issue_the_maintainer_moved_to_ready_under_the_viewer_filter() {
+    let maintainer = serde_json::json!({ "actor": { "name": "Austin", "email": "austin@example.com" } });
+    let issue = ReadyIssue { number: 9, assignee: Some(LINEAR_VIEWER_ID), moved_by: maintainer };
+
+    let pass = linear_pass("linear-viewer-own", &viewer_only(), issue).expect("linear pass");
+
+    let repo = RepoId::parse("acme/billing").expect("repo");
+    assert_eq!(pass.launched, vec![(IssueId::Linear("OPS-9".to_owned()), repo)]);
+    let updates = pass.requests_naming("issueUpdate");
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert!(updates[0].contains("st-in-progress"), "claims into the claimed state: {}", updates[0]);
+    assert!(pass.requests_naming("commentCreate").is_empty());
+}
+
+#[test]
+fn daemon_pass_reverts_the_viewers_issue_a_colleague_moved_to_ready_under_the_viewer_filter() {
+    let issue = ReadyIssue { number: 9, assignee: Some(LINEAR_VIEWER_ID), moved_by: colleague() };
+
+    let pass = linear_pass("linear-viewer-reverted", &viewer_only(), issue).expect("linear pass");
+
+    assert!(pass.launched.is_empty(), "{:?}", pass.launched);
+    let updates = pass.requests_naming("issueUpdate");
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert!(updates[0].contains("st-todo"), "moves back to the previous state: {}", updates[0]);
+    assert_eq!(pass.requests_naming("commentCreate").len(), 1);
+    assert!(pass.messages.iter().any(|m| m.starts_with("Reverted acme/billing OPS-9")), "{:?}", pass.messages);
 }
 
 #[test]
