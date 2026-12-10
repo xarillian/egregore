@@ -24,11 +24,14 @@ use usage_limit::{looks_rate_limited, usage_limit_on_screen};
 mod app;
 mod child;
 mod harness;
+mod mods;
+mod panes;
 mod secret_hook;
 mod usage_limit;
 
 pub use child::ChildSpec;
 pub use harness::{AgentIdentityConfig, GitHubAppLaunchIdentity, default_gh_config_dir};
+pub use mods::{app_home, install_mod};
 pub use secret_hook::SecretGuard;
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -545,9 +548,13 @@ mod tests {
         }
     }
 
+    fn tab(id: &str, name: &str) -> AppTab {
+        serde_json::from_value(serde_json::json!({ "id": id, "name": name })).expect("tab")
+    }
+
     #[test]
     fn only_an_agent_whose_listed_tab_has_a_positional_name_is_pending() {
-        let tabs = [AppTab { id: "tb-a".to_owned(), name: "3".to_owned() }];
+        let tabs = [tab("tb-a", "3")];
         let agent = [("egregore.harness", "claude"), ("herdr.tab", "tb-a")];
 
         assert_eq!(unnamed_agent_tab(&terminal(&agent, Some("fxbg")), &tabs), Some(("tb-a", "fxbg")));
@@ -557,7 +564,7 @@ mod tests {
             unnamed_agent_tab(&terminal(&[("egregore.harness", "claude"), ("herdr.tab", "tb-b")], Some("x")), &tabs),
             None
         );
-        let named = [AppTab { id: "tb-a".to_owned(), name: "fix login".to_owned() }];
+        let named = [tab("tb-a", "fix login")];
         assert_eq!(unnamed_agent_tab(&terminal(&agent, Some("fxbg")), &named), None);
     }
 

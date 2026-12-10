@@ -16,11 +16,14 @@ use egregore_domain::ports::{
 };
 
 use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy};
-use crate::decisions::answer_decision;
+use crate::decisions::{answer_decision, channel_reply};
 
 const DEMIURGE_PROMPT_TEMPLATE: &str = include_str!("demiurge_prompt.md");
 
 const DEMIURGE_WATCH_PROMPT: &str = include_str!("demiurge_watch_prompt.md").trim_ascii_end();
+
+/// Stands in for the log's path in the watch prompt when the daemon writes no `daemon.log`.
+const UNKNOWN_LOG_PATH: &str = "daemon.log";
 
 /// Instruction appended to servitor prompts and hand-overs while a demiurge terminal is live.
 pub(crate) const DEMIURGE_REPORT_INSTRUCTION: &str = include_str!("demiurge_report_instruction.md").trim_ascii_end();
@@ -191,7 +194,9 @@ pub fn prompt_demiurge_watch(
     if deps.check(None, "read demiurge watch", deps.ledger.is_effect_applied(&key))? {
         return Ok(());
     }
-    if let Err(err) = deps.launcher.send(address, DEMIURGE_WATCH_PROMPT) {
+    let since = previous_watch_at(deps, address, launched_at)?;
+    let prompt = render_watch_prompt(&deps.log.local_time(since), deps.log.path());
+    if let Err(err) = deps.launcher.send(address, &prompt) {
         return deps.log.record(&DaemonEvent::CallFailed {
             repo: None,
             call: "send demiurge watch prompt",
@@ -201,6 +206,22 @@ pub fn prompt_demiurge_watch(
     overlay.message_terminal(address);
     deps.check(None, "record demiurge watch", deps.ledger.record_effect(&key, now_epoch_secs))?;
     deps.log.record(&DaemonEvent::DemiurgeWatchPrompted { address, watch })
+}
+
+/// Returns when the daemon last sent the demiurge launched at `launched_at` a watch prompt, or its launch time before
+/// its first watch.
+fn previous_watch_at(deps: &DaemonDeps<'_>, address: &str, launched_at: u64) -> Result<u64> {
+    let any_watch = watch_key(address, launched_at, 0);
+    let watches =
+        deps.check(None, "read demiurge watches", deps.ledger.applied_effects(any_watch.kind, &any_watch.subject))?;
+    Ok(watches.iter().map(|watch| watch.applied_at).max().unwrap_or(launched_at))
+}
+
+/// Renders the watch prompt naming the time of the previous watch, `since`, and the `daemon.log` to read from then on.
+#[must_use]
+pub fn render_watch_prompt(since: &str, daemon_log: Option<&Path>) -> String {
+    let log = daemon_log.map_or_else(|| UNKNOWN_LOG_PATH.to_owned(), |path| path.display().to_string());
+    DEMIURGE_WATCH_PROMPT.replace("{{since}}", since).replace("{{daemon_log}}", &log)
 }
 
 /// Returns when the demiurge at `address` last launched, or records first sight as its launch and returns `None`.
@@ -303,7 +324,8 @@ pub fn poll_decision_replies(
                 continue;
             }
 
-            match answer_decision(deps.ledger, deps.launcher, decision_id, &answer_text, now_epoch_secs) {
+            let reply = channel_reply(decision, &answer_text);
+            match answer_decision(deps.ledger, deps.launcher, decision_id, reply, now_epoch_secs) {
                 Ok(_outcome) => {
                     answered_ids.insert(decision_id);
                     deps.log.record(&DaemonEvent::DecisionAnsweredFromChannel {
@@ -516,7 +538,9 @@ watch_minutes = 15
         }
 
         for watch_rule in [
-            "When the daemon sends you a watch prompt (every 15 minutes), read `daemon.log`",
+            "When the daemon sends you a watch prompt (every 15 minutes), read only what is new since the time it names",
+            "egregore decisions --since <time>",
+            "Never reread the whole log",
             "`egregore file` (no `--triage`)",
             "Unstick a servitor only for a mechanical fault",
             "When a servitor dies",
@@ -526,17 +550,22 @@ watch_minutes = 15
         }
 
         for decision_rule in [
-            "one decision at a time, oldest first",
+            "reach the operator in the Herdr panes beside you",
+            "Never present a pending decision in chat",
+            "egregore ask <issue> --question ... --why ...",
             "egregore answer <id>",
             "cite that decision's ID",
+            "never answer an approval request",
             "egregore decisions record <issue>",
             "Give the operator enough to decide without opening anything else",
             "Scale the brief to the stakes",
-            "one line per decision naming its issue, its question, and what it blocks",
         ] {
             assert!(prompt.contains(decision_rule), "{prompt}");
         }
-        for brief_part in ["The question", "Why now", "Background", "Options", "Stakes", "Recommendations"] {
+        for chat_presentation in ["one decision at a time", "list what is still pending"] {
+            assert!(!prompt.contains(chat_presentation), "decisions live in the panes, not in chat: {prompt}");
+        }
+        for brief_part in ["The question", "Why now", "Options", "Recommendation", "Background"] {
             assert!(prompt.contains(&format!("  - **{brief_part}:**")), "{prompt}");
         }
 
