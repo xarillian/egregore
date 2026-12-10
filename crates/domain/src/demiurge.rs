@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::daemon::effect::EffectKey;
 use crate::error::{Error, Result};
 use crate::labels::Priority;
 use crate::ports::TerminalInfo;
@@ -25,6 +26,12 @@ pub const DEFAULT_SPEC_REVIEW_MINUTES: u64 = 15;
 
 /// Default interval in minutes between demiurge factory watch passes.
 pub const DEFAULT_WATCH_MINUTES: u64 = 15;
+
+/// Effect kind recording when a demiurge terminal launched, or when the daemon first saw it.
+pub const DEMIURGE_LAUNCH: &str = "demiurge-launch";
+
+/// Effect kind recording a watch prompt the daemon sent the demiurge.
+const DEMIURGE_WATCH: &str = "demiurge-watch";
 
 /// Single model entry in `[demiurge.models.<harness>]`, either a bare model name or `{ model, mode }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -236,6 +243,36 @@ pub fn is_demiurge_terminal(terminal: &TerminalInfo) -> bool {
         || terminal.labels.get(DEMIURGE_ROLE_LABEL).map(String::as_str) == Some(DEMIURGE_ROLE_VALUE)
 }
 
+/// Returns the key recording that the demiurge at `address` launched at `launched_at`.
+#[must_use]
+pub fn launch_key(address: &str, launched_at: u64) -> EffectKey {
+    EffectKey { kind: DEMIURGE_LAUNCH, subject: address.to_owned(), event: format!("launched at {launched_at}") }
+}
+
+/// Returns the key recording watch prompt `watch` to the demiurge at `address` launched at `launched_at`.
+///
+/// The launch time is part of the subject because Herdr may hand a later demiurge the same address, and an earlier
+/// launch's watches must not count against it.
+#[must_use]
+pub fn watch_key(address: &str, launched_at: u64, watch: u64) -> EffectKey {
+    EffectKey {
+        kind: DEMIURGE_WATCH,
+        subject: format!("{address} launched at {launched_at}"),
+        event: format!("watch {watch}"),
+    }
+}
+
+/// Returns the number of the latest watch boundary (`launched_at + k * watch_minutes * 60`, `k >= 1`) at or before
+/// `now`, or `None` before the first one.
+///
+/// Missed boundaries collapse into the latest, so a daemon that was down sends one watch prompt instead of a burst.
+#[must_use]
+pub fn due_watch(launched_at: u64, now: u64, watch_minutes: u64) -> Option<u64> {
+    let elapsed = now.checked_sub(launched_at)?;
+    let watch = elapsed.checked_div(watch_minutes.saturating_mul(60))?;
+    (watch > 0).then_some(watch)
+}
+
 fn default_review_passes() -> Vec<String> {
     vec!["/simplify".to_owned(), "/code-review medium".to_owned()]
 }
@@ -262,8 +299,34 @@ mod tests {
 
     use super::{
         DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME, DemiurgeConfig, DemiurgeModelCandidate,
-        is_demiurge_terminal,
+        due_watch, is_demiurge_terminal, watch_key,
     };
+
+    #[test]
+    fn no_watch_is_due_before_the_first_interval_after_launch() {
+        assert_eq!(due_watch(1_000, 1_899, 15), None);
+        assert_eq!(due_watch(1_000, 999, 15), None);
+    }
+
+    #[test]
+    fn the_first_watch_falls_due_exactly_one_interval_after_launch() {
+        assert_eq!(due_watch(1_000, 1_900, 15), Some(1));
+    }
+
+    #[test]
+    fn missed_watches_collapse_into_the_latest_one() {
+        assert_eq!(due_watch(1_000, 1_000 + 2_250, 15), Some(2));
+    }
+
+    #[test]
+    fn a_zero_interval_never_falls_due() {
+        assert_eq!(due_watch(1_000, 5_000, 0), None);
+    }
+
+    #[test]
+    fn a_relaunch_at_the_same_address_starts_fresh_watch_keys() {
+        assert_ne!(watch_key("t-demiurge", 1_000, 1), watch_key("t-demiurge", 2_000, 1));
+    }
 
     fn parse(raw: &str) -> DemiurgeConfig {
         toml::from_str(raw).expect("valid demiurge config")
