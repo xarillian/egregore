@@ -58,6 +58,7 @@ export default class DecisionPane extends View {
       }
       this.loading = false;
       this.loaded = true;
+      this.quietUntil = Date.now() + SETTLE_MS;
       cx.notify();
       if (this.stale) { this.stale = false; this.refresh(cx); }
     });
@@ -76,7 +77,9 @@ export default class DecisionPane extends View {
   }
 
   // Watches the ledger's folder and refreshes once writes settle, so an answer from the terminal or the demiurge
-  // shows here without waiting for the next tick.
+  // shows here without waiting for the next tick. A pane's own load opens the ledger, which touches the folder too, so
+  // shared-memory files and changes during or just after a load are ignored; otherwise the panes would refresh each other
+  // forever.
   watch(dir, cx) {
     if (!dir || this.watching === dir) return;
     this.watching = dir;
@@ -84,8 +87,12 @@ export default class DecisionPane extends View {
       while (this.watching === dir) {
         this.pendingWatch = watchFolder(dir);
         const paths = await this.pendingWatch;
-        if (!paths.length) return;
-        if (this.settling) continue;
+        if (!paths.length) {
+          if (this.watching === dir) this.watching = null;
+          return;
+        }
+        const written = paths.some((path) => !path.endsWith("-shm"));
+        if (!written || this.settling || this.loading || Date.now() < (this.quietUntil ?? 0)) continue;
         this.settling = true;
         cx.timer.after(SETTLE_MS, (cx) => { this.settling = false; this.refresh(cx); });
       }

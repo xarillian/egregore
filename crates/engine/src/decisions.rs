@@ -39,6 +39,23 @@ pub enum Reply<'a> {
     Verdict { approve: bool, note: &'a str },
 }
 
+/// Reads a reply written in a chat channel. On an approval request, a reply that opens with "approve" or "refuse"
+/// (any case, past tense too) is that verdict, with the rest as its note; any other reply stays text, which
+/// [`answer_text`] refuses for an approval.
+#[must_use]
+pub fn channel_reply<'a>(decision: &DecisionRecord, text: &'a str) -> Reply<'a> {
+    let text = text.trim();
+    if !decision.is_approval() {
+        return Reply::Text(text);
+    }
+    let (word, note) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    match word.trim_end_matches(['.', ',', ':', '!']).to_lowercase().as_str() {
+        "approve" | "approved" => Reply::Verdict { approve: true, note: note.trim() },
+        "refuse" | "refused" => Reply::Verdict { approve: false, note: note.trim() },
+        _ => Reply::Text(text),
+    }
+}
+
 /// Options every approval request offers.
 const APPROVAL_OPTIONS: [&str; 2] = ["Approve", "Refuse"];
 
@@ -427,8 +444,8 @@ pub fn decision_history(decisions: Vec<DecisionRecord>, find: Option<&str>) -> V
 }
 
 fn history_matches(decision: &DecisionRecord, query: &str) -> bool {
-    if let Ok(number) = query.trim_start_matches('#').parse::<u64>() {
-        return decision.id == number;
+    if query.trim_start_matches('#').parse::<u64>().is_ok_and(|number| decision.id == number) {
+        return true;
     }
     let answer = decision.answer.as_ref().map_or("", |a| a.text.as_str());
     let haystack = format!("{} {answer}", decision.question).to_lowercase();
@@ -500,7 +517,8 @@ mod tests {
 
     use super::{
         AskRequest, RecordDecisionRequest, Reply, answer_decision, ask_decision, ask_decision_and_notify,
-        decision_history, decisions_since, format_decision_detail, format_decision_list, record_answered_decision,
+        channel_reply, decision_history, decisions_since, format_decision_detail, format_decision_list,
+        record_answered_decision,
     };
 
     #[derive(Default)]
@@ -1033,6 +1051,21 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_reply_to_an_approval_opening_with_a_verdict_is_that_verdict() {
+        let mut approval = pending(5, "Approve changes to 1 file?", 10);
+        approval.files = vec![RequestedFile { path: ".agents/guardrails".to_owned(), reason: "Guard mods".to_owned() }];
+        let question = pending(6, "Which port?", 20);
+
+        assert_eq!(
+            channel_reply(&approval, "Approve. only the pickup table"),
+            Reply::Verdict { approve: true, note: "only the pickup table" }
+        );
+        assert_eq!(channel_reply(&approval, "refused"), Reply::Verdict { approve: false, note: "" });
+        assert_eq!(channel_reply(&approval, "maybe later"), Reply::Text("maybe later"));
+        assert_eq!(channel_reply(&question, "approve"), Reply::Text("approve"));
+    }
+
+    #[test]
     fn history_lists_answered_decisions_newest_answer_first() {
         let decisions = vec![
             answered(1, "Which store?", 10, "SQLite", 300),
@@ -1053,12 +1086,14 @@ mod tests {
                 answered(1, "Which store?", 10, "SQLite in the data dir", 300),
                 answered(12, "One pane mod or three?", 30, "One mod", 500),
                 answered(13, "Keep the badge?", 40, "Drop it", 400),
+                answered(14, "What does a missing pane return?", 50, "A 404 page", 200),
             ]
         };
         let ids = |find: &str| decision_history(decisions(), Some(find)).iter().map(|d| d.id).collect::<Vec<_>>();
 
         assert_eq!(ids("#12"), [12]);
         assert_eq!(ids("13"), [13]);
+        assert_eq!(ids("404"), [14]);
         assert_eq!(ids("PANE three"), [12]);
         assert_eq!(ids("sqlite data"), [1]);
         assert_eq!(ids("pane sqlite"), Vec::<u64>::new());

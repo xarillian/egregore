@@ -32,7 +32,7 @@ impl HerdrAdapter {
         for view in PaneView::ALL {
             let remembered = ledger.applied_effects(PANE_EFFECT, view.key())?.into_iter().max_by_key(|e| e.applied_at);
             if let Some(effect) = remembered
-                && self.app.rename_pane(&effect.event, view.title()).is_ok()
+                && self.still_open(&effect.event, view)?
             {
                 panes.insert(view, effect.event);
             }
@@ -57,6 +57,16 @@ impl HerdrAdapter {
             self.app.focus_terminal(demiurge)?;
         }
         Ok(opened)
+    }
+
+    /// Checks that the window still has `pane` by renaming it to its title. Only the window's own answer that it has no
+    /// such pane counts as closed; any other failure is passed up, so a slow window never gets a second stack.
+    fn still_open(&self, pane: &str, view: PaneView) -> Result<bool> {
+        match self.app.rename_pane(pane, view.title()) {
+            Ok(()) => Ok(true),
+            Err(reason) if reason.contains(&format!("no pane \"{pane}\"")) => Ok(false),
+            Err(reason) => Err(Error::Config(reason)),
+        }
     }
 
     fn open_pane(

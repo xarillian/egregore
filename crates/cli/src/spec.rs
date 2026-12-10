@@ -101,7 +101,7 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     else {
         return print_pending(args.format, &ledger_path, &[]);
     };
-    let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| ProjectLinks::read(&p.path).ok()).collect();
+    let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| readable_project(&p.path)).collect();
     let trackers: Vec<(RepoId, TrackerKind)> =
         projects.iter().map(|p| (p.repo.clone(), p.config.tracker.kind)).collect();
     let ledger = open_ledger(Some(&ledger_path))?;
@@ -125,6 +125,18 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
         })
         .collect::<Vec<_>>();
     print_pending(args.format, &ledger_path, &views)
+}
+
+/// Reads a configured project's links, or warns that its spec reviews cannot be listed, so a moved checkout or a broken
+/// manifest never hides a running review window without a word.
+fn readable_project(path: &Path) -> Option<ProjectLinks> {
+    match ProjectLinks::read(path) {
+        Ok(project) => Some(project),
+        Err(err) => {
+            drop(writeln!(io::stderr().lock(), "warning: spec reviews of {} are not listed: {err}", path.display()));
+            None
+        }
+    }
 }
 
 /// Lists the labelled agents Herdr runs. With Herdr unreachable it warns and lists none, so the spec reviews still

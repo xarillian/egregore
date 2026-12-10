@@ -16,7 +16,7 @@ use egregore_domain::ports::{
 };
 
 use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy};
-use crate::decisions::{Reply, answer_decision};
+use crate::decisions::{answer_decision, channel_reply};
 
 const DEMIURGE_PROMPT_TEMPLATE: &str = include_str!("demiurge_prompt.md");
 
@@ -324,7 +324,8 @@ pub fn poll_decision_replies(
                 continue;
             }
 
-            match answer_decision(deps.ledger, deps.launcher, decision_id, Reply::Text(&answer_text), now_epoch_secs) {
+            let reply = channel_reply(decision, &answer_text);
+            match answer_decision(deps.ledger, deps.launcher, decision_id, reply, now_epoch_secs) {
                 Ok(_outcome) => {
                     answered_ids.insert(decision_id);
                     deps.log.record(&DaemonEvent::DecisionAnsweredFromChannel {

@@ -81,7 +81,7 @@ pub(crate) struct DecisionsArgs {
     #[arg(long)]
     since: Option<String>,
     /// Print the listing as text, or as JSON with links for the Herdr panes.
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text, global = true)]
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
     /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
     #[arg(long, global = true)]
@@ -104,6 +104,9 @@ enum DecisionsAction {
         /// Keep the decision with this number, or those whose question or answer holds every word.
         #[arg(long)]
         find: Option<String>,
+        /// Print the history as text, or as JSON with links for the Herdr panes.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
 }
 
@@ -225,8 +228,9 @@ fn requested_files(values: &[String], root: &Path) -> Result<Vec<RequestedFile>>
             let [path, reason] = pair else {
                 return Err(Error::Validation("--file takes a path and a reason".to_owned()));
             };
+            let path = path.trim();
             validate_requested_file(path, |path| root.join(path).is_dir())?;
-            Ok(RequestedFile { path: path.clone(), reason: reason.clone() })
+            Ok(RequestedFile { path: path.to_owned(), reason: reason.clone() })
         })
         .collect()
 }
@@ -273,16 +277,20 @@ fn issue_title(config: &ProjectConfig, repo: &RepoId, issue: &IssueId) -> Option
 pub(crate) fn handle_decisions(args: &DecisionsArgs) -> Result<ExitCode> {
     let ledger = open_ledger(args.ledger.as_deref())?;
     let now = now_epoch_secs();
-    let (decisions, none) = match &args.action {
+    let (decisions, none, format) = match &args.action {
         Some(DecisionsAction::Show { id }) => return show_decision(&ledger, *id, now),
         Some(DecisionsAction::Record(record)) => return record_decision(&ledger, record, now),
-        Some(DecisionsAction::History { find }) => {
+        Some(DecisionsAction::History { find, format }) => {
             let answered = decision_history(ledger.list_decisions(DecisionFilter::All)?, find.as_deref());
-            (answered, if find.is_some() { "No answered decision matches." } else { "No decisions answered." })
+            let none = if find.is_some() { "No answered decision matches." } else { "No decisions answered." };
+            (answered, none, *format)
         }
-        None => listed_decisions(&ledger, args)?,
+        None => {
+            let (listed, none) = listed_decisions(&ledger, args)?;
+            (listed, none, args.format)
+        }
     };
-    match args.format {
+    match format {
         OutputFormat::Json => print_json(args, &ledger, &decisions),
         OutputFormat::Text => print_list(&decisions, none, now),
     }
@@ -469,9 +477,7 @@ impl DecisionView {
 }
 
 /// Returns the link to the open pull or merge request on the decision's issue branch, looked up now since one may
-/// open after the question was asked.
-/// Links the open pull request on the asking agent's branch. An answered decision's card shows none, so it skips the
-/// lookup.
+/// open after the question was asked. An answered decision's card shows none, so it skips the lookup.
 fn open_pull_request_url(decision: &DecisionRecord, ledger: &dyn LedgerStore) -> Result<Option<String>> {
     if decision.answer.is_some() {
         return Ok(None);
