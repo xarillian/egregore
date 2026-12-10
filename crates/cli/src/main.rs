@@ -43,6 +43,7 @@ use egregore_domain::ports::{
     ClassifierBackend, CodeForge, DecisionReplyReader, IssueDraft, IssueId, IssueTracker, LedgerStore,
     PullRequestDraft, RepoId,
 };
+use egregore_domain::secret_guard::unchecked_refusal;
 use egregore_domain::triage::issue_rules::IssueType;
 use egregore_engine::authoring::{create_issue, create_pr};
 use egregore_engine::daemon::{
@@ -832,15 +833,26 @@ fn handle_hooks(
     file_arg: Option<&Path>,
     head_ref: &str,
 ) -> Result<ExitCode> {
-    // The secret guard reads its own payload, since a payload error here would exit 1, which harnesses treat as allow.
-    if event == HookEvent::Secrets {
-        return reply_hook(harness, event, secret_hook::secrets_verdict(harness, payload_arg));
-    }
+    let verdict = match hook_verdict(harness, event, payload_arg, file_arg, head_ref) {
+        // Harnesses run a tool call whose hook exits 1, so the secret guard refuses whatever went wrong.
+        Err(err) if event == HookEvent::Secrets => HookVerdict::Refuse(unchecked_refusal(&err.to_string())),
+        verdict => verdict?,
+    };
+    reply_hook(harness, event, verdict)
+}
+
+fn hook_verdict(
+    harness: HarnessKind,
+    event: HookEvent,
+    payload_arg: Option<String>,
+    file_arg: Option<&Path>,
+    head_ref: &str,
+) -> Result<HookVerdict> {
     let raw = match payload_arg {
         Some(arg) if !(event == HookEvent::CommitMsg && Path::new(&arg).is_file()) => arg,
         Some(path_str) if event == HookEvent::CommitMsg => {
             let msg = fs::read_to_string(path_str)?;
-            return reply_hook(harness, event, run_commit_msg(&msg));
+            return Ok(run_commit_msg(&msg));
         }
         None => {
             let mut buf = String::new();
@@ -893,10 +905,9 @@ fn handle_hooks(
                 run_stop(&directory)?
             }
         }
-        HookEvent::Secrets => secret_hook::secrets_verdict(harness, Some(raw)),
+        HookEvent::Secrets => secret_hook::secrets_verdict(harness, &payload),
     };
-
-    reply_hook(harness, event, verdict)
+    Ok(verdict)
 }
 
 fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> Result<ExitCode> {

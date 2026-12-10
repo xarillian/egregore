@@ -8,7 +8,8 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::{ScanFailure, SecretFinding, SecretScanner};
 use egregore_domain::secret_guard::{
-    ShellVerdict, ToolCall, check_shell_command, scanner_missing_refusal, secret_found_refusal, unchecked_refusal,
+    ShellVerdict, ToolCall, ToolInput, check_shell_command, scanner_missing_refusal, secret_found_refusal,
+    unchecked_refusal,
 };
 
 /// Decides whether `call` may run. `project` supplies `[forge].host` and `read_file` reads the files a command sends.
@@ -18,19 +19,19 @@ pub fn run_secrets(
     scanner: &dyn SecretScanner,
     read_file: impl Fn(&Path) -> io::Result<String>,
 ) -> HookVerdict {
-    let (writes_to_forge, files) = match &call.command {
-        Some(command) => {
+    let (writes_to_forge, files) = match &call.input {
+        ToolInput::Shell(command) => {
             let forge_host = project.and_then(|config| config.forge.host.as_deref());
             match check_shell_command(command, forge_host) {
                 ShellVerdict::Refuse(reason) => return HookVerdict::Refuse(reason),
                 ShellVerdict::Scan { writes_to_forge, files } => (writes_to_forge, files),
             }
         }
-        None => (false, Vec::new()),
+        ToolInput::Text(_) => (false, Vec::new()),
     };
     // Without a scanner only a forge-writing command is refused, so an agent on a machine without one can still work.
     let when_missing = writes_to_forge.then(|| HookVerdict::Refuse(scanner_missing_refusal()));
-    if let Some(refusal) = scan_refusal(scanner.scan(&call.text), &call.text_place(), when_missing.as_ref()) {
+    if let Some(refusal) = scan_refusal(scanner.scan(call.text()), &call.text_place(), when_missing.as_ref()) {
         return refusal;
     }
     for file in files {
@@ -76,7 +77,7 @@ mod tests {
 
     use egregore_domain::hooks::HookVerdict;
     use egregore_domain::ports::{ScanFailure, SecretFinding, SecretScanner};
-    use egregore_domain::secret_guard::{BETTERLEAKS_MISSING, ToolCall};
+    use egregore_domain::secret_guard::{BETTERLEAKS_MISSING, ToolCall, ToolInput};
 
     use super::run_secrets;
 
@@ -104,12 +105,7 @@ mod tests {
     }
 
     fn shell(command: &str) -> ToolCall {
-        ToolCall {
-            tool: "Bash".to_owned(),
-            command: Some(command.to_owned()),
-            text: command.to_owned(),
-            cwd: PathBuf::from("/wt"),
-        }
+        ToolCall { tool: "Bash".to_owned(), input: ToolInput::Shell(command.to_owned()), cwd: PathBuf::from("/wt") }
     }
 
     fn files(entries: &[(&str, &str)]) -> impl Fn(&Path) -> io::Result<String> {
@@ -177,8 +173,7 @@ mod tests {
     fn a_secret_in_a_write_call_is_refused() {
         let call = ToolCall {
             tool: "Write".to_owned(),
-            command: None,
-            text: format!("notes.md\n{MARKER}"),
+            input: ToolInput::Text(format!("notes.md\n{MARKER}")),
             cwd: PathBuf::from("/wt"),
         };
 

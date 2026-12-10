@@ -13,7 +13,7 @@ pub(super) fn exposed_credential_command(script: &Script) -> Option<&'static str
 }
 
 /// Returns which credential command `command` is, if it is one.
-pub(super) fn credential_command(command: &Command) -> Option<&'static str> {
+fn credential_command(command: &Command) -> Option<&'static str> {
     let argv: Vec<&str> = command.argv().iter().map(|word| word.text.as_str()).collect();
     match (command.program()?, argv.as_slice()) {
         ("egregore", [_, "token", ..]) => Some("egregore token"),
@@ -50,9 +50,14 @@ fn exposed_in_command(command: &Command) -> Option<&'static str> {
         return Some(name);
     }
     for assignment in &command.assignments {
-        let exposed = match assigned_credential_command(assignment) {
-            Some(credential) if !command.argv().is_empty() => exposed_in_substitutions(credential.substitutions()),
-            _ => exposed_in_substitutions(&assignment.substitutions),
+        let allowed = if is_allowed_credential_prefix(command, assignment) {
+            assigned_credential_command(assignment)
+        } else {
+            None
+        };
+        let exposed = match allowed {
+            Some(credential) => exposed_in_substitutions(credential.substitutions()),
+            None => exposed_in_substitutions(&assignment.substitutions),
         };
         if exposed.is_some() {
             return exposed;

@@ -24,12 +24,18 @@ const REFUSED: &str = "Refused by the secret guard";
 pub struct ToolCall {
     /// The harness's name for the tool, such as `Bash` or `Write`.
     pub tool: String,
-    /// The command line, when the tool runs a shell command.
-    pub command: Option<String>,
-    /// The text to scan: the command line of a shell call, or every string in any other tool's input.
-    pub text: String,
+    pub input: ToolInput,
     /// The agent's working directory, against which relative paths in the command resolve.
     pub cwd: PathBuf,
+}
+
+/// What a tool call carries, as the guard reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolInput {
+    /// A shell tool's command line.
+    Shell(String),
+    /// Every string in any other tool's input, one per line.
+    Text(String),
 }
 
 /// What the shell rules decided about a command before any scan.
@@ -65,21 +71,31 @@ impl ToolCall {
         };
         let tool = tool.and_then(Value::as_str).filter(|name| !name.is_empty()).ok_or("the payload names no tool")?;
         let input = input.unwrap_or(&Value::Null);
-        let command = if tool == shell_tool {
+        let input = if tool == shell_tool {
             let command = input.get(command_key).and_then(Value::as_str).ok_or("the shell call carries no command")?;
-            Some(command.to_owned())
+            ToolInput::Shell(command.to_owned())
         } else {
-            None
+            ToolInput::Text(string_leaves(input).join("\n"))
         };
-        let text = command.clone().unwrap_or_else(|| string_leaves(input).join("\n"));
         let cwd = cwd.and_then(Value::as_str).filter(|dir| !dir.is_empty()).unwrap_or(".");
-        Ok(Self { tool: tool.to_owned(), command, text, cwd: PathBuf::from(cwd) })
+        Ok(Self { tool: tool.to_owned(), input, cwd: PathBuf::from(cwd) })
+    }
+
+    /// Returns the text to scan: the command line of a shell call, or every string in any other tool's input.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match &self.input {
+            ToolInput::Shell(text) | ToolInput::Text(text) => text,
+        }
     }
 
     /// Names where in this call a secret was found, for a refusal.
     #[must_use]
     pub fn text_place(&self) -> String {
-        if self.command.is_some() { "the command text".to_owned() } else { format!("the `{}` input", self.tool) }
+        match self.input {
+            ToolInput::Shell(_) => "the command text".to_owned(),
+            ToolInput::Text(_) => format!("the `{}` input", self.tool),
+        }
     }
 }
 
@@ -152,7 +168,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{ShellVerdict, ToolCall, check_shell_command};
+    use super::{ShellVerdict, ToolCall, ToolInput, check_shell_command};
     use crate::hooks::HarnessKind;
 
     fn refusal(command: &str) -> String {
@@ -216,8 +232,7 @@ mod tests {
 
         let call = ToolCall::from_hook_payload(HarnessKind::Claude, &payload).expect("call");
 
-        assert_eq!(call.command.as_deref(), Some("ls"));
-        assert_eq!(call.text, "ls");
+        assert_eq!(call.input, ToolInput::Shell("ls".to_owned()));
         assert_eq!(call.cwd, PathBuf::from("/wt"));
         assert_eq!(call.text_place(), "the command text");
     }
@@ -228,8 +243,7 @@ mod tests {
 
         let call = ToolCall::from_hook_payload(HarnessKind::Claude, &payload).expect("call");
 
-        assert_eq!(call.command, None);
-        assert_eq!(call.text, "body\na.md");
+        assert_eq!(call.input, ToolInput::Text("body\na.md".to_owned()));
         assert_eq!(call.text_place(), "the `Write` input");
     }
 
@@ -239,7 +253,7 @@ mod tests {
 
         let call = ToolCall::from_hook_payload(HarnessKind::Antigravity, &payload).expect("call");
 
-        assert_eq!(call.command.as_deref(), Some("gh pr view"));
+        assert_eq!(call.input, ToolInput::Shell("gh pr view".to_owned()));
         assert_eq!(call.cwd, PathBuf::from("/ws"));
     }
 
@@ -248,8 +262,8 @@ mod tests {
         let payload = json!({"tool_name": "bash", "tool_input": {"command": "ls"}, "cwd": "/wt"});
 
         assert_eq!(
-            ToolCall::from_hook_payload(HarnessKind::Pi, &payload).expect("call").command.as_deref(),
-            Some("ls")
+            ToolCall::from_hook_payload(HarnessKind::Pi, &payload).expect("call").input,
+            ToolInput::Shell("ls".to_owned())
         );
     }
 

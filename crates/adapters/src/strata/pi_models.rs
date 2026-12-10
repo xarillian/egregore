@@ -5,7 +5,9 @@ use std::path::Path;
 
 use egregore_domain::error::{Error, Result};
 use egregore_domain::strata::StrataModel;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
+
+use crate::{read_json, write_atomically};
 
 /// What the server says about a model, in the terms pi's llama.cpp provider uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,19 +22,11 @@ pub(super) struct ServedModel {
 pub(super) fn register(path: &Path, entry: &StrataModel, served: ServedModel) -> Result<()> {
     // Write through a symlink, so a models.json kept in a dotfiles repository stays linked.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut config = read_config(&target)?;
+    let mut config = read_json(&target)?;
     let models = provider_models(&mut config, entry.provider()).ok_or_else(|| malformed(&target))?;
     models.retain(|model| model.get("id").and_then(Value::as_str) != Some(entry.served_id()));
     models.push(pi_model(entry, served));
     write_atomically(&target, &serde_json::to_string_pretty(&config).map_err(|err| malformed_by(&target, &err))?)
-}
-
-fn read_config(path: &Path) -> Result<Value> {
-    match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|err| malformed_by(path, &err)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
-        Err(err) => Err(err.into()),
-    }
 }
 
 /// Returns `providers.<provider>.models` in `config`, creating the missing levels, or `None` when one is not the
@@ -69,16 +63,6 @@ fn pi_model(entry: &StrataModel, served: ServedModel) -> Value {
         model["compat"]["thinkingFormat"] = json!("qwen-chat-template");
     }
     model
-}
-
-fn write_atomically(path: &Path, text: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let staged = path.with_extension("json.egregore-tmp");
-    fs::write(&staged, text)?;
-    fs::rename(&staged, path)?;
-    Ok(())
 }
 
 fn malformed(path: &Path) -> Error {

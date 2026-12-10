@@ -3,15 +3,14 @@
 
 use std::env;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use egregore_domain::error::{Error, Result};
 
-use super::harness::{shell_quote, write_if_changed};
-use crate::xdg_path;
+use super::harness::write_if_changed;
+use crate::{read_json, shell_quote, write_atomically, xdg_path};
 
 /// Pi extension that sends each tool call to the guard and blocks the call when the guard refuses or fails.
 const PI_EXTENSION: &str = include_str!("pi_secret_guard.ts");
@@ -45,8 +44,13 @@ impl SecretGuard {
     pub(super) fn claude_settings(&self) -> Map<String, Value> {
         let mut settings = Map::new();
         settings.insert("disableAllHooks".to_owned(), Value::Bool(false));
-        settings.insert("hooks".to_owned(), json!({ "PreToolUse": [self.matching_every_tool("*", "claude")] }));
+        settings.insert("hooks".to_owned(), json!({ "PreToolUse": [self.on_every_tool("claude")] }));
         settings
+    }
+
+    /// Installs the pi extension and returns the flags that load it and tell it which binary to run.
+    pub(super) fn install_for_pi(&self) -> Result<[String; 4]> {
+        Ok(self.pi_flags(&install_pi_extension()?))
     }
 
     /// Returns the pi flags that load the guard's extension from `extension` and tell it which binary to run.
@@ -61,17 +65,17 @@ impl SecretGuard {
     }
 
     fn antigravity_hook(&self) -> Value {
-        json!({ "enabled": true, "PreToolUse": [self.matching_every_tool("*", "antigravity")] })
+        json!({ "enabled": true, "PreToolUse": [self.on_every_tool("antigravity")] })
     }
 
-    fn matching_every_tool(&self, matcher: &str, harness: &str) -> Value {
+    fn on_every_tool(&self, harness: &str) -> Value {
         let command = format!("{} hook {harness} secrets", shell_quote(&self.bin.display().to_string()));
-        json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": command, "timeout": TIMEOUT_SECS }] })
+        json!({ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": TIMEOUT_SECS }] })
     }
 }
 
 /// Writes the pi guard extension under the state directory, unless the copy there already matches.
-pub(super) fn install_pi_extension() -> Result<PathBuf> {
+fn install_pi_extension() -> Result<PathBuf> {
     let path = xdg_path("XDG_STATE_HOME", &[".local", "state"], "pi/secret-guard.ts", "the pi secret guard extension")?;
     write_if_changed(&path, PI_EXTENSION)?;
     Ok(path)
@@ -90,41 +94,21 @@ fn antigravity_hooks_file() -> Result<PathBuf> {
 
 /// Sets `name` to `hook` in the JSON object at `path`, replacing the file in one rename, unless it already holds it.
 fn upsert_named_hook(path: &Path, name: &str, hook: &Value) -> Result<()> {
-    let mut hooks = read_hooks(path)?;
+    // Write through a symlink, so a hooks file kept in a dotfiles repository stays linked.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Value::Object(mut hooks) = read_json(&target)? else {
+        return Err(Error::Config(format!(
+            "{} is not a JSON object, so the secret guard cannot join it",
+            target.display()
+        )));
+    };
     if hooks.get(name) == Some(hook) {
         return Ok(());
     }
     hooks.insert(name.to_owned(), hook.clone());
     let text = serde_json::to_string_pretty(&Value::Object(hooks))
-        .map_err(|err| Error::Config(format!("cannot write {}: {err}", path.display())))?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let staged = path.with_extension("json.egregore-tmp");
-    fs::write(&staged, format!("{text}\n"))?;
-    fs::rename(&staged, path)?;
-    Ok(())
-}
-
-fn read_hooks(path: &Path) -> Result<Map<String, Value>> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(err) => return Err(err.into()),
-    };
-    if raw.trim().is_empty() {
-        return Ok(Map::new());
-    }
-    match serde_json::from_str(&raw) {
-        Ok(Value::Object(hooks)) => Ok(hooks),
-        Ok(_) => {
-            Err(Error::Config(format!("{} is not a JSON object, so the secret guard cannot join it", path.display())))
-        }
-        Err(err) => Err(Error::Config(format!(
-            "{} is not valid JSON, so the secret guard cannot join it: {err}",
-            path.display()
-        ))),
-    }
+        .map_err(|err| Error::Config(format!("cannot write {}: {err}", target.display())))?;
+    write_atomically(&target, &format!("{text}\n"))
 }
 
 #[cfg(test)]

@@ -41,6 +41,7 @@ pub(super) fn sent_files(script: &Script, project_host: Option<&str>) -> Vec<Str
         }
     }
     files.retain(|file| file != "-");
+    files.sort_unstable();
     files.dedup();
     files
 }
@@ -203,12 +204,12 @@ mod tests {
         assert_eq!(files("gh issue comment 1 --body-file b.md"), ["b.md"]);
         assert_eq!(files("gh pr create -F b.md"), ["b.md"]);
         assert_eq!(files("gh release create v1 --notes-file=n.md"), ["n.md"]);
-        assert_eq!(files("gh api repos/o/r/issues --input i.json -F body=@f.md -f title=t"), ["i.json", "f.md"]);
+        assert_eq!(files("gh api repos/o/r/issues --input i.json -F body=@f.md -f title=t"), ["f.md", "i.json"]);
         assert_eq!(files("glab mr create --description-file d.md"), ["d.md"]);
         assert_eq!(files("egregore resolve 3 --file c.md"), ["c.md"]);
         assert_eq!(
             files("curl https://api.github.com -d @d.json --data-binary @e.json -T u.bin -F 'a=@f.md;type=text/plain'"),
-            ["d.json", "e.json", "u.bin", "f.md"]
+            ["d.json", "e.json", "f.md", "u.bin"]
         );
         assert_eq!(files("http POST api.github.com/x @a.json b=@b.md c:=@c.json"), ["a.json", "b.md", "c.json"]);
     }

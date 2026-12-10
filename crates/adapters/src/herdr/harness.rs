@@ -8,9 +8,10 @@ use std::sync::Arc;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
 
-use super::secret_hook::{SecretGuard, install_pi_extension};
+use super::secret_hook::SecretGuard;
 use crate::git::egregore_credential_helper;
 use crate::github::GitHubAppTokenProvider;
+use crate::shell_quote;
 use crate::xdg_path;
 
 /// Credentials and environment isolation applied to spawned agent and demiurge terminals.
@@ -145,7 +146,7 @@ pub(super) fn agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
             guard.install_for_antigravity()?;
             Ok(antigravity_command(spec))
         }
-        "pi" => Ok(pi_command(spec, &install_pi_heading_extension()?, &guard.pi_flags(&install_pi_extension()?))),
+        "pi" => Ok(pi_command(spec, &install_pi_heading_extension()?, &guard.install_for_pi()?)),
         other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
     }
 }
@@ -159,9 +160,7 @@ pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec) -> Result<Vec<String>>
             guard.install_for_antigravity()?;
             Ok(antigravity_demiurge_command(spec))
         }
-        "pi" => {
-            Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?, &guard.pi_flags(&install_pi_extension()?)))
-        }
+        "pi" => Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?, &guard.install_for_pi()?)),
         other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
     }
 }
@@ -316,11 +315,6 @@ pub(super) fn write_if_changed(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// Quotes `text` as one POSIX shell word, so an issue title cannot run as shell code.
-pub(super) fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -332,9 +326,10 @@ mod tests {
     use super::{
         AgentIdentityConfig, DEMIURGE_WAIT_INSTRUCTION, GitHubAppLaunchIdentity, agent_command, antigravity_command,
         antigravity_demiurge_command, build_agent_command, claude_command, claude_demiurge_command, pi_command,
-        pi_demiurge_command, shell_quote, write_if_changed,
+        pi_demiurge_command, write_if_changed,
     };
     use crate::herdr::secret_hook::SecretGuard;
+    use crate::shell_quote;
 
     fn guard() -> SecretGuard {
         SecretGuard::at("/bin/egregore")

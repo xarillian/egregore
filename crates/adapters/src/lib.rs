@@ -71,6 +71,32 @@ pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, 
     Ok(path.join("egregore").join(leaf))
 }
 
+/// Quotes `text` as one POSIX shell word, so nothing in it runs as shell code.
+pub(crate) fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Reads the JSON at `path`, or an empty object when there is no file.
+pub(crate) fn read_json(path: &Path) -> Result<serde_json::Value> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|err| Error::Config(format!("{} is not valid JSON: {err}", path.display()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Object(serde_json::Map::new())),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Replaces the file at `path` with `text` in one rename, creating its directory.
+pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let staged = path.with_extension("json.egregore-tmp");
+    fs::write(&staged, text)?;
+    fs::rename(&staged, path)?;
+    Ok(())
+}
+
 /// Writes `value` as JSON to `path` atomically with mode `0600` on Unix so cached tokens stay private.
 pub(crate) fn write_private_json<T: Serialize>(path: &Path, value: &T, label: &str) -> Result<()> {
     if let Some(parent) = path.parent() {

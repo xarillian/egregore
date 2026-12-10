@@ -167,7 +167,7 @@ pub(super) fn is_short_cluster_with(word: &str, flag: char) -> bool {
     })
 }
 
-pub(super) fn basename(program: &str) -> &str {
+fn basename(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
