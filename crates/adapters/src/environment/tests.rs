@@ -96,14 +96,28 @@ impl Fixture {
     }
 
     fn build(&self, environment: &AgentEnvironment, harness: Harness) -> (LaunchEnvironment, PathBuf) {
-        let launch = prepare(environment, harness, "t42", &self.machine).expect("environment builds");
-        let dir = self
-            .root
-            .join("state/egregore/environments/acme__green")
-            .join(environment.role.as_str())
-            .join(harness.as_str());
+        let launch = prepare(environment, harness, &self.machine).expect("environment builds");
+        let dir = environment_dir_of(&launch, harness);
         (launch, dir)
     }
+
+    fn role_dir(&self, role: Role, harness: Harness) -> PathBuf {
+        self.root.join("state/egregore/environments/acme__green").join(role.as_str()).join(harness.as_str())
+    }
+}
+
+/// Returns the environment directory a launch points its harness at.
+fn environment_dir_of(launch: &LaunchEnvironment, harness: Harness) -> PathBuf {
+    let path = match harness {
+        Harness::Claude => flag_value(&launch.flags, "--settings").map(|settings| Path::new(settings).parent()),
+        Harness::Antigravity => launch
+            .prefix
+            .iter()
+            .find_map(|word| word.strip_prefix("ANTIGRAVITY_CONFIG_REL_DIR="))
+            .map(|dir| Some(Path::new(dir))),
+        Harness::Pi => flag_value(&launch.flags, "--agent-dir").map(|dir| Some(Path::new(dir))),
+    };
+    path.flatten().expect("launch names its environment").to_path_buf()
 }
 
 impl Drop for Fixture {
@@ -216,8 +230,68 @@ fn the_herdr_instructions_are_left_out_when_a_user_hook_gives_them() {
 
     let (_, with_hook) = fixture.build(&fixture.restricted(), Harness::Claude);
 
-    assert!(before.contains("running inside Herdr as terminal t42"), "{before}");
+    assert!(before.contains("You are running inside Herdr"), "{before}");
     assert!(!fs::read_to_string(with_hook.join("context.md")).expect("context").contains("Herdr"));
+}
+
+#[test]
+fn a_role_hook_on_an_event_runs_beside_the_users_hook_on_it() {
+    let fixture = Fixture::new();
+    let hook = |command: &str| serde_json::json!({ "hooks": [{ "type": "command", "command": command }] });
+    fixture.write(
+        "home/.claude/settings.json",
+        &serde_json::json!({ "hooks": { "Stop": [hook("user.sh")] } }).to_string(),
+    );
+    let settings = serde_json::json!({ "hooks": { "Stop": [hook("role.sh")] } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        ..RoleEnvironment::default()
+    };
+
+    let (_, dir) = fixture.build(&fixture.environment(Role::Spec, declared), Harness::Claude);
+
+    assert_eq!(
+        json(&dir.join("settings.json"))["hooks"]["Stop"],
+        serde_json::json!([hook("user.sh"), hook("role.sh")])
+    );
+}
+
+#[test]
+fn claude_keeps_the_repositorys_own_settings_that_its_switched_off_sources_would_load() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "repo/.claude/settings.json",
+        r#"{"permissions":{"deny":["Bash(rm:*)"]},"enabledPlugins":{"x@y":true}}"#,
+    );
+
+    let (_, dir) = fixture.build(&fixture.restricted(), Harness::Claude);
+
+    let written = json(&dir.join("settings.json"));
+    assert!(written["permissions"]["deny"].as_array().expect("deny").contains(&Value::from("Bash(rm:*)")));
+    assert_eq!(written.get("enabledPlugins"), None);
+}
+
+#[test]
+fn antigravity_refuses_a_command_named_like_a_skill() {
+    let fixture = Fixture::new();
+    fixture.write("repo/commands/mending.md", "Not the mending skill.\n");
+    let declared = RoleEnvironment { commands: vec!["commands/mending.md".to_owned()], ..RoleEnvironment::default() };
+
+    let err = prepare(&fixture.environment(Role::Spec, declared), Harness::Antigravity, &fixture.machine)
+        .expect_err("collision")
+        .to_string();
+
+    assert!(err.contains("would replace the skill mending"), "{err}");
+}
+
+#[test]
+fn a_skill_whose_link_loops_back_up_fails_instead_of_copying_forever() {
+    let fixture = Fixture::new();
+    std::os::unix::fs::symlink("..", fixture.repo().join("skills/prompting-models/up")).expect("link");
+
+    let err = prepare(&fixture.restricted(), Harness::Claude, &fixture.machine).expect_err("loop").to_string();
+
+    assert!(err.contains("nests too deeply"), "{err}");
 }
 
 #[test]
@@ -392,19 +466,53 @@ fn a_manifest_path_that_does_not_exist_fails_the_build_naming_its_key_and_path()
         RoleEnvironment { skills: vec!["skills/missing".to_owned()], ..RoleEnvironment::default() },
     );
 
-    let err = prepare(&environment, Harness::Pi, "t42", &fixture.machine).expect_err("missing skill").to_string();
+    let err = prepare(&environment, Harness::Pi, &fixture.machine).expect_err("missing skill").to_string();
 
     assert!(err.contains("[agents.spec] skills") && err.contains("skills/missing"), "{err}");
 }
 
 #[test]
-fn rebuilding_without_a_skill_leaves_no_stale_copy() {
+fn a_narrower_manifest_gets_a_new_directory_and_leaves_the_running_agents_one_alone() {
     let fixture = Fixture::new();
-    fixture.build(&fixture.restricted(), Harness::Antigravity);
+    let (_, wider) = fixture.build(&fixture.restricted(), Harness::Antigravity);
     let narrower = fixture.environment(Role::Spec, RoleEnvironment::default());
 
     let (_, dir) = fixture.build(&narrower, Harness::Antigravity);
 
+    assert_ne!(dir, wider);
     assert_eq!(names_in(&dir.join("config/skills")), expected_skills(&[]));
-    assert_eq!(names_in(dir.parent().expect("role dir")), ["antigravity"]);
+    assert_eq!(names_in(&wider.join("config/skills")), expected_skills(&["prompting-models"]));
+}
+
+#[test]
+fn launches_of_one_role_with_one_manifest_share_a_directory() {
+    let fixture = Fixture::new();
+    let (_, first) = fixture.build(&fixture.restricted(), Harness::Pi);
+
+    let (_, second) = fixture.build(&fixture.restricted(), Harness::Pi);
+
+    assert_eq!(first, second);
+    assert_eq!(names_in(&fixture.role_dir(Role::Spec, Harness::Pi)).len(), 1);
+}
+
+#[test]
+fn pi_never_writes_through_to_a_context_md_the_user_keeps() {
+    let fixture = Fixture::new();
+    fixture.write("home/.pi/agent/context.md", "MINE\n");
+
+    let (_, dir) = fixture.build(&fixture.restricted(), Harness::Pi);
+
+    assert_eq!(fs::read_to_string(fixture.root.join("home/.pi/agent/context.md")).expect("user file"), "MINE\n");
+    assert!(fs::read_to_string(dir.join("context.md")).expect("context").contains("Herdr"));
+}
+
+#[test]
+fn a_claude_md_linked_to_agents_md_enters_the_context_once() {
+    let fixture = Fixture::new();
+    std::os::unix::fs::symlink("AGENTS.md", fixture.repo().join("CLAUDE.md")).expect("link");
+
+    let (_, dir) = fixture.build(&fixture.restricted(), Harness::Claude);
+
+    let context = fs::read_to_string(dir.join("context.md")).expect("context");
+    assert_eq!(context.matches("Crate boundaries").count(), 1, "{context}");
 }

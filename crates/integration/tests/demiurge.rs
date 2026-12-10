@@ -132,8 +132,10 @@ fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
         launch_demiurge_with_agents("demiurge-environment", "[agents.demiurge]\ncontext_files = [\"notes.md\"]\n")
             .expect("demiurge pass");
 
-    let environment = work.path.join("xdg-state/egregore/environments/acme__app/demiurge/antigravity");
-    assert!(runs.contains(&format!("env ANTIGRAVITY_CONFIG_REL_DIR={} agy", environment.display())), "{runs}");
+    let root = work.path.join("xdg-state/egregore/environments/acme__app/demiurge/antigravity");
+    let prefix = format!("env ANTIGRAVITY_CONFIG_REL_DIR={}/", root.display());
+    let digest = runs.split_once(&prefix).and_then(|(_, rest)| rest.split_once(" agy ")).map(|(digest, _)| digest);
+    let environment = root.join(digest.expect("agy starts in an environment under the role's directory"));
     let instructions = fs::read_to_string(environment.join("AGENTS.md")).expect("environment AGENTS.md");
     assert!(instructions.contains("NOTEMARK"), "{instructions}");
     assert!(environment.join("config/skills/mending/SKILL.md").is_file());

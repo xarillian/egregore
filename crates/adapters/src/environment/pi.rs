@@ -2,47 +2,47 @@
 //! templates, and MCP servers Egregore writes. Everything else, the user's packages and extensions included, links back
 //! to the machine's: pi's hooks are extensions, and the baseline keeps every hook.
 
+use std::path::Path;
+
 use serde_json::Value;
 
 use egregore_domain::environment::{PI_EXTENSIONS, PathKind};
 use egregore_domain::error::Result;
 
-use super::{
-    Contents, LaunchEnvironment, Machine, Site, link_entries_except, mcp_servers_json, write_file, write_json,
-};
+use super::{Contents, LaunchPlan, Machine, Word, link_entries_except, mcp_servers_json, write_file, write_json};
 
 /// Entries of pi's agent directory Egregore writes itself instead of linking.
 const CONTEXT_BEARING: [&str; 7] =
     ["AGENTS.md", "CLAUDE.md", "SYSTEM.md", "APPEND_SYSTEM.md", "skills", "prompts", "mcp.json"];
 
-pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchEnvironment> {
-    link_entries_except(&machine.pi_agent_dir, site.staging, &CONTEXT_BEARING)?;
-    let skills = contents.write_skills(&site.staging.join("skills"))?;
-    contents.write_commands(&site.staging.join("prompts"))?;
+pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchPlan> {
+    link_entries_except(&machine.pi_agent_dir, staging, &CONTEXT_BEARING)?;
+    let skills = contents.write_skills(&staging.join("skills"))?;
+    contents.write_commands(&staging.join("prompts"))?;
     // pi's hooks are code, so there is no user hook to find the Herdr instructions in.
     let context = contents.context(&Value::Null, "pi", &contents.repo_files());
-    write_file(&site.staging.join("context.md"), &context)?;
-    write_json(&site.staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", None))?;
+    write_file(&staging.join("context.md"), &context)?;
+    write_json(&staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", None))?;
 
-    let mut flags = vec!["--agent-dir".to_owned(), site.dir.display().to_string(), "--no-skills".to_owned()];
+    let mut flags = vec![Word::plain("--agent-dir"), Word::dir(""), Word::plain("--no-skills")];
     for name in &skills {
-        flags.extend(["--skill".to_owned(), site.final_path(&format!("skills/{name}"))]);
+        flags.extend([Word::plain("--skill"), Word::entry(format!("skills/{name}"))]);
     }
     flags.extend([
-        "--no-context-files".to_owned(),
-        "--append-system-prompt".to_owned(),
-        site.final_path("context.md"),
-        "--no-prompt-templates".to_owned(),
+        Word::plain("--no-context-files"),
+        Word::plain("--append-system-prompt"),
+        Word::entry("context.md"),
+        Word::plain("--no-prompt-templates"),
     ]);
     if !contents.commands.is_empty() {
-        flags.extend(["--prompt-template".to_owned(), site.final_path("prompts")]);
+        flags.extend([Word::plain("--prompt-template"), Word::entry("prompts")]);
     }
     if contents.mcp_servers().is_empty() {
-        flags.push("--no-mcp".to_owned());
+        flags.push(Word::plain("--no-mcp"));
     }
     let declared = contents.environment.declared.pi.as_ref().map(|pi| pi.extensions.as_slice()).unwrap_or_default();
     for extension in contents.manifest.existing_all(declared, PI_EXTENSIONS, PathKind::Any)? {
-        flags.extend(["-e".to_owned(), extension.display().to_string()]);
+        flags.extend([Word::plain("-e"), Word::Plain(extension.display().to_string())]);
     }
-    Ok(LaunchEnvironment { prefix: Vec::new(), flags })
+    Ok(LaunchPlan { prefix: Vec::new(), flags })
 }

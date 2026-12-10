@@ -220,7 +220,8 @@ impl AgentEnvironment {
     ) -> Self {
         projects
             .into_iter()
-            .find(|(_, root, _)| daemon_cwd.starts_with(root))
+            .filter(|(_, root, _)| daemon_cwd.starts_with(root))
+            .max_by_key(|(_, root, _)| root.components().count())
             .map_or_else(Self::demiurge_outside_projects, |(repo, root, agents)| {
                 Self::for_project(Role::Demiurge, repo, root, agents)
             })
@@ -372,6 +373,20 @@ mod tests {
         assert_eq!(inside.declared.context_files, ["notes.md"]);
         assert_eq!(outside, AgentEnvironment::demiurge_outside_projects());
         assert_eq!(outside.role, Role::Demiurge);
+    }
+
+    #[test]
+    fn the_demiurge_takes_the_innermost_project_holding_its_directory() {
+        let (outer, inner) = (
+            crate::ports::RepoId::parse("acme/outer").expect("repo"),
+            crate::ports::RepoId::parse("acme/inner").expect("repo"),
+        );
+        let agents = AgentsConfig::new();
+        let projects = [(&outer, Path::new("/src"), &agents), (&inner, Path::new("/src/inner"), &agents)];
+
+        let environment = AgentEnvironment::for_demiurge(Path::new("/src/inner/sub"), projects);
+
+        assert_eq!(environment.repo.as_ref(), Some(&inner));
     }
 
     #[test]

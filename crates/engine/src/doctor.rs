@@ -99,7 +99,9 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
 /// A missing path only warns: `~/` paths name the factory machine's files, which another machine running diagnose,
 /// such as CI, does not have.
 fn check_agent_environments(repo_path: &Path, agents: &AgentsConfig) -> Vec<DoctorFinding> {
-    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
+        return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
+    };
     Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, agents.get(&role))).collect()
 }
 

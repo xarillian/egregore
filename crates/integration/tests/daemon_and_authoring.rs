@@ -345,13 +345,10 @@ default_effort = "high"
     assert!(launches[1].contains("--name\nlgbp-2\n"), "{runs}");
     assert!(launches[1].contains("--label\negregore.title=#11: Eligible p1\n"), "{runs}");
     let environment = work_green.path.join("xdg-state/egregore/environments/xarillian__green/implementation");
-    assert!(
-        launches[0].contains(&format!("--plugin-dir\n{}\n", environment.join("claude/plugin").display())),
-        "{runs}"
-    );
+    assert!(launches[0].contains(&format!("--plugin-dir\n{}/", environment.join("claude").display())), "{runs}");
     assert!(
         launches[1]
-            .contains(&format!("env\nANTIGRAVITY_CONFIG_REL_DIR={}\nagy\n", environment.join("antigravity").display())),
+            .contains(&format!("env\nANTIGRAVITY_CONFIG_REL_DIR={}/", environment.join("antigravity").display())),
         "{runs}"
     );
 

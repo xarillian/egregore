@@ -50,9 +50,9 @@ pub(super) const BASELINE_SKILLS: &[BaselineSkill] = &[
 
 const HERDR_INSTRUCTIONS: &str = include_str!("herdr_instructions.md");
 
-/// Returns the Herdr instructions for the agent in `terminal`, with sub-agent examples that start `program`.
-pub(super) fn herdr_instructions(terminal: &str, program: &str) -> String {
-    HERDR_INSTRUCTIONS.replace("{{terminal}}", terminal).replace("{{program}}", program)
+/// Returns the Herdr instructions, with sub-agent examples that start `program`.
+pub(super) fn herdr_instructions(program: &str) -> String {
+    HERDR_INSTRUCTIONS.replace("{{program}}", program)
 }
 
 #[cfg(test)]
@@ -95,11 +95,10 @@ mod tests {
     }
 
     #[test]
-    fn the_herdr_instructions_name_the_terminal_and_the_harness() {
-        let text = herdr_instructions("t42", "agy -i");
+    fn the_herdr_instructions_address_the_agents_own_terminal_and_start_the_harness() {
+        let text = herdr_instructions("agy -i");
 
-        assert!(text.contains("terminal t42"), "{text}");
-        assert!(text.contains("hc send t42"), "{text}");
+        assert!(text.contains("hc send $HC_TERMINAL_ID"), "{text}");
         assert!(text.contains("agy -i \""), "{text}");
         assert!(!text.contains("{{"), "{text}");
     }

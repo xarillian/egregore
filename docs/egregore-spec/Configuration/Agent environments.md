@@ -55,7 +55,7 @@ The demiurge serves every project of a pass and runs in the daemon's directory. 
 
 ## Where environments live
 
-`$XDG_STATE_HOME/egregore/environments/<owner>__<repo>/<role>/<harness>/`, or `~/.local/state/...` when `XDG_STATE_HOME` is unset. Egregore rebuilds it before every launch in a sibling directory and swaps it in, so a live agent of the same role never reads a half-written tree. Skills, commands, and context files are copied, not linked, so a harness cannot follow a link back to the rest of a user directory.
+`$XDG_STATE_HOME/egregore/environments/<owner>__<repo>/<role>/<harness>/<digest>/`, or `~/.local/state/...` when `XDG_STATE_HOME` is unset. Egregore builds it before every launch in a staging directory and names it by a digest of what it holds. Launches with the same manifest and user settings share one directory, and once a directory is written nothing changes it. When the manifest or the user's settings change, the next launch gets a new directory, and agents already running keep theirs. Egregore does not delete old directories, since a long-lived agent such as the demiurge may still be reading one. Skills, commands, and context files are copied, not linked, so a harness cannot follow a link back to the rest of a user directory.
 
 ## How each harness is given its environment
 

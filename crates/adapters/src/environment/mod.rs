@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ring::digest;
 use serde_json::{Map, Value};
 
 use egregore_domain::environment::{
@@ -103,8 +104,11 @@ impl Machine {
     }
 }
 
-/// Writes the environment `environment` asks for on `harness` for the agent in `terminal`, replacing the previous
-/// one of the same project, role, and harness, and returns how to launch the harness in it.
+/// Writes the environment `environment` asks for on `harness` and returns how to launch the harness in it.
+///
+/// The directory is named by a digest of what it holds and never changes once written, so launches of a role share
+/// it and a live agent never has its files replaced underneath it. A change to the manifest or to the user's settings
+/// gives the next launch a new directory.
 ///
 /// # Errors
 ///
@@ -113,34 +117,75 @@ impl Machine {
 pub(crate) fn prepare(
     environment: &AgentEnvironment,
     harness: Harness,
-    terminal: &str,
     machine: &Machine,
 ) -> Result<LaunchEnvironment> {
-    let contents = Contents::read(environment, terminal, machine)?;
-    let dir = environment_dir(machine, environment, harness);
-    let staging = dir.with_extension(format!("staging-{}", unique_suffix()));
-    remove_if_present(&staging)?;
+    let contents = Contents::read(environment, machine)?;
+    let root = environment_root(machine, environment, harness);
+    let staging = root.join(format!(".staging-{}", unique_suffix()));
     fs::create_dir_all(&staging)?;
-    let site = Site { staging: &staging, dir: &dir };
-    let launch = match harness {
-        Harness::Claude => claude::write(&site, &contents, machine)?,
-        Harness::Antigravity => antigravity::write(&site, &contents, machine)?,
-        Harness::Pi => pi::write(&site, &contents, machine)?,
+    let written = match harness {
+        Harness::Claude => claude::write(&staging, &contents, machine),
+        Harness::Antigravity => antigravity::write(&staging, &contents, machine),
+        Harness::Pi => pi::write(&staging, &contents, machine),
     };
-    replace_dir(&staging, &dir)?;
-    Ok(launch)
+    let plan = match written {
+        Ok(plan) => plan,
+        Err(err) => {
+            remove_if_present(&staging)?;
+            return Err(err);
+        }
+    };
+    let dir = root.join(tree_digest(&staging)?);
+    settle(&staging, &dir)?;
+    Ok(plan.resolve(&dir))
 }
 
-/// Where a harness writer puts files now, and where they will be once the launch reads them.
-struct Site<'a> {
-    staging: &'a Path,
-    dir: &'a Path,
+/// A launch whose paths into the environment wait for the directory's final name.
+#[derive(Debug, Default)]
+struct LaunchPlan {
+    prefix: Vec<Word>,
+    flags: Vec<Word>,
 }
 
-impl Site<'_> {
-    /// Returns the launch-time path of `relative`, for argv and settings that point into the environment.
-    fn final_path(&self, relative: &str) -> String {
-        self.dir.join(relative).display().to_string()
+impl LaunchPlan {
+    fn resolve(self, dir: &Path) -> LaunchEnvironment {
+        let resolve = |words: Vec<Word>| words.into_iter().map(|word| word.resolve(dir)).collect();
+        LaunchEnvironment { prefix: resolve(self.prefix), flags: resolve(self.flags) }
+    }
+}
+
+/// One word of a launch.
+#[derive(Debug)]
+enum Word {
+    Plain(String),
+    /// `before` followed by the environment directory, joined with `relative` when it names an entry.
+    InDir {
+        before: &'static str,
+        relative: Option<String>,
+    },
+}
+
+impl Word {
+    fn plain(text: &str) -> Self {
+        Self::Plain(text.to_owned())
+    }
+
+    /// Returns the path of `relative` inside the environment.
+    fn entry(relative: impl Into<String>) -> Self {
+        Self::InDir { before: "", relative: Some(relative.into()) }
+    }
+
+    /// Returns the environment directory itself, after `before`.
+    const fn dir(before: &'static str) -> Self {
+        Self::InDir { before, relative: None }
+    }
+
+    fn resolve(self, dir: &Path) -> String {
+        match self {
+            Self::Plain(text) => text,
+            Self::InDir { before, relative: None } => format!("{before}{}", dir.display()),
+            Self::InDir { before, relative: Some(relative) } => format!("{before}{}", dir.join(relative).display()),
+        }
     }
 }
 
@@ -153,7 +198,6 @@ struct ContextSection {
 
 /// What a launch receives beyond the embedded baseline, read from the machine and the manifest.
 struct Contents<'a> {
-    terminal: &'a str,
     manifest: ManifestPaths<'a>,
     skills: Vec<PathBuf>,
     commands: Vec<PathBuf>,
@@ -166,7 +210,7 @@ struct Contents<'a> {
 }
 
 impl<'a> Contents<'a> {
-    fn read(environment: &'a AgentEnvironment, terminal: &'a str, machine: &'a Machine) -> Result<Self> {
+    fn read(environment: &'a AgentEnvironment, machine: &'a Machine) -> Result<Self> {
         let declared = &environment.declared;
         let manifest = ManifestPaths { environment, home: &machine.home };
         let skills = manifest.existing_all(&declared.skills, SKILLS, PathKind::Skill)?;
@@ -185,7 +229,6 @@ impl<'a> Contents<'a> {
             Ok(Some(ContextSection { source: format!("the repository's {name}"), text: fs::read_to_string(path)? }))
         };
         Ok(Self {
-            terminal,
             manifest,
             skills,
             commands,
@@ -199,10 +242,8 @@ impl<'a> Contents<'a> {
     /// Returns the Herdr instructions when the user's hooks do not already give them, then `repo_files`, then the
     /// manifest's context files.
     fn context(&self, user_hooks: &Value, program: &str, repo_files: &[&ContextSection]) -> String {
-        let herdr = (!mentions_herdr(user_hooks)).then(|| ContextSection {
-            source: "Herdr".to_owned(),
-            text: baseline::herdr_instructions(self.terminal, program),
-        });
+        let herdr = (!mentions_herdr(user_hooks))
+            .then(|| ContextSection { source: "Herdr".to_owned(), text: baseline::herdr_instructions(program) });
         let sections = herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files);
         sections
             .map(|section| format!("# From {}\n\n{}\n", section.source, section.text.trim_end()))
@@ -210,9 +251,12 @@ impl<'a> Contents<'a> {
             .join("\n")
     }
 
-    /// Returns the repository's instruction files that are present.
+    /// Returns the repository's instruction files that are present, leaving out a `CLAUDE.md` that repeats
+    /// `AGENTS.md`, as one linked to the other does.
     fn repo_files(&self) -> Vec<&ContextSection> {
-        self.agents_md.iter().chain(&self.claude_md).collect()
+        let repeats =
+            |claude: &&ContextSection| self.agents_md.as_ref().is_some_and(|agents| agents.text == claude.text);
+        self.agents_md.iter().chain(self.claude_md.iter().filter(|claude| !repeats(claude))).collect()
     }
 
     fn mcp_servers(&self) -> &BTreeMap<String, McpServer> {
@@ -275,29 +319,67 @@ impl ManifestPaths<'_> {
     }
 }
 
-/// Returns `$XDG_STATE_HOME/egregore/environments/<owner>__<repo>/<role>/<harness>`.
-fn environment_dir(machine: &Machine, environment: &AgentEnvironment, harness: Harness) -> PathBuf {
+/// Returns `$XDG_STATE_HOME/egregore/environments/<owner>__<repo>/<role>/<harness>`, which holds one directory per
+/// distinct environment.
+fn environment_root(machine: &Machine, environment: &AgentEnvironment, harness: Harness) -> PathBuf {
     let project =
         environment.repo.as_ref().map_or_else(|| "no-project".to_owned(), |repo| repo.to_string().replace('/', "__"));
     machine.environments.join(project).join(environment.role.as_str()).join(harness.as_str())
 }
 
-/// Swaps `staging` in for `target`, so an agent never reads a half-written environment.
-///
-/// When another launch of the same role swaps its own copy in first, that copy stays and `staging` is dropped: both
-/// were built from the same manifest.
-fn replace_dir(staging: &Path, target: &Path) -> Result<()> {
-    let retired = target.with_extension(format!("retired-{}", unique_suffix()));
-    if fs::symlink_metadata(target).is_ok() {
-        fs::rename(target, &retired)?;
+/// Moves `staging` to `dir`, or drops it when an identical environment is already there.
+fn settle(staging: &Path, dir: &Path) -> Result<()> {
+    if fs::symlink_metadata(dir).is_ok() {
+        return remove_if_present(staging);
     }
-    let swapped = fs::rename(staging, target);
-    remove_if_present(&retired)?;
-    match swapped {
+    match fs::rename(staging, dir) {
         Ok(()) => Ok(()),
-        Err(_) if fs::symlink_metadata(target).is_ok() => remove_if_present(staging),
+        // Another launch settled the same digest first.
+        Err(_) if fs::symlink_metadata(dir).is_ok() => remove_if_present(staging),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Returns a hex digest of every entry under `dir`: names, file contents, executable bits, and link targets.
+fn tree_digest(dir: &Path) -> Result<String> {
+    let mut context = digest::Context::new(&digest::SHA256);
+    feed_tree(&mut context, dir, Path::new(""))?;
+    Ok(context.finish().as_ref().iter().take(8).map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn feed_tree(context: &mut digest::Context, root: &Path, relative: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut names = fs::read_dir(root.join(relative))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    names.sort();
+    for name in names {
+        let entry = relative.join(name);
+        let path = root.join(&entry);
+        let meta = fs::symlink_metadata(&path)?;
+        feed(context, entry.as_os_str().as_encoded_bytes())?;
+        if meta.file_type().is_symlink() {
+            feed(context, b"link")?;
+            feed(context, fs::read_link(&path)?.as_os_str().as_encoded_bytes())?;
+        } else if meta.is_dir() {
+            feed(context, b"dir")?;
+            feed_tree(context, root, &entry)?;
+        } else {
+            feed(context, if meta.permissions().mode() & 0o111 == 0 { b"file" } else { b"exec" })?;
+            feed(context, &fs::read(&path)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Feeds `bytes` with its length first, so no two trees feed the same stream.
+fn feed(context: &mut digest::Context, bytes: &[u8]) -> Result<()> {
+    let length =
+        u64::try_from(bytes.len()).map_err(|err| Error::Validation(format!("entry too large to digest: {err}")))?;
+    context.update(&length.to_le_bytes());
+    context.update(bytes);
+    Ok(())
 }
 
 /// Returns a suffix no other build in this or another process is using.
@@ -317,12 +399,22 @@ fn remove_if_present(path: &Path) -> Result<()> {
 
 /// Copies `source` into `destination`, following symlinks so the copy holds no link back into a user directory.
 fn copy_dir(source: &Path, destination: &Path) -> Result<()> {
+    copy_dir_within(source, destination, MAX_COPY_DEPTH)
+}
+
+/// Deeper than any real skill, and shallow enough that a link looping back up stops long before the stack does.
+const MAX_COPY_DEPTH: u8 = 32;
+
+fn copy_dir_within(source: &Path, destination: &Path, depth_left: u8) -> Result<()> {
+    let Some(depth_left) = depth_left.checked_sub(1) else {
+        return Err(Error::Config(format!("{} nests too deeply to copy; does a link loop back up?", source.display())));
+    };
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let path = entry?.path();
         let target = destination.join(file_name(&path)?);
         if fs::metadata(&path)?.is_dir() {
-            copy_dir(&path, &target)?;
+            copy_dir_within(&path, &target, depth_left)?;
         } else {
             fs::copy(&path, &target)?;
         }
@@ -357,6 +449,8 @@ fn write_file(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    // A link to the user's own file may sit at `path`; writing through it would overwrite their file.
+    remove_if_present(path)?;
     Ok(fs::write(path, content)?)
 }
 
@@ -386,11 +480,13 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
-/// Merges `overlay` into `base`, descending into objects both hold and replacing everything else.
+/// Merges `overlay` into `base`, descending into objects both hold, appending to arrays both hold so the user's hooks
+/// and permission rules stay beside the role's, and replacing everything else.
 fn merge_into(base: &mut Map<String, Value>, overlay: &Map<String, Value>) {
     for (key, value) in overlay {
         match (base.get_mut(key), value) {
             (Some(Value::Object(existing)), Value::Object(more)) => merge_into(existing, more),
+            (Some(Value::Array(existing)), Value::Array(more)) => existing.extend(more.iter().cloned()),
             _ => {
                 base.insert(key.clone(), value.clone());
             }

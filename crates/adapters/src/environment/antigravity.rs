@@ -6,10 +6,10 @@ use std::path::Path;
 use serde_json::Value;
 
 use egregore_domain::environment::{ANTIGRAVITY_HOOKS, PathKind};
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 
 use super::{
-    Contents, LaunchEnvironment, Machine, Site, file_name, link_entries_except, mcp_servers_json, merge_into,
+    Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, mcp_servers_json, merge_into,
     read_json_object, write_file, write_json,
 };
 
@@ -18,9 +18,9 @@ const CONTEXT_BEARING_ROOT: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config"];
 /// Entries of `~/.gemini/config` Egregore writes itself instead of linking.
 const CONTEXT_BEARING_CONFIG: [&str; 4] = ["skills", "mcp_config.json", "hooks.json", "config.json"];
 
-pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchEnvironment> {
-    let config = site.staging.join("config");
-    link_entries_except(&machine.gemini_dir, site.staging, &CONTEXT_BEARING_ROOT)?;
+pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchPlan> {
+    let config = staging.join("config");
+    link_entries_except(&machine.gemini_dir, staging, &CONTEXT_BEARING_ROOT)?;
     link_entries_except(&machine.gemini_dir.join("config"), &config, &CONTEXT_BEARING_CONFIG)?;
 
     let skills = config.join("skills");
@@ -31,15 +31,12 @@ pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine)
     // agy reads the workspace's AGENTS.md itself, so only a CLAUDE.md the repository has instead needs passing on.
     let repo_files: Vec<_> =
         if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
-    write_file(&site.staging.join("AGENTS.md"), &contents.context(&hooks, "agy -i", &repo_files))?;
+    write_file(&staging.join("AGENTS.md"), &contents.context(&hooks, "agy -i", &repo_files))?;
     write_json(&config.join("hooks.json"), &hooks)?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
     write_json(&config.join("mcp_config.json"), &mcp_servers_json(contents.mcp_servers(), "serverUrl", None))?;
 
-    Ok(LaunchEnvironment {
-        prefix: vec!["env".to_owned(), format!("ANTIGRAVITY_CONFIG_REL_DIR={}", site.dir.display())],
-        flags: Vec::new(),
-    })
+    Ok(LaunchPlan { prefix: vec![Word::plain("env"), Word::dir("ANTIGRAVITY_CONFIG_REL_DIR=")], flags: Vec::new() })
 }
 
 /// Returns the user's hooks with the role's hooks file merged over them.
@@ -67,8 +64,15 @@ fn write_commands_as_skills(contents: &Contents<'_>, skills: &Path) -> Result<()
     for source in &contents.commands {
         let file = file_name(source)?;
         let name = file.strip_suffix(".md").unwrap_or(&file);
+        let skill = skills.join(name);
+        if skill.exists() {
+            return Err(Error::Config(format!(
+                "command {} would replace the skill {name}: Antigravity takes commands as skills",
+                source.display()
+            )));
+        }
         let text = std::fs::read_to_string(source)?;
-        write_file(&skills.join(name).join("SKILL.md"), &named_skill(name, &text))?;
+        write_file(&skill.join("SKILL.md"), &named_skill(name, &text))?;
     }
     Ok(())
 }

@@ -148,7 +148,7 @@ pub(super) fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityCon
 /// `spec.heading`.
 pub(super) fn agent_command(spec: &AgentLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
     let harness = harness_named(&spec.harness)?;
-    let launch = environment::prepare(&spec.environment, harness, &spec.name, machine)?;
+    let launch = environment::prepare(&spec.environment, harness, machine)?;
     match harness {
         Harness::Claude => Ok(claude_command(spec, &launch)),
         Harness::Antigravity => Ok(antigravity_command(spec, &launch)),
@@ -159,7 +159,7 @@ pub(super) fn agent_command(spec: &AgentLaunchSpec, machine: &Machine) -> Result
 /// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd` and its role's environment.
 pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
     let harness = harness_named(&spec.harness)?;
-    let launch = environment::prepare(&spec.environment, harness, &spec.name, machine)?;
+    let launch = environment::prepare(&spec.environment, harness, machine)?;
     match harness {
         Harness::Claude => Ok(claude_demiurge_command(spec, &launch)),
         Harness::Antigravity => Ok(antigravity_demiurge_command(spec, &launch)),
