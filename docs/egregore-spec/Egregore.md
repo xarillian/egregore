@@ -15,6 +15,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | You are changing | Read first |
 |---|---|
 | Which repository checks run, and who owns them | [[Project boundary]], [[Project manifest]] |
+| What skills, context, and MCP servers an agent sees | [[Agent environments]] |
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
 | Why a pull request is held or allowed to merge | [[triage review]], [[Decision-model lints]], [[Merge rule]] |
 | What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |
@@ -62,6 +63,7 @@ Terms used across the notes.
 The files that configure a project and a machine.
 
 - [[Project manifest]]: Every key of .agents/egregore.toml, with defaults and allowed values.
+- [[Agent environments]]: What each agent role receives, the baseline every agent gets, and how each harness is given its environment.
 - [[Local decision models]]: Running triage on a machine-local decision model instead of Jev, and how a classifier is chosen.
 - [[Local coding model]]: The local model the pi harness runs, the Strata config keys, and the diagnose check.
 - [[Strata launch check]]: The steps Egregore takes before it launches pi on a Strata-served model.

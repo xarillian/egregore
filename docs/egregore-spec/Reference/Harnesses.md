@@ -19,6 +19,8 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 - `stall_minutes`, how long an agent may go without the step its stage expects. See [[Stall watch]].
 - `default_cooldown_minutes`, how long Egregore avoids a harness after a rate limit. See [[Daemon pass]].
 
+Every harness starts with its own discovery of skills, commands, instruction files, MCP servers, and plugins turned off, pointed at an environment directory Egregore writes from the role's `[agents.<role>]` table and the baseline. The flags and variables each harness takes are in [[Agent environments]].
+
 Which harness, model, and effort an agent runs on comes from its role's pool, not from the harness. See role pools in [[Harness slots]] and [[Usage optimization]].
 
 A harness can also act as a decision model: `[classifier] backend = "harness"` runs a command several times and votes. See [[Project manifest]].
@@ -33,6 +35,7 @@ Each program documents itself. Egregore only starts it and sends it messages thr
 
 ## See also
 
+- [[Agent environments]]
 - [[Herdr]]
 - [[Harness slots]]
 - [[Local coding model]]

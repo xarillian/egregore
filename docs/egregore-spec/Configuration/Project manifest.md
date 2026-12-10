@@ -77,10 +77,18 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
 # When target = "linear" (project is optional and names a project by its Linear name):
 # team_key = "ENG"
 # project = "Tech Debt"
+
+[agents.implementation]
+# Optional, one table per role (spec, implementation, demiurge): what an agent in the role receives on top of the
+# baseline. See [[Agent environments]] for every key.
+skills = ["skills/truesight"]
+context_files = ["~/.agents/build/AGENTS.md"]
+# no_context = true # silences the warning a role with no table gets
 ```
 
 ## See also
 
+- [[Agent environments]]
 - [[Jev]]
 - [[Project boundary]]
 - [[Local decision models]]
