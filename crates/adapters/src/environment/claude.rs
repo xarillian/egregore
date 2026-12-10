@@ -25,7 +25,7 @@ pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine)
     let context = contents.context(settings.get("hooks").unwrap_or(&Value::Null), "claude", &contents.repo_files());
     write_file(&site.staging.join("context.md"), &context)?;
     write_json(&site.staging.join("settings.json"), &Value::Object(settings))?;
-    write_json(&site.staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers, "url", Some("http")))?;
+    write_json(&site.staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", Some("http")))?;
 
     Ok(LaunchEnvironment {
         prefix: Vec::new(),

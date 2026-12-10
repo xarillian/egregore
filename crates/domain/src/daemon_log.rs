@@ -11,6 +11,7 @@ use crate::daemon::merge_queue::BranchUpdateNotice;
 use crate::daemon::roles::Role;
 use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened};
+use crate::environment::missing_table_notice;
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
@@ -887,11 +888,10 @@ fn short_sha(sha: &str) -> &str {
 
 fn describe_role_without_context(repo: Option<&RepoId>, role: Role) -> String {
     match repo {
-        Some(repo) => format!(
-            "{role} agents in {repo} get only the baseline: .agents/egregore.toml has no [agents.{role}]. Set no_context = true there to silence this."
-        ),
+        Some(repo) => format!("{role} agents in {repo} get only the baseline: {}", missing_table_notice(role)),
         None => format!(
-            "The {role} gets only the baseline: no project holds the daemon's directory, so no manifest names its [agents.{role}]."
+            "The {role} gets only the baseline: no project holds the daemon's directory, so no manifest names its \
+             [agents.{role}]."
         ),
     }
 }

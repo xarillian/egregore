@@ -168,12 +168,7 @@ pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec, machine: &Machine) -> 
 }
 
 fn harness_named(name: &str) -> Result<Harness> {
-    match name {
-        "claude" => Ok(Harness::Claude),
-        "antigravity" => Ok(Harness::Antigravity),
-        "pi" => Ok(Harness::Pi),
-        other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
-    }
+    Harness::named(name).ok_or_else(|| Error::Validation(format!("unsupported harness `{name}`")))
 }
 
 /// Returns `program` with the environment's prefix before it and its flags after it.

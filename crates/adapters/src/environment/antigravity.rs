@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use egregore_domain::environment::{ANTIGRAVITY_HOOKS, PathKind};
 use egregore_domain::error::Result;
 
 use super::{
@@ -33,7 +34,7 @@ pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine)
     write_file(&site.staging.join("AGENTS.md"), &contents.context(&hooks, "agy -i", &repo_files))?;
     write_json(&config.join("hooks.json"), &hooks)?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
-    write_json(&config.join("mcp_config.json"), &mcp_servers_json(contents.mcp_servers, "serverUrl", None))?;
+    write_json(&config.join("mcp_config.json"), &mcp_servers_json(contents.mcp_servers(), "serverUrl", None))?;
 
     Ok(LaunchEnvironment {
         prefix: vec!["env".to_owned(), format!("ANTIGRAVITY_CONFIG_REL_DIR={}", site.dir.display())],
@@ -45,7 +46,7 @@ pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine)
 fn hooks(contents: &Contents<'_>, machine: &Machine) -> Result<Value> {
     let mut hooks = read_json_object(&machine.gemini_dir.join("config/hooks.json"))?;
     let declared = contents.environment.declared.antigravity.as_ref().and_then(|agy| agy.hooks.clone());
-    for path in contents.harness_paths(declared.as_slice(), "antigravity.hooks")? {
+    for path in contents.manifest.existing_all(declared.as_slice(), ANTIGRAVITY_HOOKS, PathKind::File)? {
         merge_into(&mut hooks, &read_json_object(&path)?);
     }
     Ok(Value::Object(hooks))

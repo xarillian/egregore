@@ -12,7 +12,7 @@ use egregore_domain::config::{
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::roles::Role;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
-use egregore_domain::environment::{AgentsConfig, RoleEnvironment, resolve_manifest_path};
+use egregore_domain::environment::{AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::ports::CodeForge;
@@ -94,8 +94,6 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     findings
 }
 
-/// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
-/// passes, `off` included.
 /// Reports, for each role, whether its `[agents.<role>]` table exists and every path it names is there.
 ///
 /// A missing path only warns: `~/` paths name the factory machine's files, which another machine running diagnose,
@@ -115,18 +113,13 @@ fn check_agent_environment(
     let Some(declared) = declared.filter(|declared| !declared.is_unconfigured()) else {
         return DoctorFinding::warn(
             check,
-            format!(
-                "{role} agents get only the baseline: .agents/egregore.toml has no [agents.{role}]. Set no_context = \
-                 true there to silence this."
-            ),
+            format!("{role} agents get only the baseline: {}", missing_table_notice(role)),
         );
     };
-    let problems: Vec<String> = declared_paths(declared)
-        .filter_map(|DeclaredPath { key, raw, kind }| {
-            let path = resolve_manifest_path(raw, key, Some(repo_path), home).ok()?;
-            let problem = kind.problem(&path)?;
-            Some(format!("{key} lists {raw}, but {} {problem}", path.display()))
-        })
+    let problems: Vec<String> = declared
+        .declared_paths()
+        .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())
+        .map(|err| err.to_string())
         .collect();
     if problems.is_empty() {
         DoctorFinding::pass(check, format!("every path [agents.{role}] names is present"))
@@ -135,45 +128,8 @@ fn check_agent_environment(
     }
 }
 
-/// A path a role table names, under its manifest key.
-struct DeclaredPath<'a> {
-    key: &'static str,
-    raw: &'a str,
-    kind: PathKind,
-}
-
-#[derive(Clone, Copy)]
-enum PathKind {
-    Skill,
-    File,
-    Any,
-}
-
-impl PathKind {
-    /// Returns what is wrong with `path` for this kind, or `None` when it is fine.
-    fn problem(self, path: &Path) -> Option<&'static str> {
-        match self {
-            Self::Skill => (!path.join("SKILL.md").is_file()).then_some("holds no SKILL.md"),
-            Self::File => (!path.is_file()).then_some("is not a file"),
-            Self::Any => (!path.exists()).then_some("does not exist"),
-        }
-    }
-}
-
-/// Returns each path a role table names.
-fn declared_paths(declared: &RoleEnvironment) -> impl Iterator<Item = DeclaredPath<'_>> {
-    fn listed<'a>(key: &'static str, raws: &'a [String], kind: PathKind) -> impl Iterator<Item = DeclaredPath<'a>> {
-        raws.iter().map(move |raw| DeclaredPath { key, raw: raw.as_str(), kind })
-    }
-    let hooks = declared.antigravity.iter().filter_map(|agy| agy.hooks.as_deref());
-    let extensions = declared.pi.iter().flat_map(|pi| listed("pi.extensions", &pi.extensions, PathKind::Any));
-    listed("skills", &declared.skills, PathKind::Skill)
-        .chain(listed("commands", &declared.commands, PathKind::File))
-        .chain(listed("context_files", &declared.context_files, PathKind::File))
-        .chain(hooks.map(|raw| DeclaredPath { key: "antigravity.hooks", raw, kind: PathKind::File }))
-        .chain(extensions)
-}
-
+/// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
+/// passes, `off` included.
 fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
     let detail = review
         .max_diff_lines

@@ -4,6 +4,7 @@
 
 use serde_json::Value;
 
+use egregore_domain::environment::{PI_EXTENSIONS, PathKind};
 use egregore_domain::error::Result;
 
 use super::{
@@ -21,7 +22,7 @@ pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine)
     // pi's hooks are code, so there is no user hook to find the Herdr instructions in.
     let context = contents.context(&Value::Null, "pi", &contents.repo_files());
     write_file(&site.staging.join("context.md"), &context)?;
-    write_json(&site.staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers, "url", None))?;
+    write_json(&site.staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", None))?;
 
     let mut flags = vec!["--agent-dir".to_owned(), site.dir.display().to_string(), "--no-skills".to_owned()];
     for name in &skills {
@@ -36,11 +37,11 @@ pub(super) fn write(site: &Site<'_>, contents: &Contents<'_>, machine: &Machine)
     if !contents.commands.is_empty() {
         flags.extend(["--prompt-template".to_owned(), site.final_path("prompts")]);
     }
-    if contents.mcp_servers.is_empty() {
+    if contents.mcp_servers().is_empty() {
         flags.push("--no-mcp".to_owned());
     }
     let declared = contents.environment.declared.pi.as_ref().map(|pi| pi.extensions.as_slice()).unwrap_or_default();
-    for extension in contents.harness_paths(declared, "pi.extensions")? {
+    for extension in contents.manifest.existing_all(declared, PI_EXTENSIONS, PathKind::Any)? {
         flags.extend(["-e".to_owned(), extension.display().to_string()]);
     }
     Ok(LaunchEnvironment { prefix: Vec::new(), flags })

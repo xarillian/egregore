@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Map, Value};
 
-use egregore_domain::environment::{AgentEnvironment, McpServer, resolve_manifest_path};
+use egregore_domain::environment::{
+    AgentEnvironment, COMMANDS, CONTEXT_FILES, DeclaredPath, McpServer, PathKind, SKILLS, existing_manifest_path,
+};
 use egregore_domain::error::{Error, Result};
 
 use crate::xdg_path;
@@ -40,6 +42,13 @@ pub(crate) enum Harness {
 }
 
 impl Harness {
+    const ALL: [Self; 3] = [Self::Claude, Self::Antigravity, Self::Pi];
+
+    /// Returns the harness a pool entry names, or `None` for one Egregore cannot launch.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|harness| harness.as_str() == name)
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -83,16 +92,14 @@ impl Machine {
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .ok_or_else(|| Error::Config("HOME is not set for agent environments".to_owned()))?;
-        let configured = |var: &str, fallback: &str| {
-            env::var_os(var).filter(|dir| !dir.is_empty()).map_or_else(|| home.join(fallback), |dir| home.join(dir))
-        };
-        Ok(Self {
-            environments: xdg_path("XDG_STATE_HOME", &[".local", "state"], "environments", "agent environments")?,
-            claude_dir: configured("CLAUDE_CONFIG_DIR", ".claude"),
-            gemini_dir: configured("ANTIGRAVITY_CONFIG_REL_DIR", ".gemini"),
-            pi_agent_dir: configured("PI_CODING_AGENT_DIR", ".pi/agent"),
-            home,
-        })
+        let set = |var: &str| env::var_os(var).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        let mut machine = Self::new(&home, Path::new(""));
+        machine.environments = xdg_path("XDG_STATE_HOME", &[".local", "state"], "environments", "agent environments")?;
+        machine.claude_dir = set("CLAUDE_CONFIG_DIR").unwrap_or(machine.claude_dir);
+        // agy resolves a relative ANTIGRAVITY_CONFIG_REL_DIR against HOME, unlike the other two.
+        machine.gemini_dir = set("ANTIGRAVITY_CONFIG_REL_DIR").map_or(machine.gemini_dir, |dir| home.join(dir));
+        machine.pi_agent_dir = set("PI_CODING_AGENT_DIR").unwrap_or(machine.pi_agent_dir);
+        Ok(machine)
     }
 }
 
@@ -147,7 +154,7 @@ struct ContextSection {
 /// What a launch receives beyond the embedded baseline, read from the machine and the manifest.
 struct Contents<'a> {
     terminal: &'a str,
-    home: &'a Path,
+    manifest: ManifestPaths<'a>,
     skills: Vec<PathBuf>,
     commands: Vec<PathBuf>,
     /// The repository's `AGENTS.md`.
@@ -155,7 +162,6 @@ struct Contents<'a> {
     /// The repository's `CLAUDE.md`.
     claude_md: Option<ContextSection>,
     context_files: Vec<ContextSection>,
-    mcp_servers: &'a BTreeMap<String, McpServer>,
     environment: &'a AgentEnvironment,
 }
 
@@ -163,23 +169,13 @@ impl<'a> Contents<'a> {
     fn read(environment: &'a AgentEnvironment, terminal: &'a str, machine: &'a Machine) -> Result<Self> {
         let declared = &environment.declared;
         let manifest = ManifestPaths { environment, home: &machine.home };
-        let skills = declared
-            .skills
-            .iter()
-            .map(|raw| manifest.existing(raw, "skills", |path| path.join("SKILL.md").is_file(), "holds no SKILL.md"))
-            .collect::<Result<Vec<_>>>()?;
-        let commands = declared
-            .commands
-            .iter()
-            .map(|raw| manifest.existing(raw, "commands", |path| path.is_file(), "is not a file"))
-            .collect::<Result<Vec<_>>>()?;
-        let context_files = declared
-            .context_files
-            .iter()
-            .map(|raw| {
-                let path = manifest.existing(raw, "context_files", |path| path.is_file(), "is not a file")?;
-                Ok(ContextSection { source: raw.clone(), text: fs::read_to_string(path)? })
-            })
+        let skills = manifest.existing_all(&declared.skills, SKILLS, PathKind::Skill)?;
+        let commands = manifest.existing_all(&declared.commands, COMMANDS, PathKind::File)?;
+        let context_files = manifest
+            .existing_all(&declared.context_files, CONTEXT_FILES, PathKind::File)?
+            .into_iter()
+            .zip(&declared.context_files)
+            .map(|(path, raw)| Ok(ContextSection { source: raw.clone(), text: fs::read_to_string(path)? }))
             .collect::<Result<Vec<_>>>()?;
         let repo_file = |name: &str| -> Result<Option<ContextSection>> {
             let Some(path) = environment.repo_root.as_ref().map(|root| root.join(name)).filter(|path| path.is_file())
@@ -190,13 +186,12 @@ impl<'a> Contents<'a> {
         };
         Ok(Self {
             terminal,
-            home: &machine.home,
+            manifest,
             skills,
             commands,
             agents_md: repo_file("AGENTS.md")?,
             claude_md: repo_file("CLAUDE.md")?,
             context_files,
-            mcp_servers: &declared.mcp_servers,
             environment,
         })
     }
@@ -220,10 +215,8 @@ impl<'a> Contents<'a> {
         self.agents_md.iter().chain(&self.claude_md).collect()
     }
 
-    /// Resolves the harness-specific manifest paths `raw` under `key`, requiring each to exist.
-    fn harness_paths(&self, raw: &[String], key: &str) -> Result<Vec<PathBuf>> {
-        let manifest = ManifestPaths { environment: self.environment, home: self.home };
-        raw.iter().map(|path| manifest.existing(path, key, |found| found.exists(), "does not exist")).collect()
+    fn mcp_servers(&self) -> &BTreeMap<String, McpServer> {
+        &self.environment.declared.mcp_servers
     }
 
     /// Copies the baseline skills and then the manifest's into `target`, returning each skill's name.
@@ -270,15 +263,15 @@ struct ManifestPaths<'a> {
 }
 
 impl ManifestPaths<'_> {
-    fn existing(&self, raw: &str, key: &str, valid: impl Fn(&Path) -> bool, problem: &str) -> Result<PathBuf> {
-        let role = self.environment.role;
-        let qualified = format!("[agents.{role}] {key}");
-        let path = resolve_manifest_path(raw, &qualified, self.environment.repo_root.as_deref(), self.home)?;
-        if valid(&path) {
-            Ok(path)
-        } else {
-            Err(Error::Config(format!("{qualified} lists {raw}, but {} {problem}", path.display())))
-        }
+    /// Resolves every path `raws` lists under `key`, failing on the first that is not a `kind`.
+    fn existing_all(&self, raws: &[String], key: &'static str, kind: PathKind) -> Result<Vec<PathBuf>> {
+        let environment = self.environment;
+        raws.iter()
+            .map(|raw| {
+                let declared = DeclaredPath { key, raw, kind };
+                existing_manifest_path(declared, environment.role, environment.repo_root.as_deref(), self.home)
+            })
+            .collect()
     }
 }
 

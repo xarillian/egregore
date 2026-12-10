@@ -12,6 +12,7 @@ use egregore_adapters::strata::{StrataLauncher, StrataServer};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::roles::Role;
 use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, DEMIURGE_TERMINAL_NAME, is_demiurge_terminal};
 use egregore_domain::environment::AgentEnvironment;
@@ -78,16 +79,16 @@ fn ensure_demiurge(
 /// Returns what the demiurge receives: `[agents.demiurge]` of the project holding `cwd`, or the baseline alone.
 fn demiurge_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEnvironment> {
     let cwd = fs::canonicalize(cwd)?;
-    let holding = chosen_projects(daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?
-        .into_iter()
-        .find(|entry| fs::canonicalize(&entry.path).is_ok_and(|root| cwd.starts_with(root)));
-    let Some(entry) = holding else {
+    let holding = chosen_projects(daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?.into_iter().find_map(|entry| {
+        let root = fs::canonicalize(&entry.path).ok().filter(|root| cwd.starts_with(root))?;
+        Some((entry, root))
+    });
+    let Some((entry, root)) = holding else {
         return Ok(AgentEnvironment::demiurge_outside_projects());
     };
     let repo = RepoId::parse(&entry.repo)?;
-    let root = fs::canonicalize(&entry.path)?;
     let agents = ProjectConfig::load_or_default(&root)?.agents;
-    Ok(AgentEnvironment::for_demiurge(&cwd, [(&repo, root.as_path(), &agents)]))
+    Ok(AgentEnvironment::for_project(Role::Demiurge, &repo, &root, &agents))
 }
 
 fn ensure_daemon_under_demiurge(launcher: &HerdrAdapter, cwd: &Path, config_path: Option<&Path>) -> Result<()> {

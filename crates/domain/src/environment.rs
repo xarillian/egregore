@@ -43,14 +43,83 @@ impl RoleEnvironment {
     /// Returns whether the role names nothing beyond the baseline and has not said that is intended.
     #[must_use]
     pub fn is_unconfigured(&self) -> bool {
-        !self.no_context
-            && self.skills.is_empty()
-            && self.commands.is_empty()
-            && self.context_files.is_empty()
-            && self.mcp_servers.is_empty()
-            && self.claude.is_none()
-            && self.antigravity.is_none()
-            && self.pi.is_none()
+        *self == Self::default()
+    }
+
+    /// Returns each path the table names, with its key and what the path must be.
+    pub fn declared_paths(&self) -> impl Iterator<Item = DeclaredPath<'_>> {
+        fn listed<'a>(key: &'static str, raws: &'a [String], kind: PathKind) -> impl Iterator<Item = DeclaredPath<'a>> {
+            raws.iter().map(move |raw| DeclaredPath { key, raw: raw.as_str(), kind })
+        }
+        let hooks = self.antigravity.iter().filter_map(|agy| agy.hooks.as_deref());
+        let extensions = self.pi.iter().flat_map(|pi| listed(PI_EXTENSIONS, &pi.extensions, PathKind::Any));
+        listed(SKILLS, &self.skills, PathKind::Skill)
+            .chain(listed(COMMANDS, &self.commands, PathKind::File))
+            .chain(listed(CONTEXT_FILES, &self.context_files, PathKind::File))
+            .chain(hooks.map(|raw| DeclaredPath { key: ANTIGRAVITY_HOOKS, raw, kind: PathKind::File }))
+            .chain(extensions)
+    }
+}
+
+/// Manifest keys of the paths a role table names.
+pub const SKILLS: &str = "skills";
+pub const COMMANDS: &str = "commands";
+pub const CONTEXT_FILES: &str = "context_files";
+pub const ANTIGRAVITY_HOOKS: &str = "antigravity.hooks";
+pub const PI_EXTENSIONS: &str = "pi.extensions";
+
+/// A path a role table names, under its manifest key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredPath<'a> {
+    pub key: &'static str,
+    pub raw: &'a str,
+    pub kind: PathKind,
+}
+
+/// What a manifest path must be on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// A directory holding `SKILL.md`.
+    Skill,
+    File,
+    /// A file or a directory.
+    Any,
+}
+
+impl PathKind {
+    /// Returns what is wrong with `path` for this kind, or `None` when it is fine.
+    fn problem(self, path: &Path) -> Option<&'static str> {
+        match self {
+            Self::Skill => (!path.join("SKILL.md").is_file()).then_some("holds no SKILL.md"),
+            Self::File => (!path.is_file()).then_some("is not a file"),
+            Self::Any => (!path.exists()).then_some("does not exist"),
+        }
+    }
+}
+
+/// Returns the sentence telling the maintainer a role has no table and how to silence the warning.
+#[must_use]
+pub fn missing_table_notice(role: Role) -> String {
+    format!(".agents/egregore.toml has no [agents.{role}]. Set no_context = true there to silence this.")
+}
+
+/// Resolves `declared` with [`resolve_manifest_path`] and checks it is the kind its key needs.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] naming the role, the key, the path as written, and what is wrong with it.
+pub fn existing_manifest_path(
+    declared: DeclaredPath<'_>,
+    role: Role,
+    repo_root: Option<&Path>,
+    home: &Path,
+) -> Result<PathBuf> {
+    let DeclaredPath { key, raw, kind } = declared;
+    let qualified = format!("[agents.{role}] {key}");
+    let path = resolve_manifest_path(raw, &qualified, repo_root, home)?;
+    match kind.problem(&path) {
+        None => Ok(path),
+        Some(problem) => Err(Error::Config(format!("{qualified} lists {raw}, but {} {problem}", path.display()))),
     }
 }
 
@@ -159,22 +228,8 @@ impl AgentEnvironment {
 
     /// Returns the baseline-only environment of a demiurge whose directory lies in no project.
     #[must_use]
-    pub const fn demiurge_outside_projects() -> Self {
-        Self {
-            role: Role::Demiurge,
-            repo: None,
-            repo_root: None,
-            declared: RoleEnvironment {
-                skills: Vec::new(),
-                commands: Vec::new(),
-                context_files: Vec::new(),
-                mcp_servers: BTreeMap::new(),
-                no_context: false,
-                claude: None,
-                antigravity: None,
-                pi: None,
-            },
-        }
+    pub fn demiurge_outside_projects() -> Self {
+        Self { role: Role::Demiurge, repo: None, repo_root: None, declared: RoleEnvironment::default() }
     }
 }
 
