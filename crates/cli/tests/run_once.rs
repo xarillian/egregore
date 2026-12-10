@@ -114,7 +114,8 @@ fn run_once_refuses_a_project_without_a_pickup_section_before_any_pass() {
     let (succeeded, stderr, passed) = run_billing("").expect("run egregore");
 
     assert!(!succeeded);
-    assert!(stderr.contains("acme/billing: no [pickup] section"), "{stderr}");
+    assert!(stderr.contains("egregore run starts no project while any manifest lacks [pickup]"), "{stderr}");
+    assert!(stderr.contains("acme/billing: "), "{stderr}");
     assert!(!passed, "the daemon logs no pass");
 }
 

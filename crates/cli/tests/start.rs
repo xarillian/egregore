@@ -122,3 +122,25 @@ fn starting_again_leaves_the_running_demiurge_and_daemon_alone() -> io::Result<(
     assert_eq!(setup.hc_runs()?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pickup() -> io::Result<()> {
+    let setup = Setup::new()?;
+    let mut projects = String::from("[demiurge]\nharness = \"claude\"\n");
+    for (name, manifest) in [("billing", ""), ("ledger", ""), ("shop", "[pickup]\nunfiltered = true\n")] {
+        let path = setup.0.join(name);
+        fs::create_dir_all(path.join(".agents"))?;
+        fs::write(path.join(".agents/egregore.toml"), format!("default_branch = \"main\"\n\n{manifest}"))?;
+        projects.push_str(&format!("\n[[projects]]\nrepo = \"acme/{name}\"\npath = \"{}\"\n", path.display()));
+    }
+    fs::write(setup.0.join("config.toml"), projects)?;
+
+    let output = setup.start()?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("acme/billing: ") && stderr.contains("acme/ledger: "), "{stderr}");
+    assert!(!stderr.contains("acme/shop"), "{stderr}");
+    assert!(setup.hc_runs()?.is_empty(), "starts neither the demiurge nor the daemon");
+    Ok(())
+}

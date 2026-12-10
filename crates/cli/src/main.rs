@@ -38,7 +38,6 @@ use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_li
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::Priority;
-use egregore_domain::pickup::MISSING_PICKUP;
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, DecisionReplyReader, IssueDraft, IssueId, IssueTracker, LedgerStore,
     PullRequestDraft, RepoId,
@@ -1016,7 +1015,7 @@ fn open_projects(entries: &[ProjectEntry], daemon_cfg: &DaemonConfig) -> Result<
 }
 
 /// A project's manifest, read before any adapter is built.
-struct LoadedProject {
+pub(crate) struct LoadedProject {
     repo: RepoId,
     path: PathBuf,
     config: ProjectConfig,
@@ -1047,13 +1046,30 @@ fn connect_projects(loaded: Vec<LoadedProject>, daemon_cfg: &DaemonConfig) -> Re
         .collect()
 }
 
+/// Loads the projects `egregore run` would poll in `scope`, refusing them all when any manifest is not fit to run.
+pub(crate) fn load_runnable_projects(daemon_cfg: &DaemonConfig, scope: &ProjectScope) -> Result<Vec<LoadedProject>> {
+    let loaded = load_projects(&chosen_projects(daemon_cfg, scope)?)?;
+    require_pickup_sections(&loaded)?;
+    require_linear_maintainers(&loaded)?;
+    Ok(loaded)
+}
+
 /// Refuses the run when any project's manifest has no `[pickup]` section, before credentials are read or a project is
-/// touched.
+/// touched. Names every such manifest at once, since one missing section stops the daemon for every project.
 fn require_pickup_sections(loaded: &[LoadedProject]) -> Result<()> {
-    match loaded.iter().find(|project| project.config.pickup.is_none()) {
-        Some(project) => Err(Error::Config(format!("{}: {MISSING_PICKUP}", project.repo))),
-        None => Ok(()),
+    let missing: Vec<String> = loaded
+        .iter()
+        .filter(|project| project.config.pickup.is_none())
+        .map(|project| format!("\n  {}: {}", project.repo, project.path.join(".agents/egregore.toml").display()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
     }
+    Err(Error::Config(format!(
+        "egregore run starts no project while any manifest lacks [pickup]. Missing from:{}\nAdd [pickup] to each with \
+         the filters it should pick up by, or unfiltered = true to take every issue the tracker lists.",
+        missing.concat()
+    )))
 }
 
 /// Refuses the run when any Linear project leaves `[tracker] maintainer` unset, before the daemon touches a project.
@@ -1126,10 +1142,7 @@ pub(crate) fn handle_run(
     ledger_path: Option<&Path>,
 ) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
-    let loaded = load_projects(&chosen_projects(&daemon_cfg, scope)?)?;
-    require_pickup_sections(&loaded)?;
-    require_linear_maintainers(&loaded)?;
-    let owned = connect_projects(loaded, &daemon_cfg)?;
+    let owned = connect_projects(load_runnable_projects(&daemon_cfg, scope)?, &daemon_cfg)?;
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
