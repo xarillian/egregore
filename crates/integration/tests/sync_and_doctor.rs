@@ -165,6 +165,42 @@ fn doctor_reports_the_size_limit_and_passes_when_it_is_off() {
     assert_eq!((off.status, off.detail.as_str()), (CheckStatus::Pass, "off (max_diff_lines = 0)"));
 }
 
+/// Returns the named finding from doctor run offline on a standard repository whose `[tracker]` table is `tracker`.
+fn tracker_finding(check: &str, tracker: &str) -> Option<DoctorFinding> {
+    let manifest = format!("default_branch = \"main\"\n\n[tracker]\n{tracker}");
+    doctor_finding(check, |repo| repo.write(".agents/egregore.toml", &manifest))
+}
+
+#[test]
+fn doctor_fails_a_linear_tracker_without_a_maintainer_and_warns_without_an_assignee_filter() {
+    let tracker = "kind = \"linear\"\nteam_key = \"OPS\"\nproject = \"Factory\"\n";
+
+    let maintainer = tracker_finding("tracker:maintainer", tracker).expect("maintainer finding");
+    let assignee = tracker_finding("tracker:assignee", tracker).expect("assignee finding");
+
+    assert_eq!(maintainer.status, CheckStatus::Fail);
+    assert!(maintainer.detail.contains("tracker.maintainer"), "{}", maintainer.detail);
+    assert_eq!(assignee.status, CheckStatus::Warn);
+    assert!(assignee.detail.contains("every issue in team `OPS` and project `Factory`"), "{}", assignee.detail);
+}
+
+#[test]
+fn doctor_passes_a_linear_tracker_scoped_to_the_viewer_with_a_maintainer() {
+    let tracker = "kind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"\nassignee = \"viewer\"\n";
+
+    let maintainer = tracker_finding("tracker:maintainer", tracker).expect("maintainer finding");
+    let assignee = tracker_finding("tracker:assignee", tracker).expect("assignee finding");
+
+    assert_eq!((maintainer.status, maintainer.detail.as_str()), (CheckStatus::Pass, "austin@example.com"));
+    assert_eq!(assignee.status, CheckStatus::Pass);
+}
+
+#[test]
+fn doctor_reports_no_tracker_scope_on_github() {
+    assert_eq!(tracker_finding("tracker:maintainer", "kind = \"github\"\n"), None);
+    assert_eq!(tracker_finding("tracker:assignee", "kind = \"github\"\n"), None);
+}
+
 fn write_lint(repo: &TempRepo, yaml: &str) -> io::Result<()> {
     repo.write(".agents/lints/comments.yml", yaml)
 }

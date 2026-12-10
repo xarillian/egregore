@@ -384,7 +384,7 @@ impl LinearAdapter {
     fn assignee_on_ready(&self, raw: &RawLinearIssue) -> Result<Option<String>> {
         match (self.assignee, &raw.assignee) {
             (AssigneeFilter::ViewerOrNull, None) => self.viewer_id().map(Some),
-            (AssigneeFilter::ViewerOrNull, Some(_)) | (AssigneeFilter::Any, _) => Ok(None),
+            (AssigneeFilter::ViewerOrNull, Some(_)) | (AssigneeFilter::Any | AssigneeFilter::Viewer, _) => Ok(None),
         }
     }
 
@@ -407,11 +407,17 @@ impl LinearAdapter {
         if let Some(name) = &self.project {
             filter.insert("project".to_owned(), serde_json::json!({ "id": { "eq": self.project_id(name)? } }));
         }
-        if self.assignee == AssigneeFilter::ViewerOrNull {
-            filter.insert(
-                "or".to_owned(),
-                serde_json::json!([{ "assignee": { "null": true } }, { "assignee": { "isMe": { "eq": true } } }]),
-            );
+        match self.assignee {
+            AssigneeFilter::Any => {}
+            AssigneeFilter::ViewerOrNull => {
+                filter.insert(
+                    "or".to_owned(),
+                    serde_json::json!([{ "assignee": { "null": true } }, { "assignee": { "isMe": { "eq": true } } }]),
+                );
+            }
+            AssigneeFilter::Viewer => {
+                filter.insert("assignee".to_owned(), serde_json::json!({ "isMe": { "eq": true } }));
+            }
         }
         Ok(filter.into())
     }

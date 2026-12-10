@@ -166,6 +166,18 @@ fn listing_for_the_viewer_or_nobody_leaves_out_other_assignees() {
 }
 
 #[test]
+fn listing_for_the_viewer_asks_linear_for_the_viewers_issues_only() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    list(&format!("{LINEAR_TEAM}assignee = \"viewer\""), &linear).expect("listing");
+
+    let filter = listing_filter(&linear);
+    assert_eq!(filter["assignee"], json!({ "isMe": { "eq": true } }));
+    assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
+    assert!(filter.get("or").is_none(), "{filter}");
+}
+
+#[test]
 fn listing_with_both_asks_for_the_projects_issues_held_by_the_viewer_or_nobody() {
     let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
     let manifest = format!("{LINEAR_TEAM}project = \"Factory\"\nassignee = \"viewer_or_null\"");
@@ -228,6 +240,17 @@ fn passing_triage_assigns_nobody_when_any_assignee_is_fair_game() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
     let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"any\""), &linear).expect("triage");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+    assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
+    assert!(sent(&linear, "viewer {").is_empty());
+}
+
+#[test]
+fn passing_triage_leaves_an_unassigned_issue_unassigned_when_only_the_viewers_issues_count() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"viewer\""), &linear).expect("triage");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
