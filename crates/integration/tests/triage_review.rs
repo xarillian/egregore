@@ -11,7 +11,7 @@ use egregore_adapters::jev::JevAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
-use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
+use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::error::Error;
 use egregore_domain::ports::{
     ActivityMark, BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DecisionFilter, DecisionNotificationRecord,
@@ -1165,6 +1165,14 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn applied_effects(&self, _kind: &str, _subject: &str) -> Result<Vec<AppliedEffect>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn effects_of_kind(&self, _kind: &str) -> Result<Vec<RecordedEffect>, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn open_pull_request_on_branch(&self, _repo: &RepoId, _branch: &str) -> Result<Option<u64>, Error> {
         Err(unused_ledger_method())
     }
 

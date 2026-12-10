@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use egregore_domain::decision_scheme::DecisionScheme;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     DecisionNotification, DecisionReplyReader, InboundDecisionMessage, NotificationReceipt, Notifier,
@@ -173,18 +174,24 @@ impl DecisionReplyReader for DiscordNotifier {
 }
 
 fn format_discord_notification(notification: &DecisionNotification) -> String {
-    let mut lines = vec![
-        format!("**Decision #{}** ({} {})", notification.decision_id, notification.repo, notification.issue),
-        notification.question.clone(),
-    ];
-    for (idx, option) in notification.options.iter().enumerate() {
-        lines.push(format!("{}. {option}", idx + 1));
-    }
-    lines.push(format!("Recommendation: {}", notification.recommendation));
-    if !notification.context.trim().is_empty() {
-        lines.push(format!("Context: {}", notification.context.trim()));
-    }
-    lines.push(format!("Reply to this message or prefix `#{} <answer>`.", notification.decision_id));
+    let issue = format!("{} {}", notification.repo, notification.issue);
+    let approval = !notification.files.is_empty();
+    let kind = if approval { "Approval" } else { "Decision" };
+    let mut lines = vec![format!("**{kind} #{}**", notification.decision_id)];
+    lines.extend(
+        DecisionScheme {
+            question: &notification.question,
+            issue: &issue,
+            why: &notification.why,
+            options: &notification.options,
+            recommendation: &notification.recommendation,
+            background: &notification.context,
+        }
+        .lines(),
+    );
+    lines.extend(notification.files.iter().map(|file| format!("File: {} ({})", file.path, file.reason)));
+    let answer = if approval { "approve|refuse [note]" } else { "<answer>" };
+    lines.push(format!("Reply to this message or prefix `#{} {answer}`.", notification.decision_id));
     truncate_chars(&lines.join("\n"), DISCORD_CONTENT_LIMIT)
 }
 
@@ -249,13 +256,43 @@ mod tests {
             repo: RepoId::parse("acme/app").expect("repo"),
             issue: IssueId::GitHub(125),
             question: "Which mode?".to_owned(),
+            why: "The pane needs one".to_owned(),
             options: vec!["A".to_owned(), "B".to_owned()],
             recommendation: "A".to_owned(),
             context: String::new(),
+            files: Vec::new(),
         };
         let rendered = format_discord_notification(&notification);
         assert!(rendered.contains("Decision #4"), "{rendered}");
         assert!(rendered.contains("acme/app #125"), "{rendered}");
         assert!(rendered.contains("Which mode?"), "{rendered}");
+    }
+
+    #[test]
+    fn the_discord_message_shows_the_decision_scheme_in_order() {
+        let notification = DecisionNotification {
+            decision_id: 4,
+            repo: RepoId::parse("acme/app").expect("repo"),
+            issue: IssueId::GitHub(125),
+            question: "Which mode?".to_owned(),
+            why: "The pane needs one".to_owned(),
+            options: vec!["A".to_owned(), "B".to_owned()],
+            recommendation: "A".to_owned(),
+            context: "Background text".to_owned(),
+            files: Vec::new(),
+        };
+
+        let rendered = format_discord_notification(&notification);
+
+        let order = [
+            "Question: Which mode?",
+            "Issue: acme/app #125",
+            "Why now: The pane needs one",
+            "Options:",
+            "Recommendation: A",
+            "Background: Background text",
+        ]
+        .map(|part| rendered.find(part).unwrap_or_else(|| panic!("{part} missing from {rendered}")));
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{rendered}");
     }
 }

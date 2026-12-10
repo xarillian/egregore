@@ -13,7 +13,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
+use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
@@ -195,6 +195,12 @@ impl DaemonLog for RecordingLog {
             .push(event.describe(&|secs| format!("<{secs}>")));
         Ok(())
     }
+    fn local_time(&self, epoch_secs: u64) -> String {
+        epoch_secs.to_string()
+    }
+    fn path(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 struct FaultyLauncher {
@@ -339,6 +345,12 @@ impl LedgerStore for FaultyLedger {
     }
     fn applied_effects(&self, kind: &str, subject: &str) -> Result<Vec<AppliedEffect>> {
         self.inner.applied_effects(kind, subject)
+    }
+    fn effects_of_kind(&self, kind: &str) -> Result<Vec<RecordedEffect>> {
+        self.inner.effects_of_kind(kind)
+    }
+    fn open_pull_request_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<u64>> {
+        self.inner.open_pull_request_on_branch(repo, branch)
     }
     fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
         self.inner.load_agent_activity()

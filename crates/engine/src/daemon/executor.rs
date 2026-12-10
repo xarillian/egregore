@@ -1038,7 +1038,7 @@ mod tests {
             .find("Decide implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
         let ask = prompt
-            .find("`egregore ask <issue> --question ... --option ... --option ... --recommendation ... --context ...` only when")
+            .find("`egregore ask <issue> --question ... --why ... --option ... --option ... --recommendation ... --context ...` only when")
             .expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");

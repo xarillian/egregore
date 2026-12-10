@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{ForgeKind, MergeMethod, TrackerKind};
 use crate::daemon::QueuedIssue;
-use crate::daemon::effect::{AppliedEffect, EffectKey};
+use crate::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
@@ -675,9 +675,11 @@ pub struct DecisionNotification {
     pub repo: RepoId,
     pub issue: IssueId,
     pub question: String,
+    pub why: String,
     pub options: Vec<String>,
     pub recommendation: String,
     pub context: String,
+    pub files: Vec<RequestedFile>,
 }
 
 /// External channel/message identifiers returned by a [`Notifier`], if any.
@@ -1191,16 +1193,40 @@ pub struct DecisionAnswer {
     pub delivery: DeliveryStatus,
 }
 
-/// Input recorded when an agent asks the maintainer for a decision through `egregore ask`.
+/// File an agent asks the maintainer's approval to change, with the agent's reason for that file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestedFile {
+    pub path: String,
+    pub reason: String,
+}
+
+/// Web links to a decision's repository and issue, and the issue's title, worked out when the decision is asked so
+/// a card names the issue without asking the tracker again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecisionLinks {
+    /// Forge hosting the repository, which decides the form of a pull or merge request link.
+    pub forge: Option<ForgeKind>,
+    pub repo_web_url: Option<String>,
+    pub issue_url: Option<String>,
+    pub issue_title: Option<String>,
+}
+
+/// Input recorded when an agent asks the maintainer for a decision, or for approval to change files, through
+/// `egregore ask`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewDecision {
     pub repo: RepoId,
     pub issue: IssueId,
     pub terminal: String,
     pub question: String,
+    /// What forced the question now. Empty for approval requests and decisions recorded in conversation.
+    pub why: String,
     pub options: Vec<String>,
     pub recommendation: String,
     pub context: String,
+    /// Files an approval request names. Empty for a decision.
+    pub files: Vec<RequestedFile>,
+    pub links: DecisionLinks,
     pub asked_at_epoch_secs: u64,
 }
 
@@ -1212,9 +1238,12 @@ pub struct DecisionRecord {
     pub issue: IssueId,
     pub terminal: String,
     pub question: String,
+    pub why: String,
     pub options: Vec<String>,
     pub recommendation: String,
     pub context: String,
+    pub files: Vec<RequestedFile>,
+    pub links: DecisionLinks,
     pub asked_at_epoch_secs: u64,
     pub answer: Option<DecisionAnswer>,
 }
@@ -1224,6 +1253,12 @@ impl DecisionRecord {
     #[must_use]
     pub const fn is_pending(&self) -> bool {
         self.answer.is_none()
+    }
+
+    /// Returns whether this record asks for approval to change files rather than for a decision.
+    #[must_use]
+    pub const fn is_approval(&self) -> bool {
+        !self.files.is_empty()
     }
 }
 
@@ -1854,6 +1889,12 @@ pub trait DaemonLog {
     ///
     /// Returns [`Error::Io`] if the line cannot be written.
     fn record(&self, event: &DaemonEvent<'_>) -> Result<()>;
+
+    /// Formats `epoch_secs` in the local time form that starts each `daemon.log` line.
+    fn local_time(&self, epoch_secs: u64) -> String;
+
+    /// Returns the path of `daemon.log`, or `None` when this log writes to the console alone.
+    fn path(&self) -> Option<&Path>;
 }
 
 /// Project-specific deterministic rule runner port.
@@ -2175,6 +2216,20 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] if the row is missing, unanswered, or cannot be updated.
     fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()>;
+
+    /// Returns the number of the open pull request the last mirror pass saw on `branch` in `repo`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn open_pull_request_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<u64>>;
+
+    /// Lists every effect of `kind` the daemon applied, with its subject, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure.
+    fn effects_of_kind(&self, kind: &str) -> Result<Vec<RecordedEffect>>;
 
     /// Returns whether `(harness, model)` is currently under an active rate-limit cooldown at `now_epoch_secs`.
     ///

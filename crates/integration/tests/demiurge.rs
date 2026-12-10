@@ -19,8 +19,8 @@ use egregore_domain::daemon::world::HARNESS_LABEL;
 use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
 use egregore_domain::notify::HerdrNotifyAction;
 use egregore_domain::ports::{
-    DecisionFilter, DecisionNotification, DecisionReplyReader, DeliveryStatus, IssueId, LedgerStore, Notifier, RepoId,
-    SleepInhibitor,
+    DaemonLog, DecisionFilter, DecisionNotification, DecisionReplyReader, DeliveryStatus, IssueId, LedgerStore,
+    Notifier, RepoId, SleepInhibitor,
 };
 use egregore_engine::daemon::{
     DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once_with_context, run_pass_with_context,
@@ -694,9 +694,12 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
             issue: &IssueId::GitHub(12),
             terminal: Some("t-worker"),
             question: "Which store?",
+            why: "The schema blocks the next step.",
             options: &opts,
             recommendation: "Use SQLite",
             context: "",
+            files: &[],
+            links: &egregore_domain::ports::DecisionLinks::default(),
             now_epoch_secs: 100,
         },
     )
@@ -716,9 +719,12 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
             issue: &IssueId::GitHub(13),
             terminal: Some("t-worker-2"),
             question: "Which cache?",
+            why: "The schema blocks the next step.",
             options: &opts,
             recommendation: "Use SQLite",
             context: "",
+            files: &[],
+            links: &egregore_domain::ports::DecisionLinks::default(),
             now_epoch_secs: 105,
         },
     )
@@ -770,9 +776,11 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         repo,
         issue: IssueId::GitHub(1),
         question: "Q?".to_owned(),
+        why: String::new(),
         options: opts,
         recommendation: "Use SQLite".to_owned(),
         context: String::new(),
+        files: Vec::new(),
     })
     .expect("peek");
     assert!(fs::read_to_string(&app_log).expect("app log").contains("do terminal.peek --terminal t-dem"));
@@ -817,6 +825,11 @@ fn watch_prompts_sent(temp: &TempRepo) -> usize {
     fs::read_to_string(temp.path.join("sends.log")).map_or(0, |sends| sends.matches("t-demiurge Watch pass").count())
 }
 
+fn last_watch_prompt(temp: &TempRepo) -> Option<String> {
+    let sends = fs::read_to_string(temp.path.join("sends.log")).ok()?;
+    sends.lines().rfind(|line| line.contains("Watch pass")).map(str::to_owned)
+}
+
 #[test]
 fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
     let temp = TempRepo::new("demiurge-watch").expect("temp");
@@ -842,6 +855,9 @@ fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
 
     pass(1_900);
     assert_eq!(watch_prompts_sent(&temp), 1, "the first watch falls due one interval after launch");
+    let first = last_watch_prompt(&temp).expect("a watch prompt");
+    assert!(first.contains(&format!("since your last watch at {}", log.local_time(1_000))), "{first}");
+    assert!(first.contains(&log.path().expect("log path").display().to_string()), "{first}");
     let msgs = logged_messages(&temp.path).expect("log");
     assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 1.")), "{msgs:?}");
 
@@ -850,6 +866,8 @@ fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
 
     pass(4_600);
     assert_eq!(watch_prompts_sent(&temp), 2, "missed watches collapse into one prompt");
+    let second = last_watch_prompt(&temp).expect("a watch prompt");
+    assert!(second.contains(&format!("since your last watch at {}", log.local_time(1_900))), "{second}");
     let msgs = logged_messages(&temp.path).expect("log");
     assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 4.")), "{msgs:?}");
 }

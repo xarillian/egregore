@@ -295,6 +295,13 @@ enum Commands {
     },
 }
 
+/// How a listing command prints: lines for people, or JSON for the Herdr panes.
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum OutputFormat {
+    Text,
+    Json,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum CliHarness {
     Claude,
@@ -1279,7 +1286,7 @@ fn build_linear_tracker(config: &ProjectConfig) -> Result<Box<dyn IssueTracker>>
     Ok(Box::new(linear_adapter(&config.tracker)?.with_pickup(config.pickup_filter())))
 }
 
-fn linear_adapter(tracker: &TrackerConfig) -> Result<LinearAdapter> {
+pub(crate) fn linear_adapter(tracker: &TrackerConfig) -> Result<LinearAdapter> {
     Ok(LinearAdapter::new(require_linear_auth()?, tracker.states.clone()).with_tracker(tracker))
 }
 
@@ -1403,7 +1410,7 @@ pub(crate) fn github_adapter(repo_id: &RepoId, machine: Option<&DaemonConfig>) -
     Ok(GitHubAdapter::with_auth(repo_id.clone(), auth))
 }
 
-fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
+pub(crate) fn resolve_ledger_path(path: Option<&Path>) -> Result<PathBuf> {
     match path {
         Some(path) => Ok(path.to_path_buf()),
         None => SqliteLedger::default_path(),

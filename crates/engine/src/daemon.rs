@@ -670,6 +670,14 @@ impl DaemonLog for PassLog<'_> {
         }
         result
     }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        self.inner.local_time(epoch_secs)
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.inner.path()
+    }
 }
 
 fn reconcile_inhibitor_after_failure(
@@ -966,7 +974,7 @@ mod tests {
             .find("Decide implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
         let ask = prompt
-            .find("`egregore ask 12 --question ... --option ... --option ... --recommendation ... --context ...` only when")
+            .find("`egregore ask 12 --question ... --why ... --option ... --option ... --recommendation ... --context ...` only when")
             .expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
