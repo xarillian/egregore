@@ -107,10 +107,9 @@ impl<W: Write> DaemonLog for DaemonLogWriter<W> {
 ///
 /// Returns [`Error::Validation`] when `text` is not an RFC 3339 time or falls before the epoch.
 pub fn parse_time(text: &str) -> Result<u64> {
-    let at: Timestamp = text.trim().parse().map_err(|err| {
-        Error::Validation(format!("`{text}` is not an RFC 3339 time such as 2026-12-09T19:53:48-06:00: {err}"))
-    })?;
-    u64::try_from(at.as_second()).map_err(|error| Error::Validation(format!("`{text}` is before 1970: {error}")))
+    crate::parse_rfc3339_epoch_secs(text).ok_or_else(|| {
+        Error::Validation(format!("`{text}` is not an RFC 3339 time after 1970, such as 2026-12-09T19:53:48-06:00"))
+    })
 }
 
 /// Console stream with the layout state of the pass block it is writing.

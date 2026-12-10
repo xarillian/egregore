@@ -15,14 +15,12 @@ use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::stall::{LabelledAgent, Work};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome};
-use egregore_domain::web_links::{issue_url, repo_web_url};
 use egregore_engine::digest::epoch_secs_to_iso;
 use egregore_engine::spec::{PendingSpecReview, SpecDesk, pending_spec_reviews};
 
+use crate::decisions::issue_link;
 use crate::issue_command::IssueCommand;
-use crate::{
-    OutputFormat, linear_adapter, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path,
-};
+use crate::{OutputFormat, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
@@ -97,10 +95,10 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
 /// live spec agent labelled with the issue.
 fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
-    let Some(config) = load_optional_daemon_config(args.config.as_deref())? else {
-        return print_pending(args.format, &ledger_path, &[]);
-    };
-    let Some(window) = config.demiurge.as_ref().map(|demiurge| demiurge.spec_review_minutes) else {
+    let config = load_optional_daemon_config(args.config.as_deref())?;
+    let Some((config, window)) =
+        config.as_ref().and_then(|config| Some((config, config.demiurge.as_ref()?.spec_review_minutes)))
+    else {
         return print_pending(args.format, &ledger_path, &[]);
     };
     let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| ProjectLinks::read(&p.path).ok()).collect();
@@ -109,7 +107,7 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let ledger = open_ledger(Some(&ledger_path))?;
     let now = now_epoch_secs();
     let reviews = pending_spec_reviews(&ledger, &trackers, window, now)?;
-    let agents = live_agents()?;
+    let agents = if reviews.is_empty() { Vec::new() } else { live_agents()? };
     let views = reviews
         .iter()
         .map(|review| {
@@ -186,13 +184,8 @@ impl ProjectLinks {
         Ok(Self { repo: RepoId::from_remote_url(&origin)?, config: ProjectConfig::load_from_repo(path)?, origin })
     }
 
-    /// Returns the issue's web link. A Linear link takes an API call, and a failed one leaves the card without it.
     fn issue_url(&self, issue: &IssueId) -> Option<String> {
-        if self.config.tracker.kind == TrackerKind::Linear {
-            return linear_adapter(&self.config.tracker).and_then(|linear| linear.issue_url(issue)).ok();
-        }
-        let base = repo_web_url(&self.config.forge, &self.origin, &self.repo)?;
-        issue_url(self.config.tracker.kind, &base, issue)
+        issue_link(&self.config, &self.origin, &self.repo, issue)
     }
 }
 

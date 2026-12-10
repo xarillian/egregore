@@ -1189,7 +1189,7 @@ pub struct DecisionAnswer {
 }
 
 /// File an agent asks the maintainer's approval to change, with the agent's reason for that file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestedFile {
     pub path: String,
     pub reason: String,

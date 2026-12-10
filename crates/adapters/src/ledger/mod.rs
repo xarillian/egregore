@@ -1126,9 +1126,7 @@ impl LedgerStore for SqliteLedger {
         let tracker_kind = issue_tracker_kind(&decision.issue);
         let options_json = serde_json::to_string(&decision.options)
             .map_err(|err| Error::Database(format!("failed to encode decision options: {err}")))?;
-        let files: Vec<StoredFile<'_>> =
-            decision.files.iter().map(|file| StoredFile { path: &file.path, reason: &file.reason }).collect();
-        let files_json = serde_json::to_string(&files)
+        let files_json = serde_json::to_string(&decision.files)
             .map_err(|err| Error::Database(format!("failed to encode requested files: {err}")))?;
         let asked_at = epoch_to_sql(decision.asked_at_epoch_secs)?;
         let links = &decision.links;
@@ -1461,13 +1459,6 @@ impl RawDecisionRow {
     }
 }
 
-/// Requested file as `files_json` stores it.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredFile<'a> {
-    path: &'a str,
-    reason: &'a str,
-}
-
 fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
     match issue {
         IssueId::GitHub(_) => TrackerKind::GitHub,
@@ -1488,12 +1479,8 @@ fn decode_decision_row(raw: RawDecisionRow) -> Result<DecisionRecord> {
     let issue = IssueId::parse_for_tracker(&raw.issue, kind)?;
     let options: Vec<String> = serde_json::from_str(&raw.options_json)
         .map_err(|err| Error::Database(format!("invalid options JSON in decision {id}: {err}")))?;
-    let stored: Vec<StoredFile<'_>> = serde_json::from_str(&raw.files_json)
+    let files: Vec<RequestedFile> = serde_json::from_str(&raw.files_json)
         .map_err(|err| Error::Database(format!("invalid files JSON in decision {id}: {err}")))?;
-    let files = stored
-        .into_iter()
-        .map(|file| RequestedFile { path: file.path.to_owned(), reason: file.reason.to_owned() })
-        .collect();
     let forge = raw
         .forge
         .as_deref()

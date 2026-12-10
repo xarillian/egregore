@@ -4,7 +4,7 @@ tags: [egregore/demiurge]
 ---
 # Decision panes
 
-The maintainer answers decisions in three Herdr panes docked to the right of `egregore-demiurge` in its tab, stacked from top to bottom: **Decisions**, **Approvals**, and **Spec reviews**. Each is a Herdr app mod, `herdr/mods/egregore` in the repository, that `egregore start` installs into `<herdr-app home>/mods/egregore` (`HERDR_APP_HOME`, else `~/.config/herdr-app`) on every start. One mod serves all three panes; the `view` prop picks the pane and the `egregore` prop names the binary it runs. The panes read the ledger only through the `egregore` commands below, watch the ledger's folder to refresh when it changes, and refresh every 30 seconds besides. They take their colors, font, and size from the Herdr theme and settings, so a theme change restyles them as it happens.
+The maintainer answers decisions in three Herdr panes docked to the right of `egregore-demiurge` in its tab, stacked from top to bottom: **Decisions**, **Approvals**, and **Specs**. Each is a Herdr app mod, `herdr/mods/egregore` in the repository, that `egregore start` installs into `<herdr-app home>/mods/egregore` (`HERDR_APP_HOME`, else `~/.config/herdr-app`) on every start. One mod serves all three panes; the `view` prop picks the pane and the `egregore` prop names the binary it runs. The panes read the ledger only through the `egregore` commands below, watch the ledger's folder to refresh when it changes, and refresh every 30 seconds besides. They take their colors, font, and size from the Herdr theme and settings, so a theme change restyles them as it happens.
 
 ## Decisions
 
@@ -16,13 +16,12 @@ The **History** tab lists answered decisions with the newest answer first (numbe
 
 Each card holds one request from `egregore ask --file`. Each file's reason is the largest text on the card, with its path beneath it, under the issue and its title, followed by the background the agent gave. **Approve** and **Refuse** run `egregore answer <id> --verdict approve|refuse -- <note>` with the optional note. An empty pane shows only its title.
 
-## Spec reviews
+## Specs
 
-Each card is a spec waiting inside its review window, from `egregore spec pending --format json`: the issue link, a link to the spec agent's terminal, and a countdown to the hand-over `spec_review_minutes` after submission. A card leaves when the demiurge records a review or the window closes. The pane has no review controls; reviews stay with the demiurge (see [[Spec review gate]]). It sizes itself to its cards, down to its title when none waits.
-
+Each card is a spec waiting inside its review window, from `egregore spec pending --format json`: the issue link, a link to the spec agent's terminal, and a countdown to the hand-over `spec_review_minutes` after submission. A card leaves when the demiurge records a review or the window closes. The pane has no review controls; reviews stay with the demiurge (see [[Spec review gate]]).
 ## Opening and reopening
 
-`egregore start` opens any pane that is missing, each in its place in the stack: below the nearest open pane above it, or, with none above, below the nearest one beneath and then swapped above it, since Herdr splits only right or down. With no pane open, the first docks right of the demiurge. Running `egregore start` again is the one action that reopens a closed pane; panes that are open are left alone. The ledger keeps each pane's Herdr pane ID as a `herdr-pane` effect, and a pane counts as open while Herdr still knows that ID.
+The three panes are Herdr splits of one column, so they share its height: dragging the border between two panes resizes both, no pane covers another, and each scrolls its own cards. `egregore start` opens any pane that is missing, each in its place in the stack: below the nearest open pane above it, or, with none above, below the nearest one beneath and then swapped above it, since Herdr splits only right or down. With no pane open, the first docks right of the demiurge. Running `egregore start` again is the one action that reopens a closed pane; panes that are open are left alone. The ledger keeps each pane's Herdr pane ID as a `herdr-pane` effect, and a pane counts as open while Herdr still knows that ID.
 
 ## See also
 

@@ -39,13 +39,10 @@ impl HerdrApp {
 
     /// Returns the pane showing terminal `address` in the open window, or `None` when no pane shows it.
     pub(super) fn pane_of_terminal(&self, address: &str) -> Result<Option<String>> {
-        let stdout = self.run(&["ls"]).map_err(Error::Config)?;
-        let listing: AppListing = serde_json::from_slice(&stdout)
-            .map_err(|err| Error::Config(format!("invalid `{} ls` output: {err}", self.bin)))?;
-        Ok(listing
-            .spaces
+        let tabs =
+            self.tabs()?.ok_or_else(|| Error::Config(format!("the Herdr window did not answer `{} ls`", self.bin)))?;
+        Ok(tabs
             .into_iter()
-            .flat_map(|space| space.tabs)
             .flat_map(|tab| tab.terminals)
             .find(|terminal| terminal.terminal == address)
             .map(|terminal| terminal.pane))
@@ -70,6 +67,12 @@ impl HerdrApp {
     pub(super) fn rename_pane(&self, pane: &str, name: &str) -> std::result::Result<(), String> {
         let args = serde_json::json!({ "pane": pane, "name": name });
         self.run(&["do", "pane.rename", &args.to_string()]).map(drop)
+    }
+
+    /// Focuses the pane showing terminal `address`.
+    pub(super) fn focus_terminal(&self, address: &str) -> Result<()> {
+        let args = serde_json::json!({ "terminal": address });
+        self.run(&["do", "pane.focus", &args.to_string()]).map(drop).map_err(Error::Config)
     }
 
     /// Trades the places of `pane` and `target`.

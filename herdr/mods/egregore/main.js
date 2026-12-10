@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, InputState, Input } from "gpui-base";
-import { panes, props, run, watchFolder, window, checking } from "herdr";
+import { props, run, watchFolder, window, checking } from "herdr";
 import { answer, answeredDecisions, judge, pendingDecisions, pendingSpecs, useProgram } from "./ledger.js";
 import { approvalCard, decisionCard, history, historyEntry, specCard } from "./cards.js";
 import { caption, link, look } from "./look.js";
@@ -29,7 +29,6 @@ export default class DecisionPane extends View {
     this.items = [];
     this.drafts = new Map();
     this.busy = new Set();
-    this.refit = true;
     this.search = InputState.new({ placeholder: "id or text" });
     this.search.on("change", (_e, cx) => this.refresh(cx));
     if (checking()) return;
@@ -50,7 +49,6 @@ export default class DecisionPane extends View {
     cx.spawn(async (cx) => {
       try {
         const { ledger, items } = this.showing === "history" ? await HISTORY.load(this.search.value().trim()) : await VIEWS[this.view].load();
-        if (items.length !== this.items.length) this.refit = true;
         this.items = items;
         this.keepDrafts();
         this.error = null;
@@ -131,27 +129,13 @@ export default class DecisionPane extends View {
   render(cx) {
     const l = look();
     const content = v_flex().id("egregore-pane-content").p(12).gap(12)
-      .on_size_change((size, cx) => { this.contentHeight = size.height; this.fit(cx); })
       .when(Boolean(this.error), (el) => el.child(this.failure(l, cx)))
       .when(this.showing === "history", (el) => el.child(Input.new(this.search)))
       .children(this.body(l));
     return v_flex().id("egregore-pane").size_full().min_h(0).bg(l.t.background).text_color(l.t.foreground).text_size(l.size)
       .when(Boolean(l.font), (el) => el.font_family(l.font))
-      .on_size_change((size, cx) => { this.paneHeight = size.height; this.fit(cx); })
       .when(this.view === "decisions", (el) => el.child(this.tabs(l)))
       .child(v_flex().id("egregore-pane-body").flex_1().min_h(0).overflow_y_scrollbar().mode("always").child(content));
-  }
-
-  // Sizes the spec review pane to its cards whenever their number changes, down to Herdr's title strip when none
-  // waits, so an idle pane takes no room from the two above it. Space it gives up goes to the pane above.
-  fit(cx) {
-    if (this.view !== "spec-reviews" || !this.refit || this.paneHeight === undefined || this.contentHeight === undefined) return;
-    const pane = props()?.pane ?? panes().find((p) => p.mod === "egregore" && p.name === "Spec reviews")?.pane;
-    if (!pane) return;
-    this.refit = false;
-    const spare = this.items.length ? this.paneHeight - this.contentHeight : this.paneHeight;
-    if (Math.abs(spare) < 4) return;
-    run("pane.resize", { pane, direction: spare > 0 ? "down" : "up", px: Math.ceil(Math.abs(spare)) });
   }
 
   tabs(l) {

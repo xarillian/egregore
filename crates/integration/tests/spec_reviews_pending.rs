@@ -1,4 +1,4 @@
-//! Which submitted specs the spec reviews pane shows: those waiting inside their review window.
+//! Which submitted specs the Specs pane shows: those waiting inside their review window.
 
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::config::TrackerKind;

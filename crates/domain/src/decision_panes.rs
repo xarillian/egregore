@@ -40,7 +40,7 @@ impl PaneView {
         match self {
             Self::Decisions => "Decisions",
             Self::Approvals => "Approvals",
-            Self::SpecReviews => "Spec reviews",
+            Self::SpecReviews => "Specs",
         }
     }
 }

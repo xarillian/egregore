@@ -116,7 +116,6 @@ fn new_decision(req: &AskRequest<'_>, terminal: &str) -> Result<NewDecision> {
         why: why.to_owned(),
         options,
         recommendation: recommendation.to_owned(),
-        files: Vec::new(),
         ..base_decision(req, terminal)
     })
 }
@@ -360,11 +359,10 @@ pub fn answer_decision(
         ledger.get_decision(id)?.ok_or_else(|| Error::Validation(format!("decision #{id} was not found")))?;
     ensure_pending(&decision)?;
     let text = answer_text(&decision, reply)?;
-    let trimmed = text.as_str();
 
-    ledger.record_decision_answer(id, trimmed, now_epoch_secs, DeliveryStatus::Undelivered)?;
+    ledger.record_decision_answer(id, &text, now_epoch_secs, DeliveryStatus::Undelivered)?;
 
-    let message = format_answer_message(&decision, trimmed);
+    let message = format_answer_message(&decision, &text);
     let (delivery, delivery_note) = match launcher.send(&decision.terminal, &message) {
         Ok(()) => {
             ledger.set_decision_delivery(id, DeliveryStatus::Delivered)?;

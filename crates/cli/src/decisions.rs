@@ -231,11 +231,20 @@ fn requested_files(values: &[String], root: &Path) -> Result<Vec<RequestedFile>>
         .collect()
 }
 
-/// Works out the repository and issue links for a new decision. A Linear link takes an API call, and a failed one leaves
-/// the decision without it, as a failed notification does.
+/// Works out the repository and issue links for a new decision.
 fn decision_links(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &IssueId) -> DecisionLinks {
-    let repo_web = repo_web_url(&config.forge, origin, repo);
-    let issue_link = match config.tracker.kind {
+    DecisionLinks {
+        forge: Some(config.forge.kind),
+        repo_web_url: repo_web_url(&config.forge, origin, repo),
+        issue_url: issue_link(config, origin, repo, issue),
+        issue_title: issue_title(config, repo, issue),
+    }
+}
+
+/// Returns the issue's web link. A Linear link takes an API call, and a failed one warns and leaves the card without
+/// the link, as a failed notification does.
+pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &IssueId) -> Option<String> {
+    match config.tracker.kind {
         TrackerKind::Linear => match linear_adapter(&config.tracker).and_then(|linear| linear.issue_url(issue)) {
             Ok(url) => Some(url),
             Err(err) => {
@@ -244,14 +253,8 @@ fn decision_links(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &I
             }
         },
         tracker @ (TrackerKind::GitHub | TrackerKind::GitLab) => {
-            repo_web.as_deref().and_then(|base| issue_url(tracker, base, issue))
+            repo_web_url(&config.forge, origin, repo).and_then(|base| issue_url(tracker, &base, issue))
         }
-    };
-    DecisionLinks {
-        forge: Some(config.forge.kind),
-        repo_web_url: repo_web,
-        issue_url: issue_link,
-        issue_title: issue_title(config, repo, issue),
     }
 }
 
@@ -403,20 +406,13 @@ struct DecisionView {
     terminal: String,
     asked_at: String,
     question: String,
-    why: String,
     background: String,
     options: Vec<String>,
     recommendation: String,
-    files: Vec<FileView>,
+    files: Vec<RequestedFile>,
     /// The decision scheme's parts in order, so every display shows the same labels in the same order.
     parts: Vec<PartView>,
     answer: Option<AnswerView>,
-}
-
-#[derive(Serialize)]
-struct FileView {
-    path: String,
-    reason: String,
 }
 
 #[derive(Serialize)]
@@ -458,11 +454,10 @@ impl DecisionView {
             terminal: decision.terminal.clone(),
             asked_at: epoch_secs_to_iso(decision.asked_at_epoch_secs),
             question: decision.question.clone(),
-            why: decision.why.clone(),
             background: decision.context.clone(),
             options: decision.options.clone(),
             recommendation: decision.recommendation.clone(),
-            files: decision.files.iter().map(|f| FileView { path: f.path.clone(), reason: f.reason.clone() }).collect(),
+            files: decision.files.clone(),
             parts,
             answer: decision.answer.as_ref().map(|answer| AnswerView {
                 text: answer.text.clone(),
@@ -475,7 +470,12 @@ impl DecisionView {
 
 /// Returns the link to the open pull or merge request on the decision's issue branch, looked up now since one may
 /// open after the question was asked.
+/// Links the open pull request on the asking agent's branch. An answered decision's card shows none, so it skips the
+/// lookup.
 fn open_pull_request_url(decision: &DecisionRecord, ledger: &dyn LedgerStore) -> Result<Option<String>> {
+    if decision.answer.is_some() {
+        return Ok(None);
+    }
     let (Some(forge), Some(base)) = (decision.links.forge, decision.links.repo_web_url.as_deref()) else {
         return Ok(None);
     };

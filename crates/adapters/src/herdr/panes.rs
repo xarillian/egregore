@@ -12,7 +12,7 @@ use super::mods::MOD_NAME;
 
 impl HerdrAdapter {
     /// Reopens whichever of the three panes is missing, stacked right of the demiurge's pane in the order decisions,
-    /// approvals, spec reviews, and returns the panes it opened.
+    /// approvals, spec reviews, then focuses the demiurge again, and returns the panes it opened.
     ///
     /// The ledger remembers which pane shows each view. A remembered pane counts as open when the window still has it,
     /// which renaming it to its title checks.
@@ -51,6 +51,10 @@ impl HerdrAdapter {
                     self.app.swap_panes(pane_of(&panes, view)?, pane_of(&panes, other)?)?;
                 }
             }
+        }
+        // Splitting focuses each new pane; hand the keyboard back to the demiurge the maintainer was talking to.
+        if !opened.is_empty() {
+            self.app.focus_terminal(demiurge)?;
         }
         Ok(opened)
     }
