@@ -721,18 +721,7 @@ impl CodeForge for GitLabAdapter {
     }
 
     fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
-        let path = format!(
-            "/projects/{}/repository/commits/{sha}/statuses?name={}",
-            self.encoded_project(),
-            crate::encode_path_segment(context)
-        );
-        // GitLab sorts statuses oldest first, so the last match is the latest.
-        let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
-        statuses
-            .into_iter()
-            .rfind(|status| status.name == context)
-            .map(GitLabCommitStatus::into_commit_status)
-            .transpose()
+        self.latest_status(sha, context)?.map(GitLabCommitStatus::into_commit_status).transpose()
     }
 
     fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
@@ -882,15 +871,23 @@ impl GitLabAdapter {
     }
 
     fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
-        let project = self.encoded_project();
-        let name = crate::encode_path_segment(REVIEW_TRIAGE);
-        let path = format!("/projects/{project}/repository/statuses/{sha}?name={name}&per_page=20");
-        let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
-        Ok(statuses.into_iter().max_by_key(|status| status.id).map(|status| StatusVerdict {
+        Ok(self.latest_status(sha, REVIEW_TRIAGE)?.map(|status| StatusVerdict {
             state: status.status,
             description: status.description.unwrap_or_default(),
             creator: None,
         }))
+    }
+
+    /// Returns the most recent status named `context` on commit `sha`, if any.
+    fn latest_status(&self, sha: &str, context: &str) -> Result<Option<GitLabCommitStatus>> {
+        let path = format!(
+            "/projects/{}/repository/commits/{sha}/statuses?name={}",
+            self.encoded_project(),
+            crate::encode_path_segment(context)
+        );
+        // GitLab sorts statuses oldest first, so the last match is the latest.
+        let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
+        Ok(statuses.into_iter().rfind(|status| status.name == context))
     }
 
     /// Returns whether a resolvable thread on merge request `iid` is unresolved.

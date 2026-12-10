@@ -1,5 +1,7 @@
 mod support;
 
+use std::error::Error;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,7 +11,7 @@ use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::worktree::LocalWorktreeManager;
-use egregore_domain::config::{LinearStates, ProjectConfig};
+use egregore_domain::config::{LinearStates, ProjectConfig, SpecDestination};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId};
@@ -35,6 +37,14 @@ fn stored(initial: &str) -> Arc<Mutex<String>> {
     Arc::new(Mutex::new(initial.to_owned()))
 }
 
+/// Replaces what a mock tracker serves.
+fn store(description: &Arc<Mutex<String>>, text: String) {
+    match description.lock() {
+        Ok(mut guard) => *guard = text,
+        Err(poisoned) => *poisoned.into_inner() = text,
+    }
+}
+
 fn read(description: &Arc<Mutex<String>>) -> String {
     match description.lock() {
         Ok(guard) => guard.clone(),
@@ -51,10 +61,16 @@ fn submit_twice_then_block(
     let ledger = ledger_with_claim(repo, issue)?;
     let logs = TempRepo::new("spec-log")?;
     let log = daemon_log_in(&logs.path)?;
-    let desk = SpecDesk { tracker, ledger: &ledger, log: &log };
+    let desk = SpecDesk {
+        tracker,
+        ledger: &ledger,
+        log: &log,
+        destination: &SpecDestination::Issue,
+        checkout: Path::new("."),
+    };
 
-    assert_eq!(desk.submit(repo, issue, "1. Old plan.", "aaa111")?, 0);
-    assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222")?, 0);
+    assert_eq!(desk.submit(repo, issue, "1. Old plan.", "aaa111", 1_700_000_000)?, 0);
+    assert_eq!(desk.submit(repo, issue, "1. Add `--flag`.\n2. Test it.", "bbb222", 1_700_000_000)?, 0);
     desk.block(repo, issue, "The flag's default contradicts the config schema.")?;
 
     let messages = logged_messages(&logs.path)?;
@@ -228,9 +244,15 @@ fn a_spec_for_an_issue_the_daemon_never_claimed_is_refused_before_the_tracker_is
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let logs = TempRepo::new("spec-unclaimed").expect("log dir");
     let log = daemon_log_in(&logs.path).expect("daemon log");
-    let desk = SpecDesk { tracker: &tracker, ledger: &ledger, log: &log };
+    let desk = SpecDesk {
+        tracker: &tracker,
+        ledger: &ledger,
+        log: &log,
+        destination: &SpecDestination::Issue,
+        checkout: Path::new("."),
+    };
 
-    let error = desk.submit(&repo, &IssueId::GitHub(21), "1. Plan.", "aaa111").expect_err("no claim");
+    let error = desk.submit(&repo, &IssueId::GitHub(21), "1. Plan.", "aaa111", 1_700_000_000).expect_err("no claim");
 
     assert!(error.to_string().contains("has no claim in this ledger"), "{error}");
     assert!(github.requests().is_empty());
@@ -272,17 +294,26 @@ fn daemon_messages(work: &TempRepo) -> std::io::Result<Vec<String>> {
     logged_messages(&work.path)
 }
 
-#[test]
-fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implementing_agent_in_the_same_worktree() {
-    let origin = TempRepo::new("spec-flow-origin").expect("bare");
-    origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"]).expect("bare init");
-    let work = TempRepo::new("spec-flow").expect("work repo");
-    write_standard_classifiers(&work, ClassifierSet::IssuesOnly).expect("classifiers");
-    work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[spec]\nenabled = true\n").expect("manifest");
-    work.init_git_with_base("main").expect("init base");
-    work.git(&["remote", "add", "origin", &origin.path.display().to_string()]).expect("add origin");
-    work.git(&["push", "--quiet", "-u", "origin", "main"]).expect("push main");
-    create_executable_script(&work.path, "fake_hc.sh", FAKE_HC).expect("fake hc");
+/// What a daemon run of the spec stage leaves behind, for the tests of each spec destination to inspect.
+struct SpecFlow {
+    spec_prompt: String,
+    implement_prompt: String,
+    issue_description: String,
+    checkout: TempRepo,
+}
+
+/// Runs a ready issue through a spec agent, a submitted spec, and hand-over to one implementing agent, in a project
+/// whose `[spec]` table also holds `spec_table`.
+fn spec_flow(spec_table: &str) -> Result<SpecFlow, Box<dyn Error>> {
+    let origin = TempRepo::new("spec-flow-origin")?;
+    origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
+    let work = TempRepo::new("spec-flow")?;
+    write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
+    work.write(".agents/egregore.toml", &format!("default_branch = \"main\"\n\n[spec]\nenabled = true\n{spec_table}"))?;
+    work.init_git_with_base("main")?;
+    work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
+    work.git(&["push", "--quiet", "-u", "origin", "main"])?;
+    create_executable_script(&work.path, "fake_hc.sh", FAKE_HC)?;
 
     let status = stored("Todo");
     let body = stored(DESCRIPTION);
@@ -290,7 +321,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let github = MockServer::github(move |req| {
         if let Some(reply) = support::github_status_reply(req) {
             if let Some((_, moved)) = support::github_status_moves(std::slice::from_ref(req)).pop() {
-                *status_served.lock().expect("status") = moved;
+                store(&status_served, moved);
             }
             return reply;
         }
@@ -304,7 +335,8 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
         }
         ("GET", "/repos/acme/app/issues/21") => (200, serde_json::json!({ "body": read(&body_served) }).to_string()),
         ("PATCH", "/repos/acme/app/issues/21") => {
-            *body_served.lock().expect("body") = written_field(req, "/body").expect("body");
+            let Some(text) = written_field(req, "/body") else { return (400, "{}".to_owned()) };
+            store(&body_served, text);
             (200, "{}".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
@@ -329,21 +361,20 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
             (200, serde_json::json!({ "data": { "search": { "nodes": [node] } } }).to_string())
         }
         _ => (404, "{}".to_owned()),
-    }})
-    .expect("github mock");
+    }
+    })?;
 
     let daemon_cfg = DaemonConfig::parse(&format!(
         "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
         work.path.display()
-    ))
-    .expect("daemon cfg");
-    let repo = RepoId::parse("acme/app").expect("repo");
+    ))?;
+    let repo = RepoId::parse("acme/app")?;
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
     let projects = [ProjectHandle {
         repo: repo.clone(),
         path: work.path.clone(),
-        config: ProjectConfig::load_from_repo(&work.path).expect("cfg"),
+        config: ProjectConfig::load_from_repo(&work.path)?,
         tracker: &adapter,
         forge: &adapter,
     }];
@@ -353,7 +384,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
         Duration::from_millis(20),
     );
     let ledger_path = work.path.join("ledger.db");
-    let log = daemon_log_in(&work.path).expect("daemon log");
+    let log = daemon_log_in(&work.path)?;
     let pass = |ledger: &SqliteLedger| {
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
@@ -362,35 +393,37 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000).expect("run pass")
+        Ok::<_, Box<dyn Error>>(run_pass(&daemon_cfg, &projects, &deps, 14, 1_700_000_000)?)
     };
-    let ledger = SqliteLedger::open(&ledger_path).expect("ledger");
+    let ledger = SqliteLedger::open(&ledger_path)?;
 
     // A Todo issue passes triage and goes to a spec agent, which claims it.
-    let first = pass(&ledger);
+    let first = pass(&ledger)?;
 
     assert_eq!(first.launched.len(), 1);
-    let runs = hc_runs(&work).expect("hc runs");
-    let [spec_run] = runs.as_slice() else { panic!("one launch: {runs:?}") };
+    let runs = hc_runs(&work)?;
+    let [spec_run] = runs.as_slice() else { return Err(format!("one launch: {runs:?}").into()) };
+    let spec_prompt = spec_run.clone();
     assert!(spec_run.contains("egregore.stage=spec\n") && spec_run.contains("egregore.issue=#21\n"), "{spec_run}");
     assert!(spec_run.contains("egregore spec submit 21 --file <path>"), "{spec_run}");
     assert!(spec_run.contains("--name\n(#21) Add a flag\n"), "spec agent heading: {spec_run}");
     let cwd = |run: &str| run.lines().skip_while(|line| *line != "--cwd").nth(1).map(str::to_owned);
-    let worktree = cwd(spec_run).expect("spec agent cwd");
+    let worktree = cwd(spec_run).ok_or("spec agent cwd")?;
     assert!(worktree.ends_with(".agents/worktrees/issue-21"), "{spec_run}");
     assert_eq!(read(&status), "In progress");
-    assert!(
-        daemon_messages(&work)
-            .expect("daemon log")
-            .iter()
-            .any(|m| m.starts_with("Launched a spec agent for acme/app#21"))
-    );
+    assert!(daemon_messages(&work)?.iter().any(|m| m.starts_with("Launched a spec agent for acme/app#21")));
 
     // The spec agent submits and goes idle.
-    let logs = TempRepo::new("spec-flow-cli").expect("cli log dir");
-    let cli_log = daemon_log_in(&logs.path).expect("cli log");
-    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, log: &cli_log };
-    desk.submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123").expect("submit");
+    let logs = TempRepo::new("spec-flow-cli")?;
+    let cli_log = daemon_log_in(&logs.path)?;
+    let desk = SpecDesk {
+        tracker: &adapter,
+        ledger: &ledger,
+        log: &cli_log,
+        destination: &projects[0].config.spec.destination,
+        checkout: &work.path,
+    };
+    desk.submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000)?;
     work.write(
         "terminals.json",
         &serde_json::json!({ "terminals": [{
@@ -406,24 +439,23 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
             }
         }] })
         .to_string(),
-    )
-    .expect("terminals");
+    )?;
 
     // The next pass closes the spec agent and starts an implementing agent with the spec in its prompt.
-    let second = pass(&ledger);
+    let second = pass(&ledger)?;
 
     assert_eq!(second.launched.len(), 1);
-    let closed = std::fs::read_to_string(work.path.join("hc_closed")).expect("closed terminals");
+    let closed = std::fs::read_to_string(work.path.join("hc_closed"))?;
     assert_eq!(closed, "kill t-spec\nrm t-spec\n");
-    let runs = hc_runs(&work).expect("hc runs");
-    let [_, implement_run] = runs.as_slice() else { panic!("two launches: {runs:?}") };
+    let runs = hc_runs(&work)?;
+    let [_, implement_run] = runs.as_slice() else { return Err(format!("two launches: {runs:?}").into()) };
+    let implement_prompt = implement_run.clone();
     assert!(implement_run.contains("egregore.stage=implement\n"), "{implement_run}");
     assert!(implement_run.contains("--name\n(#21) Add a flag\n"), "implementing agent heading: {implement_run}");
     assert_eq!(cwd(implement_run), Some(worktree.clone()), "same worktree: {implement_run}");
-    assert!(implement_run.contains("<summary>Spec</summary>"), "{implement_run}");
     assert!(implement_run.contains("1. Add `--flag`."), "{implement_run}");
     assert!(implement_run.contains("- The flag exists."), "the description travels with the spec: {implement_run}");
-    let handed = daemon_messages(&work).expect("daemon log");
+    let handed = daemon_messages(&work)?;
     assert!(
         handed.iter().any(|m| m.starts_with(
             "Handed the spec of acme/app#21, closing spec agent terminal t-spec, to an implementing agent"
@@ -433,11 +465,64 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
 
     // A restarted daemon with no agent on the issue does not hand the same spec over again.
     drop(ledger);
-    std::fs::remove_file(work.path.join("terminals.json")).expect("agents gone");
-    let reopened = SqliteLedger::open(&ledger_path).expect("reopened ledger");
+    std::fs::remove_file(work.path.join("terminals.json"))?;
+    let reopened = SqliteLedger::open(&ledger_path)?;
 
-    let third = pass(&reopened);
+    let third = pass(&reopened)?;
 
     assert!(third.launched.is_empty(), "{third:?}");
-    assert_eq!(hc_runs(&work).expect("hc runs").len(), 2);
+    assert_eq!(hc_runs(&work)?.len(), 2);
+    Ok(SpecFlow { spec_prompt, implement_prompt, issue_description: read(&body), checkout: work })
+}
+
+#[test]
+fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implementing_agent_in_the_same_worktree()
+-> Result<(), Box<dyn Error>> {
+    let flow = spec_flow("")?;
+
+    assert!(
+        flow.spec_prompt.contains("It puts the spec in a collapsed section at the bottom of the issue description.")
+    );
+    assert!(flow.implement_prompt.contains("<summary>Spec</summary>"), "{}", flow.implement_prompt);
+    assert!(flow.issue_description.contains("1. Add `--flag`."), "{}", flow.issue_description);
+    assert!(!flow.checkout.path.join("docs").exists(), "the default destination writes no file");
+    Ok(())
+}
+
+#[test]
+fn under_the_file_destination_the_spec_goes_to_a_file_in_the_main_checkout_and_the_implementing_agent_reads_it_from_there()
+-> Result<(), Box<dyn Error>> {
+    let flow = spec_flow("destination = \"file\"\ndir = \"docs/specs\"\n")?;
+
+    let file = flow.checkout.path.join("docs/specs/2023-11-14-issue-21-add-a-flag.md");
+    assert_eq!(std::fs::read_to_string(&file)?, "1. Add `--flag`.\n");
+    assert_eq!(flow.issue_description, DESCRIPTION, "the issue stays as the maintainer wrote it");
+    assert!(
+        flow.spec_prompt.contains("a Markdown file in `")
+            && flow.spec_prompt.contains("docs/specs`, which stays uncommitted"),
+        "the spec agent hears where its spec lands: {}",
+        flow.spec_prompt
+    );
+    assert!(flow.spec_prompt.contains("leaves the issue description as it is"), "{}", flow.spec_prompt);
+    assert!(!flow.implement_prompt.contains("<summary>Spec</summary>"), "{}", flow.implement_prompt);
+    assert!(
+        flow.implement_prompt.contains("## Spec\n\nA spec agent wrote this as your pathway and saved it in `"),
+        "{}",
+        flow.implement_prompt
+    );
+    assert!(flow.implement_prompt.contains("1. Add `--flag`."), "{}", flow.implement_prompt);
+    assert!(flow.implement_prompt.contains("- The flag exists."), "the description travels with the spec");
+    Ok(())
+}
+
+#[test]
+fn under_the_both_destination_the_spec_goes_to_the_issue_and_a_file_and_the_prompt_carries_it_once()
+-> Result<(), Box<dyn Error>> {
+    let flow = spec_flow("destination = \"both\"\ndir = \"docs/specs\"\n")?;
+
+    let file = flow.checkout.path.join("docs/specs/2023-11-14-issue-21-add-a-flag.md");
+    assert_eq!(std::fs::read_to_string(&file)?, "1. Add `--flag`.\n");
+    assert!(flow.issue_description.contains("<summary>Spec</summary>"), "{}", flow.issue_description);
+    assert_eq!(flow.implement_prompt.matches("1. Add `--flag`.").count(), 1, "{}", flow.implement_prompt);
+    Ok(())
 }

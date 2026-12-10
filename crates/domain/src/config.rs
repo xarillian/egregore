@@ -1,8 +1,9 @@
 //! Per-project `.agents/egregore.toml` configuration parsing and validation.
 
+use std::fmt;
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -464,10 +465,51 @@ impl TriageOnFail {
 }
 
 /// Spec stage configuration from `[spec]` in `.agents/egregore.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SpecConfig {
     /// Whether a spec agent writes the pathway for each ready issue before an implementing agent starts.
     pub enabled: bool,
+    /// Where the spec agent's spec lands.
+    pub destination: SpecDestination,
+}
+
+/// Where `egregore spec submit` puts a spec.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SpecDestination {
+    /// A collapsed Spec section at the bottom of the issue description.
+    #[default]
+    Issue,
+    /// A Markdown file under `dir` in the project's main checkout, and nothing in the issue.
+    File { dir: PathBuf },
+    /// Both the file and the issue section.
+    Both { dir: PathBuf },
+}
+
+impl SpecDestination {
+    /// Returns the directory, relative to the main checkout, that holds the spec files, if the destination has one.
+    #[must_use]
+    pub fn dir(&self) -> Option<&Path> {
+        match self {
+            Self::Issue => None,
+            Self::File { dir } | Self::Both { dir } => Some(dir),
+        }
+    }
+
+    /// Returns whether the spec goes into the issue description.
+    #[must_use]
+    pub const fn writes_issue(&self) -> bool {
+        !matches!(self, Self::File { .. })
+    }
+}
+
+impl fmt::Display for SpecDestination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Issue => f.write_str("issue"),
+            Self::File { dir } => write!(f, "file in {}", dir.display()),
+            Self::Both { dir } => write!(f, "issue and file in {}", dir.display()),
+        }
+    }
 }
 
 /// Destination for issues filed by `egregore report`, from `[snags]` in `.agents/egregore.toml`.
@@ -614,6 +656,8 @@ struct RawSnagsConfig {
 #[serde(deny_unknown_fields)]
 struct RawSpecConfig {
     enabled: Option<bool>,
+    destination: Option<String>,
+    dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -680,7 +724,7 @@ impl ProjectConfig {
         };
         let triage = parse_triage(raw.triage)?;
         let snags = parse_snags(raw.snags)?;
-        let spec = SpecConfig { enabled: raw.spec.and_then(|s| s.enabled).unwrap_or(false) };
+        let spec = parse_spec(raw.spec)?;
         let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind)).transpose()?;
 
         Ok(Self {
@@ -708,6 +752,39 @@ impl ProjectConfig {
     pub fn pickup_filter(&self) -> PickupFilter {
         self.pickup.clone().unwrap_or_default()
     }
+}
+
+fn parse_spec(raw: Option<RawSpecConfig>) -> Result<SpecConfig> {
+    let Some(raw) = raw else {
+        return Ok(SpecConfig::default());
+    };
+    let enabled = raw.enabled.unwrap_or(false);
+    let destination = match raw.destination.as_deref().unwrap_or("issue") {
+        "issue" => SpecDestination::Issue,
+        "file" => SpecDestination::File { dir: spec_dir(raw.dir.as_deref(), "file")? },
+        "both" => SpecDestination::Both { dir: spec_dir(raw.dir.as_deref(), "both")? },
+        other => {
+            return Err(Error::Config(format!(
+                "spec.destination must be \"issue\", \"file\", or \"both\", got \"{other}\""
+            )));
+        }
+    };
+    Ok(SpecConfig { enabled, destination })
+}
+
+/// Checks that `dir` stays inside the main checkout, so a spec file never lands outside the project.
+fn spec_dir(dir: Option<&str>, destination: &str) -> Result<PathBuf> {
+    let dir = dir
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .ok_or_else(|| Error::Config(format!("spec.dir is required when spec.destination is \"{destination}\"")))?;
+    let path = PathBuf::from(dir);
+    if path.is_absolute() || path.components().any(|part| matches!(part, Component::ParentDir)) {
+        return Err(Error::Config(format!(
+            "spec.dir must be relative to the main checkout and stay inside it, got \"{dir}\""
+        )));
+    }
+    Ok(path)
 }
 
 fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
@@ -934,10 +1011,11 @@ fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
+    use std::path::PathBuf;
 
     use super::{
         AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback, MergeMethod,
-        ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
+        ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, SpecDestination, TrackerKind,
     };
     use crate::error::Error;
     use crate::pickup::PickupFilter;
@@ -1167,10 +1245,42 @@ shared_target_dir = false
 
     #[test]
     fn the_spec_stage_stays_off_unless_the_manifest_enables_it() {
-        assert_eq!(ProjectConfig::parse("").expect("no table").spec, SpecConfig { enabled: false });
-        assert_eq!(ProjectConfig::parse("[spec]").expect("empty table").spec, SpecConfig { enabled: false });
-        assert_eq!(ProjectConfig::parse("[spec]\nenabled = true").expect("enabled").spec, SpecConfig { enabled: true });
+        assert_eq!(ProjectConfig::parse("").expect("no table").spec, SpecConfig::default());
+        assert_eq!(ProjectConfig::parse("[spec]").expect("empty table").spec, SpecConfig::default());
+        let enabled = ProjectConfig::parse("[spec]\nenabled = true").expect("enabled").spec;
+        assert_eq!(enabled, SpecConfig { enabled: true, destination: SpecDestination::Issue });
         assert!(ProjectConfig::parse("[spec]\nmodel = \"opus\"").is_err(), "[spec] carries no model settings");
+    }
+
+    #[test]
+    fn the_spec_destination_names_where_the_spec_goes_and_the_files_dir_for_file_and_both() {
+        let spec = |toml: &str| ProjectConfig::parse(&format!("[spec]\nenabled = true\n{toml}")).map(|c| c.spec);
+        let dir = PathBuf::from("docs/specs");
+
+        let file = spec("destination = \"file\"\ndir = \"docs/specs\"").expect("file");
+        let both = spec("destination = \"both\"\ndir = \"docs/specs\"").expect("both");
+        let issue = spec("destination = \"issue\"").expect("issue");
+
+        assert_eq!(file.destination, SpecDestination::File { dir: dir.clone() });
+        assert_eq!(both.destination, SpecDestination::Both { dir });
+        assert_eq!(issue.destination, SpecDestination::Issue);
+        assert!(
+            !file.destination.writes_issue() && both.destination.writes_issue() && issue.destination.writes_issue()
+        );
+    }
+
+    #[test]
+    fn a_bad_spec_destination_is_a_config_error() {
+        let bad = |toml: &str| ProjectConfig::parse(&format!("[spec]\n{toml}")).expect_err(toml).to_string();
+
+        assert!(bad("destination = \"wiki\"").contains("must be \"issue\", \"file\", or \"both\""));
+        for destination in ["file", "both"] {
+            let head = format!("destination = \"{destination}\"\n");
+            assert!(bad(&head).contains("spec.dir is required"), "missing dir");
+            assert!(bad(&format!("{head}dir = \"  \"")).contains("spec.dir is required"), "blank dir");
+            assert!(bad(&format!("{head}dir = \"/etc\"")).contains("relative to the main checkout"), "absolute dir");
+            assert!(bad(&format!("{head}dir = \"../elsewhere\"")).contains("stay inside it"), "escaping dir");
+        }
     }
 
     #[test]

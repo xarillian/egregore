@@ -71,8 +71,14 @@ fallback = "none" # "none" (the default) | "local" (the machine's [decision].def
 shared_target_dir = true
 
 [spec]
-# Optional. When true, a spec agent writes a spec into each issue before an implementing agent starts.
+# Optional. When true, a spec agent writes a spec for each issue before an implementing agent starts.
 enabled = false
+# Optional. Where the spec goes: "issue" (a Spec section in the issue description, the default), "file" (a Markdown
+# file only), or "both".
+destination = "issue"
+# Required when destination is "file" or "both". A relative path inside the project's main checkout. Files are named
+# <YYYY-MM-DD>-<issue key>-<title slug>.md and left uncommitted.
+dir = "docs/specs"
 
 [triage]
 # GitHub Actions environment in this repository that holds TYPESAFE_API_KEY.

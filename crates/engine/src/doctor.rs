@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{
-    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, TrackerConfig,
-    TrackerKind,
+    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
+    TrackerConfig, TrackerKind,
 };
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::roles::Role;
@@ -83,6 +83,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.push(check_pickup(cfg));
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
+            findings.push(check_spec(&cfg.spec));
             findings.extend(check_tracker_maintainer(&cfg.tracker));
             findings.extend(check_agent_environments(repo_path, &cfg.agents));
         }
@@ -157,6 +158,12 @@ fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
         Some(filter) => DoctorFinding::pass("pickup", filter.to_string()),
         None => DoctorFinding::fail("pickup", MISSING_PICKUP),
     }
+}
+
+/// Reports whether the spec stage is on and where its specs go. The manifest parse already refused a bad destination.
+fn check_spec(spec: &SpecConfig) -> DoctorFinding {
+    let stage = if spec.enabled { "enabled" } else { "disabled" };
+    DoctorFinding::pass("spec", format!("{stage}; destination {}", spec.destination))
 }
 
 /// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
