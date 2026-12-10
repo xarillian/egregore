@@ -12,6 +12,7 @@ license = "MIT"
 egregore-domain = { path = "crates/domain" }
 egregore-engine = { path = "crates/engine" }
 egregore-adapters = { path = "crates/adapters" }
+egregore-betterleaks = { path = "crates/betterleaks" }
 
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
