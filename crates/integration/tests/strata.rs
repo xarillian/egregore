@@ -16,6 +16,7 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::strata::{StrataLauncher, StrataServer};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
@@ -208,6 +209,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         branch: "egregore/issue-200".to_owned(),
         prompt: "Implement #200".to_owned(),
         cargo_target_dir: None,
+        environment: AgentEnvironment::demiurge_outside_projects(),
     })
 }
 

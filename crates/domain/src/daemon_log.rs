@@ -8,8 +8,10 @@ use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
 use crate::daemon::effect::{PullRequestEvent, SpecReviewBypass};
 use crate::daemon::merge_queue::BranchUpdateNotice;
+use crate::daemon::roles::Role;
 use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::{AgentStatusChange, LabelChange, LabelSubject, PrCiChange, PrHeadMoved, PrOpened};
+use crate::environment::missing_table_notice;
 use crate::error::Error;
 use crate::labels::Priority;
 use crate::ports::{
@@ -310,6 +312,12 @@ pub enum DaemonEvent<'a> {
     },
     DemiurgeUnavailable {
         reason: &'a str,
+    },
+    /// An agent is about to launch with the baseline alone because its role has no `[agents.<role>]` configuration.
+    RoleWithoutContext {
+        /// The project whose manifest lacks the table, or `None` for a demiurge outside every project.
+        repo: Option<&'a RepoId>,
+        role: Role,
     },
     DemiurgeWatchPrompted {
         address: &'a str,
@@ -614,6 +622,7 @@ impl DaemonEvent<'_> {
                 local_time(*cooldown_ends_at)
             ),
             Self::DemiurgeUnavailable { reason } => format!("Could not launch demiurge this pass: {reason}"),
+            Self::RoleWithoutContext { repo, role } => describe_role_without_context(*repo, *role),
             Self::DemiurgeWatchPrompted { address, watch } => {
                 format!("Sent demiurge terminal {address} watch prompt {watch}.")
             }
@@ -877,6 +886,16 @@ fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
+fn describe_role_without_context(repo: Option<&RepoId>, role: Role) -> String {
+    match repo {
+        Some(repo) => format!("{role} agents in {repo} get only the baseline: {}", missing_table_notice(role)),
+        None => format!(
+            "The {role} gets only the baseline: no project holds the daemon's directory, so no manifest names its \
+             [agents.{role}]."
+        ),
+    }
+}
+
 /// Keeps one event per line when an error or a harness reason spans several.
 fn one_line(text: &str) -> String {
     text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
@@ -935,6 +954,21 @@ mod tests {
             "Pass started, polling acme/green, acme/red."
         );
         assert_eq!(describe(&DaemonEvent::PassStarted { projects: &[] }), "Pass started with no projects to poll.");
+    }
+
+    #[test]
+    fn a_role_without_context_names_the_project_the_role_and_the_silencing_key() {
+        let green = repo("acme/green");
+
+        let in_project = describe(&DaemonEvent::RoleWithoutContext { repo: Some(&green), role: Role::Implementation });
+        let outside = describe(&DaemonEvent::RoleWithoutContext { repo: None, role: Role::Demiurge });
+
+        assert_eq!(
+            in_project,
+            "implementation agents in acme/green get only the baseline: .agents/egregore.toml has no \
+             [agents.implementation]. Set no_context = true there to silence this."
+        );
+        assert!(outside.contains("demiurge") && outside.contains("no project"), "{outside}");
     }
 
     #[test]

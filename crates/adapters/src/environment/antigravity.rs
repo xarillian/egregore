@@ -1,0 +1,101 @@
+//! Antigravity reads its environment from `ANTIGRAVITY_CONFIG_REL_DIR`, a copy of `~/.gemini` whose instructions,
+//! skills, MCP servers, and plugins Egregore writes and whose sign-in and history link back to the machine's.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use egregore_domain::environment::{ANTIGRAVITY_HOOKS, PathKind};
+use egregore_domain::error::{Error, Result};
+
+use super::{
+    Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, mcp_servers_json, merge_into,
+    read_json_object, write_file, write_json,
+};
+
+/// Entries of `~/.gemini` Egregore writes itself instead of linking.
+const CONTEXT_BEARING_ROOT: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config"];
+/// Entries of `~/.gemini/config` Egregore writes itself instead of linking.
+const CONTEXT_BEARING_CONFIG: [&str; 4] = ["skills", "mcp_config.json", "hooks.json", "config.json"];
+
+pub(super) fn write(staging: &Path, contents: &Contents<'_>, machine: &Machine) -> Result<LaunchPlan> {
+    let config = staging.join("config");
+    link_entries_except(&machine.gemini_dir, staging, &CONTEXT_BEARING_ROOT)?;
+    link_entries_except(&machine.gemini_dir.join("config"), &config, &CONTEXT_BEARING_CONFIG)?;
+
+    let skills = config.join("skills");
+    contents.write_skills(&skills)?;
+    write_commands_as_skills(contents, &skills)?;
+
+    let hooks = hooks(contents, machine)?;
+    // agy reads the workspace's AGENTS.md itself, so only a CLAUDE.md the repository has instead needs passing on.
+    let repo_files: Vec<_> =
+        if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
+    write_file(&staging.join("AGENTS.md"), &contents.context(&hooks, "agy -i", &repo_files))?;
+    write_json(&config.join("hooks.json"), &hooks)?;
+    write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
+    write_json(&config.join("mcp_config.json"), &mcp_servers_json(contents.mcp_servers(), "serverUrl", None))?;
+
+    Ok(LaunchPlan { prefix: vec![Word::plain("env"), Word::dir("ANTIGRAVITY_CONFIG_REL_DIR=")], flags: Vec::new() })
+}
+
+/// Returns the user's hooks with the role's hooks file merged over them.
+fn hooks(contents: &Contents<'_>, machine: &Machine) -> Result<Value> {
+    let mut hooks = read_json_object(&machine.gemini_dir.join("config/hooks.json"))?;
+    let declared = contents.environment.declared.antigravity.as_ref().and_then(|agy| agy.hooks.clone());
+    for path in contents.manifest.existing_all(declared.as_slice(), ANTIGRAVITY_HOOKS, PathKind::File)? {
+        merge_into(&mut hooks, &read_json_object(&path)?);
+    }
+    Ok(Value::Object(hooks))
+}
+
+/// Returns the user's `config.json` without its plugins, under the role's antigravity settings.
+fn config_json(contents: &Contents<'_>, machine: &Machine) -> Result<Value> {
+    let mut config = read_json_object(&machine.gemini_dir.join("config/config.json"))?;
+    config.remove("plugins");
+    if let Some(agy) = &contents.environment.declared.antigravity {
+        merge_into(&mut config, &agy.settings);
+    }
+    Ok(Value::Object(config))
+}
+
+/// Writes each command as a skill named after its file, the form Antigravity loads commands in.
+fn write_commands_as_skills(contents: &Contents<'_>, skills: &Path) -> Result<()> {
+    for source in &contents.commands {
+        let file = file_name(source)?;
+        let name = file.strip_suffix(".md").unwrap_or(&file);
+        let skill = skills.join(name);
+        if skill.exists() {
+            return Err(Error::Config(format!(
+                "command {} would replace the skill {name}: Antigravity takes commands as skills",
+                source.display()
+            )));
+        }
+        let text = std::fs::read_to_string(source)?;
+        write_file(&skill.join("SKILL.md"), &named_skill(name, &text))?;
+    }
+    Ok(())
+}
+
+/// Returns `command` with `name` in its front matter, adding front matter when it has none.
+fn named_skill(name: &str, command: &str) -> String {
+    match command.strip_prefix("---\n") {
+        Some(rest) if rest.lines().take_while(|line| *line != "---").any(|line| line.starts_with("name:")) => {
+            command.to_owned()
+        }
+        Some(rest) => format!("---\nname: {name}\n{rest}"),
+        None => format!("---\nname: {name}\n---\n\n{command}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named_skill;
+
+    #[test]
+    fn a_command_gains_its_name_in_front_matter() {
+        assert_eq!(named_skill("mend", "---\ndescription: d\n---\nBody"), "---\nname: mend\ndescription: d\n---\nBody");
+        assert_eq!(named_skill("mend", "Body"), "---\nname: mend\n---\n\nBody");
+        assert_eq!(named_skill("mend", "---\nname: other\n---\nBody"), "---\nname: other\n---\nBody");
+    }
+}

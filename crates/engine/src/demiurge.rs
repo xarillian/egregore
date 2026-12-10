@@ -9,6 +9,7 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::demiurge::{
     DEMIURGE_LAUNCH, DEMIURGE_TERMINAL_NAME, DemiurgeConfig, due_watch, is_demiurge_terminal, launch_key, watch_key,
 };
+use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
     DecisionNotificationRecord, DecisionRecord, DecisionReplyReader, DemiurgeLaunchSpec, LaunchOutcome, TabNaming,
@@ -70,12 +71,13 @@ pub fn ensure_demiurge_running(
     config: &DaemonConfig,
     deps: &DaemonDeps<'_>,
     terminals: &[TerminalInfo],
-    daemon_cwd: &Path,
+    site: (&Path, &AgentEnvironment),
     clock: (u8, u64),
     overlay: &mut PassOverlay,
     policy: ReadPolicy,
 ) -> Result<()> {
     let (current_hour, now_epoch_secs) = clock;
+    let (daemon_cwd, environment) = site;
     let Some(demiurge) = &config.demiurge else {
         return Ok(());
     };
@@ -90,6 +92,10 @@ pub fn ensure_demiurge_running(
             .record(&DaemonEvent::DemiurgeUnavailable { reason: "no demiurge role slot is open at this hour" });
     }
     let prompt = render_demiurge_prompt(config, demiurge);
+    if environment.declared.is_unconfigured() {
+        deps.log
+            .record(&DaemonEvent::RoleWithoutContext { repo: environment.repo.as_ref(), role: environment.role })?;
+    }
     let mut cooling_count = 0usize;
 
     for candidate in &candidates {
@@ -112,6 +118,7 @@ pub fn ensure_demiurge_running(
             effort: demiurge.effort.clone(),
             cwd: daemon_cwd.to_path_buf(),
             prompt: prompt.clone(),
+            environment: environment.clone(),
         };
 
         match deps.launcher.launch_demiurge(&spec) {

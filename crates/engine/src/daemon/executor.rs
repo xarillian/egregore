@@ -12,12 +12,13 @@ use egregore_domain::daemon::effect::{
     Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PriorApproval, PullRequestEvent, StackOutcome, StageMove,
 };
 use egregore_domain::daemon::reconciler::Reconciler;
-use egregore_domain::daemon::roles::PoolEntry;
+use egregore_domain::daemon::roles::{PoolEntry, Role};
 use egregore_domain::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon::{CiRepairCandidate, DaemonConfig, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, QueueStep};
 use egregore_domain::demiurge::is_demiurge_terminal;
+use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId,
@@ -316,6 +317,7 @@ impl Executor<'_> {
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
                     cargo_target_dir: self.cargo_target_dir(project),
+                    environment: agent_environment(project, Role::Implementation, checkout),
                 }
             }
             LaunchIntent::ConflictRepair { conflict, checkout, entry } => {
@@ -333,6 +335,9 @@ impl Executor<'_> {
             }
         };
 
+        if spec.environment.declared.is_unconfigured() {
+            self.log(&DaemonEvent::RoleWithoutContext { repo: Some(&spec.repo), role: spec.environment.role })?;
+        }
         // Reserve the servitor name before launching: a rate-limited terminal may stay registered under that handle.
         overlay.reserve_terminal_name(spec.name.clone());
         let (terminal_address, tab) = match attempt("launch agent", self.deps.launcher.launch(&spec))? {
@@ -435,6 +440,7 @@ impl Executor<'_> {
             effort: plan.entry.effort.clone(),
             work,
             prompt,
+            environment: agent_environment(project, Role::of_stage(stage), &worktree),
             worktree,
             branch,
             cargo_target_dir: self.cargo_target_dir(project),
@@ -803,6 +809,7 @@ impl Executor<'_> {
             effort: entry.effort.clone(),
             work: AgentWork::Repair { pr_number: target.pr_number },
             prompt: prompt(&target.worktree, &marker),
+            environment: agent_environment(project, Role::Implementation, &target.worktree),
             worktree: target.worktree,
             branch: target.head_ref.to_owned(),
             cargo_target_dir: self.cargo_target_dir(project),
@@ -838,6 +845,11 @@ impl Executor<'_> {
     fn log(&self, event: &DaemonEvent<'_>) -> Outcome<()> {
         attempt("write daemon log", self.deps.log.record(event))
     }
+}
+
+/// Returns what an agent in `role` receives in `project`, its manifest paths resolving against `checkout`.
+fn agent_environment(project: &ProjectHandle<'_>, role: Role, checkout: &Path) -> AgentEnvironment {
+    AgentEnvironment::for_project(role, &project.repo, checkout, &project.config.agents)
 }
 
 fn agent_terminal(spec: &AgentLaunchSpec, address: &str) -> AgentTerminal {

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
 use crate::pickup::{PickupFilter, RawPickupConfig};
 use crate::ports::{RepoId, Stage};
@@ -460,6 +461,8 @@ pub struct ProjectConfig {
     pub triage: TriageConfig,
     pub snags: SnagTarget,
     pub spec: SpecConfig,
+    /// What each agent role receives on top of the baseline.
+    pub agents: AgentsConfig,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
     pub pickup: Option<PickupFilter>,
 }
@@ -480,6 +483,8 @@ struct RawProjectConfig {
     triage: Option<RawTriageConfig>,
     snags: Option<RawSnagsConfig>,
     spec: Option<RawSpecConfig>,
+    #[serde(default)]
+    agents: AgentsConfig,
     pickup: Option<RawPickupConfig>,
 }
 
@@ -652,6 +657,7 @@ impl ProjectConfig {
             triage,
             snags,
             spec,
+            agents: raw.agents,
             pickup,
         })
     }

@@ -8,7 +8,7 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 
 | Harness | How Egregore gives it the issue heading | Notes |
 |---|---|---|
-| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. The [[Demiurge]] alone also gets `--settings` that switch off the `truesight` skill |
+| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. |
 | `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge |
 | `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory, and passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
 
@@ -18,6 +18,8 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 - `default_model` and `default_effort`, which a role pool entry on the harness takes when it names no model or effort, and which every role uses when it has no `[[role_slots]]` entries.
 - `stall_minutes`, how long an agent may go without the step its stage expects. See [[Stall watch]].
 - `default_cooldown_minutes`, how long Egregore avoids a harness after a rate limit. See [[Daemon pass]].
+
+Every harness starts with its own discovery of skills, commands, instruction files, MCP servers, and plugins turned off, pointed at an environment directory Egregore writes from the role's `[agents.<role>]` table and the baseline. The flags and variables each harness takes are in [[Agent environments]].
 
 Which harness, model, and effort an agent runs on comes from its role's pool, not from the harness. See role pools in [[Harness slots]] and [[Usage optimization]].
 
@@ -33,6 +35,7 @@ Each program documents itself. Egregore only starts it and sends it messages thr
 
 ## See also
 
+- [[Agent environments]]
 - [[Herdr]]
 - [[Harness slots]]
 - [[Local coding model]]

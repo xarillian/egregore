@@ -3,14 +3,18 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{
     ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, TrackerConfig,
     TrackerKind,
 };
 use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::roles::Role;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
+use egregore_domain::environment::{
+    AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice, role_skills,
+};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::pickup::MISSING_PICKUP;
@@ -44,6 +48,10 @@ impl DoctorFinding {
         Self { check: check.into(), status: CheckStatus::Pass, detail: detail.into() }
     }
 
+    pub(crate) fn warn(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Warn, detail: detail.into() }
+    }
+
     pub(crate) fn fail(check: impl Into<String>, detail: impl Into<String>) -> Self {
         Self { check: check.into(), status: CheckStatus::Fail, detail: detail.into() }
     }
@@ -74,6 +82,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.push(check_pickup(cfg));
             findings.extend(check_tracker_maintainer(&cfg.tracker));
+            findings.extend(check_agent_environments(repo_path, &cfg.agents));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -87,6 +96,47 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
     findings.extend(check_classifiers(repo_path, backend));
 
     findings
+}
+
+/// Reports, for each role, whether its `[agents.<role>]` table exists and every path it names is there.
+///
+/// A missing path only warns: `~/` paths name the factory machine's files, which another machine running diagnose,
+/// such as CI, does not have.
+fn check_agent_environments(repo_path: &Path, agents: &AgentsConfig) -> Vec<DoctorFinding> {
+    let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
+        return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
+    };
+    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, agents.get(&role))).collect()
+}
+
+fn check_agent_environment(
+    repo_path: &Path,
+    home: &Path,
+    role: Role,
+    declared: Option<&RoleEnvironment>,
+) -> DoctorFinding {
+    let check = format!("agents.{role}");
+    let Some(declared) = declared.filter(|declared| !declared.is_unconfigured()) else {
+        return DoctorFinding::warn(
+            check,
+            format!("{role} agents get only the baseline: {}", missing_table_notice(role)),
+        );
+    };
+    let mut problems: Vec<String> = declared
+        .declared_paths()
+        .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())
+        .map(|err| err.to_string())
+        .collect();
+    if problems.is_empty()
+        && let Err(err) = role_skills(declared, role, Some(repo_path), home)
+    {
+        problems.push(err.to_string());
+    }
+    if problems.is_empty() {
+        DoctorFinding::pass(check, format!("every path [agents.{role}] names is present"))
+    } else {
+        DoctorFinding::warn(check, format!("{role} agents will not launch on this machine: {}", problems.join("; ")))
+    }
 }
 
 /// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting

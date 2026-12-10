@@ -11,6 +11,7 @@ pub mod decision_panes;
 pub mod decision_scheme;
 pub mod demiurge;
 pub mod diff;
+pub mod environment;
 pub mod error;
 pub mod guardrails;
 pub mod hooks;

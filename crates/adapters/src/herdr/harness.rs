@@ -8,6 +8,7 @@ use std::sync::Arc;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
 
+use crate::environment::{self, Harness, LaunchEnvironment, Machine};
 use crate::git::egregore_credential_helper;
 use crate::github::GitHubAppTokenProvider;
 use crate::xdg_path;
@@ -78,19 +79,23 @@ const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 /// Opens the demiurge's first message on harnesses that cannot take its prompt as system-level context.
 const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("demiurge_wait_instruction.md").trim_ascii_end();
 
-/// Claude settings that keep the `truesight` skill out of the demiurge's context: its prompt says "You have truesight",
-/// which it should not read as a cue to load the skill.
-const CLAUDE_DEMIURGE_SETTINGS: &str = r#"{"skillOverrides":{"truesight":"off"}}"#;
-
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, wrapped with `identity` when configured.
-pub(super) fn build_agent_command(spec: &AgentLaunchSpec, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
-    let inner = agent_command(spec)?;
+pub(super) fn build_agent_command(
+    spec: &AgentLaunchSpec,
+    identity: &AgentIdentityConfig,
+    machine: &Machine,
+) -> Result<Vec<String>> {
+    let inner = agent_command(spec, machine)?;
     Ok(wrap_with_identity(inner, identity))
 }
 
 /// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`, wrapped with `identity` when configured.
-pub(super) fn build_demiurge_command(spec: &DemiurgeLaunchSpec, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
-    let inner = demiurge_command(spec)?;
+pub(super) fn build_demiurge_command(
+    spec: &DemiurgeLaunchSpec,
+    identity: &AgentIdentityConfig,
+    machine: &Machine,
+) -> Result<Vec<String>> {
+    let inner = demiurge_command(spec, machine)?;
     Ok(wrap_with_identity(inner, identity))
 }
 
@@ -139,36 +144,51 @@ pub(super) fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityCon
     wrapped
 }
 
-/// Returns the argv that starts `spec.harness` on `spec.prompt`, its terminal titled with `spec.heading`.
-pub(super) fn agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
-    match spec.harness.as_str() {
-        "claude" => Ok(claude_command(spec)),
-        "antigravity" => Ok(antigravity_command(spec)),
-        "pi" => Ok(pi_command(spec, &install_pi_heading_extension()?)),
-        other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
+/// Returns the argv that starts `spec.harness` on `spec.prompt` in the role's environment, its terminal titled with
+/// `spec.heading`.
+pub(super) fn agent_command(spec: &AgentLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
+    let harness = harness_named(&spec.harness)?;
+    let launch = environment::prepare(&spec.environment, harness, machine)?;
+    match harness {
+        Harness::Claude => Ok(claude_command(spec, &launch)),
+        Harness::Antigravity => Ok(antigravity_command(spec, &launch)),
+        Harness::Pi => Ok(pi_command(spec, &install_pi_heading_extension()?, &launch)),
     }
 }
 
-/// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`.
-pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec) -> Result<Vec<String>> {
-    match spec.harness.as_str() {
-        "claude" => Ok(claude_demiurge_command(spec)),
-        "antigravity" => Ok(antigravity_demiurge_command(spec)),
-        "pi" => Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?)),
-        other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
+/// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd` and its role's environment.
+pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
+    let harness = harness_named(&spec.harness)?;
+    let launch = environment::prepare(&spec.environment, harness, machine)?;
+    match harness {
+        Harness::Claude => Ok(claude_demiurge_command(spec, &launch)),
+        Harness::Antigravity => Ok(antigravity_demiurge_command(spec, &launch)),
+        Harness::Pi => Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?, &launch)),
     }
 }
 
-fn claude_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
+fn harness_named(name: &str) -> Result<Harness> {
+    Harness::named(name).ok_or_else(|| Error::Validation(format!("unsupported harness `{name}`")))
+}
+
+/// Returns `program` with the environment's prefix before it and its flags after it.
+fn start(launch: &LaunchEnvironment, program: &str) -> Vec<String> {
+    let mut cmd = launch.prefix.clone();
+    cmd.push(program.to_owned());
+    cmd.extend(launch.flags.iter().cloned());
+    cmd
+}
+
+fn claude_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     let mode = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("auto");
-    let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), mode.to_owned()];
+    let mut cmd = start(launch, "claude");
+    cmd.extend(["--permission-mode".to_owned(), mode.to_owned()]);
     if !spec.model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), spec.model.clone()]);
     }
     if !spec.effort.trim().is_empty() {
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
-    cmd.extend(["--settings".to_owned(), CLAUDE_DEMIURGE_SETTINGS.to_owned()]);
     cmd.extend(["--name".to_owned(), spec.heading.clone(), "--append-system-prompt".to_owned(), spec.prompt.clone()]);
     cmd
 }
@@ -178,14 +198,15 @@ fn demiurge_first_message(prompt: &str) -> String {
     format!("{DEMIURGE_WAIT_INSTRUCTION}\n\n{prompt}")
 }
 
-fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
+fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     let (cli_model, cli_mode) = resolve_antigravity_model_and_mode(&spec.model, spec.mode.as_deref());
     let settings = serde_json::json!({
         "trustedWorkspaces": [spec.cwd.display().to_string()],
         "title": { "type": "command", "command": format!("printf '%s' {}", shell_quote(&spec.heading)) },
     })
     .to_string();
-    let mut cmd = vec!["agy".to_owned(), "--mode".to_owned(), cli_mode];
+    let mut cmd = start(launch, "agy");
+    cmd.extend(["--mode".to_owned(), cli_mode]);
     if !cli_model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), cli_model]);
     }
@@ -218,12 +239,14 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
     }
 }
 
-fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path) -> Vec<String> {
-    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &demiurge_first_message(&spec.prompt))
+fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
+    let prompt = demiurge_first_message(&spec.prompt);
+    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), &prompt)
 }
 
-fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
-    let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), "auto".to_owned()];
+fn claude_command(spec: &AgentLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
+    let mut cmd = start(launch, "claude");
+    cmd.extend(["--permission-mode".to_owned(), "auto".to_owned()]);
     if !spec.model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), spec.model.clone()]);
     }
@@ -234,14 +257,15 @@ fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
     cmd
 }
 
-fn antigravity_command(spec: &AgentLaunchSpec) -> Vec<String> {
+fn antigravity_command(spec: &AgentLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     // Print the heading from agy's `title` command, whose output agy shows as the terminal title. agy runs it with `sh`.
     let settings = serde_json::json!({
         "trustedWorkspaces": [spec.worktree.display().to_string()],
         "title": { "type": "command", "command": format!("printf '%s' {}", shell_quote(&spec.heading)) },
     })
     .to_string();
-    let mut cmd = vec!["agy".to_owned(), "--mode".to_owned(), "auto".to_owned()];
+    let mut cmd = start(launch, "agy");
+    cmd.extend(["--mode".to_owned(), "auto".to_owned()]);
     if !spec.model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), spec.model.clone()]);
     }
@@ -252,20 +276,26 @@ fn antigravity_command(spec: &AgentLaunchSpec) -> Vec<String> {
     cmd
 }
 
-fn pi_command(spec: &AgentLaunchSpec, heading_extension: &Path) -> Vec<String> {
-    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &spec.prompt)
+fn pi_command(spec: &AgentLaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
+    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), &spec.prompt)
 }
 
 /// Returns the pi argv, passing `--model` and `--thinking` only when `model` and `effort` are set, so a blank one
 /// leaves pi on its own default.
-fn pi_argv(heading_extension: &Path, heading: &str, model: &str, effort: &str, prompt: &str) -> Vec<String> {
-    let mut cmd = vec![
-        "pi".to_owned(),
+fn pi_argv(
+    launch: &LaunchEnvironment,
+    heading_extension: &Path,
+    heading: &str,
+    (model, effort): (&str, &str),
+    prompt: &str,
+) -> Vec<String> {
+    let mut cmd = start(launch, "pi");
+    cmd.extend([
         "-e".to_owned(),
         heading_extension.display().to_string(),
         "--egregore-heading".to_owned(),
         heading.to_owned(),
-    ];
+    ]);
     if !model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), model.to_owned()]);
     }
@@ -306,13 +336,20 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use egregore_domain::environment::AgentEnvironment;
     use egregore_domain::ports::{AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, IssueId, RepoId};
+
+    use crate::environment::{LaunchEnvironment, Machine};
 
     use super::{
         AgentIdentityConfig, DEMIURGE_WAIT_INSTRUCTION, GitHubAppLaunchIdentity, agent_command, antigravity_command,
         antigravity_demiurge_command, build_agent_command, claude_command, claude_demiurge_command, pi_command,
         pi_demiurge_command, shell_quote, write_if_changed,
     };
+
+    fn bare() -> LaunchEnvironment {
+        LaunchEnvironment::default()
+    }
 
     fn spec(harness: &str, model: &str) -> AgentLaunchSpec {
         AgentLaunchSpec {
@@ -328,12 +365,13 @@ mod tests {
             branch: "egregore/issue-86".to_owned(),
             prompt: "Implement #86".to_owned(),
             cargo_target_dir: None,
+            environment: AgentEnvironment::demiurge_outside_projects(),
         }
     }
 
     #[test]
     fn claude_passes_model_and_effort_and_names_its_session_before_the_prompt() {
-        let cmd = claude_command(&spec("claude", "opus"));
+        let cmd = claude_command(&spec("claude", "opus"), &bare());
 
         assert_eq!(
             cmd,
@@ -356,7 +394,7 @@ mod tests {
     fn claude_leaves_a_blank_effort_to_its_own_default() {
         let blank = AgentLaunchSpec { effort: " ".to_owned(), ..spec("claude", "opus") };
 
-        let cmd = claude_command(&blank);
+        let cmd = claude_command(&blank, &bare());
 
         assert_eq!(
             cmd,
@@ -366,7 +404,7 @@ mod tests {
 
     #[test]
     fn pi_loads_the_heading_extension_and_passes_it_the_heading_model_and_thinking() {
-        let cmd = pi_command(&spec("pi", "llama.cpp/qwen"), Path::new("/state/egregore/pi/heading.ts"));
+        let cmd = pi_command(&spec("pi", "llama.cpp/qwen"), Path::new("/state/egregore/pi/heading.ts"), &bare());
 
         assert_eq!(
             cmd,
@@ -389,7 +427,7 @@ mod tests {
     fn pi_leaves_a_blank_model_and_effort_to_its_own_defaults() {
         let blank = AgentLaunchSpec { effort: " ".to_owned(), ..spec("pi", "") };
 
-        let cmd = pi_command(&blank, Path::new("/state/egregore/pi/heading.ts"));
+        let cmd = pi_command(&blank, Path::new("/state/egregore/pi/heading.ts"), &bare());
 
         assert_eq!(
             cmd,
@@ -399,7 +437,7 @@ mod tests {
 
     #[test]
     fn antigravity_titles_the_terminal_with_a_command_printing_the_heading() {
-        let cmd = antigravity_command(&spec("antigravity", "gemini"));
+        let cmd = antigravity_command(&spec("antigravity", "gemini"), &bare());
 
         let settings_at = cmd.iter().position(|arg| arg == "--settings").expect("settings flag") + 1;
         let settings: serde_json::Value = serde_json::from_str(&cmd[settings_at]).expect("settings json");
@@ -431,8 +469,45 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_harness_is_refused() {
-        assert!(agent_command(&spec("vim", "")).is_err());
+    fn an_unknown_harness_is_refused_before_any_environment_is_written() {
+        let root = std::env::temp_dir().join(format!("egregore-unknown-harness-{}", std::process::id()));
+        let machine = Machine::new(&root.join("home"), &root.join("state"));
+
+        assert!(agent_command(&spec("vim", ""), &machine).is_err());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn claude_takes_its_environment_flags_right_after_the_program() {
+        let launch =
+            LaunchEnvironment { prefix: Vec::new(), flags: vec!["--plugin-dir".to_owned(), "/env/plugin".to_owned()] };
+
+        let cmd = claude_command(&spec("claude", "opus"), &launch);
+
+        assert_eq!(cmd[..5], ["claude", "--plugin-dir", "/env/plugin", "--permission-mode", "auto"]);
+    }
+
+    #[test]
+    fn antigravity_starts_behind_its_environment_prefix() {
+        let launch = LaunchEnvironment {
+            prefix: vec!["env".to_owned(), "ANTIGRAVITY_CONFIG_REL_DIR=/env".to_owned()],
+            flags: Vec::new(),
+        };
+
+        let agent = antigravity_command(&spec("antigravity", "gemini"), &launch);
+        let demiurge = antigravity_demiurge_command(&demiurge_spec("antigravity", "gemini", None, ""), &launch);
+
+        assert_eq!(agent[..4], ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "agy", "--mode"]);
+        assert_eq!(demiurge[..3], ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "agy"]);
+    }
+
+    #[test]
+    fn pi_takes_its_environment_flags_before_the_heading_extension() {
+        let launch = LaunchEnvironment { prefix: Vec::new(), flags: vec!["--agent-dir".to_owned(), "/env".to_owned()] };
+
+        let cmd = pi_demiurge_command(&demiurge_spec("pi", "", None, ""), Path::new("/state/heading.ts"), &launch);
+
+        assert_eq!(cmd[..4], ["pi", "--agent-dir", "/env", "-e"]);
     }
 
     fn demiurge_spec(harness: &str, model: &str, mode: Option<&str>, effort: &str) -> DemiurgeLaunchSpec {
@@ -445,6 +520,7 @@ mod tests {
             effort: effort.to_owned(),
             cwd: PathBuf::from("/workspace"),
             prompt: "Run the factory".to_owned(),
+            environment: AgentEnvironment::demiurge_outside_projects(),
         }
     }
 
@@ -454,7 +530,7 @@ mod tests {
 
     #[test]
     fn claude_demiurge_gets_its_prompt_as_system_context_with_no_first_message() {
-        let claude = claude_demiurge_command(&demiurge_spec("claude", "fable", None, "high"));
+        let claude = claude_demiurge_command(&demiurge_spec("claude", "fable", None, "high"), &bare());
 
         assert_eq!(
             claude,
@@ -466,8 +542,6 @@ mod tests {
                 "fable",
                 "--effort",
                 "high",
-                "--settings",
-                r#"{"skillOverrides":{"truesight":"off"}}"#,
                 "--name",
                 "egregore-demiurge",
                 "--append-system-prompt",
@@ -478,22 +552,30 @@ mod tests {
 
     #[test]
     fn antigravity_demiurge_first_message_opens_with_the_wait_instruction() {
-        let agy_orch =
-            antigravity_demiurge_command(&demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high"));
+        let agy_orch = antigravity_demiurge_command(
+            &demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high"),
+            &bare(),
+        );
 
         assert_eq!(agy_orch[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
         assert_eq!(agy_orch[5..7], ["--effort", "high"]);
         assert_eq!(agy_orch[agy_orch.len() - 2], "--prompt-interactive");
         assert!(opens_with_wait_and_carries_prompt(&agy_orch[agy_orch.len() - 1]), "{agy_orch:?}");
 
-        let agy_direct =
-            antigravity_demiurge_command(&demiurge_spec("antigravity", "gemini-pro-orchestrator-neon", None, ""));
+        let agy_direct = antigravity_demiurge_command(
+            &demiurge_spec("antigravity", "gemini-pro-orchestrator-neon", None, ""),
+            &bare(),
+        );
         assert_eq!(agy_direct[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
     }
 
     #[test]
     fn pi_demiurge_first_message_opens_with_the_wait_instruction() {
-        let pi = pi_demiurge_command(&demiurge_spec("pi", "qwen-32b", None, "medium"), Path::new("/state/heading.ts"));
+        let pi = pi_demiurge_command(
+            &demiurge_spec("pi", "qwen-32b", None, "medium"),
+            Path::new("/state/heading.ts"),
+            &bare(),
+        );
 
         assert_eq!(
             pi[..pi.len() - 1],
@@ -535,7 +617,8 @@ mod tests {
             }),
             linear_oauth: true,
         };
-        let cmd = build_agent_command(&spec("claude", "opus"), &identity).expect("wrapped cmd");
+        let machine = Machine::new(&dir.join("home"), &dir.join("state"));
+        let cmd = build_agent_command(&spec("claude", "opus"), &identity, &machine).expect("wrapped cmd");
 
         assert_eq!(cmd[0], "/bin/sh");
         assert_eq!(cmd[1], "-c");
