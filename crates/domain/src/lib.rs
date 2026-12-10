@@ -9,6 +9,7 @@ pub mod daemon_log;
 pub mod decision;
 pub mod demiurge;
 pub mod diff;
+pub mod environment;
 pub mod error;
 pub mod guardrails;
 pub mod hooks;

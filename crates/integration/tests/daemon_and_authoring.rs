@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use egregore_adapters::environment::Machine;
 use egregore_adapters::git::LocalGit;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
@@ -311,7 +312,8 @@ default_effort = "high"
     ];
 
     let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
+        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
+            .with_machine(Machine::new(&work_green.path.join("home"), &work_green.path.join("xdg-state")));
     let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
     let log = daemon_log_in(&work_green.path).expect("daemon log");
     let deps = DaemonDeps {
@@ -342,6 +344,16 @@ default_effort = "high"
     assert!(launches[0].contains("--name\nlgbp\n"), "{runs}");
     assert!(launches[1].contains("--name\nlgbp-2\n"), "{runs}");
     assert!(launches[1].contains("--label\negregore.title=#11: Eligible p1\n"), "{runs}");
+    let environment = work_green.path.join("xdg-state/egregore/environments/xarillian__green/implementation");
+    assert!(
+        launches[0].contains(&format!("--plugin-dir\n{}\n", environment.join("claude/plugin").display())),
+        "{runs}"
+    );
+    assert!(
+        launches[1]
+            .contains(&format!("env\nANTIGRAVITY_CONFIG_REL_DIR={}\nagy\n", environment.join("antigravity").display())),
+        "{runs}"
+    );
 
     // Cooldown persisted in SQLite for claude
     use egregore_domain::ports::LedgerStore;
@@ -355,7 +367,7 @@ default_effort = "high"
     assert_eq!(console_lines[0], format!("{} Pass started, polling xarillian/green, xarillian/red.", lines[0].0));
     assert!(console_lines[1..].iter().all(|line| line.is_empty() || line.starts_with("  ")), "{console}");
     let messages: Vec<&str> = lines.iter().map(|(_, message)| message.as_str()).collect();
-    assert_eq!(messages.len(), 11, "{log_file}");
+    assert_eq!(messages.len(), 13, "{log_file}");
     assert_eq!(messages[0], "Pass started, polling xarillian/green, xarillian/red.");
     assert_eq!(
         messages[1],
@@ -370,24 +382,28 @@ default_effort = "high"
         messages[4],
         "Paused dispatch, merges, and branch updates in xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
     );
-    let (until, reason) = messages[5]
+    let baseline_only = "implementation agents in xarillian/green get only the baseline: .agents/egregore.toml has \
+                         no [agents.implementation]. Set no_context = true there to silence this.";
+    assert_eq!(messages[5], baseline_only);
+    let (until, reason) = messages[6]
         .strip_prefix("Rate-limited claude until ")
         .and_then(|rest| rest.split_once(": "))
         .expect("rate limit line");
     assert!(is_local_time(until), "{until}");
     assert_eq!(reason, "429 rate limit exceeded");
+    assert_eq!(messages[7], baseline_only);
     assert_eq!(
-        messages[6],
+        messages[8],
         "Launched xarillian/green#11 \"Eligible p1\" (p1) in terminal t42 (lgbp-2) with antigravity, model \
          gemini-4-neon, effort high, on branch egregore/issue-11."
     );
     assert_eq!(
-        messages[7],
+        messages[9],
         "Herdr tab of terminal t42 (lgbp-2) is not named yet: the daemon runs outside a Herdr space."
     );
-    assert_eq!(messages[8], "Moved xarillian/green#11 to In progress.");
-    assert_eq!(messages[9], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
-    let (outlook, next_pass) = messages[10]
+    assert_eq!(messages[10], "Moved xarillian/green#11 to In progress.");
+    assert_eq!(messages[11], "Waiting: xarillian/green#10 \"Blocked p0\": blocked by #99.");
+    let (outlook, next_pass) = messages[12]
         .strip_prefix(
             "Pass complete in 4s: 1 launched, 0 repaired, 1 cleaned, 1 paused (default branch red), 1 rate-limited, 1 \
              active. ",

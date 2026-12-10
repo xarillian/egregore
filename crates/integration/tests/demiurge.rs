@@ -5,6 +5,7 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use egregore_adapters::environment::Machine;
 use egregore_adapters::github::GitHubAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
@@ -70,6 +71,96 @@ fn minimal_github_server() -> std::io::Result<MockServer> {
         }
         _ => (404, "{}".to_owned()),
     })
+}
+
+/// Runs one pass that launches the demiurge from inside a project whose manifest ends in `agents`, and returns the
+/// project checkout, the `hc run` argv it logged, and the daemon log's messages.
+fn launch_demiurge_with_agents(
+    prefix: &str,
+    agents: &str,
+) -> Result<(TempRepo, String, Vec<String>), Box<dyn std::error::Error>> {
+    let (_bare, work) = setup_repo(prefix)?;
+    let manifest = fs::read_to_string(work.path.join(".agents/egregore.toml"))?;
+    work.write(".agents/egregore.toml", &format!("{manifest}\n{agents}"))?;
+    work.write("notes.md", "NOTEMARK\n")?;
+    fs::write(work.path.join("terminals.json"), r#"{"terminals":[]}"#)?;
+    let dir = work.path.display();
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        &format!(
+            "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
+             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"working\"}},\"labels\":{{}}}}' ;;\n  \
+             run) shift; printf '%s\\n' \"$*\" >> '{dir}/runs.log' ;;\nesac\n"
+        ),
+    )?;
+    let server = minimal_github_server()?;
+    let repo = RepoId::parse("acme/app")?;
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let config = ProjectConfig::load_from_repo(&work.path)?;
+    let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &adapter, forge: &adapter }];
+    let launcher = HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(10),
+    )
+    .with_machine(Machine::new(&work.path.join("home"), &work.path.join("xdg-state")));
+    let ledger = SqliteLedger::open_in_memory()?;
+    let log = daemon_log_in(&work.path)?;
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let daemon_cfg =
+        DaemonConfig::parse(&format!("[demiurge]\n[[projects]]\nrepo = \"acme/app\"\npath = \"{dir}\"\n"))?;
+    let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
+
+    run_pass_with_context(&daemon_cfg, &projects, &deps, 14, 1_000, &ctx)?;
+
+    let runs = fs::read_to_string(work.path.join("runs.log"))?;
+    let messages = logged_messages(&work.path)?;
+    Ok((work, runs, messages))
+}
+
+#[test]
+fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
+    let (work, runs, messages) =
+        launch_demiurge_with_agents("demiurge-environment", "[agents.demiurge]\ncontext_files = [\"notes.md\"]\n")
+            .expect("demiurge pass");
+
+    let environment = work.path.join("xdg-state/egregore/environments/acme__app/demiurge/antigravity");
+    assert!(runs.contains(&format!("env ANTIGRAVITY_CONFIG_REL_DIR={} agy", environment.display())), "{runs}");
+    let instructions = fs::read_to_string(environment.join("AGENTS.md")).expect("environment AGENTS.md");
+    assert!(instructions.contains("NOTEMARK"), "{instructions}");
+    assert!(environment.join("config/skills/mending/SKILL.md").is_file());
+    assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
+}
+
+#[test]
+fn a_demiurge_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
+    let (_work, runs, messages) = launch_demiurge_with_agents("demiurge-baseline", "").expect("demiurge pass");
+
+    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(
+        messages.iter().any(|message| message
+            == "demiurge agents in acme/app get only the baseline: .agents/egregore.toml has no [agents.demiurge]. \
+                Set no_context = true there to silence this."),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn no_context_silences_the_baseline_warning() {
+    let (_work, runs, messages) =
+        launch_demiurge_with_agents("demiurge-no-context", "[agents.demiurge]\nno_context = true\n")
+            .expect("demiurge pass");
+
+    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
 }
 
 #[test]

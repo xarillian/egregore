@@ -154,6 +154,38 @@ fn doctor_finding(check: &str, arrange: impl FnOnce(&TempRepo) -> io::Result<()>
 }
 
 #[test]
+fn doctor_warns_about_a_role_with_no_agents_table_unless_it_says_no_context() {
+    let unconfigured = doctor_finding("agents.spec", |_| Ok(())).expect("agents.spec finding");
+    let silenced = doctor_finding("agents.spec", |repo| {
+        repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[agents.spec]\nno_context = true\n")
+    })
+    .expect("agents.spec finding");
+
+    assert_eq!(unconfigured.status, CheckStatus::Warn);
+    assert!(unconfigured.detail.contains("only the baseline"), "{}", unconfigured.detail);
+    assert_eq!(silenced.status, CheckStatus::Pass);
+}
+
+#[test]
+fn doctor_warns_about_a_role_whose_skill_is_missing() {
+    let finding = doctor_finding("agents.implementation", |repo| {
+        repo.write("skills/present/SKILL.md", "---\nname: present\n---\n")?;
+        repo.write(
+            ".agents/egregore.toml",
+            "default_branch = \"main\"\n\n[agents.implementation]\nskills = [\"skills/present\", \"skills/absent\"]\n",
+        )
+    })
+    .expect("agents.implementation finding");
+
+    assert_eq!(finding.status, CheckStatus::Warn);
+    assert!(
+        finding.detail.contains("skills lists skills/absent") && !finding.detail.contains("skills/present"),
+        "{}",
+        finding.detail
+    );
+}
+
+#[test]
 fn doctor_reports_the_size_limit_and_passes_when_it_is_off() {
     let limited = doctor_finding("size-limit", |_| Ok(())).expect("size-limit finding");
     let off = doctor_finding("size-limit", |repo| {

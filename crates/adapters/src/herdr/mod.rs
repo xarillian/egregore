@@ -18,6 +18,7 @@ use egregore_domain::ports::{
     TerminalInfo, UsageLimit,
 };
 
+use crate::environment::Machine;
 use app::{AppTab, HerdrApp};
 use usage_limit::{looks_rate_limited, usage_limit_on_screen};
 
@@ -43,6 +44,8 @@ pub struct HerdrAdapter {
     start_timeout: Duration,
     poll_interval: Duration,
     identity: AgentIdentityConfig,
+    /// Where agent environments are built from and written to, or `None` to read it from the process environment.
+    machine: Option<Machine>,
     /// Zone that reads a usage-limit notice's clock time, unless the notice names its own.
     zone: TimeZone,
 }
@@ -64,8 +67,16 @@ impl HerdrAdapter {
             start_timeout,
             poll_interval,
             identity: AgentIdentityConfig::default(),
+            machine: None,
             zone: TimeZone::system(),
         }
+    }
+
+    /// Builds agent environments from `machine` instead of the process's `HOME` and `XDG_STATE_HOME`.
+    #[must_use]
+    pub fn with_machine(mut self, machine: Machine) -> Self {
+        self.machine = Some(machine);
+        self
     }
 
     /// Configures agent identity isolation applied to spawned agent and demiurge terminals.
@@ -73,6 +84,10 @@ impl HerdrAdapter {
     pub fn with_agent_identity(mut self, identity: AgentIdentityConfig) -> Self {
         self.identity = identity;
         self
+    }
+
+    fn machine(&self) -> Result<Machine> {
+        self.machine.clone().map_or_else(Machine::from_env, Ok)
     }
 
     fn preflight_identity(&self) -> Result<()> {
@@ -237,7 +252,7 @@ impl HarnessLauncher for HerdrAdapter {
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         self.preflight_identity()?;
-        let agent_cmd = harness::build_agent_command(spec, &self.identity)?;
+        let agent_cmd = harness::build_agent_command(spec, &self.identity, &self.machine()?)?;
         let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([
@@ -303,7 +318,7 @@ impl HarnessLauncher for HerdrAdapter {
 
     fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
         self.preflight_identity()?;
-        let agent_cmd = harness::build_demiurge_command(spec, &self.identity)?;
+        let agent_cmd = harness::build_demiurge_command(spec, &self.identity, &self.machine()?)?;
         let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([

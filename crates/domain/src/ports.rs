@@ -12,6 +12,7 @@ use crate::daemon::effect::{AppliedEffect, EffectKey};
 use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
+use crate::environment::AgentEnvironment;
 use crate::error::{Error, Result};
 use crate::labels::{EgregoreLabel, LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
@@ -617,6 +618,8 @@ pub struct AgentLaunchSpec {
     pub branch: String,
     pub prompt: String,
     pub cargo_target_dir: Option<PathBuf>,
+    /// What the agent receives on top of the baseline.
+    pub environment: AgentEnvironment,
 }
 
 /// Parameters required to spawn the long-lived demiurge terminal without a worktree or branch.
@@ -630,6 +633,8 @@ pub struct DemiurgeLaunchSpec {
     pub effort: String,
     pub cwd: PathBuf,
     pub prompt: String,
+    /// What the demiurge receives on top of the baseline.
+    pub environment: AgentEnvironment,
 }
 
 /// Outcome recorded when the demiurge reviews a submitted spec.

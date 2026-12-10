@@ -17,6 +17,7 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, Stage, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
+use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, DaemonLog, DecisionReplyReader, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
@@ -234,11 +235,15 @@ pub fn run_pass_with_context(
             &fallback_cwd
         }
     };
+    let demiurge_environment = AgentEnvironment::for_demiurge(
+        daemon_cwd,
+        projects.iter().map(|project| (&project.repo, project.path.as_path(), &project.config.agents)),
+    );
     ensure_demiurge_running(
         config,
         deps,
         &observed.snapshot.terminals,
-        daemon_cwd,
+        (daemon_cwd, &demiurge_environment),
         (current_hour, now_epoch_secs),
         &mut initial_overlay,
         context.policy,

@@ -1,6 +1,7 @@
 //! `egregore` with no subcommand: the demiurge in Herdr, and the daemon in a terminal under it.
 
 use std::env;
+use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
@@ -9,14 +10,17 @@ use egregore_adapters::daemon_log::DaemonLogWriter;
 use egregore_adapters::herdr::{ChildSpec, HerdrAdapter};
 use egregore_adapters::strata::{StrataLauncher, StrataServer};
 use egregore_adapters::worktree::LocalWorktreeManager;
+use egregore_domain::config::ProjectConfig;
+use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, DEMIURGE_TERMINAL_NAME, is_demiurge_terminal};
+use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{HarnessLauncher as _, TerminalInfo};
+use egregore_domain::ports::{HarnessLauncher as _, RepoId, TerminalInfo};
 use egregore_engine::daemon::{DaemonDeps, ReadPolicy, regina_hour};
 use egregore_engine::demiurge::ensure_demiurge_running;
 
-use crate::projects::ProjectScope;
+use crate::projects::{ProjectScope, chosen_projects};
 use crate::{
     RunMode, build_herdr_launcher, decision_model, handle_run, load_daemon_config, now_epoch_secs, open_ledger,
 };
@@ -54,12 +58,36 @@ fn ensure_demiurge(
     let mut overlay = PassOverlay::default();
     let now = now_epoch_secs();
     let clock = (regina_hour(now), now);
-    ensure_demiurge_running(daemon_cfg, &deps, &terminals, cwd, clock, &mut overlay, ReadPolicy::Strict)?;
+    let environment = demiurge_environment(daemon_cfg, cwd)?;
+    ensure_demiurge_running(
+        daemon_cfg,
+        &deps,
+        &terminals,
+        (cwd, &environment),
+        clock,
+        &mut overlay,
+        ReadPolicy::Strict,
+    )?;
 
     if launcher.list_terminals()?.iter().any(is_demiurge_terminal) {
         return Ok(());
     }
     Err(Error::Config("no demiurge could start; see the log lines above".to_owned()))
+}
+
+/// Returns what the demiurge receives: `[agents.demiurge]` of the project holding `cwd`, or the baseline alone.
+fn demiurge_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEnvironment> {
+    let cwd = fs::canonicalize(cwd)?;
+    let holding = chosen_projects(daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?
+        .into_iter()
+        .find(|entry| fs::canonicalize(&entry.path).is_ok_and(|root| cwd.starts_with(root)));
+    let Some(entry) = holding else {
+        return Ok(AgentEnvironment::demiurge_outside_projects());
+    };
+    let repo = RepoId::parse(&entry.repo)?;
+    let root = fs::canonicalize(&entry.path)?;
+    let agents = ProjectConfig::load_or_default(&root)?.agents;
+    Ok(AgentEnvironment::for_demiurge(&cwd, [(&repo, root.as_path(), &agents)]))
 }
 
 fn ensure_daemon_under_demiurge(launcher: &HerdrAdapter, cwd: &Path, config_path: Option<&Path>) -> Result<()> {

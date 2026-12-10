@@ -3,14 +3,16 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{
     AssigneeFilter, ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig,
     TrackerConfig, TrackerKind,
 };
 use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::roles::Role;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
+use egregore_domain::environment::{AgentsConfig, RoleEnvironment, resolve_manifest_path};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::ports::CodeForge;
@@ -76,6 +78,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.extend(check_tracker_scope(&cfg.tracker));
+            findings.extend(check_agent_environments(repo_path, &cfg.agents));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -93,6 +96,84 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
 
 /// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
 /// passes, `off` included.
+/// Reports, for each role, whether its `[agents.<role>]` table exists and every path it names is there.
+///
+/// A missing path only warns: `~/` paths name the factory machine's files, which another machine running diagnose,
+/// such as CI, does not have.
+fn check_agent_environments(repo_path: &Path, agents: &AgentsConfig) -> Vec<DoctorFinding> {
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, agents.get(&role))).collect()
+}
+
+fn check_agent_environment(
+    repo_path: &Path,
+    home: &Path,
+    role: Role,
+    declared: Option<&RoleEnvironment>,
+) -> DoctorFinding {
+    let check = format!("agents.{role}");
+    let Some(declared) = declared.filter(|declared| !declared.is_unconfigured()) else {
+        return DoctorFinding::warn(
+            check,
+            format!(
+                "{role} agents get only the baseline: .agents/egregore.toml has no [agents.{role}]. Set no_context = \
+                 true there to silence this."
+            ),
+        );
+    };
+    let problems: Vec<String> = declared_paths(declared)
+        .filter_map(|DeclaredPath { key, raw, kind }| {
+            let path = resolve_manifest_path(raw, key, Some(repo_path), home).ok()?;
+            let problem = kind.problem(&path)?;
+            Some(format!("{key} lists {raw}, but {} {problem}", path.display()))
+        })
+        .collect();
+    if problems.is_empty() {
+        DoctorFinding::pass(check, format!("every path [agents.{role}] names is present"))
+    } else {
+        DoctorFinding::warn(check, format!("{role} agents will not launch on this machine: {}", problems.join("; ")))
+    }
+}
+
+/// A path a role table names, under its manifest key.
+struct DeclaredPath<'a> {
+    key: &'static str,
+    raw: &'a str,
+    kind: PathKind,
+}
+
+#[derive(Clone, Copy)]
+enum PathKind {
+    Skill,
+    File,
+    Any,
+}
+
+impl PathKind {
+    /// Returns what is wrong with `path` for this kind, or `None` when it is fine.
+    fn problem(self, path: &Path) -> Option<&'static str> {
+        match self {
+            Self::Skill => (!path.join("SKILL.md").is_file()).then_some("holds no SKILL.md"),
+            Self::File => (!path.is_file()).then_some("is not a file"),
+            Self::Any => (!path.exists()).then_some("does not exist"),
+        }
+    }
+}
+
+/// Returns each path a role table names.
+fn declared_paths(declared: &RoleEnvironment) -> impl Iterator<Item = DeclaredPath<'_>> {
+    fn listed<'a>(key: &'static str, raws: &'a [String], kind: PathKind) -> impl Iterator<Item = DeclaredPath<'a>> {
+        raws.iter().map(move |raw| DeclaredPath { key, raw: raw.as_str(), kind })
+    }
+    let hooks = declared.antigravity.iter().filter_map(|agy| agy.hooks.as_deref());
+    let extensions = declared.pi.iter().flat_map(|pi| listed("pi.extensions", &pi.extensions, PathKind::Any));
+    listed("skills", &declared.skills, PathKind::Skill)
+        .chain(listed("commands", &declared.commands, PathKind::File))
+        .chain(listed("context_files", &declared.context_files, PathKind::File))
+        .chain(hooks.map(|raw| DeclaredPath { key: "antigravity.hooks", raw, kind: PathKind::File }))
+        .chain(extensions)
+}
+
 fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
     let detail = review
         .max_diff_lines
