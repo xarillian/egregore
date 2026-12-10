@@ -71,8 +71,18 @@ impl Scene {
             closed_prs: Observed::Fresh(Vec::new()),
             worktrees: Observed::Fresh(Vec::new()),
             checkouts: Observed::Fresh(vec![
-                Checkout { path: PathBuf::from("/repo"), branch: "main".to_owned(), head: "base000".to_owned() },
-                Checkout { path: PathBuf::from(WORKTREE), branch: BRANCH.to_owned(), head: "abc1234".to_owned() },
+                Checkout {
+                    path: PathBuf::from("/repo"),
+                    branch: "main".to_owned(),
+                    head: "base000".to_owned(),
+                    fingerprint: None,
+                },
+                Checkout {
+                    path: PathBuf::from(WORKTREE),
+                    branch: BRANCH.to_owned(),
+                    head: "abc1234".to_owned(),
+                    fingerprint: None,
+                },
             ]),
             comments: Observed::Fresh(Vec::new()),
             stacked_prs: Observed::Fresh(Vec::new()),

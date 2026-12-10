@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Agent terminals and Herdr
 
-Agent terminals carry `egregore.repo`, `egregore.harness`, `egregore.model`, and `egregore.stage` labels. `egregore.stage` is `spec`, `implement`, or `repair`. Spec and implementing agents also carry `egregore.issue` with the issue they work on. A repair agent carries `egregore.pull_request` with its pull request number instead. On GitLab, where merge requests and issues share numbers, a repair agent on !47 is never taken for the agent of #47.
+Agent terminals carry `egregore.repo`, `egregore.harness`, `egregore.model`, and `egregore.stage` labels. `egregore.stage` is `spec`, `implement`, or `repair`. Spec and implementing agents also carry `egregore.issue` with the issue they work on. A repair agent carries `egregore.pull_request` with its pull request number instead. On GitLab, where merge requests and issues share numbers, a repair agent on !47 is never taken for the agent of #47. Every agent the daemon launches carries `egregore.fingerprint`, the [[Fingerprints|fingerprint]] of its work, and the daemon sends work only by that label.
 
 Herdr's agent list shows two lines for each agent. The first line is the terminal title, which egregore sets to the agent's heading. A spec or implementing agent's heading is its issue key in parentheses and its issue title, such as `(#86) <title>` on GitHub and GitLab or `(VCM-123) <title>` on Linear. A repair agent's heading is `(PR #22) <pull request title>`. Each harness takes the heading differently:
 - Claude Code takes it as the session name with `--name`.

@@ -1,6 +1,6 @@
-//! The daemon hands each new comment on a pull request or issue to the agent working on it: it messages an idle agent,
-//! launches one in the checkout when none runs, skips readers and the agent's own comments, and hands each comment
-//! over once, even after a restart.
+//! The daemon hands each new comment on a pull request or issue to the agent carrying its work's fingerprint: it
+//! messages an idle agent, launches one in the checkout carrying the fingerprint when none runs, skips readers, the
+//! agent's own comments, and work without a fingerprint, and hands each comment over once, even after a restart.
 
 mod support;
 
@@ -15,7 +15,11 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{CodeForge, IssueTracker, LedgerStore, ProjectMirrorState, RepoId};
+use egregore_domain::daemon::world::FINGERPRINT_LABEL;
+use egregore_domain::fingerprint::Fingerprint;
+use egregore_domain::ports::{
+    CodeForge, IssueId, IssueTracker, LedgerStore, ProjectMirrorState, RepoId, WorktreeManager,
+};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
@@ -34,15 +38,31 @@ enum Forge {
     GitLab,
 }
 
+impl Forge {
+    const fn issue_30(self) -> IssueId {
+        match self {
+            Self::GitHub => IssueId::GitHub(30),
+            Self::GitLab => IssueId::GitLab(30),
+        }
+    }
+
+    /// Returns the fingerprint egregore minted for issue 30 when it claimed it.
+    fn fingerprint(self) -> TestResult<Fingerprint> {
+        Ok(Fingerprint::mint(&RepoId::parse("acme/app")?, &self.issue_30(), "Add the flag"))
+    }
+}
+
 struct Factory {
     repo: TempRepo,
     worktree: PathBuf,
     server: MockServer,
     forge: Forge,
+    fingerprint: Fingerprint,
 }
 
 impl Factory {
-    /// Builds a project with an `egregore/issue-30` worktree whose forge answers with `server`.
+    /// Builds a project whose issue 30 is factory work: the ledger holds its fingerprint and its `egregore/issue-30`
+    /// worktree carries it. The forge answers with `server`.
     fn new(prefix: &str, forge: Forge, server: MockServer) -> TestResult<Self> {
         let repo = TempRepo::new(prefix)?;
         support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
@@ -57,17 +77,22 @@ impl Factory {
         let worktree = fs::canonicalize(&repo.path)?.join(".agents/worktrees/issue-30");
         repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &worktree.display().to_string()])?;
         write_fake_hc(&repo.path)?;
-        let factory = Self { repo, worktree, server, forge };
+        let fingerprint = forge.fingerprint()?;
+        LocalWorktreeManager.write_fingerprint(&worktree, &fingerprint)?;
+        let factory = Self { repo, worktree, server, forge, fingerprint };
+        factory.ledger()?.record_fingerprint(&RepoId::parse("acme/app")?, &forge.issue_30(), &factory.fingerprint)?;
         factory.set_agent(None)?;
         factory.rewind_cursor()?;
         Ok(factory)
     }
 
-    /// Lists one agent terminal in the worktree with `status`, or none.
+    /// Lists one agent terminal in the worktree carrying issue 30's fingerprint with `status`, or none.
     fn set_agent(&self, status: Option<&str>) -> TestResult {
+        let labels =
+            serde_json::json!({ "egregore.harness": "claude", (FINGERPRINT_LABEL): self.fingerprint.as_str() });
         let terminals: Vec<_> = status
             .into_iter()
-            .map(|status| serde_json::json!({ "address": "t30", "cwd": self.worktree, "status": status }))
+            .map(|status| serde_json::json!({ "address": "t30", "cwd": self.worktree, "status": status, "labels": labels }))
             .collect();
         fs::write(self.repo.path.join("terminals.json"), serde_json::json!({ "terminals": terminals }).to_string())?;
         Ok(())
@@ -177,10 +202,11 @@ esac
     create_executable_script(dir, "fake_hc.sh", &script)
 }
 
-/// Whether the issue branch has an open pull request yet.
+/// Whether the issue branch has an open pull request yet, and whether its body carries issue 30's fingerprint.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Branch {
     WithPullRequest,
+    WithUnmarkedPullRequest,
     IssueOnly,
 }
 
@@ -193,15 +219,19 @@ struct GitHubComments {
 
 /// Serves a GitHub project where pull request 31 is open from `egregore/issue-30` with green CI, `maintainer` may
 /// write, and `reader` may only read.
-fn github(comments: GitHubComments, branch: Branch) -> std::io::Result<MockServer> {
-    MockServer::github(move |req| {
+fn github(comments: GitHubComments, branch: Branch) -> TestResult<MockServer> {
+    let body = match branch {
+        Branch::WithPullRequest => Forge::GitHub.fingerprint()?.marker(),
+        Branch::WithUnmarkedPullRequest | Branch::IssueOnly => "Adds the flag.".to_owned(),
+    };
+    Ok(MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
         ("GET", p) if p.contains("/pulls?head=") => {
-            let prs = if branch == Branch::WithPullRequest { serde_json::json!([{ "state": "open", "merged_at": null }]) } else { serde_json::json!([]) };
+            let prs = if branch == Branch::IssueOnly { serde_json::json!([]) } else { serde_json::json!([{ "state": "open", "merged_at": null }]) };
             (200, prs.to_string())
         }
         ("GET", p) if p.starts_with("/repos/acme/app/issues/comments?since=") => {
@@ -221,20 +251,21 @@ fn github(comments: GitHubComments, branch: Branch) -> std::io::Result<MockServe
             (200, "[]".to_owned())
         }
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-            let nodes = if branch == Branch::WithPullRequest { vec![open_pull_request()] } else { Vec::new() };
+            let nodes = if branch == Branch::IssueOnly { Vec::new() } else { vec![open_pull_request(&body)] };
             (200, serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } }).to_string())
         }
         ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
         ("GET", p) if p.contains("/commits/") && p.contains("/statuses") => (200, "[]".to_owned()),
         _ => (404, "{}".to_owned()),
     }
-    })
+    })?)
 }
 
-fn open_pull_request() -> serde_json::Value {
+fn open_pull_request(body: &str) -> serde_json::Value {
     serde_json::json!({
         "number": 31,
         "title": "Add the flag",
+        "body": body,
         "headRefOid": "sha-31",
         "headRefName": BRANCH,
         "baseRefName": "main",
@@ -348,6 +379,7 @@ fn an_issue_comment_with_no_live_agent_launches_one_in_the_issue_worktree_once()
     assert!(launches[0].contains("Answer comments on issue #30 (acme/app)"), "{}", launches[0]);
     assert!(launches[0].contains("   > Also cover the config file."), "{}", launches[0]);
     assert!(launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", launches[0]);
+    assert!(launches[0].contains(&format!("--label {FINGERPRINT_LABEL}={}", factory.fingerprint)), "{}", launches[0]);
     assert!(!launches[0].contains("{{"), "{}", launches[0]);
     assert!(factory.sends()?.is_empty());
     let messages = factory.log_messages()?;
@@ -397,16 +429,45 @@ fn comments_from_a_reader_and_from_the_agent_itself_are_skipped_once() -> TestRe
     Ok(())
 }
 
-/// Serves a GitLab project where merge request 8 is open from `egregore/issue-30` with a passing pipeline, and its one
-/// discussion is a `DiffNote` by a Developer.
-fn gitlab() -> std::io::Result<MockServer> {
-    MockServer::start(|req| {
+#[test]
+fn a_comment_on_a_pull_request_whose_body_carries_no_fingerprint_is_skipped_once_and_reaches_no_agent() -> TestResult {
+    let comments =
+        GitHubComments { inline: vec![inline_comment(503, "maintainer", "Add a test.")], ..Default::default() };
+    let factory = Factory::new("comment-unmarked", Forge::GitHub, github(comments, Branch::WithUnmarkedPullRequest)?)?;
+    factory.set_agent(Some("idle"))?;
+
+    factory.pass()?;
+
+    let skip = "Skipped comment https://github.com/acme/app/pull/31#discussion_r503 ";
+    let messages = factory.log_messages()?;
+    let skipped: Vec<_> = messages.iter().filter(|m| m.starts_with(skip)).collect();
+    assert_eq!(skipped.len(), 1, "{messages:?}");
+    assert!(skipped[0].ends_with("because its work carries no fingerprint."), "{}", skipped[0]);
+    assert!(factory.sends()?.is_empty());
+    assert!(factory.launches()?.is_empty());
+
+    factory.rewind_cursor()?;
+    factory.pass()?;
+
+    let messages = factory.log_messages()?;
+    assert_eq!(messages.iter().filter(|m| m.starts_with(skip)).count(), 1, "a skip is logged once: {messages:?}");
+    assert!(factory.sends()?.is_empty());
+    assert!(factory.launches()?.is_empty());
+    Ok(())
+}
+
+/// Serves a GitLab project where merge request 8 is open from `egregore/issue-30` with a passing pipeline and issue 30's
+/// fingerprint in its description, and its one discussion is a `DiffNote` by a Developer.
+fn gitlab() -> TestResult<MockServer> {
+    let description = Forge::GitLab.fingerprint()?.marker();
+    Ok(MockServer::start(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v4/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
             200,
             serde_json::json!([{
                 "iid": 8,
                 "title": "Add the flag",
+                "description": description,
                 "sha": "sha-8",
                 "source_branch": BRANCH,
                 "target_branch": "main",
@@ -443,7 +504,7 @@ fn gitlab() -> std::io::Result<MockServer> {
         }
         _ => (404, "{}".to_owned()),
     }
-    })
+    })?)
 }
 
 #[test]

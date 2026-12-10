@@ -801,6 +801,7 @@ mod tests {
     use crate::daemon::merge_queue::BranchUpdateNotice;
     use crate::daemon::roles::Role;
     use crate::daemon::{CiRepairCandidate, DaemonConfig};
+    use crate::fingerprint::Fingerprint;
     use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
 
     fn settlement(outcome: StackOutcome) -> StackSettlement {
@@ -850,6 +851,7 @@ mod tests {
             run_url: run_url.to_owned(),
             failed_at_epoch_secs: 100,
             attempt: 1,
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         }
     }
 
@@ -895,6 +897,7 @@ mod tests {
             work: BranchWork::Issue { issue: IssueId::GitHub(86), pull_request: Some(12) },
             title: String::new(),
             comments: (1..=count).map(comment).collect(),
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         }))
     }
 
@@ -934,6 +937,7 @@ mod tests {
             default_branch: "main".to_owned(),
             default_tip: "tip".to_owned(),
             attempt: 1,
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         };
         assert_eq!(about(MessagePurpose::Conflict(Box::new(conflict))), "the conflict of pull request #7 with main");
     }

@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use crate::config::{ForgeKind, MergeMethod, TrackerKind, TriageOnFail};
 use crate::daemon::QueuedIssue;
 use crate::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
-use crate::daemon::world::{ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
+use crate::daemon::world::{FINGERPRINT_LABEL, ISSUE_LABEL, PULL_REQUEST_LABEL, STAGE_LABEL};
 use crate::daemon_log::DaemonEvent;
 use crate::diff::ChangeDiff;
 use crate::environment::AgentEnvironment;
 use crate::error::{Error, Result};
+use crate::fingerprint::Fingerprint;
 use crate::labels::{EgregoreLabel, LabelSpec, Priority};
 use crate::triage::issue_rules::IssueType;
 use crate::triage::review_rules::{CheckConclusion, HoldReason, SignOff};
@@ -492,6 +493,8 @@ pub struct Checkout {
     pub path: PathBuf,
     pub branch: String,
     pub head: String,
+    /// The fingerprint the daemon wrote into the checkout's git directory, `None` for a checkout it did not make.
+    pub fingerprint: Option<Fingerprint>,
 }
 
 /// Alias kept for mirror and reconciler call sites that refer to a branch checkout as a managed worktree.
@@ -623,6 +626,17 @@ pub struct AgentLaunchSpec {
     pub cargo_target_dir: Option<PathBuf>,
     /// What the agent receives on top of the baseline.
     pub environment: AgentEnvironment,
+    /// The fingerprint of the work, shared with the agent's worktree and pull request.
+    pub fingerprint: Fingerprint,
+}
+
+impl AgentLaunchSpec {
+    /// Returns the terminal labels naming the agent's stage, its issue or pull request, and its fingerprint.
+    #[must_use]
+    pub fn work_labels(&self) -> [(&'static str, String); 3] {
+        let [stage, subject] = self.work.labels();
+        [stage, subject, (FINGERPRINT_LABEL, self.fingerprint.to_string())]
+    }
 }
 
 /// Parameters required to spawn the long-lived demiurge terminal without a worktree or branch.
@@ -743,6 +757,8 @@ pub struct OpenPrCiStatus {
     pub run_url: String,
     pub failed_at_epoch_secs: u64,
     pub has_newer_run: bool,
+    /// The fingerprint of the factory work the pull request belongs to.
+    pub fingerprint: Fingerprint,
 }
 
 /// Latest completed CI state for an open pull request's head commit.
@@ -1762,6 +1778,29 @@ pub trait WorktreeManager: Sync {
     /// Returns [`Error::Git`] if git worktree creation fails.
     fn open_or_reuse(&self, repo_path: &Path, default_branch: &str, slug: &str, branch: &str) -> Result<PathBuf>;
 
+    /// Opens or reuses a worktree at `<repo_path>/.agents/worktrees/<slug>` holding the head of `origin/<head_ref>`, the
+    /// head branch of an existing pull request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if the fetch or worktree creation fails, or if a local `head_ref` has diverged from the
+    /// pull request's head.
+    fn open_for_pull_request(&self, repo_path: &Path, slug: &str, head_ref: &str) -> Result<PathBuf>;
+
+    /// Writes `fingerprint` into the git directory of `worktree`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if the git directory cannot be found or written.
+    fn write_fingerprint(&self, worktree: &Path, fingerprint: &Fingerprint) -> Result<()>;
+
+    /// Reads the fingerprint in the git directory of `worktree`, `None` when there is none or it does not parse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Git`] if the git directory cannot be found or the file cannot be read.
+    fn read_fingerprint(&self, worktree: &Path) -> Result<Option<Fingerprint>>;
+
     /// Returns whether `worktree` has uncommitted modifications.
     ///
     /// # Errors
@@ -1956,6 +1995,20 @@ pub trait LedgerStore {
     ///
     /// Returns [`Error::Database`] on insertion failure.
     fn record_run_start(&self, record: &RunRecord) -> Result<()>;
+
+    /// Stores `fingerprint` for `issue` in `repo` unless one is stored already, and returns the stored one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on storage failure.
+    fn record_fingerprint(&self, repo: &RepoId, issue: &IssueId, fingerprint: &Fingerprint) -> Result<Fingerprint>;
+
+    /// Returns every issue fingerprint stored for `repo`, reading each issue as one of `tracker`'s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on query failure, or an error for a stored issue or fingerprint that does not parse.
+    fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>>;
 
     /// Returns whether `harness` is currently under an active rate-limit cooldown at `now_epoch_secs`.
     ///

@@ -481,7 +481,12 @@ fn load_ledger_snapshot(
     let mut returns = BTreeMap::new();
     let mut spec_reviewed = BTreeSet::new();
     let mut spec_review_requested_at = BTreeMap::new();
+    let mut fingerprints = BTreeMap::new();
     for project in &snapshot.projects {
+        let stored = deps.ledger.fingerprints(&project.repo, project.tracker);
+        for (issue, fingerprint) in deps.check(Some(&project.repo), "read fingerprints", stored)? {
+            fingerprints.insert((project.repo.clone(), issue), fingerprint);
+        }
         for comment in project.comments.as_ref().into_iter().flatten() {
             let key = comment_key(&project.repo, comment);
             if deps.check(Some(&project.repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
@@ -582,6 +587,7 @@ fn load_ledger_snapshot(
         nudges: load_nudges(deps, &snapshot.terminals)?,
         spec_reviewed,
         spec_review_requested_at,
+        fingerprints,
     })
 }
 

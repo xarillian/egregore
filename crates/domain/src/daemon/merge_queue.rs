@@ -146,9 +146,9 @@ fn awaits_update(pr: &OpenPullRequest, default_tip: &str, in_flight: &[BranchUpd
     })
 }
 
-/// Tells the agent on each updated branch once the new head shows and the agent has a slot. A busy agent, or one
-/// without a slot, hears on a later pass. With no live agent the notice concludes unsent, so an agent started later
-/// never hears of an update it already has.
+/// Tells the agent carrying each updated pull request's fingerprint once the new head shows and the agent has a slot.
+/// A busy agent, or one without a slot, hears on a later pass. With no live agent, or no fingerprint, the notice
+/// concludes unsent, so an agent started later never hears of an update it already has.
 fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWorld) -> Vec<Intent> {
     let Some(open_prs) = project.open_prs.as_ref() else {
         return Vec::new();
@@ -168,18 +168,17 @@ fn update_notices(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
             ));
         }
         let notice = landed_notice(project, pr, update);
-        if let Some(agent) = world.implementing_agent(&project.repo, &pr.head_ref) {
-            match agent {
-                ImplementingAgent::Ready(terminal) => intents.push(match slots.grant(world, terminal) {
-                    Ok(()) => Intent::message_branch_updated(notice, terminal.address.clone()),
-                    Err(reason) => {
-                        let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
-                        Intent::hold_message(project.repo.clone(), &terminal.address, &purpose, &reason)
-                    }
-                }),
-                ImplementingAgent::Absent => intents.push(Intent::conclude_branch_update(&notice)),
-                ImplementingAgent::Busy => {}
-            }
+        match world.pr_agent(&project.repo, pr) {
+            ImplementingAgent::Ready(terminal) => intents.push(match slots.grant(world, terminal) {
+                Ok(()) => Intent::message_branch_updated(notice, terminal.address.clone()),
+                Err(reason) => {
+                    let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
+                    Intent::hold_message(project.repo.clone(), &terminal.address, &purpose, &reason)
+                }
+            }),
+            ImplementingAgent::Absent => intents.push(Intent::conclude_branch_update(&notice)),
+            // An agent stopped on an error still owns the branch, so it hears once the maintainer resumes it.
+            ImplementingAgent::Busy | ImplementingAgent::Errored(_) => {}
         }
     }
     intents
@@ -208,6 +207,7 @@ mod tests {
     use crate::daemon::effect::{Effect, Intent, MessagePurpose, PriorApproval};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::HoldReason;
+    use crate::daemon::world::testing::fingerprint_factory_work;
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, SourceFailure,
         WorktreeState, WorldDiff, WorldSnapshot, WorldView,
@@ -261,6 +261,7 @@ mod tests {
                 path: worktree_path(pr.number),
                 branch: pr.head_ref.clone(),
                 head: pr.head_sha.clone(),
+                fingerprint: None,
             },
             pull_request: PullRequestBranchState::Open,
             dirty: false,
@@ -323,10 +324,17 @@ mod tests {
         terminals: Vec<TerminalInfo>,
         ledger: &LedgerSnapshot,
     ) -> Vec<Intent> {
+        let mut snapshot =
+            WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 };
+        let mut ledger = ledger.clone();
+        fingerprint_factory_work(&mut snapshot, &mut ledger);
+        run_queue(config, &snapshot, &ledger)
+    }
+
+    fn run_queue(config: &str, snapshot: &WorldSnapshot, ledger: &LedgerSnapshot) -> Vec<Intent> {
         let config = DaemonConfig::parse(config).expect("config");
-        let snapshot = WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 };
         let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
-        let view = WorldView { config: &config, snapshot: &snapshot, diff: &diff, ledger, overlay: &overlay };
+        let view = WorldView { config: &config, snapshot, diff: &diff, ledger, overlay: &overlay };
         MergeQueue.reconcile(&view)
     }
 
@@ -614,12 +622,35 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_stopped_on_an_error_hears_of_the_update_once_it_is_resumed() {
+        let stopped = queue(awaiting_ci(vec![candidate(7)]), vec![agent(7, "error")], &pending(7, "sha-old"));
+        let resumed = queue(awaiting_ci(vec![candidate(7)]), vec![agent(7, "idle")], &pending(7, "sha-old"));
+
+        assert_eq!(stopped, []);
+        assert_eq!(resumed, [Intent::message_branch_updated(notice(), "t7".to_owned())]);
+    }
+
+    #[test]
     fn with_no_live_agent_the_update_concludes_without_a_message() {
-        let intents = queue(awaiting_ci(vec![candidate(7)]), vec![agent(7, "error")], &pending(7, "sha-old"));
+        let intents = queue(awaiting_ci(vec![candidate(7)]), Vec::new(), &pending(7, "sha-old"));
 
         assert_eq!(intents, [Intent::conclude_branch_update(&notice())]);
         assert_eq!(intents[0].effect, Effect::ConcludeHandover);
         assert_eq!(intents[0].key, Some(notice_key(&repo(), 7, "sha-old")));
+    }
+
+    #[test]
+    fn an_update_to_a_pull_request_without_a_fingerprint_concludes_without_telling_the_agent_on_its_branch() {
+        let snapshot = WorldSnapshot {
+            projects: vec![awaiting_ci(vec![candidate(7)])],
+            terminals: vec![agent(7, "idle")],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+
+        let intents = run_queue("", &snapshot, &pending(7, "sha-old"));
+
+        assert_eq!(intents, [Intent::conclude_branch_update(&notice())]);
     }
 
     #[test]

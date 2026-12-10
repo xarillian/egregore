@@ -13,6 +13,7 @@ use crate::daemon::slots::{HoldReason, SkippedEntry, Slots};
 use crate::decision::DecisionConfig;
 use crate::demiurge::DemiurgeConfig;
 use crate::error::{Error, Result};
+use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
 use crate::notify::NotifyConfig;
 pub use crate::ports::Stage;
@@ -342,11 +343,13 @@ pub struct ActiveHarnessState {
     pub cooldown_active: bool,
 }
 
-/// Chosen dispatch assignment produced by [`select_next_dispatch`]: the issue and the role pool entry it runs on.
+/// Chosen dispatch assignment produced by [`select_next_dispatch`]: the issue, the role pool entry it runs on, and the
+/// fingerprint its agent carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchPlan {
     pub issue: QueuedIssue,
     pub entry: PoolEntry,
+    pub fingerprint: Fingerprint,
 }
 
 /// Reason a ready issue waits instead of being dispatched in a pass.
@@ -362,6 +365,26 @@ pub enum WaitReason {
         role: Role,
         skipped: Vec<SkippedEntry>,
     },
+    /// A live agent in this terminal already carries the work's fingerprint.
+    FingerprintLive {
+        terminal: String,
+    },
+    /// The agent carrying the work's fingerprint, in this terminal, stopped on an error and still holds it.
+    AgentErrored {
+        terminal: String,
+    },
+    /// The issue was claimed before fingerprints existed, so no agent may take it over.
+    NoFingerprint,
+    /// The work's branch is checked out in this checkout, which does not carry the work's fingerprint.
+    CheckedOutElsewhere {
+        branch: String,
+        path: PathBuf,
+    },
+    /// The issue's worktree carries the fingerprint of other work.
+    WorktreeCarriesOther {
+        path: PathBuf,
+        fingerprint: Fingerprint,
+    },
 }
 
 impl fmt::Display for WaitReason {
@@ -376,6 +399,23 @@ impl fmt::Display for WaitReason {
                 }
                 let skipped: Vec<String> = skipped.iter().map(ToString::to_string).collect();
                 write!(f, "no free {role} slot: {}", skipped.join("; "))
+            }
+            Self::FingerprintLive { terminal } => write!(f, "agent {terminal} already carries its fingerprint"),
+            Self::AgentErrored { terminal } => {
+                write!(f, "agent {terminal} carries its fingerprint and stopped on an error; close it to free the work")
+            }
+            Self::NoFingerprint => {
+                f.write_str("it has no fingerprint, since it was claimed before fingerprints existed")
+            }
+            Self::CheckedOutElsewhere { branch, path } => {
+                write!(
+                    f,
+                    "its branch {branch} is checked out in {}, which does not carry its fingerprint",
+                    path.display()
+                )
+            }
+            Self::WorktreeCarriesOther { path, fingerprint } => {
+                write!(f, "its worktree {} carries fingerprint {fingerprint} of other work", path.display())
             }
         }
     }
@@ -407,6 +447,7 @@ pub struct CiRepairCandidate {
     pub run_url: String,
     pub failed_at_epoch_secs: u64,
     pub attempt: u32,
+    pub fingerprint: Fingerprint,
 }
 
 /// Filters failed open PRs that stayed red past `delay_minutes` without newer CI runs or active workers.
@@ -442,6 +483,7 @@ pub fn select_ci_repairs(
             run_url: status.run_url.clone(),
             failed_at_epoch_secs: status.failed_at_epoch_secs,
             attempt: attempts.saturating_add(1),
+            fingerprint: status.fingerprint.clone(),
         });
     }
     selected
@@ -453,7 +495,8 @@ pub fn launch_role(spec_repos: &BTreeSet<RepoId>, repo: &RepoId) -> Role {
     if spec_repos.contains(repo) { Role::Spec } else { Role::Implementation }
 }
 
-/// Selects the highest-priority eligible issue and the first free entry in its role's pool.
+/// Selects the highest-priority eligible issue and the first free entry in its role's pool, fingerprinting the plan
+/// with `fingerprint`.
 #[must_use]
 pub fn select_next_dispatch(
     config: &DaemonConfig,
@@ -462,6 +505,7 @@ pub fn select_next_dispatch(
     spec_repos: &BTreeSet<RepoId>,
     queued_issues: &[QueuedIssue],
     current_hour: u8,
+    fingerprint: impl Fn(&QueuedIssue) -> Fingerprint,
 ) -> Option<DispatchPlan> {
     let mut eligible: Vec<&QueuedIssue> = queued_issues
         .iter()
@@ -473,7 +517,7 @@ pub fn select_next_dispatch(
 
     eligible.into_iter().find_map(|issue| {
         let entry = slots.pick(config, launch_role(spec_repos, &issue.repo), current_hour).ok()?;
-        Some(DispatchPlan { issue: issue.clone(), entry })
+        Some(DispatchPlan { issue: issue.clone(), entry, fingerprint: fingerprint(issue) })
     })
 }
 
@@ -586,6 +630,7 @@ const fn default_digest_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::fingerprint::Fingerprint;
     use std::collections::BTreeSet;
 
     use super::{DaemonConfig, QueuedIssue, Stage, select_next_dispatch};
@@ -755,13 +800,16 @@ default_effort = "high"
         let no_spec = BTreeSet::new();
 
         // Daytime (hour 14): claude has 1 slot free, picks P1 issue #4.
-        let plan = select_next_dispatch(&cfg, &idle_slots(&cfg, &[]), &green, &no_spec, &issues, 14).expect("plan");
+        let minted = |issue: &QueuedIssue| Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title);
+        let plan =
+            select_next_dispatch(&cfg, &idle_slots(&cfg, &[]), &green, &no_spec, &issues, 14, minted).expect("plan");
         assert_eq!(plan.issue.issue_id, IssueId::GitHub(4));
         assert_eq!(plan.entry.harness, "claude");
+        assert_eq!(plan.fingerprint, minted(&plan.issue));
 
         // Claude in cooldown -> fails over to antigravity.
         let cooling = idle_slots(&cfg, &["claude"]);
-        let failover = select_next_dispatch(&cfg, &cooling, &green, &no_spec, &issues, 14).expect("failover");
+        let failover = select_next_dispatch(&cfg, &cooling, &green, &no_spec, &issues, 14, minted).expect("failover");
         assert_eq!(failover.entry.harness, "antigravity");
     }
 
@@ -794,6 +842,7 @@ default_effort = "high"
             run_url: format!("https://ci.example/runs/{pr}"),
             failed_at_epoch_secs: failed_at,
             has_newer_run: newer,
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         };
 
         let candidates = vec![

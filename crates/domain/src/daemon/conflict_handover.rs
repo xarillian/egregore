@@ -8,6 +8,7 @@ use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::{BranchHandover, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
+use crate::fingerprint::Fingerprint;
 use crate::ports::{Mergeability, OpenPullRequest, RepoId};
 
 /// Factory pull request that conflicts with the default branch, with the hand-over attempt this would be.
@@ -21,6 +22,7 @@ pub struct ConflictRepair {
     pub default_branch: String,
     pub default_tip: String,
     pub attempt: u64,
+    pub fingerprint: Fingerprint,
 }
 
 /// Formats the single-line message handing a conflict to the agent on the pull request's branch.
@@ -57,8 +59,8 @@ pub fn conflicts_with_default_branch(pr: &OpenPullRequest, default_branch: &str)
     pr.base_ref == default_branch && pr.mergeable == Mergeability::Conflicting
 }
 
-/// Returns the factory pull requests on the default branch that the forge reports conflicting and whose head has
-/// attempts left. External and stacked pull requests never qualify.
+/// Returns the fingerprinted factory pull requests on the default branch that the forge reports conflicting and whose
+/// head has attempts left. External, unfingerprinted and stacked pull requests never qualify.
 fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepair> {
     let Some(merge_state) = project.merge_state.as_ref() else {
         return Vec::new();
@@ -68,6 +70,7 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
         .into_iter()
         .filter(|pr| conflicts_with_default_branch(pr, &project.default_branch))
         .filter_map(|pr| {
+            let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
             let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
             (attempts < u64::from(world.config.max_ci_repair_attempts)).then(|| ConflictRepair {
                 repo: project.repo.clone(),
@@ -78,13 +81,14 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
                 default_branch: project.default_branch.clone(),
                 default_tip: merge_state.default_tip.clone(),
                 attempt: attempts.saturating_add(1),
+                fingerprint: fingerprint.clone(),
             })
         })
         .collect()
 }
 
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, conflict: ConflictRepair) -> Option<Intent> {
-    Some(match slots.hand_over_on_branch(world, &conflict.repo, &conflict.head_ref)? {
+    Some(match slots.hand_over(world, &conflict.repo, &conflict.fingerprint, &conflict.head_ref)? {
         BranchHandover::Message(terminal) => Intent::message_conflict(conflict, terminal),
         BranchHandover::Hold(terminal, reason) => {
             let repo = conflict.repo.clone();
@@ -109,6 +113,7 @@ mod tests {
     use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
     use crate::daemon::slots::HoldReason;
+    use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, MergeState, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorktreeState,
         WorldDiff, WorldSnapshot, WorldView,
@@ -144,7 +149,12 @@ mod tests {
     /// Project whose only worktree is pull request 7's, with `main` at `tip-sha`. Merging is off, which does not
     /// stop conflict hand-over.
     fn project(pr: OpenPullRequest) -> ProjectWorld {
-        let checkout = Checkout { path: PathBuf::from(WORKTREE), branch: BRANCH.to_owned(), head: "sha-7".to_owned() };
+        let checkout = Checkout {
+            path: PathBuf::from(WORKTREE),
+            branch: BRANCH.to_owned(),
+            head: "sha-7".to_owned(),
+            fingerprint: None,
+        };
         ProjectWorld {
             repo: repo(),
             spec_enabled: false,
@@ -195,7 +205,11 @@ mod tests {
         }
     }
 
-    fn hand_over(project: ProjectWorld, terminals: Vec<TerminalInfo>, ledger: &LedgerSnapshot) -> Vec<Intent> {
+    fn hand_over_unfingerprinted(
+        project: ProjectWorld,
+        terminals: Vec<TerminalInfo>,
+        ledger: &LedgerSnapshot,
+    ) -> Vec<Intent> {
         let config = DaemonConfig::parse(
             "max_ci_repair_attempts = 2
 [[harnesses]]
@@ -214,6 +228,17 @@ default_effort = \"high\"
         ConflictHandover.reconcile(&view)
     }
 
+    /// Hands over in a world where pull request 7, its worktree and its agent are the factory's work.
+    fn hand_over(project: ProjectWorld, terminals: Vec<TerminalInfo>, ledger: &LedgerSnapshot) -> Vec<Intent> {
+        let mut snapshot =
+            WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 };
+        let mut ledger = ledger.clone();
+        fingerprint_factory_work(&mut snapshot, &mut ledger);
+        let terminals = snapshot.terminals;
+        let project = snapshot.projects.into_iter().next().expect("project");
+        hand_over_unfingerprinted(project, terminals, &ledger)
+    }
+
     fn repair(attempt: u64) -> ConflictRepair {
         ConflictRepair {
             repo: repo(),
@@ -224,7 +249,25 @@ default_effort = \"high\"
             default_branch: "main".to_owned(),
             default_tip: "tip-sha".to_owned(),
             attempt,
+            fingerprint: branch_fingerprint(BRANCH),
         }
+    }
+
+    #[test]
+    fn a_conflicting_pull_request_without_a_fingerprint_reaches_no_agent() {
+        let intents =
+            hand_over_unfingerprinted(project(conflicting()), vec![agent("idle")], &LedgerSnapshot::default());
+
+        assert_eq!(intents, []);
+    }
+
+    #[test]
+    fn a_marker_the_ledger_never_minted_counts_as_no_fingerprint() {
+        let copied = OpenPullRequest { body: branch_fingerprint(BRANCH).marker(), ..conflicting() };
+
+        let intents = hand_over_unfingerprinted(project(copied), Vec::new(), &LedgerSnapshot::default());
+
+        assert_eq!(intents, []);
     }
 
     #[test]

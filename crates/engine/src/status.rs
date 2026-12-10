@@ -7,7 +7,7 @@ use egregore_domain::daemon::stall::{assess, format_duration, pull_request_state
 use egregore_domain::daemon::triage_runs::failed_review_runs;
 use egregore_domain::daemon::world::{
     HARNESS_LABEL, ISSUE_LABEL, MODEL_LABEL, Observed, PULL_REQUEST_LABEL, PassOverlay, ProjectWorld, ResourceSet,
-    STAGE_LABEL, WorldView, is_agent_of, work_label,
+    STAGE_LABEL, WorldView, fingerprint_of, is_agent_of, work_label,
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue};
 use egregore_domain::error::Result;
@@ -100,6 +100,8 @@ pub struct RunningAgent {
     /// What the stall watch saw of a stalled or nudged agent.
     pub stall: Option<String>,
     pub slot: AgentSlot,
+    /// `None` for agents launched before the daemon fingerprinted its work.
+    pub fingerprint: Option<String>,
 }
 
 /// Whether an agent holds a slot on its harness, and what it waits on when it holds none.
@@ -315,6 +317,7 @@ fn running_agent(terminal: &TerminalInfo, view: &WorldView<'_>) -> RunningAgent 
         message: terminal.activity.status_message.clone(),
         slot,
         stall: assess(view, terminal).and_then(|assessment| assessment.stall_note(view)),
+        fingerprint: fingerprint_of(terminal).map(|fingerprint| fingerprint.to_string()),
     }
 }
 
@@ -450,7 +453,11 @@ impl RunningAgent {
         let stage = self.stage.as_deref().unwrap_or("agent");
         let work =
             work_label(self.pull_request.as_ref(), self.issue.as_ref()).unwrap_or_else(|| "unlabelled work".to_owned());
-        format!("{stage} {work} in {} ({})", self.terminal, self.state)
+        format!("{stage} {work} in {} {} ({})", self.terminal, self.shown_fingerprint(), self.state)
+    }
+
+    fn shown_fingerprint(&self) -> String {
+        format!("[{}]", self.fingerprint.as_deref().unwrap_or("no fingerprint"))
     }
 
     fn line(&self) -> String {
@@ -473,7 +480,11 @@ impl RunningAgent {
             AgentSlot::Free => "holds no slot".to_owned(),
         };
         let stall = self.stall.as_deref().map(|note| format!("; {note}")).unwrap_or_default();
-        format!("{work} in {}: {}, {model}{running}, {state}{message}{stall}; {slot}", self.terminal, self.harness)
+        let (terminal, fingerprint) = (&self.terminal, self.shown_fingerprint());
+        format!(
+            "{work} in {terminal} {fingerprint}: {}, {model}{running}, {state}{message}{stall}; {slot}",
+            self.harness
+        )
     }
 }
 
@@ -537,6 +548,7 @@ mod tests {
     use egregore_domain::daemon::roles::{PoolEntry, Role};
     use egregore_domain::daemon::slots::{HarnessSlots, RoleSlots};
     use egregore_domain::daemon::{DispatchForecast, DispatchPlan, QueuedIssue, Stage, WaitReason, WaitingIssue};
+    use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{
         HeadCi, IssueId, Mergeability, OpenPullRequest, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
@@ -608,6 +620,7 @@ mod tests {
             message: None,
             slot: AgentSlot::Holds,
             stall: None,
+            fingerprint: Some(format!("fp{}-abc123", terminal.trim_start_matches('t'))),
         }
     }
 
@@ -654,6 +667,7 @@ mod tests {
                     nighttime_slots: 1,
                     implicit: false,
                 },
+                fingerprint: Fingerprint::parse("dflg-abc123").expect("fingerprint"),
             }],
             waiting: vec![WaitingIssue {
                 issue: issue(5, "Use it"),
@@ -661,7 +675,7 @@ mod tests {
             }],
         };
         full.agents = vec![
-            agent("t1", None, Some("#1"), None),
+            RunningAgent { fingerprint: None, ..agent("t1", None, Some("#1"), None) },
             agent("t2", Some("repair"), None, Some("9")),
             agent("t3", Some("implement"), Some("#3"), None),
             agent("t4", Some("spec"), Some("#2"), None),
@@ -689,8 +703,9 @@ mod tests {
             full.summary(),
             [
                 "Queue for acme/green: #4 Add a flag: dispatches next pass on claude/opus; #5 Use it: blocked by #4.",
-                "Agents for acme/green: spec #2 in t4 (working); implement #3 in t3 (working); repair pull request #9 \
-                 in t2 (working); agent #1 in t1 (working).",
+                "Agents for acme/green: spec #2 in t4 [fp4-abc123] (working); implement #3 in t3 [fp3-abc123] \
+                 (working); repair pull request #9 in t2 [fp2-abc123] (working); agent #1 in t1 [no fingerprint] \
+                 (working).",
                 "Pull requests for acme/green: #9 (egregore/issue-8): CI passed, review triage success: Approved by the \
                  maintainer.",
             ]
@@ -702,7 +717,7 @@ mod tests {
         let mut agents_only = outlook();
         agents_only.agents = vec![agent("t1", Some("implement"), Some("#3"), None)];
 
-        assert_eq!(agents_only.summary(), ["Agents for acme/green: implement #3 in t1 (working)."]);
+        assert_eq!(agents_only.summary(), ["Agents for acme/green: implement #3 in t1 [fp1-abc123] (working)."]);
         assert_eq!(outlook().summary(), ["Nothing queued or in flight for acme/green."]);
     }
 
@@ -726,6 +741,9 @@ mod tests {
             ..agent("t-agent", Some("implement"), Some("#21"), None)
         }];
 
-        assert_eq!(paused.summary(), ["Agents for acme/green: implement #21 in t-agent (paused at usage limit)."]);
+        assert_eq!(
+            paused.summary(),
+            ["Agents for acme/green: implement #21 in t-agent [fp-agent-abc123] (paused at usage limit)."]
+        );
     }
 }

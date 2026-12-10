@@ -14,16 +14,17 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
-use egregore_domain::daemon::world::HARNESS_LABEL;
+use egregore_domain::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DecisionFilter,
     DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DemiurgeLaunchSpec, DigestEmail, DigestSnapshot,
     EmailSender, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, NewDecision,
     OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord,
     SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity, TerminalInfo,
-    TriageVerdictRecord,
+    TriageVerdictRecord, WorktreeManager,
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
@@ -275,6 +276,12 @@ impl LedgerStore for FaultyLedger {
     fn record_triage_verdict(&self, record: &TriageVerdictRecord) -> Result<()> {
         self.inner.record_triage_verdict(record)
     }
+    fn record_fingerprint(&self, repo: &RepoId, issue: &IssueId, fingerprint: &Fingerprint) -> Result<Fingerprint> {
+        self.inner.record_fingerprint(repo, issue, fingerprint)
+    }
+    fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
+        self.inner.fingerprints(repo, tracker)
+    }
     fn record_override(&self, record: &OverrideRecord) -> Result<()> {
         self.inner.record_override(record)
     }
@@ -476,6 +483,21 @@ impl EmailSender for ToggleEmailSender {
     }
 }
 
+/// Records the fingerprint egregore minted for issue `number` of `repo` and marks `worktree` with it, as egregore
+/// leaves the work it claimed.
+fn fingerprint_work(ledger: &SqliteLedger, repo: &str, number: u64, worktree: &std::path::Path) -> Result<Fingerprint> {
+    let (repo, issue) = (RepoId::parse(repo)?, IssueId::GitHub(number));
+    let fingerprint = Fingerprint::mint(&repo, &issue, &format!("Issue #{number}"));
+    ledger.record_fingerprint(&repo, &issue, &fingerprint)?;
+    LocalWorktreeManager.write_fingerprint(worktree, &fingerprint)?;
+    Ok(fingerprint)
+}
+
+/// Labels of an agent terminal the daemon launched on `claude` for the work carrying `fingerprint`.
+fn agent_labels(fingerprint: &Fingerprint) -> serde_json::Value {
+    serde_json::json!({ (HARNESS_LABEL): "claude", (FINGERPRINT_LABEL): fingerprint.as_str() })
+}
+
 #[test]
 fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     let (_bare_bad, work_bad) = setup_repo("resilience-bad").expect("bad repo");
@@ -486,11 +508,15 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     work_good
         .git(&["worktree", "add", "--quiet", "-b", "egregore/200", &wt_good.display().to_string()])
         .expect("wt good");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let bad_fingerprint = fingerprint_work(&ledger, "acme/bad", 106, &wt_bad).expect("bad fingerprint");
+    let good_fingerprint = fingerprint_work(&ledger, "acme/good", 200, &wt_good).expect("good fingerprint");
+    let (bad_body, good_body) = (bad_fingerprint.marker(), good_fingerprint.marker());
 
     let terminals_json = serde_json::json!({
         "terminals": [
-            { "address": "t-bad", "cwd": wt_bad, "status": "done" },
-            { "address": "t-good", "cwd": wt_good, "status": "done" }
+            { "address": "t-bad", "cwd": wt_bad, "status": "done", "labels": agent_labels(&bad_fingerprint) },
+            { "address": "t-good", "cwd": wt_good, "status": "done", "labels": agent_labels(&good_fingerprint) }
         ]
     })
     .to_string();
@@ -508,7 +534,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     )
     .expect("fake hc");
 
-    let server = MockServer::github(|req| {
+    let server = MockServer::github(move |req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }
@@ -520,7 +546,8 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
                 200,
                 serde_json::json!({
                     "data": { "repository": { "pullRequests": { "nodes": [{
-                        "number": 106, "title": "Bad PR", "headRefOid": "sha-bad", "headRefName": "egregore/106",
+                        "number": 106, "title": "Bad PR", "body": bad_body, "headRefOid": "sha-bad",
+                        "headRefName": "egregore/106",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
                     }] } } }
                 })
@@ -530,7 +557,8 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
                 200,
                 serde_json::json!({
                     "data": { "repository": { "pullRequests": { "nodes": [{
-                        "number": 200, "title": "Good PR", "headRefOid": "sha-good", "headRefName": "egregore/200",
+                        "number": 200, "title": "Good PR", "body": good_body, "headRefOid": "sha-good",
+                        "headRefName": "egregore/200",
                         "baseRefName": "main", "labels": { "nodes": [] }, "commits": { "nodes": [] }
                     }] } } }
                 })
@@ -612,7 +640,6 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
         Duration::from_secs(2),
         Duration::from_millis(20),
     );
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_good.path).expect("log");
     let deps = DaemonDeps {
         worktrees: &wt_mgr,

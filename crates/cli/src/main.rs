@@ -41,7 +41,7 @@ use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::Priority;
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, DecisionReplyReader, IssueDraft, IssueId, IssueTracker, LedgerStore,
-    PullRequestDraft, RepoId,
+    PullRequestDraft, RepoId, WorktreeManager,
 };
 use egregore_domain::secret_guard::unchecked_refusal;
 use egregore_domain::triage::issue_rules::IssueType;
@@ -526,11 +526,13 @@ fn handle_open(
     let git = build_local_git(config.forge.kind, None);
     let connect = decision_model(None, None);
     let fallback = lint_fallback(None, None);
+    let fingerprint = LocalWorktreeManager.read_fingerprint(repo_path)?;
     let opened = create_pr(
         forge.as_ref(),
         repo_path,
         &PullRequestDraft { title, body, head_branch: head, base_branch },
         &LintDeps { git: &git, connect: &connect, fallback: &fallback },
+        fingerprint.as_ref(),
     )?;
     let mut out = io::stdout().lock();
     if let Some(notice) = opened.notice {

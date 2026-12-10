@@ -248,6 +248,7 @@ backend = "none"
             base_branch: "main".into(),
         },
         &lint_deps_without_model(&git),
+        None,
     )
     .expect("create mr");
     assert_eq!(mr.pull_request.number, 9);

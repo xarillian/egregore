@@ -16,6 +16,7 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierBackend, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
     NamedTab, PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
@@ -58,10 +59,12 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
             base_branch: "main".into(),
         },
         &lints,
+        None,
     );
     assert!(bad.is_err());
     assert!(github_server.requests().is_empty());
 
+    let fingerprint = Fingerprint::parse("fxbg-3f9a2c").expect("fingerprint");
     let ok = create_pr(
         &forge,
         &checkout.path,
@@ -72,11 +75,18 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
             base_branch: "main".into(),
         },
         &lints,
+        Some(&fingerprint),
     )
     .expect("opens valid PR");
     assert_eq!(ok.pull_request.number, 9);
     assert_eq!(ok.notice, None);
-    assert_eq!(github_server.requests().len(), 1);
+    let requests = github_server.requests();
+    assert_eq!(requests.len(), 1);
+    let sent: serde_json::Value = serde_json::from_str(&requests[0].body).expect("json body");
+    let body = sent["body"].as_str().expect("body");
+    assert!(body.starts_with("Closes #9\n"), "{body}");
+    assert!(body.ends_with("\n\n<!-- egregore:fingerprint fxbg-3f9a2c -->"), "{body}");
+    assert_eq!(Fingerprint::in_body(body), Some(fingerprint));
 }
 
 #[test]
@@ -105,6 +115,7 @@ fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
             base_branch: "main".into(),
         },
         &LintDeps { git: &LocalGit::default(), connect: &connect, fallback: &no_fallback },
+        None,
     )
     .expect("lints never refuse");
 
@@ -407,10 +418,13 @@ default_effort = "high"
         )
         .and_then(|rest| rest.rsplit_once("Next pass by "))
         .expect("pass end line");
+    let launched_fingerprint = Fingerprint::mint(&green_id, &IssueId::GitHub(11), "Eligible p1");
     assert_eq!(
         outlook,
-        "Queue for xarillian/green: #10 Blocked p0: blocked by #99. Agents for xarillian/green: implement #11 in t42 \
-         (working). Nothing queued or in flight for xarillian/red. "
+        format!(
+            "Queue for xarillian/green: #10 Blocked p0: blocked by #99. Agents for xarillian/green: implement #11 in \
+             t42 [{launched_fingerprint}] (working). Nothing queued or in flight for xarillian/red. "
+        )
     );
     assert!(is_local_time(next_pass.trim_end_matches('.')), "{next_pass}");
 

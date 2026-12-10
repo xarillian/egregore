@@ -44,6 +44,10 @@ The one long-lived agent that sits between the maintainer and the servitors. See
 
 A pull request whose head branch has a managed worktree, so an agent of the factory owns it. See [[Merge queue]].
 
+## Fingerprint
+
+The name of one issue's work, such as `dmstplch-3f9a2c`, minted at its first launch and stored in the ledger. Its agents, worktree, and pull request carry it, and the daemon sends work only to the agent that carries it. See [[Fingerprints]].
+
 ## Floor
 
 The least probability that the passing choices of a classifier or lint must sum to. `[review] min_probability` and `[lint] min_probability` set it, and a classifier file may set its own. See [[Project manifest]].

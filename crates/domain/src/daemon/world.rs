@@ -7,10 +7,11 @@ use crate::config::{AutoMergeMode, ForgeKind, TrackerKind, TriageOnFail};
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::EffectKey;
 pub use crate::daemon::implementing_agent::is_busy_status;
-use crate::daemon::implementing_agent::{ImplementingAgent, find_implementing_agent_in};
-use crate::daemon::{DaemonConfig, QueuedIssue};
+use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
+use crate::daemon::{DaemonConfig, QueuedIssue, WaitReason};
 use crate::daemon_log::ClosedTerminal;
 use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
+use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
     ActivityMark, AgentLaunchSpec, AgentStage, BranchPullRequest, BranchUpdate, Checkout, ClosedIssue,
@@ -32,6 +33,8 @@ pub const PULL_REQUEST_LABEL: &str = "egregore.pull_request";
 pub const STAGE_LABEL: &str = "egregore.stage";
 /// Terminal label naming the model of an agent launched by the daemon.
 pub const MODEL_LABEL: &str = "egregore.model";
+/// Terminal label carrying the fingerprint of an agent's work.
+pub const FINGERPRINT_LABEL: &str = "egregore.fingerprint";
 
 /// Individual mirror slice refreshed by [`ResourceSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,6 +499,12 @@ fn agent_changes(watched: &WatchedState, repo: &RepoId, terminals: &[TerminalInf
         .collect()
 }
 
+/// Returns the fingerprint `terminal`'s label carries, `None` for a terminal without a well-formed one.
+#[must_use]
+pub fn fingerprint_of(terminal: &TerminalInfo) -> Option<Fingerprint> {
+    terminal.labels.get(FINGERPRINT_LABEL).and_then(|label| Fingerprint::parse(label))
+}
+
 /// Returns whether `terminal` is an agent the daemon launched for `repo`.
 #[must_use]
 pub fn is_agent_of(terminal: &TerminalInfo, repo: &RepoId) -> bool {
@@ -579,6 +588,8 @@ pub struct LedgerSnapshot {
     pub spec_reviewed: BTreeSet<(RepoId, IssueId, u64)>,
     /// When the daemon asked the demiurge to review `(repo, issue, episode)` (Unix epoch seconds).
     pub spec_review_requested_at: BTreeMap<(RepoId, IssueId, u64), u64>,
+    /// Fingerprint stored for each issue the daemon launched an agent for.
+    pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
 }
 
 /// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
@@ -599,6 +610,8 @@ pub struct PassOverlay {
     pub cooling_harnesses: BTreeSet<String>,
     pub taken_terminal_names: BTreeSet<String>,
     pub handled_comments: BTreeSet<EffectKey>,
+    /// Fingerprints minted for issues whose first agent launched in this pass.
+    pub minted: BTreeMap<(RepoId, IssueId), Fingerprint>,
 }
 
 impl PassOverlay {
@@ -627,7 +640,7 @@ impl PassOverlay {
             (REPO_LABEL.to_owned(), spec.repo.to_string()),
             (MODEL_LABEL.to_owned(), spec.model.clone()),
         ]);
-        labels.extend(spec.work.labels().map(|(key, value)| (key.to_owned(), value)));
+        labels.extend(spec.work_labels().map(|(key, value)| (key.to_owned(), value)));
         self.taken_terminal_names.insert(spec.name.clone());
         self.launched_agents.push(TerminalInfo {
             address,
@@ -655,6 +668,11 @@ impl PassOverlay {
             labels,
             activity: TerminalActivity::default(),
         });
+    }
+
+    /// Records the fingerprint stored for `issue_id` in `repo` when its agent launched in this pass.
+    pub fn mint(&mut self, repo: &RepoId, issue_id: &IssueId, fingerprint: Fingerprint) {
+        self.minted.insert((repo.clone(), issue_id.clone()), fingerprint);
     }
 
     /// Records that this pass claimed `issue_id` on `repo`.
@@ -773,20 +791,73 @@ impl<'a> WorldView<'a> {
         Some(checkouts.iter().filter(|c| !self.is_worktree_removed(repo, &c.path)).collect())
     }
 
-    /// Returns the active checkout of `branch` in `repo`, if any.
+    /// Returns the fingerprint stored for `issue_id` in `repo`, or minted for it earlier in this pass.
     #[must_use]
-    pub fn checkout_for_branch(&self, repo: &RepoId, branch: &str) -> Option<&'a Checkout> {
-        self.active_checkouts(repo)?.into_iter().find(|c| c.branch == branch)
+    pub fn issue_fingerprint(&self, repo: &RepoId, issue_id: &IssueId) -> Option<&'a Fingerprint> {
+        let key = (repo.clone(), issue_id.clone());
+        self.ledger.fingerprints.get(&key).or_else(|| self.overlay.minted.get(&key))
     }
 
-    /// Resolves the implementing agent for `branch` in `repo`, returning `None` when checkouts were not read.
+    /// Returns the fingerprint `pr`'s body carries when it names work the daemon launched in `repo` and no other open
+    /// pull request there carries it. A marker copied into a hand-made pull request names no such work, or names work
+    /// two pull requests now claim, and either way counts as none, so the copy never draws an agent to the wrong branch.
     #[must_use]
-    pub fn implementing_agent(&self, repo: &RepoId, branch: &str) -> Option<ImplementingAgent<'a>> {
-        let checkouts = self.active_checkouts(repo)?;
-        if self.overlay.launched_branches.contains(&(repo.clone(), branch.to_owned())) {
-            return Some(ImplementingAgent::Busy);
+    pub fn pr_fingerprint(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a Fingerprint> {
+        let fingerprint = Fingerprint::in_body(&pr.body)?;
+        let mut known = self.ledger.fingerprints.iter().chain(&self.overlay.minted);
+        let stored =
+            known.find(|((owner, _), stored)| owner == repo && **stored == fingerprint).map(|(_, stored)| stored)?;
+        let open_prs = self.snapshot.projects.iter().find(|project| project.repo == *repo)?.open_prs.as_ref()?;
+        let shared = open_prs
+            .iter()
+            .any(|other| other.number != pr.number && Fingerprint::in_body(&other.body).as_ref() == Some(stored));
+        (!shared).then_some(stored)
+    }
+
+    /// Resolves the agent carrying `pr`'s fingerprint. A pull request without one has no agent.
+    #[must_use]
+    pub fn pr_agent(&self, repo: &RepoId, pr: &OpenPullRequest) -> ImplementingAgent<'a> {
+        self.pr_fingerprint(repo, pr)
+            .map_or(ImplementingAgent::Absent, |fingerprint| self.fingerprinted_agent(fingerprint))
+    }
+
+    /// Returns the live agents labelled with `fingerprint`, in any status, `error` included. A terminal without an
+    /// agent status is a shell and never counts.
+    pub fn live_agents_with(&self, fingerprint: &Fingerprint) -> impl Iterator<Item = &'a TerminalInfo> {
+        let fingerprint = fingerprint.as_str().to_owned();
+        self.active_terminals().filter(move |t| {
+            !t.status_state.is_empty() && t.labels.get(FINGERPRINT_LABEL).is_some_and(|label| *label == fingerprint)
+        })
+    }
+
+    /// Resolves the agent carrying `fingerprint`, counting agents messaged earlier in this pass as busy.
+    #[must_use]
+    pub fn fingerprinted_agent(&self, fingerprint: &Fingerprint) -> ImplementingAgent<'a> {
+        classify_agents(self.live_agents_with(fingerprint), |t| self.is_terminal_busy(t))
+    }
+
+    /// Returns where an agent for work carrying `fingerprint` on `branch` starts in `repo`: the checkout of `branch`
+    /// whose git directory carries the fingerprint, or `None` when `branch` is checked out nowhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WaitReason::CheckedOutElsewhere`] when `branch` is checked out only without the fingerprint, where
+    /// no agent may start and git refuses a second worktree.
+    pub fn launch_checkout(
+        &self,
+        repo: &RepoId,
+        fingerprint: &Fingerprint,
+        branch: &str,
+    ) -> Result<Option<&'a Checkout>, WaitReason> {
+        let on_branch: Vec<&'a Checkout> =
+            self.active_checkouts(repo).unwrap_or_default().into_iter().filter(|c| c.branch == branch).collect();
+        if let Some(carrying) = on_branch.iter().find(|c| c.fingerprint.as_ref() == Some(fingerprint)) {
+            return Ok(Some(carrying));
         }
-        Some(find_implementing_agent_in(branch, &checkouts, self.active_terminals(), |t| self.is_terminal_busy(t)))
+        match on_branch.first() {
+            Some(other) => Err(WaitReason::CheckedOutElsewhere { branch: branch.to_owned(), path: other.path.clone() }),
+            None => Ok(None),
+        }
     }
 
     /// Returns `(repo, branch)` pairs occupied by working agents or launched earlier in this pass.
@@ -797,11 +868,9 @@ impl<'a> WorldView<'a> {
             let Some(checkouts) = self.active_checkouts(&project.repo) else {
                 continue;
             };
-            for checkout in &checkouts {
-                let agent = find_implementing_agent_in(&checkout.branch, &checkouts, self.active_terminals(), |t| {
-                    self.is_terminal_busy(t)
-                });
-                if matches!(agent, ImplementingAgent::Busy) {
+            let working = self.active_terminals().filter(|t| !t.status_state.is_empty() && self.is_terminal_busy(t));
+            for terminal in working {
+                if let Some(checkout) = innermost_checkout(&terminal.cwd, &checkouts) {
                     busy.insert((project.repo.clone(), checkout.branch.clone()));
                 }
             }
@@ -957,14 +1026,72 @@ impl<'a> WorldView<'a> {
     }
 }
 
+/// Test fixtures shared by the reconciler tests.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::Path;
+
+    use super::{FINGERPRINT_LABEL, LedgerSnapshot, Observed, WorldSnapshot};
+    use crate::daemon::comment_handover::branch_issue;
+    use crate::daemon::implementing_agent::innermost_checkout;
+    use crate::fingerprint::{Fingerprint, with_marker};
+    use crate::ports::{Checkout, IssueId};
+
+    /// Returns the fingerprint the fixtures give the work on `branch`.
+    pub(crate) fn branch_fingerprint(branch: &str) -> Fingerprint {
+        let name: String =
+            branch.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+        Fingerprint::parse(&format!("{name}-aaaaaa")).unwrap_or_else(|| panic!("no fingerprint for `{branch}`"))
+    }
+
+    /// Makes the work in every managed worktree, under `.agents/worktrees/`, the factory's: the worktree, the agents
+    /// in it, the open pull requests on its branch and the ledger all carry the branch's fingerprint. The main checkout
+    /// stays unfingerprinted, as a hand-made checkout is.
+    pub(crate) fn fingerprint_factory_work(snapshot: &mut WorldSnapshot, ledger: &mut LedgerSnapshot) {
+        let mut managed: Vec<Checkout> = Vec::new();
+        for project in &mut snapshot.projects {
+            let issues = project.issues.as_ref().cloned().unwrap_or_default();
+            let tracker = project.tracker;
+            let Observed::Fresh(checkouts) = &mut project.checkouts else {
+                continue;
+            };
+            for (index, checkout) in checkouts.iter_mut().filter(|c| is_managed(&c.path)).enumerate() {
+                let fingerprint = branch_fingerprint(&checkout.branch);
+                checkout.fingerprint = Some(fingerprint.clone());
+                let issue = branch_issue(&checkout.branch, &issues, tracker)
+                    .unwrap_or_else(|| IssueId::Linear(format!("WORK-{index}")));
+                ledger.fingerprints.insert((project.repo.clone(), issue), fingerprint.clone());
+                if let Observed::Fresh(open_prs) = &mut project.open_prs {
+                    for pr in open_prs.iter_mut().filter(|pr| pr.head_ref == checkout.branch) {
+                        pr.body = with_marker(&pr.body, &fingerprint);
+                    }
+                }
+                managed.push(checkout.clone());
+            }
+        }
+        let managed: Vec<&Checkout> = managed.iter().collect();
+        for terminal in &mut snapshot.terminals {
+            if let Some(fingerprint) = innermost_checkout(&terminal.cwd, &managed).and_then(|c| c.fingerprint.as_ref())
+            {
+                terminal.labels.insert(FINGERPRINT_LABEL.to_owned(), fingerprint.to_string());
+            }
+        }
+    }
+
+    fn is_managed(path: &Path) -> bool {
+        path.to_string_lossy().contains("/.agents/worktrees/")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::fingerprint::Fingerprint;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::implementing_agent::ImplementingAgent;
-    use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
+    use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
     use crate::labels::Priority;
     use crate::ports::Mergeability;
     use crate::ports::{
@@ -974,9 +1101,9 @@ mod tests {
     };
 
     use super::{
-        AgentStatusChange, CiBaseline, ClosedTerminal, HARNESS_LABEL, ISSUE_LABEL, LabelChange, LabelSubject,
-        LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, PrHeadMoved, PrOpened, ProjectWorld, REPO_LABEL,
-        STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
+        AgentStatusChange, CiBaseline, ClosedTerminal, FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LabelChange,
+        LabelSubject, LedgerSnapshot, Observed, PULL_REQUEST_LABEL, PassOverlay, PrHeadMoved, PrOpened, ProjectWorld,
+        REPO_LABEL, STAGE_LABEL, SourceFailure, WorktreeState, WorldDiff, WorldSnapshot, WorldView, watched_state,
     };
 
     fn repo(slug: &str) -> RepoId {
@@ -1426,6 +1553,7 @@ mod tests {
                         path: wt_path.clone(),
                         branch: "egregore/1".to_owned(),
                         head: "abc".to_owned(),
+                        fingerprint: None,
                     },
                     pull_request: PullRequestBranchState::Open,
                     dirty: false,
@@ -1435,6 +1563,7 @@ mod tests {
                     path: wt_path.clone(),
                     branch: "egregore/1".to_owned(),
                     head: "abc".to_owned(),
+                    fingerprint: None,
                 }]),
             }],
             terminals: vec![TerminalInfo {
@@ -1475,6 +1604,7 @@ mod tests {
                 branch: "egregore/9".to_owned(),
                 cargo_target_dir: None,
                 environment: crate::environment::AgentEnvironment::demiurge_outside_projects(),
+                fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
             },
             "t2".to_owned(),
         );
@@ -1487,6 +1617,7 @@ mod tests {
         assert!(view.is_worktree_removed(&green, &wt_path));
         assert!(view.is_harness_cooling("claude"));
         assert!(view.is_issue_claimed(&green, &IssueId::GitHub(9)));
+        assert_eq!(view.fingerprinted_agent(&fingerprint("tst-abc123")), ImplementingAgent::Busy, "launched this pass");
         assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
         assert_eq!(view.busy_branches(), BTreeSet::from([(green, "egregore/9".to_owned())]));
         assert_eq!(view.taken_terminal_names(), BTreeSet::from(["sigil-2".to_owned()]));
@@ -1511,6 +1642,7 @@ mod tests {
                 branch: "fix/ci".to_owned(),
                 cargo_target_dir: None,
                 environment: crate::environment::AgentEnvironment::demiurge_outside_projects(),
+                fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
             },
             "t3".to_owned(),
         );
@@ -1520,20 +1652,54 @@ mod tests {
         assert_eq!(labels.get(STAGE_LABEL).map(String::as_str), Some("repair"));
         assert_eq!(labels.get(PULL_REQUEST_LABEL).map(String::as_str), Some("47"));
         assert_eq!(labels.get(ISSUE_LABEL), None);
+        assert_eq!(labels.get(FINGERPRINT_LABEL).map(String::as_str), Some("tst-abc123"));
     }
 
-    #[test]
-    fn world_view_resolves_checkouts_implementing_agents_and_messaged_terminals() {
-        let green = repo("acme/green");
+    fn fingerprint(raw: &str) -> Fingerprint {
+        Fingerprint::parse(raw).expect("fingerprint")
+    }
+
+    fn terminal(address: &str, cwd: &Path, status: &str, fingerprint: Option<&str>) -> TerminalInfo {
+        let mut labels = BTreeMap::from([
+            (HARNESS_LABEL.to_owned(), "claude".to_owned()),
+            (REPO_LABEL.to_owned(), "acme/green".to_owned()),
+        ]);
+        if let Some(fingerprint) = fingerprint {
+            labels.insert(FINGERPRINT_LABEL.to_owned(), fingerprint.to_owned());
+        }
+        TerminalInfo {
+            address: address.to_owned(),
+            name: Some(address.to_owned()),
+            cwd: cwd.to_path_buf(),
+            status_state: status.to_owned(),
+            labels,
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    /// A main checkout with a hand-started agent, and a worktree carrying `wrk-aaaaaa` with its agent.
+    fn fingerprinted_world(agent_status: &str) -> WorldSnapshot {
         let main_path = PathBuf::from("/repo");
         let wt_path = PathBuf::from("/repo/.agents/worktrees/issue-7");
-        let snapshot = WorldSnapshot {
+        let main = Checkout {
+            path: main_path.clone(),
+            branch: "hand-branch".to_owned(),
+            head: "aaa".to_owned(),
+            fingerprint: None,
+        };
+        let worktree = Checkout {
+            path: wt_path.clone(),
+            branch: "egregore/7".to_owned(),
+            head: "bbb".to_owned(),
+            fingerprint: Some(fingerprint("wrk-aaaaaa")),
+        };
+        WorldSnapshot {
             projects: vec![ProjectWorld {
                 auto_merge: AutoMergeMode::Off,
                 merge_state: Observed::Skipped,
                 failed_runs: Observed::Skipped,
-                repo: green.clone(),
-                maintainer: green.owner.clone(),
+                repo: repo("acme/green"),
+                maintainer: "acme".to_owned(),
                 spec_enabled: false,
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
@@ -1547,76 +1713,144 @@ mod tests {
                 closed_prs: Observed::Fresh(Vec::new()),
                 worktrees: Observed::Fresh(Vec::new()),
                 comments: Observed::Fresh(Vec::new()),
-                checkouts: Observed::Fresh(vec![
-                    Checkout { path: main_path.clone(), branch: "hand-branch".to_owned(), head: "aaa".to_owned() },
-                    Checkout { path: wt_path.clone(), branch: "egregore/7".to_owned(), head: "bbb".to_owned() },
-                ]),
+                checkouts: Observed::Fresh(vec![main, worktree]),
             }],
             terminals: vec![
-                TerminalInfo {
-                    address: "t-shell".to_owned(),
-                    name: None,
-                    cwd: main_path.clone(),
-                    status_state: String::new(),
-                    labels: BTreeMap::new(),
-                    activity: TerminalActivity::default(),
-                },
-                TerminalInfo {
-                    address: "t-hand".to_owned(),
-                    name: Some("hand".to_owned()),
-                    cwd: main_path.join("crates"),
-                    status_state: "idle".to_owned(),
-                    labels: BTreeMap::from([
-                        (HARNESS_LABEL.to_owned(), "claude".to_owned()),
-                        (REPO_LABEL.to_owned(), green.to_string()),
-                    ]),
-                    activity: TerminalActivity::default(),
-                },
-                TerminalInfo {
-                    address: "t-wt".to_owned(),
-                    name: Some("wt".to_owned()),
-                    cwd: wt_path,
-                    status_state: "working".to_owned(),
-                    labels: BTreeMap::from([
-                        (HARNESS_LABEL.to_owned(), "claude".to_owned()),
-                        (REPO_LABEL.to_owned(), green.to_string()),
-                    ]),
-                    activity: TerminalActivity::default(),
-                },
+                terminal("t-shell", &wt_path, "", Some("wrk-aaaaaa")),
+                terminal("t-hand", &main_path.join("crates"), "working", None),
+                terminal("t-wt", &wt_path, agent_status, Some("wrk-aaaaaa")),
             ],
             current_hour: 14,
             now_epoch_secs: 200,
-        };
+        }
+    }
 
-        let cfg = DaemonConfig::parse("").expect("default");
-        let diff = WorldDiff::default();
-        let ledger = LedgerSnapshot::default();
+    fn ledger_with(issue: u64, raw: &str) -> LedgerSnapshot {
+        let fingerprints = BTreeMap::from([((repo("acme/green"), IssueId::GitHub(issue)), fingerprint(raw))]);
+        LedgerSnapshot { fingerprints, ..LedgerSnapshot::default() }
+    }
+
+    fn marked(body: &str) -> OpenPullRequest {
+        OpenPullRequest {
+            number: 3,
+            title: "Fix".to_owned(),
+            head_sha: "sha".to_owned(),
+            head_ref: "egregore/7".to_owned(),
+            base_ref: "main".to_owned(),
+            labels: Vec::new(),
+            ci: crate::ports::HeadCi::Passed,
+            review_triage: None,
+            body: body.to_owned(),
+            label_actors: Vec::new(),
+            mergeable: crate::ports::Mergeability::Clean,
+            unresolved_threads: false,
+        }
+    }
+
+    #[test]
+    fn the_agent_carrying_a_fingerprint_answers_for_it_and_a_shell_or_hand_started_agent_never_does() {
+        let (green, snapshot) = (repo("acme/green"), fingerprinted_world("idle"));
+        let (cfg, diff, ledger) =
+            (DaemonConfig::parse("").expect("default"), WorldDiff::default(), ledger_with(7, "wrk-aaaaaa"));
         let mut overlay = PassOverlay::default();
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
 
         assert_eq!(
-            view.checkout_for_branch(&green, "hand-branch").map(|c| c.path.as_path()),
-            Some(main_path.as_path())
+            view.fingerprinted_agent(&fingerprint("wrk-aaaaaa")),
+            ImplementingAgent::Ready(&snapshot.terminals[2])
         );
-        assert_eq!(view.checkout_for_branch(&green, "missing"), None);
+        assert_eq!(view.fingerprinted_agent(&fingerprint("thr-bbbbbb")), ImplementingAgent::Absent);
+        let launch = |fingerprint: &Fingerprint, branch: &str| {
+            view.launch_checkout(&green, fingerprint, branch).map(|c| c.map(|c| c.branch.clone()))
+        };
+        assert_eq!(launch(&fingerprint("wrk-aaaaaa"), "egregore/7"), Ok(Some("egregore/7".to_owned())));
+        assert_eq!(launch(&fingerprint("wrk-aaaaaa"), "feature/unchecked"), Ok(None));
         assert!(
-            matches!(view.implementing_agent(&green, "hand-branch"), Some(ImplementingAgent::Ready(t)) if t.address == "t-hand")
+            matches!(launch(&fingerprint("thr-bbbbbb"), "egregore/7"), Err(WaitReason::CheckedOutElsewhere { .. })),
+            "a checkout carrying other work takes no agent for this one"
         );
-        assert_eq!(view.implementing_agent(&green, "egregore/7"), Some(ImplementingAgent::Busy));
-        assert_eq!(view.busy_branches(), BTreeSet::from([(green.clone(), "egregore/7".to_owned())]));
-        assert_eq!(view.active_runs_by_repo().get(&green).copied(), Some(1));
+        assert!(matches!(
+            launch(&fingerprint("wrk-aaaaaa"), "hand-branch"),
+            Err(WaitReason::CheckedOutElsewhere { branch, .. }) if branch == "hand-branch"
+        ));
+        assert_eq!(view.busy_branches(), BTreeSet::from([(green.clone(), "hand-branch".to_owned())]));
 
-        // Messaging t-hand marks it busy in the pass overlay without mutating snapshot.
-        overlay.message_terminal("t-hand");
-        let view_after =
-            WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
-        assert!(view_after.is_terminal_busy(&snapshot.terminals[1]));
-        assert_eq!(view_after.implementing_agent(&green, "hand-branch"), Some(ImplementingAgent::Busy));
+        overlay.message_terminal("t-wt");
+        let messaged = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        assert_eq!(messaged.fingerprinted_agent(&fingerprint("wrk-aaaaaa")), ImplementingAgent::Busy);
         assert_eq!(
-            view_after.busy_branches(),
-            BTreeSet::from([(green.clone(), "hand-branch".to_owned()), (green.clone(), "egregore/7".to_owned())])
+            messaged.busy_branches(),
+            BTreeSet::from([(green.clone(), "hand-branch".to_owned()), (green, "egregore/7".to_owned())])
         );
-        assert_eq!(view_after.active_runs_by_repo().get(&green).copied(), Some(2));
+    }
+
+    #[test]
+    fn an_agent_that_stopped_on_an_error_keeps_its_fingerprint() {
+        let snapshot = fingerprinted_world("error");
+        let (cfg, diff, ledger, overlay) = (
+            DaemonConfig::parse("").expect("default"),
+            WorldDiff::default(),
+            LedgerSnapshot::default(),
+            PassOverlay::default(),
+        );
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        assert_eq!(
+            view.fingerprinted_agent(&fingerprint("wrk-aaaaaa")),
+            ImplementingAgent::Errored(&snapshot.terminals[2])
+        );
+        assert_eq!(
+            view.live_agents_with(&fingerprint("wrk-aaaaaa")).map(|t| t.address.as_str()).collect::<Vec<_>>(),
+            ["t-wt"]
+        );
+    }
+
+    #[test]
+    fn a_pull_request_carries_a_fingerprint_only_when_its_marker_names_work_the_daemon_launched() {
+        let (green, snapshot) = (repo("acme/green"), fingerprinted_world("idle"));
+        let (cfg, diff, ledger) =
+            (DaemonConfig::parse("").expect("default"), WorldDiff::default(), ledger_with(7, "wrk-aaaaaa"));
+        let mut overlay = PassOverlay::default();
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let known = marked(&fingerprint("wrk-aaaaaa").marker());
+        let copied = marked(&fingerprint("cpd-cccccc").marker());
+
+        assert_eq!(view.pr_fingerprint(&green, &known), Some(&fingerprint("wrk-aaaaaa")));
+        assert_eq!(view.pr_fingerprint(&repo("acme/other"), &known), None);
+        assert_eq!(view.pr_fingerprint(&green, &copied), None);
+        assert_eq!(view.pr_fingerprint(&green, &marked("Closes #7.")), None);
+
+        overlay.mint(&green, &IssueId::GitHub(8), fingerprint("cpd-cccccc"));
+        let minted = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        assert_eq!(minted.pr_fingerprint(&green, &copied), Some(&fingerprint("cpd-cccccc")));
+        assert_eq!(minted.issue_fingerprint(&green, &IssueId::GitHub(8)), Some(&fingerprint("cpd-cccccc")));
+        assert_eq!(minted.issue_fingerprint(&green, &IssueId::GitHub(7)), Some(&fingerprint("wrk-aaaaaa")));
+        assert_eq!(minted.issue_fingerprint(&green, &IssueId::GitHub(9)), None);
+    }
+
+    #[test]
+    fn a_marker_two_open_pull_requests_carry_names_neither_of_them() {
+        let green = repo("acme/green");
+        let factory = marked(&fingerprint("wrk-aaaaaa").marker());
+        let copy = OpenPullRequest { number: 40, head_ref: "hand/x".to_owned(), ..factory.clone() };
+        let with_prs = |open_prs: Vec<OpenPullRequest>| {
+            let mut snapshot = fingerprinted_world("idle");
+            snapshot.projects[0].open_prs = Observed::Fresh(open_prs);
+            snapshot
+        };
+        let (alone, shared) = (with_prs(vec![factory.clone()]), with_prs(vec![factory.clone(), copy.clone()]));
+        let (cfg, diff, ledger, overlay) = (
+            DaemonConfig::parse("").expect("default"),
+            WorldDiff::default(),
+            ledger_with(7, "wrk-aaaaaa"),
+            PassOverlay::default(),
+        );
+        let view = |snapshot| WorldView { config: &cfg, snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        assert_eq!(view(&alone).pr_fingerprint(&green, &factory), Some(&fingerprint("wrk-aaaaaa")));
+        assert_eq!(view(&shared).pr_fingerprint(&green, &factory), None);
+        assert_eq!(view(&shared).pr_fingerprint(&green, &copy), None);
+        assert_eq!(view(&shared).pr_agent(&green, &copy), ImplementingAgent::Absent);
     }
 
     #[test]
@@ -1655,8 +1889,7 @@ mod tests {
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
 
         assert_eq!(view.active_checkouts(&green), None);
-        assert_eq!(view.checkout_for_branch(&green, "main"), None);
-        assert_eq!(view.implementing_agent(&green, "main"), None);
+        assert_eq!(view.launch_checkout(&green, &fingerprint("mn-aaaaaa"), "main"), Ok(None));
         assert!(view.busy_branches().is_empty());
     }
 }

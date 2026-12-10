@@ -11,6 +11,7 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::LinearStates;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::fingerprint::{Fingerprint, with_marker};
 use egregore_domain::ports::{
     IssueId, LedgerStore, OverrideRecord, RepoId, RunRecord, SnagInput, SnagKind, TriageVerdictRecord,
 };
@@ -66,7 +67,10 @@ esac
     // Recent failure at 11:55:00Z (5 mins ago < 10m delay) -> skipped.
     // Review triage failure at 11:30:00Z -> ignored.
     let now_epoch = 1_796_385_600_u64;
-    let github_server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let [body_21, body_22, body_23, body_24] =
+        [21, 22, 23, 24].map(|number| factory_body(&ledger, number).expect("factory body"));
+    let github_server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
@@ -90,6 +94,7 @@ esac
                                 {
                                     "number": 21,
                                     "title": "Hold for review",
+                                    "body": body_21,
                                     "headRefOid": "sha-review",
                                     "headRefName": "fix/review-only",
                                     "baseRefName": "main",
@@ -105,6 +110,7 @@ esac
                                 {
                                     "number": 22,
                                     "title": "Fix the stale suite",
+                                    "body": body_22,
                                     "headRefOid": "sha-stale",
                                     "headRefName": "fix/stale-ci",
                                     "baseRefName": "main",
@@ -120,6 +126,7 @@ esac
                                 {
                                     "number": 23,
                                     "title": "Fix a fresh failure",
+                                    "body": body_23,
                                     "headRefOid": "sha-recent",
                                     "headRefName": "fix/recent-ci",
                                     "baseRefName": "main",
@@ -134,6 +141,7 @@ esac
                                 {
                                     "number": 24,
                                     "title": "Rerun the suite",
+                                    "body": body_24,
                                     "headRefOid": "sha-rerunning",
                                     "headRefName": "fix/rerunning",
                                     "baseRefName": "main",
@@ -200,7 +208,6 @@ default_effort = "high"
     let wt_mgr = LocalWorktreeManager;
     let launcher =
         HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work_repo.path).expect("daemon log");
     let deps = DaemonDeps {
         worktrees: &wt_mgr,
@@ -235,6 +242,16 @@ default_effort = "high"
     // Pass 3 (+10m): PR #23 has stayed failed past the delay and is now repaired; PR #22 remains capped.
     let third = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 600).expect("pass 3");
     assert_eq!(third.repaired_prs, vec![23]);
+}
+
+/// Records the fingerprint egregore minted for issue `number` of xarillian/app and returns a pull request body
+/// carrying its marker, which makes the pull request factory work.
+fn factory_body(ledger: &SqliteLedger, number: u64) -> egregore_domain::error::Result<String> {
+    let repo = RepoId::parse("xarillian/app")?;
+    let issue = IssueId::GitHub(number);
+    let fingerprint = Fingerprint::mint(&repo, &issue, &format!("Issue #{number}"));
+    ledger.record_fingerprint(&repo, &issue, &fingerprint)?;
+    Ok(with_marker(&format!("Closes #{number}"), &fingerprint))
 }
 
 #[test]

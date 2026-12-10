@@ -19,6 +19,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
 | Why a pull request is held or allowed to merge | [[triage review]], [[Decision-model lints]], [[Merge rule]] |
 | What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |
+| Which agent receives a piece of work | [[Fingerprints]] |
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]] |
@@ -105,6 +106,7 @@ The `egregore run` loop, its slots, and its logs.
 - [[Daemon reconcilers]]: The eleven reconcilers a pass runs in order, and what each decides.
 - [[Daemon log and console]]: The daemon.log format, the per-pass console layout, and every event a pass reports.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
+- [[Fingerprints]]: The fingerprint that ties an issue's agents, worktree, and pull request together, and how the daemon routes work by it.
 - [[Usage optimization]]: Circuit breakers, schedule windows, role pools, dispatch gating, stall windows, and the shared build cache.
 - [[Harness slots]]: Which agents hold a slot on their harness, and the order slots go to messages and launches.
 
