@@ -47,6 +47,7 @@ export function specCard(s, l, act) {
     .child(ruler(Math.round(total / 60), 1 - left / total, l))
     .child(h_flex().justify_between().items_center().text_size(l.size - 1).text_color(l.t.muted)
       .child(div().child(`asked ${clock(s.requested_at)}`))
+      .when(Boolean(s.spec_file), (el) => el.child(link(`spec-file-${s.repo}-${s.issue}`, "Spec file", l, (cx) => act.open(fileUrl(s.spec_file), cx))))
       .when(Boolean(s.agent), (el) => el.child(link(`spec-agent-${s.agent}`, `Agent ${s.agent}`, l, () => act.focus(s.agent))))
       .child(div().child(`hand-over ${clock(s.closes_at)}`))));
 }
@@ -105,6 +106,11 @@ function links(d, l, act) {
     .when(Boolean(d.issue_url), (el) => el.child(link(`issue-link-${d.id}`, "Issue", l, (cx) => act.open(d.issue_url, cx))))
     .when(Boolean(d.pull_request_url), (el) => el.child(link(`pr-link-${d.id}`, `Pull request #${d.pull_request_url?.split("/").pop()}`, l, (cx) => act.open(d.pull_request_url, cx))))
     .child(link(`agent-link-${d.id}`, `Agent ${d.terminal}`, l, () => act.focus(d.terminal)));
+}
+
+// Turns a local path into the file:// URL the pane's open action takes.
+function fileUrl(path) {
+  return `file://${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 function countdown(seconds) {
