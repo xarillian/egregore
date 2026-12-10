@@ -34,7 +34,7 @@ use support::{
 #[test]
 fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     let github_server =
-        MockServer::start(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
             .expect("mock");
     let forge = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
@@ -81,7 +81,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
 #[test]
 fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
     let github_server =
-        MockServer::start(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
             .expect("mock");
     let forge = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
@@ -165,7 +165,7 @@ esac
 "#;
     create_executable_script(&work_green.path, "fake_hc.sh", hc_script).expect("write fake_hc");
 
-    let github_server = MockServer::start(|req| {
+    let github_server = MockServer::github(|req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }
@@ -520,14 +520,23 @@ impl ReadyIssue {
     }
 }
 
-/// Applies an `IssueFilter`'s assignee clauses (`assignee` and `or`) to an issue's assignee.
+/// Applies an `IssueFilter`'s `and`, `or`, `state` and `assignee` clauses to an issue sitting in `Agent Queue`.
 fn passes_assignee_filter(filter: &serde_json::Value, assignee: Option<&str>) -> bool {
-    let own = filter.get("assignee").is_none_or(|clause| matches_assignee(clause, assignee));
-    let either = filter
-        .get("or")
-        .and_then(serde_json::Value::as_array)
-        .is_none_or(|clauses| clauses.iter().any(|clause| passes_assignee_filter(clause, assignee)));
-    own && either
+    let Some(clauses) = filter.as_object() else {
+        return true;
+    };
+    clauses.iter().all(|(key, clause)| {
+        let each = || clause.as_array().into_iter().flatten();
+        match key.as_str() {
+            "and" => each().all(|part| passes_assignee_filter(part, assignee)),
+            "or" => each().any(|part| passes_assignee_filter(part, assignee)),
+            "state" => {
+                clause["name"]["in"].as_array().is_some_and(|names| names.contains(&serde_json::json!("Agent Queue")))
+            }
+            "assignee" => matches_assignee(clause, assignee),
+            _ => true,
+        }
+    })
 }
 
 fn matches_assignee(clause: &serde_json::Value, assignee: Option<&str>) -> bool {
@@ -557,7 +566,7 @@ fn linear_pass(
         "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[{\"address\":\"t3\",\"name\":\"rdywk\",\"cwd\":\"/tmp/elsewhere\",\"state\":\"live\"}]}' ;;\n  get) echo '{\"address\":\"t5q\",\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
     )?;
 
-    let github_server = MockServer::start(|req| {
+    let github_server = MockServer::github(|req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/billing/actions/runs?branch=main&per_page=20") => (
             200,
@@ -603,7 +612,8 @@ fn linear_pass(
         &linear_server.base_url,
         LinearStates::default(),
     )
-    .with_tracker(&config.tracker);
+    .with_tracker(&config.tracker)
+    .with_pickup(config.pickup_filter());
     let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &tracker, forge: &forge }];
     let launcher = HerdrAdapter::with_bin(
         work.path.join("fake_hc.sh").display().to_string(),
@@ -673,7 +683,7 @@ fn daemon_pass_reverts_a_linear_issue_the_agent_moved_to_ready_and_launches_noth
 }
 
 fn viewer_only() -> String {
-    format!("{LINEAR_MAINTAINER}assignee = \"viewer\"\n")
+    format!("{LINEAR_MAINTAINER}\n[pickup]\nassignee = [\"@daemon\"]\n")
 }
 
 fn colleague() -> serde_json::Value {
@@ -696,7 +706,9 @@ fn daemon_pass_leaves_alone_an_unassigned_issue_a_colleague_moved_to_ready_under
         })
         .collect();
     assert!(
-        filters.iter().all(|f| f["assignee"] == serde_json::json!({ "isMe": { "eq": true } }) && f.get("or").is_none()),
+        filters
+            .iter()
+            .all(|f| f["or"][1]["and"][1]["or"] == serde_json::json!([{ "assignee": { "isMe": { "eq": true } } }])),
         "{filters:?}"
     );
     assert!(pass.launched.is_empty(), "{:?}", pass.launched);
@@ -742,7 +754,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
     work.init_git_with_base("main").expect("init base");
     create_executable_script(&work.path, "fake_hc.sh", "#!/usr/bin/env sh\necho '{\"terminals\":[]}'\n")
         .expect("fake hc");
-    let github_server = MockServer::start(|_req| (500, r#"{"message":"Server Error"}"#.to_owned())).expect("mock");
+    let github_server = MockServer::github(|_req| (500, r#"{"message":"Server Error"}"#.to_owned())).expect("mock");
     let daemon_cfg =
         DaemonConfig::parse(&format!("[[projects]]\nrepo = \"xarillian/green\"\npath = \"{}\"\n", work.path.display()))
             .expect("daemon cfg");

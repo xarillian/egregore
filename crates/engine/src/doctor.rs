@@ -6,13 +6,14 @@ use std::fs;
 use std::path::Path;
 
 use egregore_domain::config::{
-    AssigneeFilter, ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig,
-    TrackerConfig, TrackerKind,
+    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, TrackerConfig,
+    TrackerKind,
 };
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
+use egregore_domain::pickup::MISSING_PICKUP;
 use egregore_domain::ports::CodeForge;
 use egregore_domain::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
@@ -43,10 +44,6 @@ impl DoctorFinding {
         Self { check: check.into(), status: CheckStatus::Pass, detail: detail.into() }
     }
 
-    pub(crate) fn warn(check: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { check: check.into(), status: CheckStatus::Warn, detail: detail.into() }
-    }
-
     pub(crate) fn fail(check: impl Into<String>, detail: impl Into<String>) -> Self {
         Self { check: check.into(), status: CheckStatus::Fail, detail: detail.into() }
     }
@@ -75,7 +72,8 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_size_limit(&cfg.review));
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
-            findings.extend(check_tracker_scope(&cfg.tracker));
+            findings.push(check_pickup(cfg));
+            findings.extend(check_tracker_maintainer(&cfg.tracker));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -100,41 +98,24 @@ fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
     DoctorFinding::pass("size-limit", detail)
 }
 
-/// Checks that a Linear tracker names its maintainer and warns when no assignee filter limits which issues the daemon
-/// acts on. Other trackers produce no findings.
-fn check_tracker_scope(tracker: &TrackerConfig) -> Vec<DoctorFinding> {
-    let (TrackerKind::Linear, Some(team_key)) = (tracker.kind, tracker.team_key.as_deref()) else {
-        return Vec::new();
-    };
-    vec![check_tracker_maintainer(tracker), check_tracker_assignee(tracker, team_key)]
+/// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore run` then refuses the
+/// project.
+fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
+    match &config.pickup {
+        Some(filter) => DoctorFinding::pass("pickup", filter.to_string()),
+        None => DoctorFinding::fail("pickup", MISSING_PICKUP),
+    }
 }
 
-fn check_tracker_maintainer(tracker: &TrackerConfig) -> DoctorFinding {
-    match tracker.maintainer.as_deref() {
+/// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
+fn check_tracker_maintainer(tracker: &TrackerConfig) -> Option<DoctorFinding> {
+    if tracker.kind != TrackerKind::Linear || tracker.team_key.is_none() {
+        return None;
+    }
+    Some(match tracker.maintainer.as_deref() {
         Some(maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer),
         None => DoctorFinding::fail("tracker:maintainer", MISSING_LINEAR_MAINTAINER),
-    }
-}
-
-fn check_tracker_assignee(tracker: &TrackerConfig, team_key: &str) -> DoctorFinding {
-    match tracker.assignee {
-        AssigneeFilter::Any => DoctorFinding::warn("tracker:assignee", unfiltered_scope_warning(tracker, team_key)),
-        AssigneeFilter::ViewerOrNull => DoctorFinding::pass(
-            "tracker:assignee",
-            "viewer_or_null: issues assigned to the credentials' user or to nobody",
-        ),
-        AssigneeFilter::Viewer => {
-            DoctorFinding::pass("tracker:assignee", "viewer: only issues assigned to the credentials' user")
-        }
-    }
-}
-
-fn unfiltered_scope_warning(tracker: &TrackerConfig, team_key: &str) -> String {
-    let project = tracker.project.as_deref().map(|name| format!(" and project `{name}`")).unwrap_or_default();
-    format!(
-        "the daemon will act on every issue in team `{team_key}`{project}, whoever it is assigned to; set assignee = \
-         \"viewer\" to limit it to the credentials' own issues"
-    )
+    })
 }
 
 fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {

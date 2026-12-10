@@ -194,7 +194,7 @@ struct GitHubComments {
 /// Serves a GitHub project where pull request 31 is open from `egregore/issue-30` with green CI, `maintainer` may
 /// write, and `reader` may only read.
 fn github(comments: GitHubComments, branch: Branch) -> std::io::Result<MockServer> {
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,

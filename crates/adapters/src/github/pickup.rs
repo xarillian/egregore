@@ -1,0 +1,123 @@
+//! Builds the GitHub issue searches that list a repository under a `[pickup]` filter.
+
+use egregore_domain::issue_status::IssueStatus;
+use egregore_domain::pickup::{AssigneeTerm, PickupFilter};
+use egregore_domain::ports::RepoId;
+
+/// Returns the searches that together list `repo`'s open issues: one for claimed issues, which skip the filter, then
+/// one per assignee and status pair for unclaimed issues. `assignees` must already name the credentials' own login in
+/// place of `@daemon`, since GitHub search may not resolve its own `@me` under an App installation token.
+pub(super) fn searches(filter: &PickupFilter, repo: &RepoId, assignees: &[AssigneeTerm<'_>]) -> Vec<String> {
+    let base = format!("repo:{repo} is:issue is:open");
+    let claimed = format!(
+        "{base} -status:{} -status:{}",
+        qualified(IssueStatus::Backlog.name()),
+        qualified(IssueStatus::Todo.name())
+    );
+    let statuses: Vec<&str> = if filter.statuses().is_empty() {
+        vec![IssueStatus::Todo.name()]
+    } else {
+        filter.statuses().iter().map(String::as_str).collect()
+    };
+    let narrowing = narrowing_terms(filter);
+    let unclaimed = assignees.iter().flat_map(|assignee| {
+        statuses.iter().map(|status| {
+            let terms = [format!("status:{}", qualified(status)), assignee_term(*assignee)];
+            std::iter::once(base.clone()).chain(terms).chain(narrowing.iter().cloned()).collect::<Vec<_>>().join(" ")
+        })
+    });
+    std::iter::once(claimed).chain(unclaimed).collect()
+}
+
+/// Returns the qualifiers every unclaimed search carries, with the raw filter last.
+fn narrowing_terms(filter: &PickupFilter) -> Vec<String> {
+    let labels = filter.labels().iter().map(|label| format!("label:{}", qualified(label)));
+    let excluded = filter.excluded_labels().iter().map(|label| format!("-label:{}", qualified(label)));
+    let priorities: Vec<&str> = filter.priorities().iter().filter_map(|priority| priority.name()).collect();
+    // A comma inside one label qualifier means any of the labels.
+    let priority = (!priorities.is_empty()).then(|| format!("label:{}", priorities.join(",")));
+    let creator = filter.creator().map(|login| format!("author:{}", qualified(login)));
+    let project = filter.project().map(|board| format!("project:{board}"));
+    labels
+        .chain(excluded)
+        .chain(priority)
+        .chain(creator)
+        .chain(project)
+        .chain(filter.raw().map(str::to_owned))
+        .collect()
+}
+
+fn assignee_term(assignee: AssigneeTerm<'_>) -> String {
+    match assignee {
+        AssigneeTerm::Daemon => "assignee:@me".to_owned(),
+        AssigneeTerm::Nobody => "no:assignee".to_owned(),
+        AssigneeTerm::User(login) => format!("assignee:{}", qualified(login)),
+    }
+}
+
+/// Quotes a qualifier value that holds a space, a comma or a quote, so search reads it as one value.
+fn qualified(value: &str) -> String {
+    if value.contains(|c: char| c.is_whitespace() || c == ',' || c == '"') {
+        format!("\"{}\"", value.replace('"', ""))
+    } else {
+        value.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::config::ProjectConfig;
+    use egregore_domain::pickup::{AssigneeTerm, PickupFilter};
+    use egregore_domain::ports::RepoId;
+
+    use super::searches;
+
+    fn repo() -> RepoId {
+        RepoId::parse("acme/app").expect("repo")
+    }
+
+    fn filter(pickup: &str) -> PickupFilter {
+        ProjectConfig::parse(&format!("[pickup]\n{pickup}")).expect("manifest").pickup_filter()
+    }
+
+    #[test]
+    fn the_default_lists_claimed_issues_then_todo_issues_for_each_assignee() {
+        let assignees = [AssigneeTerm::User("egregore[bot]"), AssigneeTerm::User("austin"), AssigneeTerm::Nobody];
+
+        let searches = searches(&PickupFilter::default(), &repo(), &assignees);
+
+        assert_eq!(
+            searches,
+            [
+                "repo:acme/app is:issue is:open -status:Backlog -status:Todo",
+                "repo:acme/app is:issue is:open status:Todo assignee:egregore[bot]",
+                "repo:acme/app is:issue is:open status:Todo assignee:austin",
+                "repo:acme/app is:issue is:open status:Todo no:assignee",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_setting_reaches_each_unclaimed_search_with_the_raw_filter_last() {
+        let pickup = filter(
+            "assignee = [\"alice\", \"@none\"]\nlabels = [\"agent\", \"good first\"]\nexclude_labels = [\"blocked\"]\n\
+             status = [\"Todo\", \"In progress\"]\nproject = \"acme/7\"\npriority = [\"p0\", \"p1\"]\ncreator = \"bob\"\n\
+             raw = 'milestone:\"v2\"'",
+        );
+
+        let searches = searches(&pickup, &repo(), &[AssigneeTerm::User("alice"), AssigneeTerm::Nobody]);
+
+        let rest =
+            "label:agent label:\"good first\" -label:blocked label:p0,p1 author:bob project:acme/7 milestone:\"v2\"";
+        assert_eq!(
+            searches,
+            [
+                "repo:acme/app is:issue is:open -status:Backlog -status:Todo".to_owned(),
+                format!("repo:acme/app is:issue is:open status:Todo assignee:alice {rest}"),
+                format!("repo:acme/app is:issue is:open status:\"In progress\" assignee:alice {rest}"),
+                format!("repo:acme/app is:issue is:open status:Todo no:assignee {rest}"),
+                format!("repo:acme/app is:issue is:open status:\"In progress\" no:assignee {rest}"),
+            ]
+        );
+    }
+}

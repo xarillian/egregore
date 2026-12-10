@@ -13,10 +13,11 @@ Local dispatch and cleanup daemon. The machine config (`~/.config/egregore/confi
 
 Nothing stops a daemon started inside a project from running beside an `--all` daemon, and then both poll that project.
 
-Startup validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, digest, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, skips the digest for that pass, and waits for the next pass. A failed digest leaves the cursor unchanged so the next pass in `[digest].hour` retries it. A failed wait still sleeps out the remaining poll interval. With `--once`, any pass, sleep inhibitor, digest, or log error exits non-zero.
+Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). A bare `egregore` runs the same check before it launches the demiurge or the daemon. It then validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, digest, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, skips the digest for that pass, and waits for the next pass. A failed digest leaves the cursor unchanged so the next pass in `[digest].hour` retries it. A failed wait still sleeps out the remaining poll interval. With `--once`, any pass, sleep inhibitor, digest, or log error exits non-zero.
 
 ## See also
 
+- [[Pickup filter]]
 - [[Daemon pass]]
 - [[Daemon log and console]]
 - [[status]]

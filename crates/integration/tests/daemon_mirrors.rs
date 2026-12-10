@@ -115,7 +115,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
     let fail_claim = Arc::new(AtomicBool::new(true));
     let fail_claim_srv = Arc::clone(&fail_claim);
 
-    let server = MockServer::start(move |req| {
+    let server = MockServer::github(move |req| {
         if req.body.contains("setIssueStatus") && fail_claim_srv.load(Ordering::Relaxed) {
             return (500, r#"{"message":"claim outage"}"#.to_owned());
         }
@@ -200,7 +200,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
     let (_bare_good, work_good) = setup_repo("fault-good").expect("setup");
     let hc_bin = fake_hc(&work_good).expect("fake hc");
 
-    let server = MockServer::start(|req| {
+    let server = MockServer::github(|req| {
         let claims_first_bad_issue = req.body.contains("setIssueStatus") && req.body.contains("\"I_1\"");
         if claims_first_bad_issue {
             return (500, "{}".to_owned());
@@ -308,7 +308,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
     let _wt = wt_mgr.open_or_reuse(&work.path, "main", "open-pr", "feat/open-pr").expect("open wt");
     let hc_bin = fake_hc(&work).expect("fake hc");
 
-    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+    let server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => (
@@ -391,7 +391,9 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
     .expect("pass with extra reconciler");
     let after_requests: Vec<_> =
         server.requests().into_iter().skip(baseline_requests.len()).map(|r| (r.method, r.path)).collect();
-    assert_eq!(after_requests, baseline_requests);
+    // The adapter asks who its credentials belong to once, in the first pass.
+    let repeated: Vec<_> = baseline_requests.iter().filter(|(_, path)| path != "/user").cloned().collect();
+    assert_eq!(after_requests, repeated);
 }
 
 #[test]
@@ -400,7 +402,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
     let (_bare_good, work_good) = setup_repo("best-effort-good").expect("setup");
     let hc_bin = fake_hc(&work_good).expect("fake hc");
 
-    let server = MockServer::start(|req| {
+    let server = MockServer::github(|req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }
@@ -488,7 +490,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
     let pass_two = Arc::new(AtomicBool::new(false));
     let pass_two_srv = Arc::clone(&pass_two);
 
-    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+    let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("GET", p) if p.contains("/pulls?head=") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
@@ -606,7 +608,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
 #[test]
 fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Atriage&per_page=100") => (
+        ("GET", "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Atriage&assignee_id=None&per_page=100") => (
             200,
             serde_json::json!([{
                 "iid": 2,
@@ -618,7 +620,10 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             }])
             .to_string(),
         ),
-        ("GET", "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Aimplementation&per_page=100") => (
+        (
+            "GET",
+            "/api/v4/projects/group%2Fapp/issues?state=opened&labels=egregore%3Aimplementation&assignee_id=None&per_page=100",
+        ) => (
             200,
             serde_json::json!([{
                 "iid": 3,
@@ -797,7 +802,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
     let reprioritised = Arc::new(AtomicBool::new(false));
     let reprioritised_srv = Arc::clone(&reprioritised);
 
-    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+    let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("GET", p) if p.contains("/issues?state=closed") || p.contains("/pulls?state=closed") => (200, "[]".to_owned()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {

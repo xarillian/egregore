@@ -1,5 +1,7 @@
 //! GitLab REST v4 adapter implementing [`CodeForge`] and [`IssueTracker`].
 
+mod pickup;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
@@ -11,6 +13,9 @@ use egregore_domain::config::{ForgeConfig, MergeMethod};
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
+use egregore_domain::pickup::PickupFilter;
+
+use crate::encode_path_segment;
 use egregore_domain::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiFailure, CiRun, ClosedIssue,
     ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget, CommitStatus,
@@ -35,6 +40,8 @@ pub struct GitLabAdapter {
     api_base_url: String,
     token: String,
     agent: ureq::Agent,
+    pickup: PickupFilter,
+    maintainer: String,
 }
 
 impl fmt::Debug for GitLabAdapter {
@@ -43,6 +50,8 @@ impl fmt::Debug for GitLabAdapter {
             .field("repo", &self.repo)
             .field("api_base_url", &self.api_base_url)
             .field("token", &"[REDACTED]")
+            .field("pickup", &self.pickup)
+            .field("maintainer", &self.maintainer)
             .finish()
     }
 }
@@ -61,10 +70,29 @@ impl GitLabAdapter {
         let config =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
         Self {
+            maintainer: repo.owner.clone(),
             repo,
             api_base_url: api_base_url.into().trim_end_matches('/').to_owned(),
             token: token.into(),
             agent: config.into(),
+            pickup: PickupFilter::default(),
+        }
+    }
+
+    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` username.
+    #[must_use]
+    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
+        self.pickup = pickup;
+        self.maintainer = maintainer.into();
+        self
+    }
+
+    /// Returns the queries that list the open issues at `stage`: claimed issues skip the pickup filter.
+    fn listing_queries(&self, stage: Stage, label: EgregoreLabel) -> Vec<String> {
+        if stage.is_claimed() {
+            vec![label_query(label.name())]
+        } else {
+            pickup::unclaimed_queries(&self.pickup, Some(&self.maintainer), label.name())
         }
     }
 
@@ -105,8 +133,13 @@ impl GitLabAdapter {
     }
 
     fn issues_labelled<T: DeserializeOwned>(&self, state: &str, label: &str) -> Result<Vec<T>> {
-        let (project, label) = (self.encoded_project(), crate::encode_path_segment(label));
-        self.rest_get(&format!("/projects/{project}/issues?state={state}&labels={label}&per_page=100"))
+        self.issues_matching(state, &label_query(label))
+    }
+
+    /// Lists issues in `state` that match `query`, a query string without `state` or paging.
+    fn issues_matching<T: DeserializeOwned>(&self, state: &str, query: &str) -> Result<Vec<T>> {
+        let project = self.encoded_project();
+        self.rest_get(&format!("/projects/{project}/issues?state={state}&{query}&per_page=100"))
     }
 
     fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
@@ -258,8 +291,10 @@ impl IssueTracker for GitLabAdapter {
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
-        for label in Stage::OPEN.into_iter().filter_map(Stage::label) {
-            let raw: Vec<GitLabIssue> = self.issues_labelled("opened", label.name())?;
+        let labelled = Stage::OPEN.into_iter().filter_map(|stage| Some((stage, stage.label()?)));
+        let queries: Vec<String> = labelled.flat_map(|(stage, label)| self.listing_queries(stage, label)).collect();
+        for query in queries {
+            let raw: Vec<GitLabIssue> = self.issues_matching("opened", &query)?;
             for issue in raw {
                 if !seen.insert(issue.iid) {
                     continue;
@@ -1335,6 +1370,11 @@ struct GitLabLabel {
     name: String,
     color: String,
     description: Option<String>,
+}
+
+/// Returns the query for issues carrying `label`.
+fn label_query(label: &str) -> String {
+    format!("labels={}", encode_path_segment(label))
 }
 
 #[cfg(test)]

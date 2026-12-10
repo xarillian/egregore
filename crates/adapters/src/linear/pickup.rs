@@ -1,0 +1,157 @@
+//! Builds the Linear `IssueFilter` that lists a team under a `[pickup]` filter.
+
+use serde_json::{Value, json};
+
+use egregore_domain::error::Result;
+use egregore_domain::labels::Priority;
+use egregore_domain::pickup::{AssigneeTerm, PickupFilter, linear_raw_filter};
+
+/// Workflow state names the listing reads: the unclaimed states the pickup filter narrows, and the claimed state it
+/// leaves alone.
+pub(super) struct ListedStates<'a> {
+    pub(super) unclaimed: [&'a str; 3],
+    pub(super) claimed: &'a str,
+}
+
+/// Returns the filter for `team_key`'s staged issues: every claimed issue, and each unclaimed one that passes
+/// `filter`. `project_id` is the ID of the filter's project, which Linear matches by ID.
+pub(super) fn open_issues_filter(
+    filter: &PickupFilter,
+    team_key: &str,
+    states: &ListedStates<'_>,
+    maintainer: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Value> {
+    let claimed = json!({ "state": { "name": { "in": [states.claimed] } } });
+    let team = json!({ "key": { "eq": team_key } });
+    let assignees = filter.assignee_terms(None, maintainer);
+    if assignees.is_empty() {
+        return Ok(json!({ "team": team, "or": [claimed] }));
+    }
+    let mut parts = vec![
+        json!({ "state": { "name": { "in": states.unclaimed } } }),
+        json!({ "or": assignees.into_iter().map(assignee).collect::<Vec<_>>() }),
+    ];
+    parts.extend(narrowing_parts(filter, project_id));
+    if let Some(raw) = filter.raw() {
+        parts.push(linear_raw_filter(raw)?);
+    }
+    Ok(json!({ "team": team, "or": [claimed, { "and": parts }] }))
+}
+
+fn narrowing_parts(filter: &PickupFilter, project_id: Option<&str>) -> Vec<Value> {
+    let labels = filter.labels().iter().map(|label| json!({ "labels": { "some": { "name": { "eq": label } } } }));
+    let excluded = (!filter.excluded_labels().is_empty())
+        .then(|| json!({ "labels": { "every": { "name": { "nin": filter.excluded_labels() } } } }));
+    let statuses = (!filter.statuses().is_empty()).then(|| json!({ "state": { "name": { "in": filter.statuses() } } }));
+    let project = project_id.map(|id| json!({ "project": { "id": { "eq": id } } }));
+    let priorities: Vec<u8> = filter.priorities().iter().filter_map(|priority| linear_priority(*priority)).collect();
+    let priority = (!priorities.is_empty()).then(|| json!({ "priority": { "in": priorities } }));
+    let creator = filter.creator().map(|user| json!({ "creator": user_match(user) }));
+    labels.chain(excluded).chain(statuses).chain(project).chain(priority).chain(creator).collect()
+}
+
+fn assignee(term: AssigneeTerm<'_>) -> Value {
+    match term {
+        AssigneeTerm::Daemon => json!({ "assignee": { "isMe": { "eq": true } } }),
+        AssigneeTerm::Nobody => json!({ "assignee": { "null": true } }),
+        AssigneeTerm::User(user) => json!({ "assignee": user_match(user) }),
+    }
+}
+
+/// Matches a user by email, name or display name, since the manifest may name them by any of the three.
+fn user_match(user: &str) -> Value {
+    json!({ "or": [
+        { "email": { "eqIgnoreCase": user } },
+        { "name": { "eqIgnoreCase": user } },
+        { "displayName": { "eqIgnoreCase": user } }
+    ] })
+}
+
+/// Returns Linear's number for `priority`, where 1 is urgent and 4 is low.
+pub(super) const fn linear_priority(priority: Priority) -> Option<u8> {
+    match priority {
+        Priority::P0 => Some(1),
+        Priority::P1 => Some(2),
+        Priority::P2 => Some(3),
+        Priority::P3 => Some(4),
+        Priority::Unset => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::config::ProjectConfig;
+    use egregore_domain::pickup::PickupFilter;
+    use serde_json::json;
+
+    use super::{ListedStates, open_issues_filter};
+
+    const STATES: ListedStates<'static> =
+        ListedStates { unclaimed: ["Queued", "Todo", "Agent Queue"], claimed: "In Progress" };
+
+    fn user(name: &str) -> serde_json::Value {
+        json!({ "or": [
+            { "email": { "eqIgnoreCase": name } },
+            { "name": { "eqIgnoreCase": name } },
+            { "displayName": { "eqIgnoreCase": name } }
+        ] })
+    }
+
+    #[test]
+    fn the_default_lists_claimed_issues_and_unclaimed_ones_held_by_the_viewer_the_maintainer_or_nobody() {
+        let filter = open_issues_filter(&PickupFilter::default(), "OPS", &STATES, Some("austin@example.com"), None)
+            .expect("filter");
+
+        assert_eq!(
+            filter,
+            json!({ "team": { "key": { "eq": "OPS" } }, "or": [
+                { "state": { "name": { "in": ["In Progress"] } } },
+                { "and": [
+                    { "state": { "name": { "in": ["Queued", "Todo", "Agent Queue"] } } },
+                    { "or": [
+                        { "assignee": { "isMe": { "eq": true } } },
+                        { "assignee": user("austin@example.com") },
+                        { "assignee": { "null": true } }
+                    ] }
+                ] }
+            ] })
+        );
+    }
+
+    #[test]
+    fn every_setting_joins_the_unclaimed_branch_with_the_raw_filter_last() {
+        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"alice\"]\n\
+                        labels = [\"agent\"]\nexclude_labels = [\"blocked\"]\nstatus = [\"Agent Queue\"]\n\
+                        project = \"Factory\"\npriority = [\"p0\", \"p3\"]\ncreator = \"bob\"\n\
+                        raw = '{\"estimate\": {\"eq\": 3}}'";
+        let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
+
+        let filter = open_issues_filter(&pickup, "OPS", &STATES, None, Some("proj-factory")).expect("filter");
+
+        assert_eq!(
+            filter["or"][1]["and"],
+            json!([
+                { "state": { "name": { "in": ["Queued", "Todo", "Agent Queue"] } } },
+                { "or": [{ "assignee": user("alice") }] },
+                { "labels": { "some": { "name": { "eq": "agent" } } } },
+                { "labels": { "every": { "name": { "nin": ["blocked"] } } } },
+                { "state": { "name": { "in": ["Agent Queue"] } } },
+                { "project": { "id": { "eq": "proj-factory" } } },
+                { "priority": { "in": [1, 4] } },
+                { "creator": user("bob") },
+                { "estimate": { "eq": 3 } }
+            ])
+        );
+    }
+
+    #[test]
+    fn a_maintainer_only_filter_without_a_maintainer_lists_only_claimed_issues() {
+        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[pickup]\nassignee = [\"@maintainer\"]";
+        let pickup = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
+
+        let filter = open_issues_filter(&pickup, "OPS", &STATES, None, None).expect("filter");
+
+        assert_eq!(filter["or"], json!([{ "state": { "name": { "in": ["In Progress"] } } }]));
+    }
+}

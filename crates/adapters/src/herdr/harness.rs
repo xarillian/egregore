@@ -78,6 +78,10 @@ const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 /// Opens the demiurge's first message on harnesses that cannot take its prompt as system-level context.
 const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("demiurge_wait_instruction.md").trim_ascii_end();
 
+/// Claude settings that keep the `truesight` skill out of the demiurge's context: its prompt says "You have truesight",
+/// which it should not read as a cue to load the skill.
+const CLAUDE_DEMIURGE_SETTINGS: &str = r#"{"skillOverrides":{"truesight":"off"}}"#;
+
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, wrapped with `identity` when configured.
 pub(super) fn build_agent_command(spec: &AgentLaunchSpec, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
     let inner = agent_command(spec)?;
@@ -164,6 +168,7 @@ fn claude_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
     if !spec.effort.trim().is_empty() {
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
+    cmd.extend(["--settings".to_owned(), CLAUDE_DEMIURGE_SETTINGS.to_owned()]);
     cmd.extend(["--name".to_owned(), spec.heading.clone(), "--append-system-prompt".to_owned(), spec.prompt.clone()]);
     cmd
 }
@@ -461,6 +466,8 @@ mod tests {
                 "fable",
                 "--effort",
                 "high",
+                "--settings",
+                r#"{"skillOverrides":{"truesight":"off"}}"#,
                 "--name",
                 "egregore-demiurge",
                 "--append-system-prompt",

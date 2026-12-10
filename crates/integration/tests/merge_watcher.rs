@@ -212,7 +212,7 @@ const GITHUB_UPDATE: &str = "/repos/acme/app/pulls/7/update-branch";
 
 fn github(pr: &Shared) -> TestResult<(MockServer, GitHubAdapter)> {
     let served = Arc::clone(pr);
-    let server = MockServer::start(move |req| {
+    let server = MockServer::github(move |req| {
         let pr = lock(&served);
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (200, github_main_runs(&pr).to_string()),
