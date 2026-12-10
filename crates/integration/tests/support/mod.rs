@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "test support helpers are shared selectively across integration test binaries")]
 
+pub(crate) mod pickup_fakes;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -94,6 +96,9 @@ pub(crate) fn written_field(req: &RecordedRequest, pointer: &str) -> Option<Stri
     body.pointer(pointer)?.as_str().map(str::to_owned)
 }
 
+/// Login of the user a [`MockServer::github`] fake's credentials belong to.
+pub(crate) const GITHUB_LOGIN: &str = "egregore-operator";
+
 pub(crate) struct MockServer {
     pub(crate) base_url: String,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
@@ -107,6 +112,20 @@ impl MockServer {
         F: Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static,
     {
         Self::start_on("127.0.0.1:0", handler)
+    }
+
+    /// Starts a GitHub fake whose credentials belong to [`GITHUB_LOGIN`]: it answers `GET /user`, which listing issues
+    /// asks to resolve `@daemon`, and hands every other request to `handler`.
+    pub(crate) fn github<F>(handler: F) -> io::Result<Self>
+    where
+        F: Fn(&RecordedRequest) -> (u16, String) + Send + Sync + 'static,
+    {
+        Self::start(move |req| {
+            if req.method == "GET" && req.path == "/user" {
+                return (200, format!(r#"{{"login":"{GITHUB_LOGIN}","type":"User"}}"#));
+            }
+            handler(req)
+        })
     }
 
     /// Starts the server on `addr`, such as a port a test reserved for a server that starts later.

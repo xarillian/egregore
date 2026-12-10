@@ -23,7 +23,8 @@ use egregore_engine::demiurge::ensure_demiurge_running;
 
 use crate::projects::{ProjectScope, chosen_projects};
 use crate::{
-    RunMode, build_herdr_launcher, decision_model, handle_run, load_daemon_config, now_epoch_secs, open_ledger,
+    RunMode, build_herdr_launcher, decision_model, handle_run, load_daemon_config, load_runnable_projects,
+    now_epoch_secs, open_ledger,
 };
 
 /// Starts the demiurge and the daemon beneath it, then shows the maintainer the demiurge.
@@ -37,6 +38,8 @@ pub(crate) fn handle_start(config_path: Option<&Path>) -> Result<ExitCode> {
         return handle_run(config_path, &ProjectScope::StartedIn(cwd), RunMode::Loop(None), None);
     }
 
+    // Check here, not only in the daemon's tab, so a refusal reaches the maintainer instead of a tab that closed.
+    load_runnable_projects(&daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?;
     let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
     ensure_demiurge(&daemon_cfg, &launcher, &cwd)?;
     ensure_daemon_under_demiurge(&launcher, &cwd, config_path)?;

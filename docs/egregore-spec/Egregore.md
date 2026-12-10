@@ -64,6 +64,7 @@ The files that configure a project and a machine.
 
 - [[Project manifest]]: Every key of .agents/egregore.toml, with defaults and allowed values.
 - [[Agent environments]]: What each agent role receives, the baseline every agent gets, and how each harness is given its environment.
+- [[Pickup filter]]: The [pickup] manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
 - [[Local decision models]]: Running triage on a machine-local decision model instead of Jev, and how a classifier is chosen.
 - [[Local coding model]]: The local model the pi harness runs, the Strata config keys, and the diagnose check.
 - [[Strata launch check]]: The steps Egregore takes before it launches pi on a Strata-served model.

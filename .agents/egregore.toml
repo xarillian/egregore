@@ -24,6 +24,9 @@ fallback = "local"
 [worktree]
 shared_target_dir = true
 
+[pickup]
+assignee = ["@daemon", "@maintainer", "@none"]
+
 [agents.spec]
 skills = ["skills/truesight"]
 context_files = ["~/.agents/build/AGENTS.md"]

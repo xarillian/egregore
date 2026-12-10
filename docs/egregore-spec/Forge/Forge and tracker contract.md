@@ -48,6 +48,8 @@ GitLab stores the stage as one of the mutually exclusive labels `egregore:triage
 
 On GitLab and Linear, a move to `Ready` stands only when the maintainer made it. The maintainer is `[tracker] maintainer`, which Linear requires, or the repository owner on GitLab when it is unset. When anyone else, the agent identity included, moves an issue to `Ready`, the daemon's stage guard moves the issue back to its previous stage on its next pass, or to `Triage` when the previous stage was not `UnderSpecified`, and comments with the actor's name and the reason. The guard skips an issue whose history names no actor for the move. The guard acts only on issues the tracker lists, so on Linear it reverts and comments on only issues that pass the `[tracker]` `project` and `assignee` filters. The maintainer skips issue triage on those trackers by moving the issue to `Ready`: applying `egregore:implementation` on GitLab, or moving the issue to the ready state on Linear.
 
+`list_open_issues` lists every claimed issue, and only the unclaimed issues that pass the project's [[Pickup filter]]. Each adapter sends the filter to the tracker rather than filtering locally.
+
 GitHub has no ready-move guard, because it has no `Ready` stage. Any issue in Todo can be triaged and picked up, whoever moved it there.
 
 ## See also

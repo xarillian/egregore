@@ -79,7 +79,7 @@ fn assert_one_details_spec(description: &str) {
 fn a_github_spec_lands_collapsed_in_the_issue_body_and_a_blocked_spec_sends_the_issue_back() {
     let body = stored(DESCRIPTION);
     let served = Arc::clone(&body);
-    let github = MockServer::start(move |req| {
+    let github = MockServer::github(move |req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }
@@ -221,7 +221,7 @@ fn a_linear_spec_lands_in_a_plus_block_and_a_blocked_spec_moves_the_issue_to_the
 
 #[test]
 fn a_spec_for_an_issue_the_daemon_never_claimed_is_refused_before_the_tracker_is_touched() {
-    let github = MockServer::start(|_req| (500, "{}".to_owned())).expect("github mock");
+    let github = MockServer::github(|_req| (500, "{}".to_owned())).expect("github mock");
     let repo = RepoId::parse("acme/app").expect("repo");
     let tracker =
         GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
@@ -287,7 +287,7 @@ fn a_spec_agent_takes_a_ready_issue_and_its_submitted_spec_goes_to_one_implement
     let status = stored("Todo");
     let body = stored(DESCRIPTION);
     let (status_served, body_served) = (Arc::clone(&status), Arc::clone(&body));
-    let github = MockServer::start(move |req| {
+    let github = MockServer::github(move |req| {
         if let Some(reply) = support::github_status_reply(req) {
             if let Some((_, moved)) = support::github_status_moves(std::slice::from_ref(req)).pop() {
                 *status_served.lock().expect("status") = moved;

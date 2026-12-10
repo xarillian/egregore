@@ -123,9 +123,14 @@ impl SnagProject {
         if config.tracker.kind == TrackerKind::Linear {
             let destination = config.tracker.team_key.as_deref().map_or_else(
                 || "Linear".to_owned(),
-                |team| linear_destination(team, config.tracker.project.as_deref()),
+                |team| {
+                    linear_destination(
+                        team,
+                        config.pickup.as_ref().and_then(egregore_domain::pickup::PickupFilter::project),
+                    )
+                },
             );
-            return SnagFiling::reach(destination, build_linear_tracker(&config.tracker));
+            return SnagFiling::reach(destination, build_linear_tracker(config));
         }
         match &self.origin {
             Some(repo) => SnagFiling::reach(repo.to_string(), build_tracker(repo, config)),

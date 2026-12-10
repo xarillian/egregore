@@ -60,7 +60,7 @@ fn green_ci() -> (u16, String) {
 }
 
 fn minimal_github_server() -> std::io::Result<MockServer> {
-    MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+    MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/actions/runs") => green_ci(),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
             (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
@@ -448,7 +448,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
 
     let issue_body = Arc::new(Mutex::new("Add flag.\n\n## Acceptance Criteria\nAC1. Work cleanly.\n".to_owned()));
     let body_ref = Arc::clone(&issue_body);
-    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+    let server = MockServer::github(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", p) if p.contains("/actions/runs") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => {
             let current = body_ref.lock().expect("lock").clone();
@@ -594,7 +594,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
 fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
     let discord_requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let req_log = Arc::clone(&discord_requests);
-    let server = MockServer::start(move |req| {
+    let server = MockServer::github(move |req| {
         req_log.lock().expect("lock").push((req.method.clone(), req.path.clone()));
         match (req.method.as_str(), req.path.as_str()) {
             ("POST", "/users/@me/channels") => (200, r#"{"id":"dm-99"}"#.to_owned()),

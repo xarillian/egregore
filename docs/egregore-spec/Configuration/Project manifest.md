@@ -33,8 +33,18 @@ kind = "github" # "github" | "gitlab" | "linear"
 # closed_state = "Done"         # completed or closed
 # The five states must all differ.
 # maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Required when kind = "linear": without it, `egregore run` refuses to start and `egregore diagnose` fails. Elsewhere it defaults to the repository owner.
-# project = "Factory"           # optional: only issues in this Linear project, looked up by name
-# assignee = "viewer"           # optional: "any" (the default) | "viewer" (assigned to the credentials' user only) | "viewer_or_null" (assigned to the credentials' user or to nobody)
+
+[pickup]
+# Required for `egregore run`. Which unclaimed issues the daemon may list; see [[Pickup filter]].
+assignee = ["@daemon", "@maintainer", "@none"] # the default
+# labels = ["agent"]
+# exclude_labels = ["blocked"]
+# status = ["Todo"]
+# project = "Factory"          # a Linear project name, or a GitHub Projects board as OWNER/NUMBER
+# priority = ["p0", "p1"]
+# creator = "alice"
+# raw = 'milestone:"v2"'      # GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON
+# unfiltered = true            # every issue the tracker lists, apart from assignee
 
 [classifier]
 # Naming a backend here beats the machine's [decision].default. Leaving it out lets the machine choose.
@@ -86,9 +96,12 @@ context_files = ["~/.agents/build/AGENTS.md"]
 # no_context = true # silences the warning a role with no table gets
 ```
 
+`[tracker] project` and `[tracker] assignee` were removed. A manifest that sets either fails to load and names `[pickup] project` or `[pickup] assignee`.
+
 ## See also
 
 - [[Agent environments]]
+- [[Pickup filter]]
 - [[Jev]]
 - [[Project boundary]]
 - [[Local decision models]]

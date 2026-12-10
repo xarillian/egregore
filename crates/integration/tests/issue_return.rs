@@ -95,7 +95,7 @@ impl Factory {
         }));
         let served = Arc::clone(&scene);
         let server = match forge {
-            Forge::GitHub => MockServer::start(move |req| github(req, &served))?,
+            Forge::GitHub => MockServer::github(move |req| github(req, &served))?,
             Forge::GitLab => MockServer::start(move |req| gitlab(req, &served))?,
         };
         let (origin, work) = setup_repo(prefix, forge)?;

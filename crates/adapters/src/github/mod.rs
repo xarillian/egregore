@@ -2,6 +2,7 @@
 
 pub mod app_auth;
 mod job_log;
+mod pickup;
 mod retire;
 mod status;
 
@@ -17,6 +18,7 @@ use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
+use egregore_domain::pickup::{Assignee, AssigneeTerm, PickupFilter};
 use egregore_domain::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedIssue, ClosedPullRequest, CodeForge, CodeLocation, CommentAuthorKind, CommentKind, CommentTarget,
@@ -77,6 +79,10 @@ pub struct GitHubAdapter {
     auth: GitHubAuth,
     agent: ureq::Agent,
     statuses: OnceLock<Vec<status::PlanningStatus>>,
+    pickup: PickupFilter,
+    maintainer: String,
+    /// The login `@daemon` searches for, or `None` for an App bot, which GitHub never lets anyone assign an issue to.
+    daemon_login: OnceLock<Option<String>>,
 }
 
 impl fmt::Debug for GitHubAdapter {
@@ -86,7 +92,9 @@ impl fmt::Debug for GitHubAdapter {
             .field("rest_base_url", &self.rest_base_url)
             .field("graphql_url", &self.graphql_url)
             .field("auth", &self.auth)
-            .finish()
+            .field("pickup", &self.pickup)
+            .field("maintainer", &self.maintainer)
+            .finish_non_exhaustive()
     }
 }
 
@@ -125,13 +133,49 @@ impl GitHubAdapter {
         let config =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
         Self {
+            maintainer: repo.owner.clone(),
             repo,
             rest_base_url: rest_base_url.into().trim_end_matches('/').to_owned(),
             graphql_url: graphql_url.into(),
             auth,
             agent: config.into(),
             statuses: OnceLock::new(),
+            pickup: PickupFilter::default(),
+            daemon_login: OnceLock::new(),
         }
+    }
+
+    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` login.
+    #[must_use]
+    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
+        self.pickup = pickup;
+        self.maintainer = maintainer.into();
+        self
+    }
+
+    /// Returns the pickup assignees with `@daemon` resolved to the credentials' login, each login sent once. A bot
+    /// daemon drops out, since no issue can be assigned to it.
+    fn pickup_assignees(&self) -> Result<Vec<AssigneeTerm<'_>>> {
+        if !self.pickup.assignees().contains(&Assignee::Daemon) {
+            return Ok(self.pickup.assignee_terms(None, Some(&self.maintainer)));
+        }
+        Ok(match self.daemon_login()? {
+            Some(login) => self.pickup.assignee_terms(Some(login), Some(&self.maintainer)),
+            None => {
+                let mut terms = self.pickup.assignee_terms(None, Some(&self.maintainer));
+                terms.retain(|term| *term != AssigneeTerm::Daemon);
+                terms
+            }
+        })
+    }
+
+    fn daemon_login(&self) -> Result<Option<&str>> {
+        if let Some(login) = self.daemon_login.get() {
+            return Ok(login.as_deref());
+        }
+        let actor = self.authenticated_actor()?;
+        let login = (!actor.is_bot).then_some(actor.login);
+        Ok(self.daemon_login.get_or_init(|| login).as_deref())
     }
 
     fn bearer_token(&self) -> Result<String> {
@@ -566,9 +610,21 @@ impl IssueTracker for GitHubAdapter {
               }
             }
         ";
-        let search = format!("repo:{}/{} is:issue is:open -status:Backlog", self.repo.owner, self.repo.name);
-        let data: GraphQlOpenIssuesData = self.graphql(query, &serde_json::json!({ "search": search }))?;
-        data.search.nodes.into_iter().filter_map(|node| self.queued_issue(node).transpose()).collect()
+        let mut issues = BTreeMap::new();
+        for search in pickup::searches(&self.pickup, &self.repo, &self.pickup_assignees()?) {
+            let data: GraphQlOpenIssuesData = self.graphql(query, &serde_json::json!({ "search": search }))?;
+            for node in data.search.nodes {
+                if issues.contains_key(&node.number) {
+                    continue;
+                }
+                if let Some(issue) = self.queued_issue(node)?
+                    && let IssueId::GitHub(number) = issue.issue_id
+                {
+                    issues.entry(number).or_insert(issue);
+                }
+            }
+        }
+        Ok(issues.into_values().collect())
     }
 
     fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {

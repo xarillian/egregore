@@ -160,7 +160,7 @@ fn read_lines(path: &Path) -> TestResult<Vec<String>> {
 
 /// Serves issue #11 "Fix bug" in Todo, ready for an implementing agent, whose servitor sigil is `fxbg`.
 fn github_with_ready_issue() -> std::io::Result<MockServer> {
-    MockServer::start(|req| {
+    MockServer::github(|req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }

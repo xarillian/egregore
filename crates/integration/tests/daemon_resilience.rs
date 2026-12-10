@@ -496,7 +496,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     )
     .expect("fake hc");
 
-    let server = MockServer::start(|req| {
+    let server = MockServer::github(|req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }
@@ -639,7 +639,7 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
 #[test]
 fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pass() {
     let (_bare, work) = setup_repo("global-failure").expect("repo");
-    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+    let server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => green_ci(),
         ("POST", "/graphql") if req.body.contains("issue(number:") => (200, issue_read_response()),
         ("POST", "/graphql") if req.body.contains("pullRequests(") => {
