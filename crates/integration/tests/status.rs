@@ -592,9 +592,12 @@ fn status_shows_issues_awaiting_decision() {
             issue: IssueId::GitHub(12),
             terminal: "t111".to_owned(),
             question: "SQLite or JSON?".to_owned(),
+            why: String::new(),
             options: vec!["SQLite".to_owned(), "JSON".to_owned()],
             recommendation: "SQLite".to_owned(),
             context: String::new(),
+            files: Vec::new(),
+            links: egregore_domain::ports::DecisionLinks::default(),
             asked_at_epoch_secs: NOW - 180,
         })
         .expect("record decision");

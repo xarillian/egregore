@@ -72,6 +72,14 @@ pub struct AppliedEffect {
     pub applied_at: u64,
 }
 
+/// Effect the daemon applied, with the subject it applied to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedEffect {
+    pub subject: String,
+    pub event: String,
+    pub applied_at: u64,
+}
+
 /// Agent launch parameters for an issue's spec or implementation, or for CI repair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchIntent {

@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use egregore_domain::config::TrackerKind;
-use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
+use egregore_domain::config::{ForgeKind, TrackerKind};
+use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ActivityMark, BranchUpdate, ClassifierOverrideStat, DecisionAnswer, DecisionFilter, DecisionNotificationRecord,
-    DecisionRecord, DeliveryStatus, DigestSnapshot, HeldMessage, IssueId, LedgerStore, NewDecision, ObservedPr,
-    OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagKind, SnagRecord,
-    SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
+    ActivityMark, BranchUpdate, ClassifierOverrideStat, DecisionAnswer, DecisionFilter, DecisionLinks,
+    DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DigestSnapshot, HeldMessage, IssueId, LedgerStore,
+    NewDecision, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId, RequestedFile, Resolution, RunRecord,
+    SnagInput, SnagKind, SnagRecord, SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict,
+    TriageVerdictRecord, WatchedState,
 };
 
 const SCHEMA_SQL: &str = r"
@@ -317,6 +318,12 @@ fn init_schema(conn: &Connection) -> Result<()> {
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
     ensure_column(conn, "observed_prs", "review_triage_creator", "TEXT")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "decisions", "why", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(conn, "decisions", "files_json", "TEXT NOT NULL DEFAULT '[]'")?;
+    ensure_column(conn, "decisions", "forge", "TEXT")?;
+    ensure_column(conn, "decisions", "repo_web_url", "TEXT")?;
+    ensure_column(conn, "decisions", "issue_url", "TEXT")?;
+    ensure_column(conn, "decisions", "issue_title", "TEXT")?;
     Ok(())
 }
 
@@ -1119,21 +1126,33 @@ impl LedgerStore for SqliteLedger {
         let tracker_kind = issue_tracker_kind(&decision.issue);
         let options_json = serde_json::to_string(&decision.options)
             .map_err(|err| Error::Database(format!("failed to encode decision options: {err}")))?;
+        let files: Vec<StoredFile<'_>> =
+            decision.files.iter().map(|file| StoredFile { path: &file.path, reason: &file.reason }).collect();
+        let files_json = serde_json::to_string(&files)
+            .map_err(|err| Error::Database(format!("failed to encode requested files: {err}")))?;
         let asked_at = epoch_to_sql(decision.asked_at_epoch_secs)?;
+        let links = &decision.links;
         self.conn
             .execute(
                 "INSERT INTO decisions
-                 (repo, tracker_kind, issue, terminal, question, options_json, recommendation, context, asked_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (repo, tracker_kind, issue, terminal, question, why, options_json, recommendation, context,
+                  files_json, forge, repo_web_url, issue_url, issue_title, asked_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     decision.repo.to_string(),
                     tracker_kind.as_str(),
                     decision.issue.to_string(),
                     decision.terminal,
                     decision.question,
+                    decision.why,
                     options_json,
                     decision.recommendation,
                     decision.context,
+                    files_json,
+                    links.forge.map(ForgeKind::as_str),
+                    links.repo_web_url,
+                    links.issue_url,
+                    links.issue_title,
                     asked_at,
                 ],
             )
@@ -1146,28 +1165,9 @@ impl LedgerStore for SqliteLedger {
         let row = self
             .conn
             .query_row(
-                "SELECT id, repo, tracker_kind, issue, terminal, question, options_json, recommendation, context,
-                        asked_at, answer, answered_at, delivery
-                 FROM decisions
-                 WHERE id = ?1",
+                &format!("SELECT {DECISION_COLUMNS} FROM decisions WHERE id = ?1"),
                 params![decision_id_param(id)?],
-                |r| {
-                    Ok(RawDecisionRow {
-                        id: r.get(0)?,
-                        repo: r.get(1)?,
-                        tracker_kind: r.get(2)?,
-                        issue: r.get(3)?,
-                        terminal: r.get(4)?,
-                        question: r.get(5)?,
-                        options_json: r.get(6)?,
-                        recommendation: r.get(7)?,
-                        context: r.get(8)?,
-                        asked_at: r.get(9)?,
-                        answer: r.get(10)?,
-                        answered_at: r.get(11)?,
-                        delivery: r.get(12)?,
-                    })
-                },
+                RawDecisionRow::read,
             )
             .optional()
             .map_err(|err| Error::Database(err.to_string()))?;
@@ -1175,41 +1175,13 @@ impl LedgerStore for SqliteLedger {
     }
 
     fn list_decisions(&self, filter: DecisionFilter) -> Result<Vec<DecisionRecord>> {
-        let sql = match filter {
-            DecisionFilter::PendingOnly => {
-                "SELECT id, repo, tracker_kind, issue, terminal, question, options_json, recommendation, context,
-                        asked_at, answer, answered_at, delivery
-                 FROM decisions
-                 WHERE answer IS NULL
-                 ORDER BY asked_at ASC, id ASC"
-            }
-            DecisionFilter::All => {
-                "SELECT id, repo, tracker_kind, issue, terminal, question, options_json, recommendation, context,
-                        asked_at, answer, answered_at, delivery
-                 FROM decisions
-                 ORDER BY asked_at ASC, id ASC"
-            }
+        let filter_clause = match filter {
+            DecisionFilter::PendingOnly => "WHERE answer IS NULL",
+            DecisionFilter::All => "",
         };
-        let mut stmt = self.conn.prepare(sql).map_err(|err| Error::Database(err.to_string()))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(RawDecisionRow {
-                    id: r.get(0)?,
-                    repo: r.get(1)?,
-                    tracker_kind: r.get(2)?,
-                    issue: r.get(3)?,
-                    terminal: r.get(4)?,
-                    question: r.get(5)?,
-                    options_json: r.get(6)?,
-                    recommendation: r.get(7)?,
-                    context: r.get(8)?,
-                    asked_at: r.get(9)?,
-                    answer: r.get(10)?,
-                    answered_at: r.get(11)?,
-                    delivery: r.get(12)?,
-                })
-            })
-            .map_err(|err| Error::Database(err.to_string()))?;
+        let sql = format!("SELECT {DECISION_COLUMNS} FROM decisions {filter_clause} ORDER BY asked_at ASC, id ASC");
+        let mut stmt = self.conn.prepare(&sql).map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt.query_map([], RawDecisionRow::read).map_err(|err| Error::Database(err.to_string()))?;
         let mut decisions = Vec::new();
         for row in rows {
             let raw = row.map_err(|err| Error::Database(err.to_string()))?;
@@ -1264,6 +1236,38 @@ impl LedgerStore for SqliteLedger {
             return Err(Error::Database(format!("decision {id} could not update delivery status")));
         }
         Ok(())
+    }
+
+    fn open_pull_request_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<u64>> {
+        let number: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT pr_number FROM observed_prs WHERE repo = ?1 AND head_ref = ?2 ORDER BY pr_number DESC LIMIT 1",
+                params![repo.to_string(), branch],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| Error::Database(err.to_string()))?;
+        number.map(|n| u64::try_from(n).map_err(|err| Error::Database(format!("invalid PR number: {err}")))).transpose()
+    }
+
+    fn effects_of_kind(&self, kind: &str) -> Result<Vec<RecordedEffect>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT subject, event, applied_at FROM daemon_actions WHERE kind = ?1
+                 ORDER BY applied_at ASC, subject ASC, event ASC",
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let mut effects = Vec::new();
+        for row in rows {
+            let (subject, event, applied_at) = row.map_err(|err| Error::Database(err.to_string()))?;
+            effects.push(RecordedEffect { subject, event, applied_at: sql_to_epoch(applied_at)? });
+        }
+        Ok(effects)
     }
 
     fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool> {
@@ -1404,6 +1408,11 @@ impl LedgerStore for SqliteLedger {
     }
 }
 
+/// Columns [`RawDecisionRow::read`] reads, in its order.
+const DECISION_COLUMNS: &str = "id, repo, tracker_kind, issue, terminal, question, why, options_json, recommendation, \
+                                context, files_json, forge, repo_web_url, issue_url, issue_title, asked_at, answer, \
+                                answered_at, delivery";
+
 struct RawDecisionRow {
     id: i64,
     repo: String,
@@ -1411,13 +1420,52 @@ struct RawDecisionRow {
     issue: String,
     terminal: String,
     question: String,
+    why: String,
     options_json: String,
     recommendation: String,
     context: String,
+    files_json: String,
+    forge: Option<String>,
+    repo_web_url: Option<String>,
+    issue_url: Option<String>,
+    issue_title: Option<String>,
     asked_at: i64,
     answer: Option<String>,
     answered_at: Option<i64>,
     delivery: Option<String>,
+}
+
+impl RawDecisionRow {
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            repo: r.get(1)?,
+            tracker_kind: r.get(2)?,
+            issue: r.get(3)?,
+            terminal: r.get(4)?,
+            question: r.get(5)?,
+            why: r.get(6)?,
+            options_json: r.get(7)?,
+            recommendation: r.get(8)?,
+            context: r.get(9)?,
+            files_json: r.get(10)?,
+            forge: r.get(11)?,
+            repo_web_url: r.get(12)?,
+            issue_url: r.get(13)?,
+            issue_title: r.get(14)?,
+            asked_at: r.get(15)?,
+            answer: r.get(16)?,
+            answered_at: r.get(17)?,
+            delivery: r.get(18)?,
+        })
+    }
+}
+
+/// Requested file as `files_json` stores it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredFile<'a> {
+    path: &'a str,
+    reason: &'a str,
 }
 
 fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
@@ -1440,6 +1488,19 @@ fn decode_decision_row(raw: RawDecisionRow) -> Result<DecisionRecord> {
     let issue = IssueId::parse_for_tracker(&raw.issue, kind)?;
     let options: Vec<String> = serde_json::from_str(&raw.options_json)
         .map_err(|err| Error::Database(format!("invalid options JSON in decision {id}: {err}")))?;
+    let stored: Vec<StoredFile<'_>> = serde_json::from_str(&raw.files_json)
+        .map_err(|err| Error::Database(format!("invalid files JSON in decision {id}: {err}")))?;
+    let files = stored
+        .into_iter()
+        .map(|file| RequestedFile { path: file.path.to_owned(), reason: file.reason.to_owned() })
+        .collect();
+    let forge = raw
+        .forge
+        .as_deref()
+        .map(|kind| {
+            ForgeKind::parse(kind).ok_or_else(|| Error::Database(format!("unknown forge `{kind}` in decision {id}")))
+        })
+        .transpose()?;
     let asked_at_epoch_secs = sql_to_epoch(raw.asked_at)?;
     let answer = match (raw.answer, raw.answered_at, raw.delivery) {
         (None, None, None) => None,
@@ -1458,9 +1519,17 @@ fn decode_decision_row(raw: RawDecisionRow) -> Result<DecisionRecord> {
         issue,
         terminal: raw.terminal,
         question: raw.question,
+        why: raw.why,
         options,
         recommendation: raw.recommendation,
         context: raw.context,
+        files,
+        links: DecisionLinks {
+            forge,
+            repo_web_url: raw.repo_web_url,
+            issue_url: raw.issue_url,
+            issue_title: raw.issue_title,
+        },
         asked_at_epoch_secs,
         answer,
     })
@@ -1490,15 +1559,127 @@ fn sql_to_epoch(at: i64) -> Result<u64> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use egregore_domain::config::ForgeKind;
     use egregore_domain::config::TrackerKind;
-    use egregore_domain::daemon::effect::{AppliedEffect, EffectKey};
+    use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
     use egregore_domain::ports::{
-        ActivityMark, BranchUpdate, ClassifierOverrideStat, HeldMessage, IssueId, LedgerStore, ObservedPr,
-        OverrideRecord, ProjectMirrorState, RepoId, Resolution, SpecSubmission, StackedBase, StatusVerdict,
-        TriageVerdictRecord, WatchedState,
+        ActivityMark, BranchUpdate, ClassifierOverrideStat, DecisionLinks, HeldMessage, IssueId, LedgerStore,
+        NewDecision, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId, RequestedFile, Resolution, SpecSubmission,
+        StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
     };
 
     use super::SqliteLedger;
+
+    fn approval_request() -> NewDecision {
+        NewDecision {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            issue: IssueId::GitHub(7),
+            terminal: "t10".to_owned(),
+            question: "Approve changes to 1 file?".to_owned(),
+            why: String::new(),
+            options: vec!["Approve".to_owned(), "Refuse".to_owned()],
+            recommendation: String::new(),
+            context: "The pane mod runs commands".to_owned(),
+            files: vec![RequestedFile {
+                path: ".agents/guardrails".to_owned(),
+                reason: "Guard herdr/mods/".to_owned(),
+            }],
+            links: DecisionLinks {
+                forge: Some(ForgeKind::GitLab),
+                repo_web_url: Some("https://gitlab.example.com/acme/app".to_owned()),
+                issue_url: Some("https://gitlab.example.com/acme/app/-/issues/7".to_owned()),
+                issue_title: Some("Guard the pane mod".to_owned()),
+            },
+            asked_at_epoch_secs: 100,
+        }
+    }
+
+    #[test]
+    fn an_approval_request_keeps_its_files_why_and_links() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let request = approval_request();
+
+        let id = ledger.record_decision(&request).expect("record");
+
+        let stored = ledger.get_decision(id).expect("get").expect("stored");
+        assert_eq!(stored.files, request.files);
+        assert_eq!(stored.links, request.links);
+        assert_eq!(stored.why, request.why);
+        assert!(stored.is_approval());
+    }
+
+    #[test]
+    fn a_decision_asked_before_the_scheme_reads_back_with_no_why_files_or_links() {
+        let path = std::env::temp_dir().join(format!("egregore-old-decisions-{}.db", std::process::id()));
+        let old = rusqlite::Connection::open(&path).expect("old ledger");
+        old.execute_batch(
+            "CREATE TABLE decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, tracker_kind TEXT NOT NULL,
+                issue TEXT NOT NULL, terminal TEXT NOT NULL, question TEXT NOT NULL, options_json TEXT NOT NULL,
+                recommendation TEXT NOT NULL, context TEXT NOT NULL, asked_at INTEGER NOT NULL, answer TEXT,
+                answered_at INTEGER, delivery TEXT);
+             INSERT INTO decisions (repo, tracker_kind, issue, terminal, question, options_json, recommendation,
+                context, asked_at) VALUES ('acme/app', 'github', '7', 't10', 'Where?', '[\"A\",\"B\"]', 'A', '', 100);",
+        )
+        .expect("old schema");
+        drop(old);
+
+        let ledger = SqliteLedger::open(&path).expect("migrated ledger");
+        let stored = ledger.get_decision(1).expect("get").expect("stored");
+        std::fs::remove_file(&path).expect("remove scratch ledger");
+
+        assert_eq!(stored.question, "Where?");
+        assert_eq!(stored.why, "");
+        assert!(stored.files.is_empty());
+        assert_eq!(stored.links, DecisionLinks::default());
+    }
+
+    fn open_pull_request(number: u64, head_ref: &str) -> ObservedPr {
+        ObservedPr {
+            number,
+            head_sha: "abc".to_owned(),
+            head_ref: head_ref.to_owned(),
+            base_ref: "main".to_owned(),
+            ci_key: "passed".to_owned(),
+            review_triage: None,
+        }
+    }
+
+    #[test]
+    fn the_open_pull_request_on_a_branch_is_found_only_in_its_own_project() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let app = RepoId::parse("acme/app").expect("repo");
+        let other = RepoId::parse("acme/other").expect("repo");
+        let mirror = ProjectMirrorState {
+            observed_prs: vec![open_pull_request(9, "egregore/issue-7"), open_pull_request(10, "egregore/issue-8")],
+            ..ProjectMirrorState::default()
+        };
+
+        ledger.save_project_mirror(&app, &mirror).expect("save mirror");
+
+        assert_eq!(ledger.open_pull_request_on_branch(&app, "egregore/issue-7").expect("query"), Some(9));
+        assert_eq!(ledger.open_pull_request_on_branch(&app, "egregore/issue-9").expect("query"), None);
+        assert_eq!(ledger.open_pull_request_on_branch(&other, "egregore/issue-7").expect("query"), None);
+    }
+
+    #[test]
+    fn effects_of_one_kind_list_every_subject_oldest_first() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let key = |kind, subject: &str| EffectKey { kind, subject: subject.to_owned(), event: "episode 0".to_owned() };
+        ledger.record_effect(&key("spec-review-request", "acme/app 8"), 300).expect("later");
+        ledger.record_effect(&key("spec-review-request", "acme/app 7"), 100).expect("earlier");
+        ledger.record_effect(&key("claim", "acme/app 7"), 50).expect("other kind");
+
+        let effects = ledger.effects_of_kind("spec-review-request").expect("query");
+
+        assert_eq!(
+            effects,
+            [
+                RecordedEffect { subject: "acme/app 7".to_owned(), event: "episode 0".to_owned(), applied_at: 100 },
+                RecordedEffect { subject: "acme/app 8".to_owned(), event: "episode 0".to_owned(), applied_at: 300 },
+            ]
+        );
+    }
 
     fn verdict(state: &str, description: &str) -> StatusVerdict {
         StatusVerdict {
@@ -1839,9 +2020,12 @@ mod tests {
                 issue: IssueId::GitHub(42),
                 terminal: "t10".to_owned(),
                 question: "First?".to_owned(),
+                why: String::new(),
                 options: vec!["A".to_owned(), "B".to_owned()],
                 recommendation: "A".to_owned(),
                 context: "Context 1".to_owned(),
+                files: Vec::new(),
+                links: egregore_domain::ports::DecisionLinks::default(),
                 asked_at_epoch_secs: 200,
             })
             .expect("d1");
@@ -1851,9 +2035,12 @@ mod tests {
                 issue: IssueId::GitLab(42),
                 terminal: "t11".to_owned(),
                 question: "Earlier?".to_owned(),
+                why: String::new(),
                 options: vec!["X".to_owned(), "Y".to_owned()],
                 recommendation: "Y".to_owned(),
                 context: "Context 2".to_owned(),
+                files: Vec::new(),
+                links: egregore_domain::ports::DecisionLinks::default(),
                 asked_at_epoch_secs: 100,
             })
             .expect("d2");
@@ -1863,9 +2050,12 @@ mod tests {
                 issue: IssueId::Linear("ENG-7".to_owned()),
                 terminal: "t12".to_owned(),
                 question: "Third?".to_owned(),
+                why: String::new(),
                 options: vec!["P".to_owned(), "Q".to_owned()],
                 recommendation: "P".to_owned(),
                 context: String::new(),
+                files: Vec::new(),
+                links: egregore_domain::ports::DecisionLinks::default(),
                 asked_at_epoch_secs: 300,
             })
             .expect("d3");

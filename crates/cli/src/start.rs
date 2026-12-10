@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use egregore_adapters::daemon_log::DaemonLogWriter;
-use egregore_adapters::herdr::{ChildSpec, HerdrAdapter};
+use egregore_adapters::herdr::{ChildSpec, HerdrAdapter, app_home, install_mod};
 use egregore_adapters::strata::{StrataLauncher, StrataServer};
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::daemon::world::PassOverlay;
@@ -33,9 +33,37 @@ pub(crate) fn handle_start(config_path: Option<&Path>) -> Result<ExitCode> {
     }
 
     let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
+    warn_on_failure("install the Egregore mod into Herdr", app_home().and_then(|home| install_mod(&home)))?;
     ensure_demiurge(&daemon_cfg, &launcher, &cwd)?;
     ensure_daemon_under_demiurge(&launcher, &cwd, config_path)?;
+    warn_on_failure("reopen the decision panes", restore_panes(&launcher))?;
     show_demiurge(&launcher)
+}
+
+/// Reopens whichever of the decisions, approvals, and spec review panes is missing beside the demiurge, so running
+/// `egregore` again on a running factory brings back a pane the maintainer closed.
+fn restore_panes(launcher: &HerdrAdapter) -> Result<()> {
+    let terminals = launcher.list_terminals()?;
+    let demiurge = terminals
+        .iter()
+        .find(|terminal| is_demiurge_terminal(terminal))
+        .ok_or_else(|| Error::Config("no demiurge terminal is live".to_owned()))?;
+    let ledger = open_ledger(None)?;
+    let egregore = env::current_exe()?;
+    let opened = launcher.restore_decision_panes(&ledger, &demiurge.address, &egregore, now_epoch_secs())?;
+    if !opened.is_empty() {
+        let titles: Vec<&str> = opened.iter().map(|view| view.title()).collect();
+        writeln!(io::stdout().lock(), "Opened the {} pane(s) beside {DEMIURGE_TERMINAL_NAME}.", titles.join(", "))?;
+    }
+    Ok(())
+}
+
+/// Warns that `action` failed without stopping the factory, as the panes only show what the ledger already holds.
+fn warn_on_failure(action: &str, outcome: Result<()>) -> Result<()> {
+    if let Err(err) = outcome {
+        writeln!(io::stderr().lock(), "warning: could not {action}: {err}")?;
+    }
+    Ok(())
 }
 
 fn ensure_demiurge(

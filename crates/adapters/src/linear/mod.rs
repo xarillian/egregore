@@ -464,6 +464,32 @@ impl LinearAdapter {
     }
 }
 
+impl LinearAdapter {
+    /// Returns the web address of Linear issue `id`, which names the workspace the project config does not hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Tracker`] when `id` is not a Linear identifier, the issue is missing, or the request fails.
+    pub fn issue_url(&self, id: &IssueId) -> Result<String> {
+        let identifier = Self::require_identifier(id)?;
+        let query = "query($id: String!) { issue(id: $id) { url } }";
+        let data: IssueUrlData = self.graphql(query, &serde_json::json!({ "id": identifier }))?;
+        data.issue
+            .map(|issue| issue.url)
+            .ok_or_else(|| Error::Tracker(format!("Linear issue `{identifier}` was not found")))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueUrlData {
+    issue: Option<IssueUrl>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IssueUrl {
+    url: String,
+}
+
 impl IssueTracker for LinearAdapter {
     fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
         let identifier = Self::require_identifier(id)?;

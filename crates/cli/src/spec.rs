@@ -2,18 +2,27 @@
 
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 
-use egregore_adapters::git::commit_of;
+use serde::Serialize;
+
+use egregore_adapters::git::{commit_of, origin_url};
+use egregore_adapters::herdr::HerdrAdapter;
+use egregore_domain::config::{ProjectConfig, TrackerKind};
+use egregore_domain::daemon::stall::{LabelledAgent, Work};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::SpecReviewOutcome;
-use egregore_engine::spec::SpecDesk;
+use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome};
+use egregore_domain::web_links::{issue_url, repo_web_url};
+use egregore_engine::digest::epoch_secs_to_iso;
+use egregore_engine::spec::{PendingSpecReview, SpecDesk, pending_spec_reviews};
 
 use crate::issue_command::IssueCommand;
-use crate::now_epoch_secs;
+use crate::{
+    OutputFormat, linear_adapter, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path,
+};
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
@@ -21,6 +30,21 @@ pub(crate) enum SpecAction {
     Submit(SubmitArgs),
     /// Approve or revise a submitted spec before hand-over to an implementing agent.
     Review(ReviewArgs),
+    /// List the specs waiting for the demiurge's review, with the time left in each review window.
+    Pending(PendingArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct PendingArgs {
+    /// Print the listing as text, or as JSON with links for the Herdr panes.
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    #[arg(long)]
+    ledger: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -65,7 +89,125 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
     match action {
         SpecAction::Submit(args) => submit(args),
         SpecAction::Review(args) => review(args),
+        SpecAction::Pending(args) => pending(&args),
     }
+}
+
+/// Lists specs waiting for review. Each card's issue link comes from its project's checkout, and its agent from the
+/// live spec agent labelled with the issue.
+fn pending(args: &PendingArgs) -> Result<ExitCode> {
+    let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
+    let Some(config) = load_optional_daemon_config(args.config.as_deref())? else {
+        return print_pending(args.format, &ledger_path, &[]);
+    };
+    let Some(window) = config.demiurge.as_ref().map(|demiurge| demiurge.spec_review_minutes) else {
+        return print_pending(args.format, &ledger_path, &[]);
+    };
+    let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| ProjectLinks::read(&p.path).ok()).collect();
+    let trackers: Vec<(RepoId, TrackerKind)> =
+        projects.iter().map(|p| (p.repo.clone(), p.config.tracker.kind)).collect();
+    let ledger = open_ledger(Some(&ledger_path))?;
+    let now = now_epoch_secs();
+    let reviews = pending_spec_reviews(&ledger, &trackers, window, now)?;
+    let agents = live_agents()?;
+    let views = reviews
+        .iter()
+        .map(|review| {
+            let project = projects.iter().find(|p| p.repo == review.repo);
+            SpecReviewView {
+                repo: review.repo.to_string(),
+                issue: review.issue.to_string(),
+                issue_url: project.and_then(|p| p.issue_url(&review.issue)),
+                episode: review.episode,
+                agent: spec_agent(&agents, review),
+                requested_at: epoch_secs_to_iso(review.requested_at_epoch_secs),
+                closes_at: epoch_secs_to_iso(review.closes_at_epoch_secs),
+                seconds_left: review.closes_at_epoch_secs.saturating_sub(now),
+            }
+        })
+        .collect::<Vec<_>>();
+    print_pending(args.format, &ledger_path, &views)
+}
+
+/// Lists the labelled agents Herdr runs. With Herdr unreachable it warns and lists none, so the spec reviews still
+/// show, only without their agent links.
+fn live_agents() -> Result<Vec<LabelledAgent>> {
+    match HerdrAdapter::default().list_terminals() {
+        Ok(terminals) => Ok(terminals.iter().filter_map(LabelledAgent::read).collect()),
+        Err(err) => {
+            writeln!(io::stderr().lock(), "warning: could not list agents for their links: {err}")?;
+            Ok(Vec::new())
+        }
+    }
+}
+
+fn spec_agent(agents: &[LabelledAgent], review: &PendingSpecReview) -> Option<String> {
+    let issue = review.issue.to_string();
+    agents
+        .iter()
+        .find(|agent| {
+            agent.stage == AgentStage::Spec && agent.repo == review.repo && agent.work == Work::Issue(issue.clone())
+        })
+        .map(|agent| agent.terminal.clone())
+}
+
+fn print_pending(format: OutputFormat, ledger: &Path, views: &[SpecReviewView]) -> Result<ExitCode> {
+    let mut out = io::stdout().lock();
+    if matches!(format, OutputFormat::Json) {
+        let text =
+            serde_json::to_string(&serde_json::json!({ "ledger": ledger.display().to_string(), "specs": views }))
+                .map_err(|err| Error::Validation(err.to_string()))?;
+        writeln!(out, "{text}")?;
+    } else if views.is_empty() {
+        writeln!(out, "No specs wait for review.")?;
+    } else {
+        for view in views {
+            let minutes = view.seconds_left / 60;
+            writeln!(
+                out,
+                "{} {} (episode {}): {minutes} min left before hand-over",
+                view.repo, view.issue, view.episode
+            )?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A configured project's slug, manifest, and remote, read from its checkout to link its issues.
+struct ProjectLinks {
+    repo: RepoId,
+    config: ProjectConfig,
+    origin: String,
+}
+
+impl ProjectLinks {
+    fn read(path: &Path) -> Result<Self> {
+        let origin = origin_url(path)?;
+        Ok(Self { repo: RepoId::from_remote_url(&origin)?, config: ProjectConfig::load_from_repo(path)?, origin })
+    }
+
+    /// Returns the issue's web link. A Linear link takes an API call, and a failed one leaves the card without it.
+    fn issue_url(&self, issue: &IssueId) -> Option<String> {
+        if self.config.tracker.kind == TrackerKind::Linear {
+            return linear_adapter(&self.config.tracker).and_then(|linear| linear.issue_url(issue)).ok();
+        }
+        let base = repo_web_url(&self.config.forge, &self.origin, &self.repo)?;
+        issue_url(self.config.tracker.kind, &base, issue)
+    }
+}
+
+/// One spec waiting for review as the spec review pane reads it.
+#[derive(Serialize)]
+struct SpecReviewView {
+    repo: String,
+    issue: String,
+    issue_url: Option<String>,
+    episode: u64,
+    /// Live spec agent terminal working on the issue, if any.
+    agent: Option<String>,
+    requested_at: String,
+    closes_at: String,
+    seconds_left: u64,
 }
 
 fn submit(args: SubmitArgs) -> Result<ExitCode> {
