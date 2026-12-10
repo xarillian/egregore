@@ -290,8 +290,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
             .to_string(),
         ),
         ("GET", "/projects/acme%2Fapp/pipelines?sha=sha-7&per_page=20") => (200, "[]".to_owned()),
-        ("GET", "/projects/acme%2Fapp/repository/statuses/sha-7?name=Review%20triage&per_page=20")
-        | ("GET", "/projects/acme%2Fapp/repository/commits/sha-7/statuses?name=Review%20triage") => (
+        ("GET", "/projects/acme%2Fapp/repository/commits/sha-7/statuses?name=Review%20triage") => (
             200,
             serde_json::json!([
                 { "id": 1, "name": "Review triage", "status": "failed", "description": "Classifier held diff", "target_url": "https://gl.example/jobs/1", "created_at": "2026-12-05T16:00:00.000Z" },
