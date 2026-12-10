@@ -72,3 +72,39 @@ fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
     assert!(log.contains("list terminals failed:"), "{log}");
     assert!(log.contains("Pass failed in ") && log.contains("Stopping."), "{log}");
 }
+
+#[test]
+fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
+    let dir = ScratchDir::new().expect("scratch");
+    let project = dir.0.join("billing");
+    fs::create_dir_all(project.join(".agents")).expect("project dir");
+    fs::write(
+        project.join(".agents/egregore.toml"),
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nassignee = \"viewer\"\n",
+    )
+    .expect("write manifest");
+    let config_path = dir.0.join("config.toml");
+    fs::write(&config_path, format!("[[projects]]\nrepo = \"acme/billing\"\npath = \"{}\"\n", project.display()))
+        .expect("write config");
+    let state_dir = dir.0.join("state");
+
+    let output = isolated::egregore(&dir.0)
+        .args(["run", "--once", "--config"])
+        .arg(&config_path)
+        .arg("--ledger")
+        .arg(dir.0.join("ledger.db"))
+        .env("GH_TOKEN", "gh_fake")
+        .env("LINEAR_API_KEY", "lin_fake")
+        .env_remove("LINEAR_CLIENT_ID")
+        .env_remove("LINEAR_CLIENT_SECRET")
+        .env("XDG_STATE_HOME", &state_dir)
+        .current_dir(&dir.0)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run egregore");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("acme/billing: tracker.maintainer is required"), "{stderr}");
+    assert!(!state_dir.join("egregore/daemon.log").exists(), "the daemon logs no pass");
+}

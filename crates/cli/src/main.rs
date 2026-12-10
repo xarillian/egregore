@@ -624,19 +624,24 @@ fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<
         findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str)));
     }
     let mut out = io::stdout().lock();
-    let mut all_passed = true;
     for finding in &findings {
-        let badge = match finding.status {
-            CheckStatus::Pass => "PASS",
-            CheckStatus::Skip => "SKIP",
-            CheckStatus::Fail => {
-                all_passed = false;
-                "FAIL"
-            }
-        };
-        writeln!(out, "[{badge}] {:<20} {}", finding.check, finding.detail)?;
+        writeln!(out, "[{}] {:<20} {}", badge(finding.status), finding.check, finding.detail)?;
     }
-    Ok(if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if diagnose_passes(&findings) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+const fn badge(status: CheckStatus) -> &'static str {
+    match status {
+        CheckStatus::Pass => "PASS",
+        CheckStatus::Warn => "WARN",
+        CheckStatus::Skip => "SKIP",
+        CheckStatus::Fail => "FAIL",
+    }
+}
+
+/// Returns whether `egregore diagnose` exits successfully: warnings and skipped checks pass, failures do not.
+fn diagnose_passes(findings: &[DoctorFinding]) -> bool {
+    findings.iter().all(|finding| finding.status != CheckStatus::Fail)
 }
 
 fn validate_github_app_for_diagnose(machine: Option<&DaemonConfig>) -> std::result::Result<Option<String>, String> {
@@ -1017,6 +1022,16 @@ fn open_projects(entries: &[ProjectEntry], daemon_cfg: &DaemonConfig) -> Result<
     Ok(owned)
 }
 
+/// Refuses the run when any Linear project leaves `[tracker] maintainer` unset, before the daemon touches a project.
+fn require_linear_maintainers(owned: &[OwnedProject]) -> Result<()> {
+    for project in owned {
+        if let Err(Error::Config(msg)) = project.config.tracker.require_maintainer() {
+            return Err(Error::Config(format!("{}: {msg}", project.repo)));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
     let github_app = match &daemon_cfg.github_app {
         Some(app_cfg) => {
@@ -1078,6 +1093,7 @@ pub(crate) fn handle_run(
 ) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
     let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?, &daemon_cfg)?;
+    require_linear_maintainers(&owned)?;
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
@@ -1450,6 +1466,20 @@ fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn finding(status: CheckStatus) -> DoctorFinding {
+        DoctorFinding { check: "tracker:assignee".to_owned(), status, detail: String::new() }
+    }
+
+    #[test]
+    fn diagnose_passes_with_a_warning_but_not_with_a_failure() {
+        let warned = [finding(CheckStatus::Pass), finding(CheckStatus::Warn)];
+        let failed = [finding(CheckStatus::Warn), finding(CheckStatus::Fail)];
+
+        assert!(diagnose_passes(&warned));
+        assert!(!diagnose_passes(&failed));
+        assert_eq!(badge(CheckStatus::Warn), "WARN");
+    }
 
     #[test]
     fn a_bare_invocation_starts_the_demiurge_and_daemon() {

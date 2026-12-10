@@ -165,6 +165,50 @@ fn doctor_reports_the_size_limit_and_passes_when_it_is_off() {
     assert_eq!((off.status, off.detail.as_str()), (CheckStatus::Pass, "off (max_diff_lines = 0)"));
 }
 
+/// Runs doctor offline on a standard repository whose manifest has `tracker` as its `[tracker]` table, returning the
+/// Linear tracker findings.
+fn tracker_findings(tracker: &str) -> io::Result<Vec<DoctorFinding>> {
+    let repo = TempRepo::new("doctor-tracker")?;
+    write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview)?;
+    repo.write(".agents/egregore.toml", &format!("default_branch = \"main\"\n\n[tracker]\n{tracker}"))?;
+    Ok(run_doctor(&repo.path, Err("offline")).into_iter().filter(|f| f.check.starts_with("tracker:")).collect())
+}
+
+fn tracker_finding<'a>(findings: &'a [DoctorFinding], check: &str) -> Option<&'a DoctorFinding> {
+    findings.iter().find(|f| f.check == check)
+}
+
+#[test]
+fn doctor_fails_a_linear_tracker_without_a_maintainer_and_warns_without_an_assignee_filter() {
+    let findings =
+        tracker_findings("kind = \"linear\"\nteam_key = \"OPS\"\nproject = \"Factory\"\n").expect("findings");
+
+    let maintainer = tracker_finding(&findings, "tracker:maintainer").expect("maintainer finding");
+    assert_eq!(maintainer.status, CheckStatus::Fail);
+    assert!(maintainer.detail.contains("tracker.maintainer"), "{}", maintainer.detail);
+    let assignee = tracker_finding(&findings, "tracker:assignee").expect("assignee finding");
+    assert_eq!(assignee.status, CheckStatus::Warn);
+    assert!(assignee.detail.contains("every issue in team `OPS` and project `Factory`"), "{}", assignee.detail);
+}
+
+#[test]
+fn doctor_passes_a_linear_tracker_scoped_to_the_viewer_with_a_maintainer() {
+    let findings = tracker_findings(
+        "kind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"\nassignee = \"viewer\"\n",
+    )
+    .expect("findings");
+
+    let maintainer = tracker_finding(&findings, "tracker:maintainer").expect("maintainer finding");
+    assert_eq!((maintainer.status, maintainer.detail.as_str()), (CheckStatus::Pass, "austin@example.com"));
+    let assignee = tracker_finding(&findings, "tracker:assignee").expect("assignee finding");
+    assert_eq!(assignee.status, CheckStatus::Pass);
+}
+
+#[test]
+fn doctor_reports_no_tracker_scope_on_github() {
+    assert!(tracker_findings("kind = \"github\"\n").expect("findings").is_empty());
+}
+
 fn write_lint(repo: &TempRepo, yaml: &str) -> io::Result<()> {
     repo.write(".agents/lints/comments.yml", yaml)
 }
