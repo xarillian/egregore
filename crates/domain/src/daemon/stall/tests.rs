@@ -58,6 +58,7 @@ impl Scene {
         let project = ProjectWorld {
             repo: repo(),
             spec_enabled: true,
+            triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Off,
             default_branch: "main".to_owned(),
             forge: ForgeKind::GitHub,

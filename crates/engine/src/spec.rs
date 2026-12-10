@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use egregore_domain::config::TrackerKind;
+use egregore_domain::config::{TrackerKind, TriageOnFail};
 use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::effect::SPEC_REVIEW_REQUEST;
 use egregore_domain::daemon_log::DaemonEvent;
@@ -118,7 +118,7 @@ impl SpecDesk<'_> {
         }
         // Sign the reason so comment hand-over knows this send-back is the spec agent's own comment.
         let signed = format!("{reason}\n\n{}", AgentMarker::for_issue(issue));
-        self.tracker.mark_not_ready(issue, SentBackBy::SpecAgent, &[signed])?;
+        self.tracker.mark_not_ready(issue, SentBackBy::SpecAgent, &[signed], TriageOnFail::MoveAndComment)?;
         self.log.record(&DaemonEvent::SpecBlocked { repo, issue_id: issue, reason })
     }
 

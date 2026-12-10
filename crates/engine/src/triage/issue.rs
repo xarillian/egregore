@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use egregore_domain::config::ProjectConfig;
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueTracker, LedgerStore, SentBackBy,
+    ClassificationRequest, ClassifierBackend, CommentAuthorKind, IssueId, IssueReadinessState, IssueTracker,
+    LedgerStore, SentBackBy,
 };
 pub use egregore_domain::triage::IssueTriageOutcome;
 use egregore_domain::triage::blocker_note::blocker_note;
@@ -20,7 +21,8 @@ use super::{VerdictRecord, record_verdict};
 ///
 /// # Errors
 ///
-/// Returns an error if config, classifiers, tracker queries, or classifier backends fail.
+/// Returns an error if config, classifiers, tracker queries, or classifier backends fail, or
+/// [`Error::Validation`] when the tracker reports the issue outside the triage stage. Nothing is written then.
 pub fn run_issue_triage(
     tracker: &dyn IssueTracker,
     classifier: Option<&dyn ClassifierBackend>,
@@ -31,6 +33,15 @@ pub fn run_issue_triage(
 ) -> Result<IssueTriageOutcome> {
     let config = ProjectConfig::load_from_repo(repo_path)?;
     let issue = tracker.get_issue(issue_id)?;
+    if let IssueReadinessState::OutsideTriageStage(description) = &issue.readiness_state {
+        tracker.comment_on_issue(
+            issue_id,
+            &format!("Issue triage did not judge this issue because it {description}. Its status was left as it is."),
+        )?;
+        return Err(Error::Validation(format!(
+            "{issue_id} {description}; triage only judges an issue in the triage stage, so it was not judged and its status was left as it is"
+        )));
+    }
 
     let mut reasons = check_issue(&issue);
     let mut held_classifiers = Vec::new();
@@ -85,7 +96,7 @@ pub fn run_issue_triage(
         )?;
         Ok(IssueTriageOutcome::Ready)
     } else {
-        tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, &reasons)?;
+        tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, &reasons, config.triage.on_fail)?;
         record_verdict(
             ledger,
             &VerdictRecord {

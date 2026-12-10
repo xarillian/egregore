@@ -416,11 +416,50 @@ impl Default for WorktreeConfig {
 pub struct TriageConfig {
     /// Names the GitHub Actions environment whose secrets the triage jobs read.
     pub environment: String,
+    /// What a failing issue verdict does to the issue.
+    pub on_fail: TriageOnFail,
 }
 
 impl Default for TriageConfig {
     fn default() -> Self {
-        Self { environment: DEFAULT_TRIAGE_ENVIRONMENT.to_owned() }
+        Self { environment: DEFAULT_TRIAGE_ENVIRONMENT.to_owned(), on_fail: TriageOnFail::default() }
+    }
+}
+
+/// What issue triage does to an issue it fails, from `[triage] on_fail`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriageOnFail {
+    /// Moves the issue back to the maintainer and comments the reasons.
+    #[default]
+    MoveAndComment,
+    /// Moves the issue back to the maintainer and writes the reasons to the daemon log alone.
+    Move,
+    /// Comments the reasons and leaves the issue's status where it is.
+    Comment,
+}
+
+impl TriageOnFail {
+    /// Returns whether a failed issue leaves its current stage.
+    #[must_use]
+    pub const fn moves(self) -> bool {
+        matches!(self, Self::MoveAndComment | Self::Move)
+    }
+
+    /// Returns whether a failed issue gets a feedback comment.
+    #[must_use]
+    pub const fn comments(self) -> bool {
+        matches!(self, Self::MoveAndComment | Self::Comment)
+    }
+
+    /// Returns the value as the manifest spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MoveAndComment => "move_and_comment",
+            Self::Move => "move",
+            Self::Comment => "comment",
+        }
     }
 }
 
@@ -559,6 +598,7 @@ struct RawWorktreeConfig {
 #[serde(deny_unknown_fields)]
 struct RawTriageConfig {
     environment: Option<String>,
+    on_fail: Option<TriageOnFail>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -812,8 +852,12 @@ fn parse_lint(raw: Option<RawLintConfig>) -> Result<LintConfig> {
 }
 
 fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
-    let Some(environment) = raw.and_then(|t| t.environment) else {
+    let Some(raw) = raw else {
         return Ok(TriageConfig::default());
+    };
+    let on_fail = raw.on_fail.unwrap_or_default();
+    let Some(environment) = raw.environment else {
+        return Ok(TriageConfig { on_fail, ..TriageConfig::default() });
     };
     // Sync writes the name into a double-quoted YAML string, so quotes, backslashes and newlines must not pass.
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
@@ -823,7 +867,7 @@ fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
                 .to_owned(),
         ));
     }
-    Ok(TriageConfig { environment })
+    Ok(TriageConfig { environment, on_fail })
 }
 
 fn parse_snags(raw: Option<RawSnagsConfig>) -> Result<SnagTarget> {
@@ -1092,6 +1136,26 @@ shared_target_dir = false
         assert_eq!(ProjectConfig::parse("").expect("empty manifest").triage.environment, "Triage");
         let named = ProjectConfig::parse("[triage]\nenvironment = \"Classifier Keys\"").expect("named environment");
         assert_eq!(named.triage.environment, "Classifier Keys");
+    }
+
+    #[test]
+    fn a_failing_issue_verdict_moves_and_comments_unless_the_manifest_says_otherwise() {
+        use super::TriageOnFail;
+        let on_fail = |manifest: &str| ProjectConfig::parse(manifest).expect("manifest").triage.on_fail;
+
+        assert_eq!(on_fail(""), TriageOnFail::MoveAndComment);
+        assert_eq!(on_fail("[triage]\nenvironment = \"Keys\""), TriageOnFail::MoveAndComment);
+        assert_eq!(on_fail("[triage]\non_fail = \"move_and_comment\""), TriageOnFail::MoveAndComment);
+        assert_eq!(on_fail("[triage]\non_fail = \"move\""), TriageOnFail::Move);
+        assert_eq!(on_fail("[triage]\non_fail = \"comment\""), TriageOnFail::Comment);
+    }
+
+    #[test]
+    fn an_unknown_on_fail_value_is_refused_naming_the_accepted_ones() {
+        let err = ProjectConfig::parse("[triage]\non_fail = \"send_back\"").expect_err("unknown value");
+
+        let message = err.to_string();
+        assert!(message.contains("move_and_comment") && message.contains("comment"), "{message}");
     }
 
     #[test]

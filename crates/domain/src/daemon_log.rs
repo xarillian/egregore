@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::config::MergeMethod;
+use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{CommentBatch, SkipReason};
 use crate::daemon::conflict_handover::ConflictRepair;
@@ -203,6 +203,7 @@ pub enum DaemonEvent<'a> {
         repo: &'a RepoId,
         issue_id: &'a IssueId,
         outcome: &'a IssueTriageOutcome,
+        on_fail: TriageOnFail,
     },
     IssueWaiting {
         repo: &'a RepoId,
@@ -543,7 +544,9 @@ impl DaemonEvent<'_> {
             Self::IssueMoved { repo, issue_id, pr_number, cause, transition } => {
                 describe_move(&issue_ref(repo, issue_id), *pr_number, *cause, transition)
             }
-            Self::IssueTriaged { repo, issue_id, outcome } => describe_triage(&issue_ref(repo, issue_id), outcome),
+            Self::IssueTriaged { repo, issue_id, outcome, on_fail } => {
+                describe_triage(&issue_ref(repo, issue_id), outcome, *on_fail)
+            }
             Self::IssueWaiting { repo, issue_id, title, reason } => {
                 format!("Waiting: {} \"{title}\": {reason}.", issue_ref(repo, issue_id))
             }
@@ -775,11 +778,16 @@ fn describe_move(issue: &str, pr_number: u64, cause: PullRequestEvent, transitio
     }
 }
 
-fn describe_triage(issue: &str, outcome: &IssueTriageOutcome) -> String {
+fn describe_triage(issue: &str, outcome: &IssueTriageOutcome, on_fail: TriageOnFail) -> String {
     match outcome {
         IssueTriageOutcome::Ready => format!("Issue triage passed {issue}."),
         IssueTriageOutcome::NotReady(reasons) => {
-            format!("Issue triage sent {issue} back to the maintainer: {}.", one_line(&reasons.join("; ")))
+            let reasons = one_line(&reasons.join("; "));
+            if on_fail.moves() {
+                format!("Issue triage sent {issue} back to the maintainer: {reasons}.")
+            } else {
+                format!("Issue triage held {issue} where it is and commented: {reasons}.")
+            }
         }
     }
 }
@@ -906,7 +914,7 @@ mod tests {
     use std::path::Path;
 
     use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep};
-    use crate::config::MergeMethod;
+    use crate::config::{MergeMethod, TriageOnFail};
     use crate::daemon::WaitReason;
     use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
     use crate::daemon::conflict_handover::ConflictRepair;
@@ -1659,13 +1667,21 @@ mod tests {
     #[test]
     fn a_triaged_issue_names_whether_it_passed_or_each_reason_it_went_back() {
         let app = repo("acme/app");
-        let triaged =
-            |outcome| describe(&DaemonEvent::IssueTriaged { repo: &app, issue_id: &IssueId::GitHub(53), outcome });
+        let triaged = |outcome, on_fail| {
+            describe(&DaemonEvent::IssueTriaged { repo: &app, issue_id: &IssueId::GitHub(53), outcome, on_fail })
+        };
+        let failed = IssueTriageOutcome::NotReady(vec!["No acceptance criteria.".to_owned(), "Too broad".to_owned()]);
 
-        assert_eq!(triaged(&IssueTriageOutcome::Ready), "Issue triage passed acme/app#53.");
+        assert_eq!(triaged(&IssueTriageOutcome::Ready, TriageOnFail::default()), "Issue triage passed acme/app#53.");
+        for on_fail in [TriageOnFail::MoveAndComment, TriageOnFail::Move] {
+            assert_eq!(
+                triaged(&failed, on_fail),
+                "Issue triage sent acme/app#53 back to the maintainer: No acceptance criteria.; Too broad."
+            );
+        }
         assert_eq!(
-            triaged(&IssueTriageOutcome::NotReady(vec!["No acceptance criteria.".to_owned(), "Too broad".to_owned()])),
-            "Issue triage sent acme/app#53 back to the maintainer: No acceptance criteria.; Too broad."
+            triaged(&failed, TriageOnFail::Comment),
+            "Issue triage held acme/app#53 where it is and commented: No acceptance criteria.; Too broad."
         );
     }
 

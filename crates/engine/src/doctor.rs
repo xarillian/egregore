@@ -82,6 +82,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.push(check_pickup(cfg));
+            findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
             findings.extend(check_tracker_maintainer(&cfg.tracker));
             findings.extend(check_agent_environments(repo_path, &cfg.agents));
         }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::{ForgeConfig, MergeMethod};
+use egregore_domain::config::{ForgeConfig, MergeMethod, TriageOnFail};
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
@@ -270,7 +270,10 @@ impl IssueTracker for GitLabAdapter {
         let readiness_state = if raw.labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
             IssueReadinessState::ReadyForTriage
         } else {
-            IssueReadinessState::Other(format!("does not carry the `{}` label", EgregoreLabel::Triage.name()))
+            IssueReadinessState::OutsideTriageStage(format!(
+                "does not carry the `{}` label",
+                EgregoreLabel::Triage.name()
+            ))
         };
 
         let issue_type = infer_issue_type(&raw.labels, raw.issue_type.as_deref());
@@ -383,24 +386,38 @@ impl IssueTracker for GitLabAdapter {
         }
     }
 
-    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String]) -> Result<()> {
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
         let iid = Self::require_gitlab_iid(id)?;
-        self.update_issue_labels(
-            iid,
-            &[EgregoreLabel::UnderSpecified.name()],
-            &[EgregoreLabel::Triage.name(), EgregoreLabel::InProgress.name()],
-        )?;
+        if on_fail.moves() {
+            self.update_issue_labels(
+                iid,
+                &[EgregoreLabel::UnderSpecified.name()],
+                &[EgregoreLabel::Triage.name(), EgregoreLabel::InProgress.name()],
+            )?;
+        }
+        if !on_fail.comments() {
+            return Ok(());
+        }
 
         let mut body = String::from(FEEDBACK_MARKER);
         body.push_str(&format!(
-            "\n{} moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`:\n",
-            by.name()
+            "\n{} {}",
+            by.name(),
+            if on_fail.moves() {
+                "moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`:\n"
+            } else {
+                "left this issue's labels as they are. Address these and re-apply `egregore:triage`:\n"
+            }
         ));
         for reason in reasons {
             body.push_str("\n- ");
             body.push_str(reason);
         }
         self.upsert_feedback_note(iid, &body)
+    }
+
+    fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
+        self.post_note(Self::require_gitlab_iid(id)?, body)
     }
 
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
