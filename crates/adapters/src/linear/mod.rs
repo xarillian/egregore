@@ -1,5 +1,7 @@
 //! Linear GraphQL adapter implementing [`IssueTracker`] for work and Linear-backed repositories.
 
+mod pickup;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,10 +10,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use egregore_domain::config::{AssigneeFilter, LinearStates, TrackerConfig};
+use egregore_domain::config::{LinearStates, TrackerConfig};
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, LabelSpec, Priority};
+use egregore_domain::pickup::PickupFilter;
 use egregore_domain::ports::{
     ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
     IssueTransition, RepoId, SentBackBy, TrackerIssue,
@@ -63,7 +66,7 @@ pub struct LinearAdapter {
     graphql_url: String,
     team_key: Option<String>,
     project: Option<String>,
-    assignee: AssigneeFilter,
+    pickup: PickupFilter,
     maintainer: Option<String>,
     states: LinearStates,
     oauth_cache_path: Option<PathBuf>,
@@ -78,7 +81,7 @@ impl fmt::Debug for LinearAdapter {
             .field("graphql_url", &self.graphql_url)
             .field("team_key", &self.team_key)
             .field("project", &self.project)
-            .field("assignee", &self.assignee)
+            .field("pickup", &self.pickup)
             .field("maintainer", &self.maintainer)
             .field("states", &self.states)
             .field("oauth_cache_path", &self.oauth_cache_path)
@@ -112,7 +115,7 @@ impl LinearAdapter {
             graphql_url: graphql_url.into(),
             team_key: None,
             project: None,
-            assignee: AssigneeFilter::Any,
+            pickup: PickupFilter::default(),
             maintainer: None,
             states,
             oauth_cache_path: None,
@@ -121,13 +124,20 @@ impl LinearAdapter {
         }
     }
 
-    /// Scopes the adapter to the team, project, assignee filter, and maintainer that `[tracker]` names.
+    /// Scopes the adapter to the team and maintainer that `[tracker]` names.
     #[must_use]
     pub fn with_tracker(mut self, tracker: &TrackerConfig) -> Self {
         self.team_key.clone_from(&tracker.team_key);
-        self.project.clone_from(&tracker.project);
-        self.assignee = tracker.assignee;
         self.maintainer.clone_from(&tracker.maintainer);
+        self
+    }
+
+    /// Lists unclaimed issues only when they pass `pickup`, and files new issues into its project, so the daemon picks
+    /// up from the project it files into.
+    #[must_use]
+    pub fn with_pickup(mut self, pickup: PickupFilter) -> Self {
+        self.project = pickup.project().map(str::to_owned);
+        self.pickup = pickup;
         self
     }
 
@@ -152,7 +162,7 @@ impl LinearAdapter {
         self
     }
 
-    /// Sets the Linear project, by name, that listed issues come from and created issues join.
+    /// Sets the Linear project, by name, that created issues join. Listing follows the pickup filter's project.
     #[must_use]
     pub fn with_project(mut self, project: Option<String>) -> Self {
         self.project = project;
@@ -382,10 +392,10 @@ impl LinearAdapter {
 
     /// Returns the viewer that a passing triage assigns, or none when the filter or an existing assignee says to leave it.
     fn assignee_on_ready(&self, raw: &RawLinearIssue) -> Result<Option<String>> {
-        match (self.assignee, &raw.assignee) {
-            (AssigneeFilter::ViewerOrNull, None) => self.viewer_id().map(Some),
-            (AssigneeFilter::ViewerOrNull, Some(_)) | (AssigneeFilter::Any, _) => Ok(None),
+        if self.pickup.assigns_viewer_on_ready() && raw.assignee.is_none() {
+            return self.viewer_id().map(Some);
         }
+        Ok(None)
     }
 
     fn viewer_id(&self) -> Result<String> {
@@ -393,27 +403,15 @@ impl LinearAdapter {
         Ok(data.viewer.id)
     }
 
-    /// Builds the `IssueFilter` for the team's staged issues, narrowed by the configured project and assignee.
+    /// Builds the `IssueFilter` for the team's staged issues: every claimed one, and the unclaimed ones that pass the
+    /// pickup filter.
     fn open_issues_filter(&self, team_key: &str) -> Result<serde_json::Value> {
-        let states = [
-            self.states.triage.as_str(),
-            self.states.not_ready.as_str(),
-            self.states.ready.as_str(),
-            self.states.claimed.as_str(),
-        ];
-        let mut filter = serde_json::Map::new();
-        filter.insert("team".to_owned(), serde_json::json!({ "key": { "eq": team_key } }));
-        filter.insert("state".to_owned(), serde_json::json!({ "name": { "in": states } }));
-        if let Some(name) = &self.project {
-            filter.insert("project".to_owned(), serde_json::json!({ "id": { "eq": self.project_id(name)? } }));
-        }
-        if self.assignee == AssigneeFilter::ViewerOrNull {
-            filter.insert(
-                "or".to_owned(),
-                serde_json::json!([{ "assignee": { "null": true } }, { "assignee": { "isMe": { "eq": true } } }]),
-            );
-        }
-        Ok(filter.into())
+        let states = pickup::ListedStates {
+            unclaimed: [self.states.triage.as_str(), self.states.not_ready.as_str(), self.states.ready.as_str()],
+            claimed: self.states.claimed.as_str(),
+        };
+        let project_id = self.pickup.project().map(|name| self.project_id(name)).transpose()?;
+        pickup::open_issues_filter(&self.pickup, team_key, &states, self.maintainer.as_deref(), project_id.as_deref())
     }
 
     fn graphql<Resp: for<'de> Deserialize<'de>>(&self, query: &str, variables: &serde_json::Value) -> Result<Resp> {
@@ -719,13 +717,8 @@ impl IssueTracker for LinearAdapter {
             .ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))?;
 
         let project_id = self.project.as_deref().map(|name| self.project_id(name)).transpose()?;
-        let priority = match draft.priority {
-            Priority::P0 => 1,
-            Priority::P1 => 2,
-            Priority::P2 => 3,
-            Priority::P3 => 4,
-            Priority::Unset => 0,
-        };
+        // Linear's 0 means no priority.
+        let priority = pickup::linear_priority(draft.priority).unwrap_or(0);
         let mutation = r"
             mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String) {
               issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId}) {

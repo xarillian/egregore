@@ -10,6 +10,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
 use egregore_domain::issue_status::IssueStatus;
+use egregore_domain::pickup::MISSING_PICKUP;
 use egregore_domain::ports::CodeForge;
 use egregore_domain::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
@@ -66,6 +67,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_size_limit(&cfg.review));
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
+            findings.push(check_pickup(cfg));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -88,6 +90,15 @@ fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
         .max_diff_lines
         .map_or_else(|| "off (max_diff_lines = 0)".to_owned(), |lines| format!("{lines} code lines"));
     DoctorFinding::pass("size-limit", detail)
+}
+
+/// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore run` then refuses the
+/// project.
+fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
+    match &config.pickup {
+        Some(filter) => DoctorFinding::pass("pickup", filter.to_string()),
+        None => DoctorFinding::fail("pickup", MISSING_PICKUP),
+    }
 }
 
 fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {

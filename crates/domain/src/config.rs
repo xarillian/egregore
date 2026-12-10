@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::pickup::{PickupFilter, RawPickupConfig};
 use crate::ports::{RepoId, Stage};
 
 const DEFAULT_BRANCH: &str = "main";
@@ -242,25 +243,11 @@ impl Default for LinearStates {
     }
 }
 
-/// Whose Linear issues egregore picks up, from `[tracker] assignee`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AssigneeFilter {
-    /// Picks up every issue whoever it is assigned to.
-    #[default]
-    Any,
-    /// Picks up issues assigned to Linear's viewer, the user the credentials belong to, or to nobody.
-    ViewerOrNull,
-}
-
 /// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackerConfig {
     pub kind: TrackerKind,
     pub team_key: Option<String>,
-    /// Names the one Linear project whose issues egregore lists and files into.
-    pub project: Option<String>,
-    pub assignee: AssigneeFilter,
     /// Maintainer account name, email, or login on trackers where `repo.owner` does not identify the maintainer
     /// (such as Linear workspaces or GitLab groups). Defaults to `repo.owner` when omitted.
     pub maintainer: Option<String>,
@@ -440,6 +427,8 @@ pub struct ProjectConfig {
     pub triage: TriageConfig,
     pub snags: SnagTarget,
     pub spec: SpecConfig,
+    /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
+    pub pickup: Option<PickupFilter>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -458,6 +447,7 @@ struct RawProjectConfig {
     triage: Option<RawTriageConfig>,
     snags: Option<RawSnagsConfig>,
     spec: Option<RawSpecConfig>,
+    pickup: Option<RawPickupConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -478,8 +468,10 @@ struct RawTrackerConfig {
     not_ready_state: Option<String>,
     closed_state: Option<String>,
     states: Option<RawLinearStates>,
-    project: Option<String>,
-    assignee: Option<AssigneeFilter>,
+    /// Read only so that the removed key fails naming `[pickup] project`, its replacement.
+    project: Option<toml::Value>,
+    /// Read only so that the removed key fails naming `[pickup] assignee`, its replacement.
+    assignee: Option<toml::Value>,
     maintainer: Option<String>,
 }
 
@@ -611,6 +603,7 @@ impl ProjectConfig {
         let triage = parse_triage(raw.triage)?;
         let snags = parse_snags(raw.snags)?;
         let spec = SpecConfig { enabled: raw.spec.and_then(|s| s.enabled).unwrap_or(false) };
+        let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind)).transpose()?;
 
         Ok(Self {
             default_branch,
@@ -626,7 +619,15 @@ impl ProjectConfig {
             triage,
             snags,
             spec,
+            pickup,
         })
+    }
+
+    /// Returns the `[pickup]` filter, or the default (the credentials' user, the maintainer, or nobody) when the
+    /// manifest has none, so commands other than `run` still leave other people's issues alone.
+    #[must_use]
+    pub fn pickup_filter(&self) -> PickupFilter {
+        self.pickup.clone().unwrap_or_default()
     }
 }
 
@@ -653,12 +654,17 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
     if kind == TrackerKind::Linear && team_key.is_none() {
         return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
     }
-    if kind != TrackerKind::Linear && (t.project.is_some() || t.assignee.is_some()) {
+    if t.project.is_some() {
         return Err(Error::Config(
-            "tracker.project and tracker.assignee apply only when tracker.kind = \"linear\"".to_owned(),
+            "tracker.project was removed: set [pickup] project instead, or on GitLab [pickup] labels or raw".to_owned(),
         ));
     }
-    let project = trimmed_name(t.project, "tracker.project")?;
+    if t.assignee.is_some() {
+        return Err(Error::Config(
+            "tracker.assignee was removed: set [pickup] assignee (\"@daemon\", \"@none\", or a user) instead"
+                .to_owned(),
+        ));
+    }
     let maintainer = trimmed_name(t.maintainer, "tracker.maintainer")?;
     let nested = t.states.unwrap_or_default();
     let states = LinearStates {
@@ -681,7 +687,7 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         ));
     }
 
-    Ok(TrackerConfig { kind, team_key, project, assignee: t.assignee.unwrap_or_default(), maintainer, states })
+    Ok(TrackerConfig { kind, team_key, maintainer, states })
 }
 
 fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &str, name: &str) -> Result<String> {
@@ -847,10 +853,11 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::{
-        AssigneeFilter, AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback,
-        MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
+        AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback, MergeMethod,
+        ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, TrackerKind,
     };
     use crate::error::Error;
+    use crate::pickup::PickupFilter;
     use crate::ports::{RepoId, Stage};
 
     #[test]
@@ -1144,49 +1151,40 @@ shared_target_dir = false
     }
 
     #[test]
-    fn linear_tracker_without_project_or_assignee_lists_the_whole_team() {
-        let tracker = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker;
+    fn a_removed_tracker_project_or_assignee_fails_naming_its_pickup_replacement() {
+        for kind in ["github", "linear"] {
+            let tracker = format!("[tracker]\nkind = \"{kind}\"\nteam_key = \"OPS\"\n");
 
-        assert_eq!(tracker.project, None);
-        assert_eq!(tracker.assignee, AssigneeFilter::Any);
-    }
+            let project = ProjectConfig::parse(&format!("{tracker}project = \"X\"")).expect_err("project");
+            let assignee = ProjectConfig::parse(&format!("{tracker}assignee = \"viewer\"")).expect_err("assignee");
 
-    #[test]
-    fn linear_tracker_reads_a_trimmed_project_and_an_assignee_filter() {
-        let manifest =
-            "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nproject = \" Factory \"\nassignee = \"viewer_or_null\"";
-
-        let tracker = ProjectConfig::parse(manifest).expect("scoped linear").tracker;
-
-        assert_eq!(tracker.project.as_deref(), Some("Factory"));
-        assert_eq!(tracker.assignee, AssigneeFilter::ViewerOrNull);
-    }
-
-    #[test]
-    fn linear_tracker_accepts_any_as_an_explicit_assignee() {
-        let manifest = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nassignee = \"any\"";
-
-        assert_eq!(ProjectConfig::parse(manifest).expect("any").tracker.assignee, AssigneeFilter::Any);
-    }
-
-    #[test]
-    fn linear_tracker_refuses_a_blank_project_or_an_unknown_assignee() {
-        let linear = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
-
-        assert!(ProjectConfig::parse(&format!("{linear}project = \"\"")).is_err());
-        assert!(ProjectConfig::parse(&format!("{linear}project = \"  \"")).is_err());
-        assert!(ProjectConfig::parse(&format!("{linear}assignee = \"viewer\"")).is_err());
-        assert!(ProjectConfig::parse(&format!("{linear}assignee = \"nobody\"")).is_err());
-    }
-
-    #[test]
-    fn project_and_assignee_apply_only_to_a_linear_tracker() {
-        for kind in ["github", "gitlab"] {
-            let tracker = format!("[tracker]\nkind = \"{kind}\"\n");
-            assert!(ProjectConfig::parse(&format!("{tracker}project = \"Factory\"")).is_err(), "{kind} project");
-            assert!(ProjectConfig::parse(&format!("{tracker}assignee = \"any\"")).is_err(), "{kind} assignee");
+            assert!(project.to_string().contains("[pickup] project"), "{kind}: {project}");
+            assert!(assignee.to_string().contains("[pickup] assignee"), "{kind}: {assignee}");
         }
-        assert!(ProjectConfig::parse("[tracker]\nassignee = \"viewer_or_null\"").is_err(), "default github kind");
+    }
+
+    #[test]
+    fn a_manifest_without_pickup_parses_and_lists_by_the_default_filter() {
+        let config = ProjectConfig::parse("[tracker]\nkind = \"github\"").expect("no pickup");
+
+        assert_eq!(config.pickup, None);
+        assert_eq!(config.pickup_filter(), PickupFilter::default());
+    }
+
+    #[test]
+    fn a_pickup_section_is_the_filter_the_trackers_list_by() {
+        let config = ProjectConfig::parse("[pickup]\nlabels = [\"agent\"]").expect("pickup");
+
+        assert_eq!(config.pickup_filter().labels(), ["agent"]);
+    }
+
+    #[test]
+    fn pickup_is_checked_against_the_tracker_kind() {
+        let gitlab = "[tracker]\nkind = \"gitlab\"\n[pickup]\n";
+
+        let err = ProjectConfig::parse(&format!("{gitlab}status = [\"Doing\"]")).expect_err("gitlab status");
+
+        assert!(err.to_string().contains("pickup.status is not available on GitLab"), "{err}");
     }
 
     #[test]

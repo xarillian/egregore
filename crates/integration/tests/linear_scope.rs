@@ -1,4 +1,4 @@
-//! Checks which Linear issues egregore sees and assigns once `[tracker]` names a project or an assignee filter.
+//! Checks which Linear issues egregore sees and assigns once `[pickup]` names a project or assignees.
 
 mod support;
 
@@ -71,15 +71,16 @@ fn linear_server(
     })
 }
 
-/// Builds the adapter the way the CLI does, from the `[tracker]` table of `manifest`.
+/// Builds the adapter the way the CLI does, from the `[tracker]` and `[pickup]` tables of `manifest`.
 fn tracker_for(manifest: &str, server: &MockServer) -> Result<LinearAdapter> {
-    let tracker = ProjectConfig::parse(manifest)?.tracker;
+    let config = ProjectConfig::parse(manifest)?;
     Ok(LinearAdapter::with_graphql_url(
         LinearAuth::ApiKey("lin_key".to_owned()),
         &server.base_url,
-        tracker.states.clone(),
+        config.tracker.states.clone(),
     )
-    .with_tracker(&tracker))
+    .with_tracker(&config.tracker)
+    .with_pickup(config.pickup_filter()))
 }
 
 fn list(manifest: &str, server: &MockServer) -> Result<Vec<QueuedIssue>> {
@@ -102,12 +103,20 @@ fn listing_filter(server: &MockServer) -> Value {
     listings[0]["filter"].clone()
 }
 
-fn viewer_or_nobody() -> Value {
-    json!([{ "assignee": { "null": true } }, { "assignee": { "isMe": { "eq": true } } }])
+/// Returns the conditions the listing puts on unclaimed issues, after their states and assignees.
+fn unclaimed_conditions(filter: &Value) -> Vec<Value> {
+    filter["or"][1]["and"].as_array().map(|parts| parts[2..].to_vec()).unwrap_or_default()
 }
 
+fn unclaimed_assignees(filter: &Value) -> Value {
+    filter["or"][1]["and"][1]["or"].clone()
+}
+
+const VIEWER_OR_NOBODY: &str = "[pickup]\nassignee = [\"@daemon\", \"@none\"]\n";
+const IN_FACTORY: &str = "[pickup]\nproject = \"Factory\"\n";
+
 #[test]
-fn listing_without_project_or_assignee_asks_for_the_whole_team() {
+fn listing_without_pickup_asks_for_claimed_issues_and_unclaimed_ones_held_by_the_viewer_or_nobody() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
     let issues = list(LINEAR_TEAM, &linear).expect("listing");
@@ -115,29 +124,34 @@ fn listing_without_project_or_assignee_asks_for_the_whole_team() {
     assert_eq!(issues.len(), 1);
     let filter = listing_filter(&linear);
     assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
-    assert_eq!(filter["state"], json!({ "name": { "in": ["Queued", "Todo", "Agent Queue", "In Progress"] } }));
-    assert!(filter.get("project").is_none() && filter.get("or").is_none(), "{filter}");
+    assert_eq!(filter["or"][0], json!({ "state": { "name": { "in": ["In Progress"] } } }));
+    assert_eq!(filter["or"][1]["and"][0], json!({ "state": { "name": { "in": ["Queued", "Todo", "Agent Queue"] } } }));
+    assert_eq!(
+        unclaimed_assignees(&filter),
+        json!([{ "assignee": { "isMe": { "eq": true } } }, { "assignee": { "null": true } }]),
+        "no maintainer is set, so only the viewer or nobody"
+    );
+    assert!(unclaimed_conditions(&filter).is_empty(), "{filter}");
 }
 
 #[test]
 fn listing_with_a_project_asks_linear_for_that_projects_issues_only() {
     let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
 
-    let issues = list(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect("listing");
+    let issues = list(&format!("{LINEAR_TEAM}{IN_FACTORY}"), &linear).expect("listing");
 
     assert_eq!(issues.iter().map(|i| i.issue_id.clone()).collect::<Vec<_>>(), [IssueId::Linear("OPS-7".to_owned())]);
     assert_eq!(sent(&linear, "projects(filter"), [json!({ "name": "Factory" })]);
     let filter = listing_filter(&linear);
-    assert_eq!(filter["project"], json!({ "id": { "eq": "proj-factory" } }));
+    assert_eq!(unclaimed_conditions(&filter), [json!({ "project": { "id": { "eq": "proj-factory" } } })]);
     assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
-    assert!(filter.get("or").is_none(), "{filter}");
 }
 
 #[test]
 fn listing_a_project_linear_does_not_know_fails_naming_it() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
-    let err = list(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect_err("unknown");
+    let err = list(&format!("{LINEAR_TEAM}{IN_FACTORY}"), &linear).expect_err("unknown");
 
     assert!(err.to_string().contains("Linear project `Factory` was not found"), "{err}");
     assert!(sent(&linear, "issues(first").is_empty(), "never lists the team instead");
@@ -147,7 +161,7 @@ fn listing_a_project_linear_does_not_know_fails_naming_it() {
 fn listing_a_project_name_linear_holds_twice_fails_naming_it() {
     let linear = linear_server(&["proj-a", "proj-b"], OPEN_ISSUE, None).expect("linear mock");
 
-    let err = list(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect_err("ambiguous");
+    let err = list(&format!("{LINEAR_TEAM}{IN_FACTORY}"), &linear).expect_err("ambiguous");
 
     assert!(err.to_string().contains("more than one project named `Factory`"), "{err}");
     assert!(sent(&linear, "issues(first").is_empty(), "never lists the team instead");
@@ -157,24 +171,29 @@ fn listing_a_project_name_linear_holds_twice_fails_naming_it() {
 fn listing_for_the_viewer_or_nobody_leaves_out_other_assignees() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
-    list(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("listing");
+    list(&format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}"), &linear).expect("listing");
 
     let filter = listing_filter(&linear);
-    assert_eq!(filter["or"], viewer_or_nobody());
-    assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
-    assert!(filter.get("project").is_none(), "{filter}");
+    assert_eq!(
+        unclaimed_assignees(&filter),
+        json!([{ "assignee": { "isMe": { "eq": true } } }, { "assignee": { "null": true } }])
+    );
+    assert!(unclaimed_conditions(&filter).is_empty(), "{filter}");
 }
 
 #[test]
 fn listing_with_both_asks_for_the_projects_issues_held_by_the_viewer_or_nobody() {
     let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
-    let manifest = format!("{LINEAR_TEAM}project = \"Factory\"\nassignee = \"viewer_or_null\"");
+    let manifest = format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}project = \"Factory\"");
 
     list(&manifest, &linear).expect("listing");
 
     let filter = listing_filter(&linear);
-    assert_eq!(filter["project"], json!({ "id": { "eq": "proj-factory" } }));
-    assert_eq!(filter["or"], viewer_or_nobody());
+    assert_eq!(unclaimed_conditions(&filter), [json!({ "project": { "id": { "eq": "proj-factory" } } })]);
+    assert_eq!(
+        unclaimed_assignees(&filter),
+        json!([{ "assignee": { "isMe": { "eq": true } } }, { "assignee": { "null": true } }])
+    );
 }
 
 /// Triages OPS-7 in a checkout whose manifest is `manifest`, with a model that finds every issue bounded.
@@ -191,7 +210,7 @@ fn triage(manifest: &str, linear: &MockServer) -> std::result::Result<IssueTriag
 fn passing_triage_assigns_an_unassigned_issue_to_the_viewer_in_the_ready_move() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
-    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("triage");
+    let outcome = triage(&format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}"), &linear).expect("triage");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     let updates = sent(&linear, "issueUpdate");
@@ -205,7 +224,7 @@ fn passing_triage_assigns_an_unassigned_issue_to_the_viewer_in_the_ready_move() 
 fn passing_triage_leaves_an_assigned_issue_with_its_assignee() {
     let linear = linear_server(&[], OPEN_ISSUE, Some("user-someone")).expect("linear mock");
 
-    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("triage");
+    let outcome = triage(&format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}"), &linear).expect("triage");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
@@ -216,7 +235,7 @@ fn passing_triage_leaves_an_assigned_issue_with_its_assignee() {
 fn failing_triage_assigns_nobody() {
     let linear = linear_server(&[], UNSETTLED_ISSUE, None).expect("linear mock");
 
-    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"viewer_or_null\""), &linear).expect("triage");
+    let outcome = triage(&format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}"), &linear).expect("triage");
 
     assert!(matches!(outcome, IssueTriageOutcome::NotReady(_)), "{outcome:?}");
     assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-todo" } })]);
@@ -224,10 +243,10 @@ fn failing_triage_assigns_nobody() {
 }
 
 #[test]
-fn passing_triage_assigns_nobody_when_any_assignee_is_fair_game() {
+fn passing_triage_assigns_nobody_when_the_manifest_leaves_the_assignees_to_the_default() {
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
-    let outcome = triage(&format!("{LINEAR_TEAM}assignee = \"any\""), &linear).expect("triage");
+    let outcome = triage(&format!("{LINEAR_TEAM}[pickup]\nlabels = [\"agent\"]\n"), &linear).expect("triage");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
@@ -238,8 +257,7 @@ fn passing_triage_assigns_nobody_when_any_assignee_is_fair_game() {
 fn triage_reads_a_named_issue_outside_the_configured_project() {
     let linear = linear_server(&[], OPEN_ISSUE, Some("user-someone")).expect("linear mock");
 
-    let outcome =
-        triage(&format!("{LINEAR_TEAM}project = \"Factory\"\nassignee = \"viewer_or_null\""), &linear).expect("triage");
+    let outcome = triage(&format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}project = \"Factory\""), &linear).expect("triage");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert!(sent(&linear, "projects(filter").is_empty(), "triage never filters by project");
@@ -248,7 +266,7 @@ fn triage_reads_a_named_issue_outside_the_configured_project() {
 #[test]
 fn issues_filed_on_the_tracker_join_its_configured_project() {
     let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
-    let tracker = tracker_for(&format!("{LINEAR_TEAM}project = \"Factory\""), &linear).expect("tracker");
+    let tracker = tracker_for(&format!("{LINEAR_TEAM}{IN_FACTORY}"), &linear).expect("tracker");
     let snag = SnagInput {
         kind: SnagKind::Repair,
         repo: "acme/billing".into(),

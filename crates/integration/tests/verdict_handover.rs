@@ -172,7 +172,7 @@ esac
 }
 
 fn github_with_pull_request_106(status: TriageStatus) -> std::io::Result<MockServer> {
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,

@@ -63,7 +63,7 @@ fn position(requests: &[RecordedRequest], method: &str, path: &str) -> Option<us
 
 #[test]
 fn a_github_issue_is_commented_on_labelled_duplicate_and_closed_as_completed_in_that_order() {
-    let github = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+    let github = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("POST", "/repos/acme/app/issues/21/comments" | "/repos/acme/app/issues/21/labels") => (201, "{}".to_owned()),
         ("PATCH", "/repos/acme/app/issues/21") => (200, "{}".to_owned()),
         _ => (404, "{}".to_owned()),
@@ -126,7 +126,7 @@ fn linear_mock(
     labels: serde_json::Value,
     label_create: serde_json::Value,
 ) -> std::io::Result<MockServer> {
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         let data = if req.body.contains("commentCreate") {
             serde_json::json!({ "commentCreate": { "success": true } })
         } else if req.body.contains("issueLabelCreate") {
@@ -262,7 +262,7 @@ fn a_label_linear_refuses_to_create_leaves_no_comment_on_the_issue() {
 
 #[test]
 fn an_unclaimed_issue_or_an_empty_comment_is_refused_before_the_tracker_is_touched() {
-    let github = MockServer::start(|_req| (500, "{}".to_owned())).expect("github mock");
+    let github = MockServer::github(|_req| (500, "{}".to_owned())).expect("github mock");
     let repo = RepoId::parse("acme/app").expect("repo");
     let tracker =
         GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
@@ -325,7 +325,7 @@ esac
 
 /// GitHub mock for `acme/app` where issue #21 is open and in progress until a PATCH closes it.
 fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServer> {
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         let is_closed = closed.load(Ordering::SeqCst);
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
@@ -385,7 +385,7 @@ fn fake_herdr(work: &TempRepo) -> HerdrAdapter {
 
 /// GitHub mock for `acme/app` with no open issues, where only branch `egregore/issue-32` has a pull request, merged.
 fn github_with_merged_issue_32() -> std::io::Result<MockServer> {
-    MockServer::start(|req| {
+    MockServer::github(|req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,

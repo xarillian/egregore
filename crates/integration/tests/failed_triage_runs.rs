@@ -199,7 +199,7 @@ fn review_triage_status(run_url: &str, at: &str) -> serde_json::Value {
 }
 
 fn github_with(listed: Arc<Listed>) -> std::io::Result<MockServer> {
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,

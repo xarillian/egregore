@@ -37,6 +37,7 @@ use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_li
 use egregore_domain::error::{Error, Result};
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 use egregore_domain::labels::Priority;
+use egregore_domain::pickup::MISSING_PICKUP;
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, DecisionReplyReader, IssueDraft, IssueId, IssueTracker, LedgerStore,
     PullRequestDraft, RepoId,
@@ -1005,16 +1006,48 @@ pub(crate) fn load_daemon_config(config_path: Option<&Path>) -> Result<DaemonCon
 }
 
 fn open_projects(entries: &[ProjectEntry], daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
+    connect_projects(load_projects(entries)?, daemon_cfg)
+}
+
+/// A project's manifest, read before any adapter is built.
+struct LoadedProject {
+    repo: RepoId,
+    path: PathBuf,
+    config: ProjectConfig,
+}
+
+fn load_projects(entries: &[ProjectEntry]) -> Result<Vec<LoadedProject>> {
+    entries
+        .iter()
+        .map(|entry| {
+            Ok(LoadedProject {
+                repo: RepoId::parse(&entry.repo)?,
+                path: entry.path.clone(),
+                config: ProjectConfig::load_from_repo(&entry.path)?,
+            })
+        })
+        .collect()
+}
+
+fn connect_projects(loaded: Vec<LoadedProject>, daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
     let github_auth = daemon_cfg.github_app.as_ref().map(|cfg| resolve_github_auth(Some(cfg))).transpose()?;
-    let mut owned = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let repo = RepoId::parse(&entry.repo)?;
-        let proj_cfg = ProjectConfig::load_from_repo(&entry.path)?;
-        let forge = build_forge_with_auth(&repo, &proj_cfg, github_auth.as_ref())?;
-        let tracker = build_tracker_with_auth(&repo, &proj_cfg, github_auth.as_ref())?;
-        owned.push(OwnedProject { repo, path: entry.path.clone(), config: proj_cfg, forge, tracker });
+    loaded
+        .into_iter()
+        .map(|LoadedProject { repo, path, config }| {
+            let forge = build_forge_with_auth(&repo, &config, github_auth.as_ref())?;
+            let tracker = build_tracker_with_auth(&repo, &config, github_auth.as_ref())?;
+            Ok(OwnedProject { repo, path, config, forge, tracker })
+        })
+        .collect()
+}
+
+/// Refuses the run when any project's manifest has no `[pickup]` section, before credentials are read or a project is
+/// touched.
+fn require_pickup_sections(loaded: &[LoadedProject]) -> Result<()> {
+    match loaded.iter().find(|project| project.config.pickup.is_none()) {
+        Some(project) => Err(Error::Config(format!("{}: {MISSING_PICKUP}", project.repo))),
+        None => Ok(()),
     }
-    Ok(owned)
 }
 
 pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
@@ -1077,7 +1110,9 @@ pub(crate) fn handle_run(
     ledger_path: Option<&Path>,
 ) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
-    let owned = open_projects(&chosen_projects(&daemon_cfg, scope)?, &daemon_cfg)?;
+    let loaded = load_projects(&chosen_projects(&daemon_cfg, scope)?)?;
+    require_pickup_sections(&loaded)?;
+    let owned = connect_projects(loaded, &daemon_cfg)?;
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
@@ -1178,7 +1213,8 @@ pub(crate) fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<
     match config.tracker.kind {
         TrackerKind::GitHub => {
             let machine = load_optional_daemon_config(None).ok().flatten();
-            Ok(Box::new(github_adapter(repo_id, machine.as_ref())?))
+            let github = github_adapter(repo_id, machine.as_ref())?;
+            Ok(Box::new(github_tracker(github, repo_id, config)))
         }
         TrackerKind::GitLab | TrackerKind::Linear => build_tracker_with_auth(repo_id, config, None),
     }
@@ -1195,17 +1231,22 @@ fn build_tracker_with_auth(
                 Some(auth) => auth.clone(),
                 None => resolve_github_auth(None)?,
             };
-            Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth)))
+            Ok(Box::new(github_tracker(GitHubAdapter::with_auth(repo_id.clone(), auth), repo_id, config)))
         }
         TrackerKind::GitLab => {
-            Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?)))
+            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?);
+            Ok(Box::new(gitlab.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))))
         }
-        TrackerKind::Linear => build_linear_tracker(&config.tracker),
+        TrackerKind::Linear => build_linear_tracker(config),
     }
 }
 
-fn build_linear_tracker(tracker: &TrackerConfig) -> Result<Box<dyn IssueTracker>> {
-    Ok(Box::new(linear_adapter(tracker)?))
+fn github_tracker(github: GitHubAdapter, repo_id: &RepoId, config: &ProjectConfig) -> GitHubAdapter {
+    github.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))
+}
+
+fn build_linear_tracker(config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
+    Ok(Box::new(linear_adapter(&config.tracker)?.with_pickup(config.pickup_filter())))
 }
 
 fn linear_adapter(tracker: &TrackerConfig) -> Result<LinearAdapter> {

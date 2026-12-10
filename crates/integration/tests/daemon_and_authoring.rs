@@ -34,7 +34,7 @@ use support::{
 #[test]
 fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
     let github_server =
-        MockServer::start(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
             .expect("mock");
     let forge = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
@@ -81,7 +81,7 @@ fn create_pr_gates_on_pre_pr_rules_before_calling_github() {
 #[test]
 fn create_pr_opens_a_pull_request_whose_lint_fails_returning_the_advisory() {
     let github_server =
-        MockServer::start(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
+        MockServer::github(|_req| (201, r#"{"number":9,"html_url":"https://github.com/x/y/pull/9"}"#.to_owned()))
             .expect("mock");
     let forge = GitHubAdapter::with_urls(
         RepoId::parse("xarillian/egregore").expect("repo"),
@@ -165,7 +165,7 @@ esac
 "#;
     create_executable_script(&work_green.path, "fake_hc.sh", hc_script).expect("write fake_hc");
 
-    let github_server = MockServer::start(|req| {
+    let github_server = MockServer::github(|req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }
@@ -466,7 +466,7 @@ fn linear_pass(
         "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) echo '{\"terminals\":[{\"address\":\"t3\",\"name\":\"rdywk\",\"cwd\":\"/tmp/elsewhere\",\"state\":\"live\"}]}' ;;\n  get) echo '{\"address\":\"t5q\",\"parent\":null,\"status\":{\"state\":\"working\",\"msg\":\"active\"},\"labels\":{}}' ;;\nesac\n",
     )?;
 
-    let github_server = MockServer::start(|req| {
+    let github_server = MockServer::github(|req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/billing/actions/runs?branch=main&per_page=20") => (
             200,
@@ -616,7 +616,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
     work.init_git_with_base("main").expect("init base");
     create_executable_script(&work.path, "fake_hc.sh", "#!/usr/bin/env sh\necho '{\"terminals\":[]}'\n")
         .expect("fake hc");
-    let github_server = MockServer::start(|_req| (500, r#"{"message":"Server Error"}"#.to_owned())).expect("mock");
+    let github_server = MockServer::github(|_req| (500, r#"{"message":"Server Error"}"#.to_owned())).expect("mock");
     let daemon_cfg =
         DaemonConfig::parse(&format!("[[projects]]\nrepo = \"xarillian/green\"\npath = \"{}\"\n", work.path.display()))
             .expect("daemon cfg");

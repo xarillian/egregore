@@ -89,7 +89,7 @@ fn clean_up_merged_worktree(
     let manager = LocalWorktreeManager;
     let worktree = manager.open_or_reuse(&work.path, "main", "issue-131", "egregore/issue-131")?;
 
-    let server = MockServer::start(|req| {
+    let server = MockServer::github(|req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/xarillian/green/actions/runs?branch=main&per_page=20") => (
             200,

@@ -153,6 +153,40 @@ fn doctor_finding(check: &str, arrange: impl FnOnce(&TempRepo) -> io::Result<()>
     run_doctor(&repo.path, Err("offline")).into_iter().find(|f| f.check == check)
 }
 
+fn pickup_finding(manifest: &'static str) -> Option<DoctorFinding> {
+    doctor_finding("pickup", |repo| repo.write(".agents/egregore.toml", manifest))
+}
+
+#[test]
+fn doctor_fails_the_pickup_check_naming_the_section_a_manifest_lacks() {
+    let finding = pickup_finding("default_branch = \"main\"\n").expect("pickup finding");
+
+    assert_eq!(finding.status, CheckStatus::Fail);
+    assert!(finding.detail.contains("no [pickup] section"), "{}", finding.detail);
+}
+
+#[test]
+fn doctor_prints_the_pickup_filter_in_force() {
+    let finding = pickup_finding("[pickup]\nlabels = [\"agent\"]\n").expect("pickup finding");
+
+    assert_eq!(
+        (finding.status, finding.detail.as_str()),
+        (
+            CheckStatus::Pass,
+            "assignee @daemon (the account the daemon logs in as), @maintainer or nobody; labels all of [agent]; \
+             claimed issues stay listed"
+        )
+    );
+}
+
+#[test]
+fn doctor_passes_an_unfiltered_project_and_says_so() {
+    let finding = pickup_finding("[pickup]\nunfiltered = true\n").expect("pickup finding");
+
+    assert_eq!(finding.status, CheckStatus::Pass);
+    assert!(finding.detail.starts_with("unfiltered: every issue the tracker lists"), "{}", finding.detail);
+}
+
 #[test]
 fn doctor_reports_the_size_limit_and_passes_when_it_is_off() {
     let limited = doctor_finding("size-limit", |_| Ok(())).expect("size-limit finding");
