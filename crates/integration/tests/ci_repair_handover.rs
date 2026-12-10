@@ -154,7 +154,7 @@ esac
 }
 
 fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<MockServer> {
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,

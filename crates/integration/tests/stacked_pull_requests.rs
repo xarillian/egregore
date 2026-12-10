@@ -214,7 +214,7 @@ fn settles_once_across_a_restart<F: CodeForge + IssueTracker>(
 
 fn github_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
     let served = Arc::clone(stack);
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,
@@ -382,7 +382,7 @@ fn a_stacked_pull_request_settles_while_another_ones_base_cannot_be_read() -> Te
 
 #[test]
 fn github_reports_the_open_pull_request_for_a_branch_over_newer_closed_ones() -> TestResult {
-    let server = MockServer::start(|req| {
+    let server = MockServer::github(|req| {
         match req.path.as_str() {
         "/repos/acme/app/pulls?head=acme%3Areopened&state=all&per_page=10" => (
             200,

@@ -15,6 +15,7 @@ pub mod hooks;
 pub mod issue_status;
 pub mod labels;
 pub mod notify;
+pub mod pickup;
 pub mod ports;
 pub mod servitor;
 pub mod spec;

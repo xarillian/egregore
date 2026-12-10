@@ -40,7 +40,7 @@ struct Factory {
 
 impl Factory {
     fn new(prefix: &str, body: &'static str) -> TestResult<Self> {
-        let server = MockServer::start(move |req| github(req, body))?;
+        let server = MockServer::github(move |req| github(req, body))?;
         let (origin, work) = setup_repo(prefix)?;
         Ok(Self { work, _origin: origin, server })
     }

@@ -73,6 +73,60 @@ fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
     assert!(log.contains("Pass failed in ") && log.contains("Stopping."), "{log}");
 }
 
+/// Runs `egregore run --once` over one GitLab project `acme/billing` whose manifest holds `pickup` after its tables,
+/// returning stderr and whether the daemon logged a pass.
+fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
+    let dir = ScratchDir::new()?;
+    let project = dir.0.join("billing");
+    fs::create_dir_all(project.join(".agents"))?;
+    let manifest = format!(
+        "default_branch = \"main\"\n\n[forge]\nkind = \"gitlab\"\nhost = \"http://127.0.0.1:9\"\n\n\
+         [tracker]\nkind = \"gitlab\"\n\n{pickup}"
+    );
+    fs::write(project.join(".agents/egregore.toml"), manifest)?;
+    let config_path = dir.0.join("config.toml");
+    fs::write(&config_path, format!("[[projects]]\nrepo = \"acme/billing\"\npath = \"{}\"\n", project.display()))?;
+    let bin_dir = dir.0.join("bin");
+    fs::create_dir_all(&bin_dir)?;
+    let fake_hc = bin_dir.join("hc");
+    fs::write(&fake_hc, "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
+    make_executable(&fake_hc)?;
+    let state_dir = dir.0.join("state");
+
+    let output = isolated::egregore(&dir.0)
+        .args(["run", "--once", "--config"])
+        .arg(&config_path)
+        .arg("--ledger")
+        .arg(dir.0.join("ledger.db"))
+        .env("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()))
+        .env("GITLAB_TOKEN", "dummy")
+        .env("XDG_STATE_HOME", &state_dir)
+        .current_dir(&dir.0)
+        .stdin(Stdio::null())
+        .output()?;
+
+    let passed = state_dir.join("egregore/daemon.log").exists();
+    Ok((output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned(), passed))
+}
+
+#[test]
+fn run_once_refuses_a_project_without_a_pickup_section_before_any_pass() {
+    let (succeeded, stderr, passed) = run_billing("").expect("run egregore");
+
+    assert!(!succeeded);
+    assert!(stderr.contains("egregore run starts no project while any manifest lacks [pickup]"), "{stderr}");
+    assert!(stderr.contains("acme/billing: "), "{stderr}");
+    assert!(!passed, "the daemon logs no pass");
+}
+
+#[test]
+fn run_once_gets_past_the_gate_when_the_project_takes_every_issue() {
+    let (_succeeded, stderr, passed) = run_billing("[pickup]\nunfiltered = true\n").expect("run egregore");
+
+    assert!(!stderr.contains("[pickup]"), "{stderr}");
+    assert!(passed, "the daemon starts a pass");
+}
+
 #[test]
 fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     let dir = ScratchDir::new().expect("scratch");
@@ -80,7 +134,7 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     fs::create_dir_all(project.join(".agents")).expect("project dir");
     fs::write(
         project.join(".agents/egregore.toml"),
-        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nassignee = \"viewer\"\n",
+        "default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n\n[pickup]\nassignee = [\"@daemon\"]\n",
     )
     .expect("write manifest");
     let config_path = dir.0.join("config.toml");

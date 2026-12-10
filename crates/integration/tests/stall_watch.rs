@@ -170,7 +170,7 @@ impl Issue {
 /// status moves.
 fn github(issue: &Arc<Mutex<Issue>>) -> std::io::Result<MockServer> {
     let issue = Arc::clone(issue);
-    MockServer::start(move |req| {
+    MockServer::github(move |req| {
         let mut issue = issue.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(reply) = support::github_status_reply(req) {
             if let Some((_, status)) = support::github_status_moves(std::slice::from_ref(req)).pop() {

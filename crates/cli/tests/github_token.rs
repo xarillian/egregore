@@ -26,7 +26,7 @@ impl Scratch {
             fs::remove_dir_all(&path)?;
         }
         fs::create_dir_all(path.join(".agents"))?;
-        fs::write(path.join(".agents/egregore.toml"), "default_branch = \"main\"\n")?;
+        fs::write(path.join(".agents/egregore.toml"), "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
         fs::write(path.join("config.toml"), "")?;
         fs::write(path.join("body.md"), "Body.\n")?;
         Ok(Self { path })
@@ -38,6 +38,7 @@ impl Scratch {
         let path = support::gh_on_path(&self.path.join("fake-bin"), &script)?;
         let mut command = isolated::egregore(&self.path);
         command
+            .current_dir(&self.path)
             .args(args)
             .env("PATH", path)
             .env_remove("GH_TOKEN")

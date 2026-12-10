@@ -1,5 +1,6 @@
 //! Read-only factory status derived from the central resource mirrors without recording a pass.
 
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::reconciler::forecast_dispatch;
 use egregore_domain::daemon::slots::{HarnessSlots, RoleSlots, WaitingOn, harness_slots, role_slots, waiting_on};
 use egregore_domain::daemon::stall::{assess, format_duration, pull_request_state};
@@ -10,6 +11,7 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue};
 use egregore_domain::error::Result;
+use egregore_domain::ports::Stage;
 use egregore_domain::ports::{
     AgentStage, CommitMessage, DecisionFilter, DecisionRecord, FailedTriageRun, HeldMessage, OpenPullRequest, RepoId,
     TerminalInfo,
@@ -37,7 +39,16 @@ pub struct ProjectStatus {
     pub awaiting_decision: Vec<AwaitingDecisionIssue>,
     /// The repository's failed Egregore workflow runs, newest first.
     pub failed_runs: Vec<FailedTriageRun>,
+    /// `None` when the issues could not be read, so nothing can be counted.
+    pub pickup: Option<PickupLine>,
     pub outlook: ProjectOutlook,
+}
+
+/// How many open issues pass a project's `[pickup]` filter, or that the project has no such section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickupLine {
+    Passing(usize),
+    Missing,
 }
 
 /// Issue carrying `egregore:awaiting-decision`, paired with any matching pending decisions from the ledger.
@@ -143,13 +154,17 @@ pub fn collect_status(
         .snapshot
         .projects
         .iter()
-        .map(|project| project_status(project, &view, &forecast, &pending_decisions, deps))
+        .map(|project| {
+            let config = projects.iter().find(|handle| handle.repo == project.repo).map(|handle| &handle.config);
+            project_status(project, config, &view, &forecast, &pending_decisions, deps)
+        })
         .collect::<Result<_>>()?;
     Ok(FactoryStatus { harness_slots: harness_slots(&view), role_slots: role_slots(&view), projects })
 }
 
 fn project_status(
     project: &ProjectWorld,
+    config: Option<&ProjectConfig>,
     view: &WorldView<'_>,
     forecast: &DispatchForecast,
     pending_decisions: &[DecisionRecord],
@@ -162,8 +177,20 @@ fn project_status(
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
         awaiting_decision: awaiting_decision_issues(project, pending_decisions, view.snapshot.now_epoch_secs),
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
+        pickup: config.and_then(|config| pickup_line(project, config)),
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, forecast),
     })
+}
+
+/// Counts the listed issues that are not claimed: the tracker lists those only because they passed the filter, while it
+/// lists claimed issues whatever the filter says.
+fn pickup_line(project: &ProjectWorld, config: &ProjectConfig) -> Option<PickupLine> {
+    if config.pickup.is_none() {
+        return Some(PickupLine::Missing);
+    }
+    let issues = project.issues.as_ref()?;
+    let filtered = |stage: Stage| Stage::OPEN.contains(&stage) && !stage.is_claimed();
+    Some(PickupLine::Passing(issues.iter().filter(|issue| filtered(issue.stage)).count()))
 }
 
 fn awaiting_decision_issues(
@@ -383,6 +410,7 @@ impl ProjectStatus {
         let ProjectOutlook { repo, agents, pull_requests, .. } = &self.outlook;
         let branch = if self.default_branch_green { "green" } else { "red" };
         let mut lines = vec![format!("{repo} (default branch {branch})")];
+        lines.extend(self.pickup.map(|pickup| format!("  {}", pickup.line(repo))));
         section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
         section(&mut lines, "Held messages", self.held.iter().map(|held| vec![held.line()]));
         section(&mut lines, "Awaiting decision", self.awaiting_decision.iter().map(|awaiting| vec![awaiting.line()]));
@@ -446,6 +474,16 @@ impl RunningAgent {
         };
         let stall = self.stall.as_deref().map(|note| format!("; {note}")).unwrap_or_default();
         format!("{work} in {}: {}, {model}{running}, {state}{message}{stall}; {slot}", self.terminal, self.harness)
+    }
+}
+
+impl PickupLine {
+    fn line(self, repo: &RepoId) -> String {
+        match self {
+            Self::Passing(1) => format!("Pickup for {repo}: 1 open issue passes the filter."),
+            Self::Passing(count) => format!("Pickup for {repo}: {count} open issues pass the filter."),
+            Self::Missing => format!("Pickup for {repo}: no [pickup] section, so egregore run will not start."),
+        }
     }
 }
 

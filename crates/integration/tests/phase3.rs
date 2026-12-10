@@ -66,7 +66,7 @@ esac
     // Recent failure at 11:55:00Z (5 mins ago < 10m delay) -> skipped.
     // Review triage failure at 11:30:00Z -> ignored.
     let now_epoch = 1_796_385_600_u64;
-    let github_server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+    let github_server = MockServer::github(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/xarillian/app/actions/runs?branch=main&per_page=20") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://github.example/runs/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
@@ -247,7 +247,7 @@ fn snag_report_deduplicates_locally_and_lands_jev_ready_issue_once() {
     let created_payload = std::sync::Arc::new(std::sync::Mutex::new(Option::<serde_json::Value>::None));
     let captured_ref = std::sync::Arc::clone(&created_payload);
 
-    let gh_server = MockServer::start(move |req| {
+    let gh_server = MockServer::github(move |req| {
         if let Some(reply) = support::github_status_reply(req) {
             return reply;
         }
