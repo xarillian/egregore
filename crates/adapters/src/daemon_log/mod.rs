@@ -3,7 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use jiff::Timestamp;
@@ -58,13 +58,6 @@ impl<W: Write> DaemonLogWriter<W> {
         Self { console: Console::locked(console), path: None, zone: TimeZone::system() }
     }
 
-    fn local_time(&self, epoch_secs: u64) -> String {
-        i64::try_from(epoch_secs)
-            .ok()
-            .and_then(|secs| Timestamp::from_second(secs).ok())
-            .map_or_else(|| format!("@{epoch_secs}"), |at| self.stamp(at))
-    }
-
     fn stamp(&self, at: Timestamp) -> String {
         at.to_zoned_datetime(self.zone.clone()).strftime(LOCAL_TIME_FORMAT).to_string()
     }
@@ -95,6 +88,28 @@ impl<W: Write> DaemonLog for DaemonLogWriter<W> {
         self.write_to_console(&stamp, event, &sentences)?;
         self.append_to_file(&format!("{stamp} {}\n", sentences.join(" ")))
     }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        i64::try_from(epoch_secs)
+            .ok()
+            .and_then(|secs| Timestamp::from_second(secs).ok())
+            .map_or_else(|| format!("@{epoch_secs}"), |at| self.stamp(at))
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+}
+
+/// Reads a time given as RFC 3339, including the local form `daemon.log` lines start with, as Unix epoch seconds.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] when `text` is not an RFC 3339 time or falls before the epoch.
+pub fn parse_time(text: &str) -> Result<u64> {
+    crate::parse_rfc3339_epoch_secs(text).ok_or_else(|| {
+        Error::Validation(format!("`{text}` is not an RFC 3339 time after 1970, such as 2026-12-09T19:53:48-06:00"))
+    })
 }
 
 /// Console stream with the layout state of the pass block it is writing.

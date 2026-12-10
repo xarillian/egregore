@@ -1,1 +1,1 @@
-Watch pass: run duty 4 (Watch the factory) now, from `daemon.log` since your last watch pass.
+Watch pass: run duty 4 (Watch the factory) now. Read only what is new since your last watch at {{since}}: the lines of `{{daemon_log}}` from that time on, and the decisions asked or answered since then (`egregore decisions --since {{since}}`).

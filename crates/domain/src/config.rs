@@ -129,6 +129,25 @@ pub enum ForgeKind {
 }
 
 impl ForgeKind {
+    /// Returns the canonical lowercase forge kind string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+        }
+    }
+
+    /// Parses a stored forge kind string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "github" => Some(Self::GitHub),
+            "gitlab" => Some(Self::GitLab),
+            _ => None,
+        }
+    }
+
     /// Returns the repository path of the CI file that runs Egregore on this forge.
     #[must_use]
     pub const fn ci_entry_point(self) -> &'static str {
