@@ -75,6 +75,13 @@ pub fn default_gh_config_dir() -> Result<PathBuf> {
 /// Pi extension that sets the terminal title to the `--egregore-heading` flag, since pi has no option for it.
 const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 
+/// Opens the demiurge's first message on harnesses that cannot take its prompt as system-level context.
+const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("demiurge_wait_instruction.md").trim_ascii_end();
+
+/// Claude settings that keep the `truesight` skill out of the demiurge's context: its prompt says "You have truesight",
+/// which it should not read as a cue to load the skill.
+const CLAUDE_DEMIURGE_SETTINGS: &str = r#"{"skillOverrides":{"truesight":"off"}}"#;
+
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, wrapped with `identity` when configured.
 pub(super) fn build_agent_command(spec: &AgentLaunchSpec, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
     let inner = agent_command(spec)?;
@@ -161,8 +168,14 @@ fn claude_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
     if !spec.effort.trim().is_empty() {
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
-    cmd.extend(["--name".to_owned(), spec.heading.clone(), spec.prompt.clone()]);
+    cmd.extend(["--settings".to_owned(), CLAUDE_DEMIURGE_SETTINGS.to_owned()]);
+    cmd.extend(["--name".to_owned(), spec.heading.clone(), "--append-system-prompt".to_owned(), spec.prompt.clone()]);
     cmd
+}
+
+/// Returns the demiurge's first message: the wait instruction, then the prompt it frames as standing context.
+fn demiurge_first_message(prompt: &str) -> String {
+    format!("{DEMIURGE_WAIT_INSTRUCTION}\n\n{prompt}")
 }
 
 fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
@@ -179,7 +192,12 @@ fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
     if !spec.effort.trim().is_empty() {
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
-    cmd.extend(["--settings".to_owned(), settings, "--prompt-interactive".to_owned(), spec.prompt.clone()]);
+    cmd.extend([
+        "--settings".to_owned(),
+        settings,
+        "--prompt-interactive".to_owned(),
+        demiurge_first_message(&spec.prompt),
+    ]);
     cmd
 }
 
@@ -201,7 +219,7 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
 }
 
 fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path) -> Vec<String> {
-    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &spec.prompt)
+    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &demiurge_first_message(&spec.prompt))
 }
 
 fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
@@ -291,9 +309,9 @@ mod tests {
     use egregore_domain::ports::{AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, IssueId, RepoId};
 
     use super::{
-        AgentIdentityConfig, GitHubAppLaunchIdentity, agent_command, antigravity_command, antigravity_demiurge_command,
-        build_agent_command, claude_command, claude_demiurge_command, pi_command, pi_demiurge_command, shell_quote,
-        write_if_changed,
+        AgentIdentityConfig, DEMIURGE_WAIT_INSTRUCTION, GitHubAppLaunchIdentity, agent_command, antigravity_command,
+        antigravity_demiurge_command, build_agent_command, claude_command, claude_demiurge_command, pi_command,
+        pi_demiurge_command, shell_quote, write_if_changed,
     };
 
     fn spec(harness: &str, model: &str) -> AgentLaunchSpec {
@@ -417,9 +435,8 @@ mod tests {
         assert!(agent_command(&spec("vim", "")).is_err());
     }
 
-    #[test]
-    fn demiurge_commands_map_claude_antigravity_orchestrator_and_pi() {
-        let base = |harness: &str, model: &str, mode: Option<&str>, effort: &str| DemiurgeLaunchSpec {
+    fn demiurge_spec(harness: &str, model: &str, mode: Option<&str>, effort: &str) -> DemiurgeLaunchSpec {
+        DemiurgeLaunchSpec {
             name: "egregore-demiurge".to_owned(),
             heading: "egregore-demiurge".to_owned(),
             harness: harness.to_owned(),
@@ -428,9 +445,17 @@ mod tests {
             effort: effort.to_owned(),
             cwd: PathBuf::from("/workspace"),
             prompt: "Run the factory".to_owned(),
-        };
+        }
+    }
 
-        let claude = claude_demiurge_command(&base("claude", "fable", None, "high"));
+    fn opens_with_wait_and_carries_prompt(message: &str) -> bool {
+        message.starts_with(DEMIURGE_WAIT_INSTRUCTION) && message.ends_with("Run the factory")
+    }
+
+    #[test]
+    fn claude_demiurge_gets_its_prompt_as_system_context_with_no_first_message() {
+        let claude = claude_demiurge_command(&demiurge_spec("claude", "fable", None, "high"));
+
         assert_eq!(
             claude,
             [
@@ -441,22 +466,37 @@ mod tests {
                 "fable",
                 "--effort",
                 "high",
+                "--settings",
+                r#"{"skillOverrides":{"truesight":"off"}}"#,
                 "--name",
                 "egregore-demiurge",
+                "--append-system-prompt",
                 "Run the factory",
             ]
         );
+    }
 
-        let agy_orch = antigravity_demiurge_command(&base("antigravity", "gemini-neon", Some("orchestrator"), "high"));
+    #[test]
+    fn antigravity_demiurge_first_message_opens_with_the_wait_instruction() {
+        let agy_orch =
+            antigravity_demiurge_command(&demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high"));
+
         assert_eq!(agy_orch[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
         assert_eq!(agy_orch[5..7], ["--effort", "high"]);
+        assert_eq!(agy_orch[agy_orch.len() - 2], "--prompt-interactive");
+        assert!(opens_with_wait_and_carries_prompt(&agy_orch[agy_orch.len() - 1]), "{agy_orch:?}");
 
-        let agy_direct = antigravity_demiurge_command(&base("antigravity", "gemini-pro-orchestrator-neon", None, ""));
+        let agy_direct =
+            antigravity_demiurge_command(&demiurge_spec("antigravity", "gemini-pro-orchestrator-neon", None, ""));
         assert_eq!(agy_direct[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
+    }
 
-        let pi = pi_demiurge_command(&base("pi", "qwen-32b", None, "medium"), Path::new("/state/heading.ts"));
+    #[test]
+    fn pi_demiurge_first_message_opens_with_the_wait_instruction() {
+        let pi = pi_demiurge_command(&demiurge_spec("pi", "qwen-32b", None, "medium"), Path::new("/state/heading.ts"));
+
         assert_eq!(
-            pi,
+            pi[..pi.len() - 1],
             [
                 "pi",
                 "-e",
@@ -467,9 +507,9 @@ mod tests {
                 "qwen-32b",
                 "--thinking",
                 "medium",
-                "Run the factory",
             ]
         );
+        assert!(opens_with_wait_and_carries_prompt(&pi[pi.len() - 1]), "{pi:?}");
     }
 
     #[test]

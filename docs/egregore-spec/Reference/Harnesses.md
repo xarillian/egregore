@@ -8,7 +8,7 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 
 | Harness | How Egregore gives it the issue heading | Notes |
 |---|---|---|
-| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus` |
+| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. The [[Demiurge]] alone also gets `--settings` that switch off the `truesight` skill |
 | `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge |
 | `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory, and passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
 

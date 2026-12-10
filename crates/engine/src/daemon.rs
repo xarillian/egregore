@@ -23,7 +23,9 @@ use egregore_domain::ports::{
     LedgerStore, NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
-use crate::demiurge::{DEMIURGE_REPORT_INSTRUCTION, ensure_demiurge_running, poll_decision_replies};
+use crate::demiurge::{
+    DEMIURGE_REPORT_INSTRUCTION, ensure_demiurge_running, poll_decision_replies, prompt_demiurge_watch,
+};
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::status::ProjectOutlook;
 
@@ -250,10 +252,12 @@ pub fn run_pass_with_context(
         ledger: &observed.ledger,
         overlay: &start_overlay,
     };
+    let demiurge = start_view.active_demiurge();
     if let Some(reader) = context.reply_reader {
-        let demiurge_addr = start_view.active_demiurge().map(|t| t.address.as_str());
+        let demiurge_addr = demiurge.map(|t| t.address.as_str());
         poll_decision_replies(projects, deps, reader, now_epoch_secs, demiurge_addr)?;
     }
+    prompt_demiurge_watch(config, deps, demiurge, now_epoch_secs, &mut initial_overlay)?;
     let mut slots = Slots::from_world(&start_view);
     for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
         if let (Observed::Fresh(open_prs), Observed::Fresh(_)) = (&world.open_prs, &world.checkouts) {

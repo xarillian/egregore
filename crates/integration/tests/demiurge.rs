@@ -684,3 +684,126 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
     .expect("peek");
     assert!(fs::read_to_string(&app_log).expect("app log").contains("do terminal.peek --terminal t-dem"));
 }
+
+/// Whether the fake `hc` shows the demiurge live before any pass launches it.
+enum DemiurgeAtStart {
+    Absent,
+    Live,
+}
+
+/// Starts a fake `hc` whose `run` makes `t-demiurge` live and whose `send` appends to `sends.log`.
+fn watch_hc(temp: &TempRepo, at_start: &DemiurgeAtStart) -> std::io::Result<HerdrAdapter> {
+    let dir = temp.path.display();
+    let live = format!(
+        "{{\"terminals\":[{{\"address\":\"t-demiurge\",\"name\":\"egregore-demiurge\",\"cwd\":\"{dir}\",\"status\":\"idle\",\"labels\":{{\"egregore.role\":\"demiurge\"}}}}]}}"
+    );
+    let initial = match at_start {
+        DemiurgeAtStart::Absent => r#"{"terminals":[]}"#.to_owned(),
+        DemiurgeAtStart::Live => live.clone(),
+    };
+    fs::write(temp.path.join("terminals.json"), initial)?;
+    create_executable_script(
+        &temp.path,
+        "fake_hc.sh",
+        &format!(
+            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
+             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"idle\",\"msg\":\"ready\"}},\"labels\":{{\"egregore.role\":\"demiurge\"}}}}' ;;\n  \
+             run) printf '%s' '{live}' > '{dir}/terminals.json' ;;\n  \
+             send) printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\n  \
+             kill|rm) exit 0 ;;\nesac\n"
+        ),
+    )?;
+    Ok(HerdrAdapter::with_bin(
+        temp.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(10),
+    ))
+}
+
+fn watch_prompts_sent(temp: &TempRepo) -> usize {
+    fs::read_to_string(temp.path.join("sends.log")).map_or(0, |sends| sends.matches("t-demiurge Watch pass").count())
+}
+
+#[test]
+fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
+    let temp = TempRepo::new("demiurge-watch").expect("temp");
+    let launcher = watch_hc(&temp, &DemiurgeAtStart::Absent).expect("fake hc");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&temp.path).expect("log");
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let cfg = DaemonConfig::parse("[demiurge]\nharness = \"claude\"\nwatch_minutes = 15\n").expect("cfg");
+    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+    let pass = |now| run_pass_with_context(&cfg, &[], &deps, 14, now, &ctx).expect("pass");
+
+    pass(1_000);
+    assert_eq!(watch_prompts_sent(&temp), 0, "launching the demiurge sends no watch prompt");
+
+    pass(1_899);
+    assert_eq!(watch_prompts_sent(&temp), 0, "no watch is due before one interval has passed");
+
+    pass(1_900);
+    assert_eq!(watch_prompts_sent(&temp), 1, "the first watch falls due one interval after launch");
+    let msgs = logged_messages(&temp.path).expect("log");
+    assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 1.")), "{msgs:?}");
+
+    pass(1_960);
+    assert_eq!(watch_prompts_sent(&temp), 1, "a watch is sent once");
+
+    pass(4_600);
+    assert_eq!(watch_prompts_sent(&temp), 2, "missed watches collapse into one prompt");
+    let msgs = logged_messages(&temp.path).expect("log");
+    assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 4.")), "{msgs:?}");
+}
+
+#[test]
+fn a_demiurge_first_seen_live_counts_as_launched_then() {
+    let temp = TempRepo::new("demiurge-watch-seen").expect("temp");
+    let launcher = watch_hc(&temp, &DemiurgeAtStart::Live).expect("fake hc");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&temp.path).expect("log");
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let cfg = DaemonConfig::parse("[demiurge]\nwatch_minutes = 15\n").expect("cfg");
+    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+
+    run_pass_with_context(&cfg, &[], &deps, 14, 50_000, &ctx).expect("first sight");
+    assert_eq!(watch_prompts_sent(&temp), 0, "first sight only records the launch");
+
+    run_pass_with_context(&cfg, &[], &deps, 14, 50_900, &ctx).expect("one interval later");
+    assert_eq!(watch_prompts_sent(&temp), 1);
+    let msgs = logged_messages(&temp.path).expect("log");
+    assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 1.")), "{msgs:?}");
+}
+
+#[test]
+fn without_a_demiurge_table_no_watch_prompt_is_sent() {
+    let temp = TempRepo::new("demiurge-watch-off").expect("temp");
+    let launcher = watch_hc(&temp, &DemiurgeAtStart::Live).expect("fake hc");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&temp.path).expect("log");
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let cfg = DaemonConfig::parse("").expect("cfg");
+    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+
+    run_pass_with_context(&cfg, &[], &deps, 14, 1_000, &ctx).expect("pass 1");
+    run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass 2");
+
+    assert_eq!(watch_prompts_sent(&temp), 0);
+}
