@@ -28,6 +28,7 @@ A terminal has an address such as `t7`, or a name. A terminal also carries **lab
 | Put the maintainer's terminal on an agent | `hc attach` |
 | Name an agent's tab | `herdr-app do tab.rename` |
 | Focus or peek at the demiurge | `herdr-app do agent.focus`, `herdr-app do terminal.peek` |
+| Open, stack, and size the [[Decision panes]] | `herdr-app do pane.split`, `pane.rename`, `pane.swap`, `pane.resize` |
 
 `herdr-app` talks only to an open window and never opens one, so a launch never depends on the app. When the app is closed, the daemon names tabs on a later pass.
 

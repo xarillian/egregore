@@ -21,7 +21,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]] |
-| Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]] |
+| Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]], [[Decision panes]] |
 | Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
 | How agents remember across sessions | [[oneironautics]], [[memory CLI]], [[Facts and pins]] |
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
@@ -124,6 +124,7 @@ The orchestrator agent.
 - [[Demiurge configuration]]: The [demiurge] table and the model fallback chain.
 - [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
 - [[Notifications and decisions]]: The [notify] adapters triggered by egregore ask and how conversational decisions are recorded.
+- [[Decision panes]]: The three Herdr panes where the maintainer answers decisions, judges file approvals, and watches spec reviews.
 
 ### Chorus
 
