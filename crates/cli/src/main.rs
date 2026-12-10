@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+use egregore_adapters::betterleaks::BetterleaksScanner;
 use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_adapters::daemon_log::{self, DaemonLogWriter};
 use egregore_adapters::email::ResendEmailAdapter;
@@ -50,7 +51,8 @@ use egregore_engine::daemon::{
 use egregore_engine::digest::{DigestDelivery, build_digest, epoch_secs_to_iso, send_digest};
 use egregore_engine::doctor::{
     AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_agent_identity,
-    check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses, check_strata, run_doctor,
+    check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses, check_secret_scanner,
+    check_strata, run_doctor,
 };
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start, run_stop};
 use egregore_engine::lint::{LINTS_JUDGED_IN_CI, LintDeps, run_lints};
@@ -65,6 +67,7 @@ mod issue_command;
 mod projects;
 mod resolve;
 mod review;
+mod secret_hook;
 mod snag;
 mod spec;
 mod start;
@@ -98,7 +101,7 @@ enum Commands {
         #[command(subcommand)]
         target: TriageTarget,
     },
-    /// Handle agent harness lifecycle hooks (`start`, `guard`, `preflight`, `commit-msg`, `stop`).
+    /// Handle agent harness lifecycle hooks (`start`, `guard`, `preflight`, `commit-msg`, `stop`, `secrets`).
     Hook {
         #[arg(value_enum)]
         harness: CliHarness,
@@ -319,6 +322,7 @@ enum CliHookEvent {
     Preflight,
     CommitMsg,
     Stop,
+    Secrets,
 }
 
 impl From<CliHookEvent> for HookEvent {
@@ -329,6 +333,7 @@ impl From<CliHookEvent> for HookEvent {
             CliHookEvent::Preflight => Self::Preflight,
             CliHookEvent::CommitMsg => Self::CommitMsg,
             CliHookEvent::Stop => Self::Stop,
+            CliHookEvent::Secrets => Self::Secrets,
         }
     }
 }
@@ -615,6 +620,7 @@ fn handle_diagnose(repo: Option<&str>, repo_path: &Path, machine_config: Option<
         Ok(None) | Err(_) => github_token_source().map(|source| source.to_string()),
     };
     findings.push(check_github_token(token_source.as_deref().ok_or(NO_GITHUB_TOKEN)));
+    findings.push(check_secret_scanner(BetterleaksScanner.probe()));
     if let Some(cfg) = project_config.as_ref() {
         let identity = AgentIdentityCheck { github_app: github_app_check, linear_auth: linear_identity_mode() };
         findings.push(check_agent_identity(cfg, forge_ref, &identity));
@@ -826,6 +832,10 @@ fn handle_hooks(
     file_arg: Option<&Path>,
     head_ref: &str,
 ) -> Result<ExitCode> {
+    // The secret guard reads its own payload, since a payload error here would exit 1, which harnesses treat as allow.
+    if event == HookEvent::Secrets {
+        return reply_hook(harness, event, secret_hook::secrets_verdict(harness, payload_arg));
+    }
     let raw = match payload_arg {
         Some(arg) if !(event == HookEvent::CommitMsg && Path::new(&arg).is_file()) => arg,
         Some(path_str) if event == HookEvent::CommitMsg => {
@@ -883,6 +893,7 @@ fn handle_hooks(
                 run_stop(&directory)?
             }
         }
+        HookEvent::Secrets => secret_hook::secrets_verdict(harness, Some(raw)),
     };
 
     reply_hook(harness, event, verdict)
@@ -892,7 +903,8 @@ fn reply_hook(harness: HarnessKind, event: HookEvent, verdict: HookVerdict) -> R
     match harness {
         HarnessKind::Antigravity => {
             let json = match (&verdict, event) {
-                (HookVerdict::Allow, HookEvent::Start) => serde_json::json!({}),
+                // agy reads an explicit allow as permission to skip its own checks, which the guard must not grant.
+                (HookVerdict::Allow, HookEvent::Start | HookEvent::Secrets) => serde_json::json!({}),
                 (HookVerdict::Refuse(reason), HookEvent::Start) => {
                     serde_json::json!({ "injectSteps": [{ "errorMessage": reason }] })
                 }

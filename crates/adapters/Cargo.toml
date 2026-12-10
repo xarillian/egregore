@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 base64 = { workspace = true }
+egregore-betterleaks = { workspace = true }
 egregore-domain = { workspace = true }
 jiff = { workspace = true }
 ring = { workspace = true }

@@ -14,6 +14,7 @@ pub mod hooks;
 pub mod lint;
 pub mod merge_rule;
 pub mod resolve;
+pub mod secret_guard;
 pub mod snags;
 pub mod spec;
 pub mod status;

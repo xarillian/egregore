@@ -8,6 +8,7 @@ use std::sync::Arc;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
 
+use super::secret_hook::{SecretGuard, install_pi_extension};
 use crate::git::egregore_credential_helper;
 use crate::github::GitHubAppTokenProvider;
 use crate::xdg_path;
@@ -78,10 +79,6 @@ const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 /// Opens the demiurge's first message on harnesses that cannot take its prompt as system-level context.
 const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("demiurge_wait_instruction.md").trim_ascii_end();
 
-/// Claude settings that keep the `truesight` skill out of the demiurge's context: its prompt says "You have truesight",
-/// which it should not read as a cue to load the skill.
-const CLAUDE_DEMIURGE_SETTINGS: &str = r#"{"skillOverrides":{"truesight":"off"}}"#;
-
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, wrapped with `identity` when configured.
 pub(super) fn build_agent_command(spec: &AgentLaunchSpec, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
     let inner = agent_command(spec)?;
@@ -141,25 +138,35 @@ pub(super) fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityCon
 
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, its terminal titled with `spec.heading`.
 pub(super) fn agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
+    let guard = SecretGuard::for_running_binary()?;
     match spec.harness.as_str() {
-        "claude" => Ok(claude_command(spec)),
-        "antigravity" => Ok(antigravity_command(spec)),
-        "pi" => Ok(pi_command(spec, &install_pi_heading_extension()?)),
+        "claude" => Ok(claude_command(spec, &guard)),
+        "antigravity" => {
+            guard.install_for_antigravity()?;
+            Ok(antigravity_command(spec))
+        }
+        "pi" => Ok(pi_command(spec, &install_pi_heading_extension()?, &guard.pi_flags(&install_pi_extension()?))),
         other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
     }
 }
 
 /// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`.
 pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec) -> Result<Vec<String>> {
+    let guard = SecretGuard::for_running_binary()?;
     match spec.harness.as_str() {
-        "claude" => Ok(claude_demiurge_command(spec)),
-        "antigravity" => Ok(antigravity_demiurge_command(spec)),
-        "pi" => Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?)),
+        "claude" => Ok(claude_demiurge_command(spec, &guard)),
+        "antigravity" => {
+            guard.install_for_antigravity()?;
+            Ok(antigravity_demiurge_command(spec))
+        }
+        "pi" => {
+            Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?, &guard.pi_flags(&install_pi_extension()?)))
+        }
         other => Err(Error::Validation(format!("unsupported harness `{other}`"))),
     }
 }
 
-fn claude_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
+fn claude_demiurge_command(spec: &DemiurgeLaunchSpec, guard: &SecretGuard) -> Vec<String> {
     let mode = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("auto");
     let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), mode.to_owned()];
     if !spec.model.trim().is_empty() {
@@ -168,7 +175,11 @@ fn claude_demiurge_command(spec: &DemiurgeLaunchSpec) -> Vec<String> {
     if !spec.effort.trim().is_empty() {
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
-    cmd.extend(["--settings".to_owned(), CLAUDE_DEMIURGE_SETTINGS.to_owned()]);
+    let mut settings = guard.claude_settings();
+    // Keep the `truesight` skill out of the demiurge's context: its prompt says "You have truesight", which it should
+    // not read as a cue to load the skill.
+    settings.insert("skillOverrides".to_owned(), serde_json::json!({ "truesight": "off" }));
+    cmd.extend(["--settings".to_owned(), serde_json::Value::Object(settings).to_string()]);
     cmd.extend(["--name".to_owned(), spec.heading.clone(), "--append-system-prompt".to_owned(), spec.prompt.clone()]);
     cmd
 }
@@ -218,11 +229,12 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
     }
 }
 
-fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path) -> Vec<String> {
-    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &demiurge_first_message(&spec.prompt))
+fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path, guard_flags: &[String]) -> Vec<String> {
+    let first_message = demiurge_first_message(&spec.prompt);
+    pi_argv(heading_extension, guard_flags, &spec.heading, &spec.model, &spec.effort, &first_message)
 }
 
-fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
+fn claude_command(spec: &AgentLaunchSpec, guard: &SecretGuard) -> Vec<String> {
     let mut cmd = vec!["claude".to_owned(), "--permission-mode".to_owned(), "auto".to_owned()];
     if !spec.model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), spec.model.clone()]);
@@ -230,6 +242,7 @@ fn claude_command(spec: &AgentLaunchSpec) -> Vec<String> {
     if !spec.effort.trim().is_empty() {
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
+    cmd.extend(["--settings".to_owned(), serde_json::Value::Object(guard.claude_settings()).to_string()]);
     cmd.extend(["--name".to_owned(), spec.heading.clone(), spec.prompt.clone()]);
     cmd
 }
@@ -252,13 +265,20 @@ fn antigravity_command(spec: &AgentLaunchSpec) -> Vec<String> {
     cmd
 }
 
-fn pi_command(spec: &AgentLaunchSpec, heading_extension: &Path) -> Vec<String> {
-    pi_argv(heading_extension, &spec.heading, &spec.model, &spec.effort, &spec.prompt)
+fn pi_command(spec: &AgentLaunchSpec, heading_extension: &Path, guard_flags: &[String]) -> Vec<String> {
+    pi_argv(heading_extension, guard_flags, &spec.heading, &spec.model, &spec.effort, &spec.prompt)
 }
 
 /// Returns the pi argv, passing `--model` and `--thinking` only when `model` and `effort` are set, so a blank one
 /// leaves pi on its own default.
-fn pi_argv(heading_extension: &Path, heading: &str, model: &str, effort: &str, prompt: &str) -> Vec<String> {
+fn pi_argv(
+    heading_extension: &Path,
+    guard_flags: &[String],
+    heading: &str,
+    model: &str,
+    effort: &str,
+    prompt: &str,
+) -> Vec<String> {
     let mut cmd = vec![
         "pi".to_owned(),
         "-e".to_owned(),
@@ -266,6 +286,7 @@ fn pi_argv(heading_extension: &Path, heading: &str, model: &str, effort: &str, p
         "--egregore-heading".to_owned(),
         heading.to_owned(),
     ];
+    cmd.extend_from_slice(guard_flags);
     if !model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), model.to_owned()]);
     }
@@ -284,7 +305,7 @@ fn install_pi_heading_extension() -> Result<PathBuf> {
 }
 
 /// Writes `content` to `path`, creating its directory, unless the file there already holds it.
-fn write_if_changed(path: &Path, content: &str) -> Result<()> {
+pub(super) fn write_if_changed(path: &Path, content: &str) -> Result<()> {
     if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
         return Ok(());
     }
@@ -296,7 +317,7 @@ fn write_if_changed(path: &Path, content: &str) -> Result<()> {
 }
 
 /// Quotes `text` as one POSIX shell word, so an issue title cannot run as shell code.
-fn shell_quote(text: &str) -> String {
+pub(super) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -313,6 +334,27 @@ mod tests {
         antigravity_demiurge_command, build_agent_command, claude_command, claude_demiurge_command, pi_command,
         pi_demiurge_command, shell_quote, write_if_changed,
     };
+    use crate::herdr::secret_hook::SecretGuard;
+
+    fn guard() -> SecretGuard {
+        SecretGuard::at("/bin/egregore")
+    }
+
+    fn guard_settings() -> String {
+        serde_json::Value::Object(guard().claude_settings()).to_string()
+    }
+
+    fn pi_guard_flags() -> [String; 4] {
+        guard().pi_flags(Path::new("/state/egregore/pi/secret-guard.ts"))
+    }
+
+    /// Returns the JSON of the one `--settings` flag in `cmd`.
+    fn only_settings(cmd: &[String]) -> serde_json::Value {
+        let flags: Vec<usize> =
+            cmd.iter().enumerate().filter(|(_, arg)| *arg == "--settings").map(|(at, _)| at).collect();
+        assert_eq!(flags.len(), 1, "{cmd:?}");
+        serde_json::from_str(&cmd[flags[0] + 1]).expect("settings json")
+    }
 
     fn spec(harness: &str, model: &str) -> AgentLaunchSpec {
         AgentLaunchSpec {
@@ -333,7 +375,7 @@ mod tests {
 
     #[test]
     fn claude_passes_model_and_effort_and_names_its_session_before_the_prompt() {
-        let cmd = claude_command(&spec("claude", "opus"));
+        let cmd = claude_command(&spec("claude", "opus"), &guard());
 
         assert_eq!(
             cmd,
@@ -345,6 +387,8 @@ mod tests {
                 "opus",
                 "--effort",
                 "high",
+                "--settings",
+                &guard_settings(),
                 "--name",
                 "(#86) Title",
                 "Implement #86"
@@ -353,20 +397,41 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_agent_gets_the_secret_guard_in_its_only_settings_flag() {
+        let settings = only_settings(&claude_command(&spec("claude", "opus"), &guard()));
+
+        assert_eq!(settings["disableAllHooks"], false);
+        assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
+        assert_eq!(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "'/bin/egregore' hook claude secrets");
+    }
+
+    #[test]
     fn claude_leaves_a_blank_effort_to_its_own_default() {
         let blank = AgentLaunchSpec { effort: " ".to_owned(), ..spec("claude", "opus") };
 
-        let cmd = claude_command(&blank);
+        let cmd = claude_command(&blank, &guard());
 
         assert_eq!(
             cmd,
-            ["claude", "--permission-mode", "auto", "--model", "opus", "--name", "(#86) Title", "Implement #86"]
+            [
+                "claude",
+                "--permission-mode",
+                "auto",
+                "--model",
+                "opus",
+                "--settings",
+                &guard_settings(),
+                "--name",
+                "(#86) Title",
+                "Implement #86"
+            ]
         );
     }
 
     #[test]
     fn pi_loads_the_heading_extension_and_passes_it_the_heading_model_and_thinking() {
-        let cmd = pi_command(&spec("pi", "llama.cpp/qwen"), Path::new("/state/egregore/pi/heading.ts"));
+        let cmd =
+            pi_command(&spec("pi", "llama.cpp/qwen"), Path::new("/state/egregore/pi/heading.ts"), &pi_guard_flags());
 
         assert_eq!(
             cmd,
@@ -376,6 +441,10 @@ mod tests {
                 "/state/egregore/pi/heading.ts",
                 "--egregore-heading",
                 "(#86) Title",
+                "-e",
+                "/state/egregore/pi/secret-guard.ts",
+                "--egregore-bin",
+                "/bin/egregore",
                 "--model",
                 "llama.cpp/qwen",
                 "--thinking",
@@ -389,12 +458,10 @@ mod tests {
     fn pi_leaves_a_blank_model_and_effort_to_its_own_defaults() {
         let blank = AgentLaunchSpec { effort: " ".to_owned(), ..spec("pi", "") };
 
-        let cmd = pi_command(&blank, Path::new("/state/egregore/pi/heading.ts"));
+        let cmd = pi_command(&blank, Path::new("/state/egregore/pi/heading.ts"), &pi_guard_flags());
 
-        assert_eq!(
-            cmd,
-            ["pi", "-e", "/state/egregore/pi/heading.ts", "--egregore-heading", "(#86) Title", "Implement #86"]
-        );
+        assert_eq!(cmd[..5], ["pi", "-e", "/state/egregore/pi/heading.ts", "--egregore-heading", "(#86) Title"]);
+        assert_eq!(cmd[5..], [&pi_guard_flags()[..], &["Implement #86".to_owned()]].concat());
     }
 
     #[test]
@@ -454,26 +521,14 @@ mod tests {
 
     #[test]
     fn claude_demiurge_gets_its_prompt_as_system_context_with_no_first_message() {
-        let claude = claude_demiurge_command(&demiurge_spec("claude", "fable", None, "high"));
+        let claude = claude_demiurge_command(&demiurge_spec("claude", "fable", None, "high"), &guard());
 
-        assert_eq!(
-            claude,
-            [
-                "claude",
-                "--permission-mode",
-                "auto",
-                "--model",
-                "fable",
-                "--effort",
-                "high",
-                "--settings",
-                r#"{"skillOverrides":{"truesight":"off"}}"#,
-                "--name",
-                "egregore-demiurge",
-                "--append-system-prompt",
-                "Run the factory",
-            ]
-        );
+        assert_eq!(claude[..7], ["claude", "--permission-mode", "auto", "--model", "fable", "--effort", "high"]);
+        assert_eq!(claude[9..], ["--name", "egregore-demiurge", "--append-system-prompt", "Run the factory"]);
+        let settings = only_settings(&claude);
+        assert_eq!(settings["skillOverrides"]["truesight"], "off");
+        assert_eq!(settings["disableAllHooks"], false);
+        assert_eq!(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "'/bin/egregore' hook claude secrets");
     }
 
     #[test]
@@ -493,7 +548,11 @@ mod tests {
 
     #[test]
     fn pi_demiurge_first_message_opens_with_the_wait_instruction() {
-        let pi = pi_demiurge_command(&demiurge_spec("pi", "qwen-32b", None, "medium"), Path::new("/state/heading.ts"));
+        let pi = pi_demiurge_command(
+            &demiurge_spec("pi", "qwen-32b", None, "medium"),
+            Path::new("/state/heading.ts"),
+            &pi_guard_flags(),
+        );
 
         assert_eq!(
             pi[..pi.len() - 1],
@@ -503,6 +562,10 @@ mod tests {
                 "/state/heading.ts",
                 "--egregore-heading",
                 "egregore-demiurge",
+                "-e",
+                "/state/egregore/pi/secret-guard.ts",
+                "--egregore-bin",
+                "/bin/egregore",
                 "--model",
                 "qwen-32b",
                 "--thinking",

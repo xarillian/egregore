@@ -15,6 +15,7 @@ use serde::Serialize;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::HeadGuarded;
 
+pub mod betterleaks;
 pub mod chorus;
 pub mod daemon_log;
 pub mod email;

@@ -17,6 +17,7 @@ pub mod labels;
 pub mod notify;
 pub mod pickup;
 pub mod ports;
+pub mod secret_guard;
 pub mod servitor;
 pub mod spec;
 pub mod strata;

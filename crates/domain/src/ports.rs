@@ -2235,6 +2235,32 @@ pub trait LedgerStore {
     fn set_notification_cursor(&self, channel: &str, external_channel_id: &str, cursor: &str) -> Result<()>;
 }
 
+/// A secret found by a [`SecretScanner`]. It carries only the rule that matched, so the secret never leaves the
+/// scanner's adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretFinding {
+    pub rule_id: String,
+}
+
+/// Why a [`SecretScanner`] produced no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanFailure {
+    /// The scanner is not installed, so nothing can be checked.
+    NotInstalled,
+    /// The scanner ran and failed, so its answer cannot be trusted.
+    Failed(String),
+}
+
+/// Finds secrets in text, such as a command an agent is about to run or a file it is about to send.
+pub trait SecretScanner {
+    /// Returns every secret in `text`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScanFailure::NotInstalled`] when the scanner is missing and [`ScanFailure::Failed`] when it fails.
+    fn scan(&self, text: &str) -> std::result::Result<Vec<SecretFinding>, ScanFailure>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CiFailure, HeadCi, IssueId, RepoId, StatusVerdict};

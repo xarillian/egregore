@@ -24,6 +24,7 @@ use usage_limit::{looks_rate_limited, usage_limit_on_screen};
 mod app;
 mod child;
 mod harness;
+mod secret_hook;
 mod usage_limit;
 
 pub use child::ChildSpec;
