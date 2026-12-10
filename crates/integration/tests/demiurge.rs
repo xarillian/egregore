@@ -5,8 +5,9 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use egregore_adapters::environment::Machine;
 use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::herdr::{HerdrAdapter, SecretGuard};
+use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::notify::discord::DiscordNotifier;
 use egregore_adapters::notify::herdr::HerdrNotifier;
@@ -72,6 +73,98 @@ fn minimal_github_server() -> std::io::Result<MockServer> {
     })
 }
 
+/// Runs one pass that launches the demiurge from inside a project whose manifest ends in `agents`, and returns the
+/// project checkout, the `hc run` argv it logged, and the daemon log's messages.
+fn launch_demiurge_with_agents(
+    prefix: &str,
+    agents: &str,
+) -> Result<(TempRepo, String, Vec<String>), Box<dyn std::error::Error>> {
+    let (_bare, work) = setup_repo(prefix)?;
+    let manifest = fs::read_to_string(work.path.join(".agents/egregore.toml"))?;
+    work.write(".agents/egregore.toml", &format!("{manifest}\n{agents}"))?;
+    work.write("notes.md", "NOTEMARK\n")?;
+    fs::write(work.path.join("terminals.json"), r#"{"terminals":[]}"#)?;
+    let dir = work.path.display();
+    create_executable_script(
+        &work.path,
+        "fake_hc.sh",
+        &format!(
+            "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
+             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"working\"}},\"labels\":{{}}}}' ;;\n  \
+             run) shift; printf '%s\\n' \"$*\" >> '{dir}/runs.log' ;;\nesac\n"
+        ),
+    )?;
+    let server = minimal_github_server()?;
+    let repo = RepoId::parse("acme/app")?;
+    let adapter =
+        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
+    let config = ProjectConfig::load_from_repo(&work.path)?;
+    let projects = [ProjectHandle { repo, path: work.path.clone(), config, tracker: &adapter, forge: &adapter }];
+    let launcher = HerdrAdapter::with_bin(
+        work.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(10),
+    )
+    .with_machine(Machine::new(&work.path.join("home"), &work.path.join("xdg-state")));
+    let ledger = SqliteLedger::open_in_memory()?;
+    let log = daemon_log_in(&work.path)?;
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let daemon_cfg =
+        DaemonConfig::parse(&format!("[demiurge]\n[[projects]]\nrepo = \"acme/app\"\npath = \"{dir}\"\n"))?;
+    let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
+
+    run_pass_with_context(&daemon_cfg, &projects, &deps, 14, 1_000, &ctx)?;
+
+    let runs = fs::read_to_string(work.path.join("runs.log"))?;
+    let messages = logged_messages(&work.path)?;
+    Ok((work, runs, messages))
+}
+
+#[test]
+fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
+    let (work, runs, messages) =
+        launch_demiurge_with_agents("demiurge-environment", "[agents.demiurge]\ncontext_files = [\"notes.md\"]\n")
+            .expect("demiurge pass");
+
+    let root = work.path.join("xdg-state/egregore/environments/acme__app/demiurge/antigravity");
+    let prefix = format!("env ANTIGRAVITY_CONFIG_REL_DIR={}/", root.display());
+    let digest = runs.split_once(&prefix).and_then(|(_, rest)| rest.split_once(" agy ")).map(|(digest, _)| digest);
+    let environment = root.join(digest.expect("agy starts in an environment under the role's directory"));
+    let instructions = fs::read_to_string(environment.join("AGENTS.md")).expect("environment AGENTS.md");
+    assert!(instructions.contains("NOTEMARK"), "{instructions}");
+    assert!(environment.join("config/skills/mending/SKILL.md").is_file());
+    assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
+}
+
+#[test]
+fn a_demiurge_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
+    let (_work, runs, messages) = launch_demiurge_with_agents("demiurge-baseline", "").expect("demiurge pass");
+
+    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(
+        messages.iter().any(|message| message
+            == "demiurge agents in acme/app get only the baseline: .agents/egregore.toml has no [agents.demiurge]. \
+                Set no_context = true there to silence this."),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn no_context_silences_the_baseline_warning() {
+    let (_work, runs, messages) =
+        launch_demiurge_with_agents("demiurge-no-context", "[agents.demiurge]\nno_context = true\n")
+            .expect("demiurge pass");
+
+    assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
+    assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
+}
+
 #[test]
 fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     let (_bare, work) = setup_repo("demiurge-launch").expect("repo");
@@ -107,8 +200,7 @@ fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone(
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    )
-    .with_secret_guard(scratch_secret_guard());
+    );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
@@ -192,8 +284,7 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    )
-    .with_secret_guard(scratch_secret_guard());
+    );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -239,8 +330,7 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         pre_cooled_dir.join("pre_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    )
-    .with_secret_guard(scratch_secret_guard());
+    );
     let pre_ledger = SqliteLedger::open_in_memory().expect("pre ledger");
     pre_ledger.set_model_cooldown("antigravity", "gemini-pro-orchestrator-neon", 50_000, "quota").expect("pre cool");
     let pre_deps = DaemonDeps {
@@ -268,8 +358,7 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         slow_dir.join("slow_hc.sh").display().to_string(),
         Duration::from_millis(60),
         Duration::from_millis(15),
-    )
-    .with_secret_guard(scratch_secret_guard());
+    );
     let slow_ledger = SqliteLedger::open_in_memory().expect("slow ledger");
     let slow_deps = DaemonDeps {
         worktrees: &LocalWorktreeManager,
@@ -309,8 +398,7 @@ fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model(
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    )
-    .with_secret_guard(scratch_secret_guard());
+    );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -435,8 +523,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    )
-    .with_secret_guard(scratch_secret_guard());
+    );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
@@ -586,8 +673,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(1),
         Duration::from_millis(10),
-    )
-    .with_secret_guard(scratch_secret_guard());
+    );
     let discord = DiscordNotifier::with_api_base(&server.base_url, "bot-tok", "149367034700890113");
     let herdr = HerdrNotifier::with_bins(
         HerdrNotifyAction::Focus,
@@ -732,8 +818,7 @@ fn watch_hc(temp: &TempRepo, at_start: &DemiurgeAtStart) -> std::io::Result<Herd
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    )
-    .with_secret_guard(scratch_secret_guard()))
+    ))
 }
 
 fn watch_prompts_sent(temp: &TempRepo) -> usize {
@@ -832,10 +917,4 @@ fn without_a_demiurge_table_no_watch_prompt_is_sent() {
     run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass 2");
 
     assert_eq!(watch_prompts_sent(&temp), 0);
-}
-
-/// Returns a secret guard whose agy hook lands in a scratch file, never the developer's own agy hooks file.
-fn scratch_secret_guard() -> SecretGuard {
-    let dir = std::env::temp_dir().join(format!("egregore-it-secret-guard-{}", std::process::id()));
-    SecretGuard::new("egregore", dir.join("hooks.json"))
 }

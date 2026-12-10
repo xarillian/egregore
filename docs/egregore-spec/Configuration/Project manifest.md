@@ -87,12 +87,20 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
 # When target = "linear" (project is optional and names a project by its Linear name):
 # team_key = "ENG"
 # project = "Tech Debt"
+
+[agents.implementation]
+# Optional, one table per role (spec, implementation, demiurge): what an agent in the role receives on top of the
+# baseline. See [[Agent environments]] for every key.
+skills = ["skills/truesight"]
+context_files = ["~/.agents/build/AGENTS.md"]
+# no_context = true # silences the warning a role with no table gets
 ```
 
 `[tracker] project` and `[tracker] assignee` were removed. A manifest that sets either fails to load and names `[pickup] project` or `[pickup] assignee`.
 
 ## See also
 
+- [[Agent environments]]
 - [[Pickup filter]]
 - [[Jev]]
 - [[Project boundary]]

@@ -48,9 +48,15 @@ impl Role {
         if is_demiurge_terminal(terminal) {
             return Some(Self::Demiurge);
         }
-        match AgentStage::from_label(terminal.labels.get(STAGE_LABEL)?)? {
-            AgentStage::Spec => Some(Self::Spec),
-            AgentStage::Implement | AgentStage::Repair => Some(Self::Implementation),
+        AgentStage::from_label(terminal.labels.get(STAGE_LABEL)?).map(Self::of_stage)
+    }
+
+    /// Returns the role an agent working at `stage` launches in. Repairs launch as implementing agents.
+    #[must_use]
+    pub const fn of_stage(stage: AgentStage) -> Self {
+        match stage {
+            AgentStage::Spec => Self::Spec,
+            AgentStage::Implement | AgentStage::Repair => Self::Implementation,
         }
     }
 }
@@ -352,6 +358,13 @@ nighttime_slots = 2
 
     fn labels(entry: &PoolEntry) -> (String, String, String) {
         (entry.label(), entry.effort.clone(), entry.implicit.to_string())
+    }
+
+    #[test]
+    fn spec_work_launches_as_spec_and_implementation_and_repair_as_implementation() {
+        assert_eq!(Role::of_stage(crate::ports::AgentStage::Spec), Role::Spec);
+        assert_eq!(Role::of_stage(crate::ports::AgentStage::Implement), Role::Implementation);
+        assert_eq!(Role::of_stage(crate::ports::AgentStage::Repair), Role::Implementation);
     }
 
     #[test]

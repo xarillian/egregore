@@ -21,6 +21,7 @@ pub mod betterleaks;
 pub mod chorus;
 pub mod daemon_log;
 pub mod email;
+pub mod environment;
 pub mod git;
 pub mod github;
 pub mod gitlab;

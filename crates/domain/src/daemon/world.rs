@@ -1459,6 +1459,7 @@ mod tests {
                 worktree: PathBuf::from("/work/wt-9"),
                 branch: "egregore/9".to_owned(),
                 cargo_target_dir: None,
+                environment: crate::environment::AgentEnvironment::demiurge_outside_projects(),
             },
             "t2".to_owned(),
         );
@@ -1494,6 +1495,7 @@ mod tests {
                 worktree: PathBuf::from("/work/pr-47"),
                 branch: "fix/ci".to_owned(),
                 cargo_target_dir: None,
+                environment: crate::environment::AgentEnvironment::demiurge_outside_projects(),
             },
             "t3".to_owned(),
         );

@@ -10,7 +10,7 @@ The demiurge is one long-lived agent (`egregore-demiurge`) that sits between the
 
 The rendered demiurge prompt is standing instruction, not a task, so the demiurge does not act on it at launch. On `claude` it goes in as system-level context through `--append-system-prompt`, and the demiurge takes no turn until the maintainer writes or the daemon sends a watch prompt. `antigravity` and `pi` take no system prompt from egregore, so there the prompt is the first message, opened by an instruction to load it and wait without acting. The demiurge answers that message with one line and waits.
 
-The prompt tells the demiurge "You have truesight", so on `claude` it launches with the `truesight` skill switched off through `--settings '{"skillOverrides":{"truesight":"off"}}'`, and the skill's name and description stay out of its context. `pi` and `antigravity` keep the skill until #255 gives each agent its own skill set.
+The prompt tells the demiurge "You have truesight", so the `truesight` skill should stay out of its context, where it would read as a cue to load the skill. `[agents.demiurge]` decides its skills on every harness, as [[Agent environments]] describes; leave `truesight` out of that list.
 
 ## Duties in priority order
 

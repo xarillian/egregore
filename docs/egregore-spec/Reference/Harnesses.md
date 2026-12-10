@@ -8,9 +8,9 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 
 | Harness | How Egregore gives it the issue heading | Notes |
 |---|---|---|
-| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. Every agent gets `--settings` holding the [[Secret guard]] hook. The [[Demiurge]]'s settings also switch off the `truesight` skill |
-| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge. Egregore writes the [[Secret guard]] hook into agy's global `config/hooks.json` before each launch |
-| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory. A second extension, loaded the same way with `--egregore-bin`, runs the [[Secret guard]]. Egregore passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
+| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. The environment's `settings.json` holds the [[Secret guard]] hook |
+| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge. The environment's `config/hooks.json` holds the [[Secret guard]] hook |
+| `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory. The environment holds the [[Secret guard]] extension, loaded the same way with `--egregore-bin`. Egregore passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[[strata]]` entry names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
 
 ## What a harness config sets
 
@@ -18,6 +18,8 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 - `default_model` and `default_effort`, which a role pool entry on the harness takes when it names no model or effort, and which every role uses when it has no `[[role_slots]]` entries.
 - `stall_minutes`, how long an agent may go without the step its stage expects. See [[Stall watch]].
 - `default_cooldown_minutes`, how long Egregore avoids a harness after a rate limit. See [[Daemon pass]].
+
+Every harness starts with its own discovery of skills, commands, instruction files, MCP servers, and plugins turned off, pointed at an environment directory Egregore writes from the role's `[agents.<role>]` table and the baseline. The flags and variables each harness takes are in [[Agent environments]].
 
 Which harness, model, and effort an agent runs on comes from its role's pool, not from the harness. See role pools in [[Harness slots]] and [[Usage optimization]].
 
@@ -33,6 +35,7 @@ Each program documents itself. Egregore only starts it and sends it messages thr
 
 ## See also
 
+- [[Agent environments]]
 - [[Herdr]]
 - [[Harness slots]]
 - [[Local coding model]]
