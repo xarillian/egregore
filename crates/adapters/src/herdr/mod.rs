@@ -29,6 +29,7 @@ mod usage_limit;
 
 pub use child::ChildSpec;
 pub use harness::{AgentIdentityConfig, GitHubAppLaunchIdentity, default_gh_config_dir};
+pub use secret_hook::SecretGuard;
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -46,6 +47,8 @@ pub struct HerdrAdapter {
     identity: AgentIdentityConfig,
     /// Zone that reads a usage-limit notice's clock time, unless the notice names its own.
     zone: TimeZone,
+    /// The secret guard agents get; `None` means the installed one, resolved at each launch.
+    secret_guard: Option<SecretGuard>,
 }
 
 impl Default for HerdrAdapter {
@@ -66,7 +69,20 @@ impl HerdrAdapter {
             poll_interval,
             identity: AgentIdentityConfig::default(),
             zone: TimeZone::system(),
+            secret_guard: None,
         }
+    }
+
+    /// Gives launched agents `guard` instead of the installed one (for integration tests, which must not join the
+    /// developer's own agy hooks file).
+    #[must_use]
+    pub fn with_secret_guard(mut self, guard: SecretGuard) -> Self {
+        self.secret_guard = Some(guard);
+        self
+    }
+
+    fn secret_guard(&self) -> Result<SecretGuard> {
+        self.secret_guard.clone().map_or_else(SecretGuard::installed, Ok)
     }
 
     /// Configures agent identity isolation applied to spawned agent and demiurge terminals.
@@ -238,7 +254,7 @@ impl HarnessLauncher for HerdrAdapter {
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
         self.preflight_identity()?;
-        let agent_cmd = harness::build_agent_command(spec, &self.identity)?;
+        let agent_cmd = harness::build_agent_command(spec, &self.identity, &self.secret_guard()?)?;
         let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([
@@ -304,7 +320,7 @@ impl HarnessLauncher for HerdrAdapter {
 
     fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
         self.preflight_identity()?;
-        let agent_cmd = harness::build_demiurge_command(spec, &self.identity)?;
+        let agent_cmd = harness::build_demiurge_command(spec, &self.identity, &self.secret_guard()?)?;
         let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([

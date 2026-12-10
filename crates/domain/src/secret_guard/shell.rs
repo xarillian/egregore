@@ -12,6 +12,8 @@ pub(super) struct Script {
     pub(super) commands: Vec<Command>,
     /// Substitutions in heredocs whose delimiter is unquoted, which the shell runs before the heredoc is read.
     pub(super) heredoc_substitutions: Vec<Substitution>,
+    /// Whether such a heredoc expands a variable, which the shell also does before the heredoc is read.
+    pub(super) heredoc_expands: bool,
 }
 
 /// One simple command: `NAME=value` prefixes, then the program and its arguments, then where it reads and writes.
@@ -21,9 +23,11 @@ pub(super) struct Command {
     pub(super) words: Vec<Word>,
     /// Files redirected into the command with `<`.
     pub(super) inputs: Vec<Word>,
-    /// Output redirect targets, here-strings, and process substitutions.
+    /// Output redirect targets and process substitutions.
     pub(super) others: Vec<Word>,
-    /// Scripts the command hands to another shell: `sh -c '...'` and `eval ...`.
+    /// Here-strings, `<<< text`.
+    here_strings: Vec<Word>,
+    /// Scripts the command hands to another shell: `sh -c '...'`, `eval ...`, and a shell's heredoc or here-string.
     pub(super) nested: Vec<Script>,
 }
 
@@ -32,6 +36,8 @@ pub(super) struct Command {
 pub(super) struct Word {
     pub(super) text: String,
     pub(super) substitutions: Vec<Substitution>,
+    /// How many variables, unquoted `~`s, and unquoted globs the shell would expand in the word.
+    pub(super) expansions: usize,
     /// Whether the word starts with an unquoted `NAME=`.
     assignment: bool,
 }
@@ -48,6 +54,7 @@ pub(super) enum ParseError {
     UnclosedQuote,
     UnclosedSubstitution,
     UnmatchedParenthesis,
+    SubstitutionInArithmetic,
 }
 
 impl fmt::Display for ParseError {
@@ -56,6 +63,9 @@ impl fmt::Display for ParseError {
             Self::UnclosedQuote => "a quote is never closed",
             Self::UnclosedSubstitution => "a command substitution is never closed",
             Self::UnmatchedParenthesis => "a `)` closes nothing",
+            Self::SubstitutionInArithmetic => {
+                "arithmetic `$(( ))` holds a substitution or variable the guard cannot read"
+            }
         })
     }
 }
@@ -68,8 +78,29 @@ pub(super) fn parse(source: &str) -> Result<Script, ParseError> {
 /// Words that open or close a compound command; the program is the word after them.
 const RESERVED: [&str; 13] =
     ["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time"];
-/// Programs that run the command named in their arguments.
-const WRAPPERS: [&str; 6] = ["env", "command", "exec", "nohup", "sudo", "builtin"];
+/// A program that runs the command named in its arguments, after its own options and `operands` leading operands.
+struct Wrapper {
+    name: &'static str,
+    /// Options whose value is the next word.
+    valued: &'static [&'static str],
+    operands: usize,
+}
+
+const WRAPPERS: [Wrapper; 13] = [
+    Wrapper { name: "env", valued: &["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], operands: 0 },
+    Wrapper { name: "command", valued: &[], operands: 0 },
+    Wrapper { name: "builtin", valued: &[], operands: 0 },
+    Wrapper { name: "exec", valued: &["-a"], operands: 0 },
+    Wrapper { name: "nohup", valued: &[], operands: 0 },
+    Wrapper { name: "sudo", valued: &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"], operands: 0 },
+    Wrapper { name: "doas", valued: &["-u", "-C"], operands: 0 },
+    Wrapper { name: "timeout", valued: &["-s", "--signal", "-k", "--kill-after"], operands: 1 },
+    Wrapper { name: "nice", valued: &["-n", "--adjustment"], operands: 0 },
+    Wrapper { name: "stdbuf", valued: &["-i", "-o", "-e"], operands: 0 },
+    Wrapper { name: "caffeinate", valued: &["-t", "-w"], operands: 0 },
+    Wrapper { name: "xargs", valued: &["-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a"], operands: 0 },
+    Wrapper { name: "time", valued: &["-f", "-o"], operands: 0 },
+];
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 
 impl Script {
@@ -101,6 +132,7 @@ impl Script {
     fn absorb(&mut self, other: Self) {
         self.commands.extend(other.commands);
         self.heredoc_substitutions.extend(other.heredoc_substitutions);
+        self.heredoc_expands |= other.heredoc_expands;
     }
 }
 
@@ -111,8 +143,8 @@ impl Command {
         while let Some((first, tail)) = rest.split_first() {
             if RESERVED.contains(&first.text.as_str()) {
                 rest = tail;
-            } else if WRAPPERS.contains(&basename(&first.text)) {
-                rest = skip_wrapper_options(tail);
+            } else if let Some(wrapper) = WRAPPERS.iter().find(|wrapper| wrapper.name == basename(&first.text)) {
+                rest = wrapper.skip_to_command(tail);
             } else {
                 break;
             }
@@ -127,11 +159,24 @@ impl Command {
 
     /// Returns the substitutions in the command's words, input redirects, and other redirects.
     pub(super) fn substitutions(&self) -> impl Iterator<Item = &Substitution> {
-        self.words.iter().chain(&self.inputs).chain(&self.others).flat_map(|word| &word.substitutions)
+        self.all_words().flat_map(|word| &word.substitutions)
+    }
+
+    /// Returns every word of the command but its assignment prefixes.
+    pub(super) fn all_words(&self) -> impl Iterator<Item = &Word> {
+        self.words.iter().chain(&self.inputs).chain(&self.others).chain(&self.here_strings)
+    }
+
+    /// Returns whether the command is a shell that reads its script from stdin, as in `bash <<'EOF'` or `sh -s`.
+    fn is_shell_reading_stdin(&self) -> bool {
+        let argv = self.argv();
+        self.program().is_some_and(|program| SHELLS.contains(&program))
+            && self.handed_script().is_none()
+            && argv.iter().skip(1).all(|word| word.text.starts_with('-'))
     }
 
     fn is_empty(&self) -> bool {
-        self.assignments.is_empty() && self.words.is_empty() && self.inputs.is_empty() && self.others.is_empty()
+        self.assignments.is_empty() && self.all_words().next().is_none()
     }
 
     /// Returns the script a shell or `eval` would run from this command's arguments.
@@ -171,14 +216,24 @@ fn basename(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
-fn skip_wrapper_options(words: &[Word]) -> &[Word] {
-    let mut rest = words;
-    while let Some((first, tail)) = rest.split_first()
-        && (first.text.starts_with('-') || first.assignment)
-    {
-        rest = tail;
+impl Wrapper {
+    /// Returns `words`, the wrapper's arguments, from the command it runs.
+    fn skip_to_command<'a>(&self, words: &'a [Word]) -> &'a [Word] {
+        let mut rest = words;
+        while let Some((first, tail)) = rest.split_first() {
+            if first.text == "--" {
+                rest = tail;
+                break;
+            } else if self.valued.contains(&first.text.as_str()) {
+                rest = tail.get(1..).unwrap_or(&[]);
+            } else if first.text.starts_with('-') || first.assignment {
+                rest = tail;
+            } else {
+                break;
+            }
+        }
+        rest.get(self.operands..).unwrap_or(&[])
     }
-    rest
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +243,8 @@ enum Closer {
 }
 
 struct PendingHeredoc {
+    /// Index the heredoc's command takes in its script, so a shell reading the body can be given it as a script.
+    command: usize,
     delimiter: String,
     strip_tabs: bool,
     body: HeredocBody,
@@ -251,6 +308,7 @@ impl Parser {
                     self.finish(&mut script, &mut current)?;
                     return Ok(script);
                 }
+                Some('(') if !current.words.is_empty() => self.function_definition(&mut current)?,
                 Some('(') => {
                     self.pos += 1;
                     let inner = self.script(Closer::Paren)?;
@@ -258,7 +316,7 @@ impl Parser {
                 }
                 Some('&') if self.peek_at(1) == Some('>') => {
                     self.pos += 1;
-                    self.redirect(&mut current)?;
+                    self.redirect(&mut current, script.commands.len())?;
                 }
                 Some(';' | '&' | '|') => {
                     while matches!(self.peek(), Some(';' | '&' | '|')) {
@@ -266,10 +324,14 @@ impl Parser {
                     }
                     self.finish(&mut script, &mut current)?;
                 }
-                Some('<' | '>') => self.redirect(&mut current)?,
+                Some('<' | '>') => self.redirect(&mut current, script.commands.len())?,
                 Some('#') => self.skip_comment(),
                 Some(_) => {
+                    let start = self.pos;
                     let word = self.word()?;
+                    if self.is_redirect_fd(start) {
+                        continue;
+                    }
                     if current.words.is_empty() && word.assignment {
                         current.assignments.push(word);
                     } else {
@@ -288,8 +350,34 @@ impl Parser {
         if let Some(handed) = command.handed_script() {
             command.nested.push(parse(&handed)?);
         }
+        if command.is_shell_reading_stdin() {
+            for here_string in &command.here_strings {
+                command.nested.push(parse(&here_string.text)?);
+            }
+        }
         script.commands.push(command);
         Ok(())
+    }
+
+    /// Reads `name() { ...; }` with the cursor on its `(`. The body follows as ordinary commands, and the name, which
+    /// runs nothing here, is dropped.
+    fn function_definition(&mut self, current: &mut Command) -> Result<(), ParseError> {
+        self.pos += 1;
+        self.skip_blanks();
+        if self.next() != Some(')') {
+            return Err(ParseError::UnmatchedParenthesis);
+        }
+        *current = Command::default();
+        Ok(())
+    }
+
+    /// Returns whether the word read from `start` is a file descriptor number, as the `2` in `2>/dev/null`.
+    fn is_redirect_fd(&self, start: usize) -> bool {
+        matches!(self.peek(), Some('<' | '>'))
+            && self
+                .chars
+                .get(start..self.pos)
+                .is_some_and(|read| !read.is_empty() && read.iter().all(char::is_ascii_digit))
     }
 
     fn skip_blanks(&mut self) {
@@ -308,8 +396,8 @@ impl Parser {
         }
     }
 
-    /// Reads a redirect operator and its target at `<` or `>`.
-    fn redirect(&mut self, current: &mut Command) -> Result<(), ParseError> {
+    /// Reads a redirect operator and its target at `<` or `>`. `index` is the one `current` takes in its script.
+    fn redirect(&mut self, current: &mut Command, index: usize) -> Result<(), ParseError> {
         let mut operator = String::new();
         while let Some(ch @ ('<' | '>' | '&' | '|' | '-')) = self.peek() {
             if ch == '-' && operator != "<<" {
@@ -330,14 +418,15 @@ impl Parser {
             let delimiter = self.word()?;
             let quoted = self.chars.iter().skip(start).take(self.pos - start).any(|ch| matches!(ch, '\'' | '"' | '\\'));
             let body = if quoted { HeredocBody::Literal } else { HeredocBody::Expanding };
-            self.pending.push(PendingHeredoc { delimiter: delimiter.text, strip_tabs: operator == "<<-", body });
+            let strip_tabs = operator == "<<-";
+            self.pending.push(PendingHeredoc { command: index, delimiter: delimiter.text, strip_tabs, body });
             return Ok(());
         }
         let target = self.word()?;
-        if operator == "<" {
-            current.inputs.push(target);
-        } else {
-            current.others.push(target);
+        match operator.as_str() {
+            "<" => current.inputs.push(target),
+            "<<<" => current.here_strings.push(target),
+            _ => current.others.push(target),
         }
         Ok(())
     }
@@ -356,7 +445,14 @@ impl Parser {
                 body.push('\n');
             }
             if heredoc.body == HeredocBody::Expanding {
-                script.heredoc_substitutions.extend(Parser::new(&body).expanding_text()?);
+                let expanded = Parser::new(&body).expanding_text()?;
+                script.heredoc_substitutions.extend(expanded.substitutions);
+                script.heredoc_expands |= expanded.expansions > 0;
+            }
+            if let Some(shell) =
+                script.commands.get_mut(heredoc.command).filter(|command| command.is_shell_reading_stdin())
+            {
+                shell.nested.push(parse(&body)?);
             }
         }
         Ok(())
@@ -373,8 +469,8 @@ impl Parser {
         line
     }
 
-    /// Reads text the way the shell expands an unquoted heredoc body, returning its substitutions.
-    fn expanding_text(&mut self) -> Result<Vec<Substitution>, ParseError> {
+    /// Reads text the way the shell expands an unquoted heredoc body, as one word.
+    fn expanding_text(&mut self) -> Result<Word, ParseError> {
         let mut word = Word::default();
         while let Some(ch) = self.next() {
             match ch {
@@ -385,10 +481,11 @@ impl Parser {
                 }
                 '`' => self.backtick(&mut word)?,
                 '$' if self.peek() == Some('(') => self.dollar_paren(&mut word)?,
+                '$' if self.peek().is_some_and(starts_parameter) => word.expansions += 1,
                 other => word.text.push(other),
             }
         }
-        Ok(word.substitutions)
+        Ok(word)
     }
 
     fn word(&mut self) -> Result<Word, ParseError> {
@@ -434,6 +531,21 @@ impl Parser {
                     self.pos += 1;
                     word.assignment = true;
                     word.text.push('=');
+                }
+                '$' if self.peek_at(1).is_some_and(starts_parameter) => {
+                    self.pos += 1;
+                    word.expansions += 1;
+                    word.text.push('$');
+                }
+                '*' | '?' => {
+                    self.pos += 1;
+                    word.expansions += 1;
+                    word.text.push(ch);
+                }
+                '~' if word.text.is_empty() || word.text.ends_with('=') => {
+                    self.pos += 1;
+                    word.expansions += 1;
+                    word.text.push('~');
                 }
                 other => {
                     self.pos += 1;
@@ -485,17 +597,43 @@ impl Parser {
                 },
                 Some('`') => self.backtick(word)?,
                 Some('$') if self.peek() == Some('(') => self.dollar_paren(word)?,
+                Some('$') if self.peek().is_some_and(starts_parameter) => {
+                    word.expansions += 1;
+                    word.text.push('$');
+                }
                 Some(ch) => word.text.push(ch),
             }
         }
     }
 
-    /// Reads `$( ... )` with the cursor on its `(`.
+    /// Reads `$( ... )` with the cursor on its `(`, or arithmetic `$(( ... ))`, which runs nothing.
     fn dollar_paren(&mut self, word: &mut Word) -> Result<(), ParseError> {
+        if self.peek_at(1) == Some('(') {
+            return self.arithmetic(word);
+        }
         self.pos += 1;
         let script = self.script(Closer::Paren)?;
         word.substitutions.push(Substitution { script });
         Ok(())
+    }
+
+    /// Reads `$(( ... ))` with the cursor on its first `(`. Its variables count as expansions.
+    fn arithmetic(&mut self, word: &mut Word) -> Result<(), ParseError> {
+        self.pos += 2;
+        let mut depth = 0_usize;
+        loop {
+            match self.next() {
+                None => return Err(ParseError::UnclosedSubstitution),
+                Some('(') => depth += 1,
+                Some(')') if depth == 0 => {
+                    return if self.next() == Some(')') { Ok(()) } else { Err(ParseError::UnmatchedParenthesis) };
+                }
+                Some(')') => depth -= 1,
+                Some('$' | '`') => return Err(ParseError::SubstitutionInArithmetic),
+                Some(ch) if ch.is_ascii_alphabetic() => word.expansions += 1,
+                Some(_) => {}
+            }
+        }
     }
 
     /// Reads a backtick substitution with the cursor just past its opening backtick.
@@ -519,6 +657,11 @@ impl Parser {
         word.substitutions.push(Substitution { script: parse(&body)? });
         Ok(())
     }
+}
+
+/// Returns whether `ch`, after `$`, starts a parameter the shell expands: a name, `{`, a digit, or a special one.
+fn starts_parameter(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '{' | '?' | '@' | '*' | '#' | '!' | '$' | '-')
 }
 
 fn is_name(text: &str) -> bool {

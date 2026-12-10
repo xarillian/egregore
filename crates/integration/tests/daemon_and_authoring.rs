@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use egregore_adapters::git::LocalGit;
 use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::herdr::{HerdrAdapter, SecretGuard};
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_adapters::sleep::SystemSleepInhibitor;
@@ -311,7 +311,8 @@ default_effort = "high"
     ];
 
     let launcher =
-        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20));
+        HerdrAdapter::with_bin(hc_bin.display().to_string(), Duration::from_secs(2), Duration::from_millis(20))
+            .with_secret_guard(scratch_secret_guard());
     let ledger = SqliteLedger::open(&work_green.path.join("ledger.db")).expect("ledger");
     let log = daemon_log_in(&work_green.path).expect("daemon log");
     let deps = DaemonDeps {
@@ -619,7 +620,8 @@ fn linear_pass(
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let ledger = SqliteLedger::open_in_memory()?;
     let log = daemon_log_in(&work.path)?;
     let deps = DaemonDeps {
@@ -776,7 +778,8 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(20),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("daemon log");
     let deps = DaemonDeps {
@@ -950,4 +953,10 @@ nighttime_slots = 2
     .expect("idle wake");
     assert_eq!(wake, WakeReason::IntervalElapsed);
     assert_eq!(idle_sleeps, vec![Duration::from_secs(300)]);
+}
+
+/// Returns a secret guard whose agy hook lands in a scratch file, never the developer's own agy hooks file.
+fn scratch_secret_guard() -> SecretGuard {
+    let dir = std::env::temp_dir().join(format!("egregore-it-secret-guard-{}", std::process::id()));
+    SecretGuard::new("egregore", dir.join("hooks.json"))
 }

@@ -22,21 +22,29 @@ const ANTIGRAVITY_HOOK_NAME: &str = "egregore-secret-guard";
 /// above a scan's twentieth of a second.
 const TIMEOUT_SECS: u64 = 30;
 
-/// The guard as run by one `egregore` binary, named by absolute path so an agent's `PATH` cannot change it.
+/// The guard as run by one `egregore` binary, named by absolute path so an agent's `PATH` cannot change it, and the
+/// agy hooks file it joins.
 #[derive(Debug, Clone)]
-pub(super) struct SecretGuard {
+pub struct SecretGuard {
     bin: PathBuf,
+    antigravity_hooks: PathBuf,
 }
 
 impl SecretGuard {
-    /// Returns the guard run by the binary launching the agent.
-    pub(super) fn for_running_binary() -> Result<Self> {
-        Ok(Self { bin: env::current_exe()? })
+    /// Returns the guard run by the binary launching the agent, joining agy's global hooks file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the running binary's path or `HOME` cannot be read.
+    pub fn installed() -> Result<Self> {
+        Ok(Self { bin: running_binary()?, antigravity_hooks: antigravity_hooks_file()? })
     }
 
-    #[cfg(test)]
-    pub(super) fn at(bin: &str) -> Self {
-        Self { bin: PathBuf::from(bin) }
+    /// Returns the guard run by `bin`, joining the agy hooks file at `antigravity_hooks`. Tests that launch agy use
+    /// it to keep the developer's own hooks file untouched.
+    #[must_use]
+    pub fn new(bin: impl Into<PathBuf>, antigravity_hooks: impl Into<PathBuf>) -> Self {
+        Self { bin: bin.into(), antigravity_hooks: antigravity_hooks.into() }
     }
 
     /// Returns Claude Code settings that run the guard before every tool call. `disableAllHooks` is false because a
@@ -58,10 +66,9 @@ impl SecretGuard {
         ["-e".to_owned(), extension.display().to_string(), "--egregore-bin".to_owned(), self.bin.display().to_string()]
     }
 
-    /// Adds the guard to agy's global hooks file, which every agy session reads, leaving every other hook there as
-    /// it was.
+    /// Adds the guard to agy's hooks file, which every agy session reads, leaving every other hook there as it was.
     pub(super) fn install_for_antigravity(&self) -> Result<()> {
-        upsert_named_hook(&antigravity_hooks_file()?, ANTIGRAVITY_HOOK_NAME, &self.antigravity_hook())
+        upsert_named_hook(&self.antigravity_hooks, ANTIGRAVITY_HOOK_NAME, &self.antigravity_hook())
     }
 
     fn antigravity_hook(&self) -> Value {
@@ -72,6 +79,14 @@ impl SecretGuard {
         let command = format!("{} hook {harness} secrets", shell_quote(&self.bin.display().to_string()));
         json!({ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": TIMEOUT_SECS }] })
     }
+}
+
+/// Returns the running binary's path. On Linux a binary replaced while it runs, as by `egregore update`, reads as
+/// `<path> (deleted)`, and the replacement the guard should run sits at `<path>`.
+fn running_binary() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    let replaced = exe.to_str().and_then(|path| path.strip_suffix(" (deleted)")).map(PathBuf::from);
+    Ok(replaced.unwrap_or(exe))
 }
 
 /// Writes the pi guard extension under the state directory, unless the copy there already matches.
@@ -127,7 +142,8 @@ mod tests {
 
     #[test]
     fn claude_settings_run_the_guard_on_every_tool_and_keep_hooks_on() {
-        let settings = Value::Object(SecretGuard::at("/opt/egregore bin/egregore").claude_settings());
+        let settings =
+            Value::Object(SecretGuard::new("/opt/egregore bin/egregore", "/nonexistent/hooks.json").claude_settings());
 
         assert_eq!(settings["disableAllHooks"], false);
         let entry = &settings["hooks"]["PreToolUse"][0];
@@ -144,11 +160,11 @@ mod tests {
             json!({"lint": {"PostToolUse": [{"matcher": "run_command", "hooks": [{"command": "./lint.sh"}]}]}});
         fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         fs::write(&path, theirs.to_string()).expect("write");
-        let hook = SecretGuard::at("/bin/egregore").antigravity_hook();
+        let guard = SecretGuard::new("/bin/egregore", &path);
 
-        upsert_named_hook(&path, ANTIGRAVITY_HOOK_NAME, &hook).expect("upsert");
+        guard.install_for_antigravity().expect("install");
         let first = fs::read_to_string(&path).expect("read");
-        upsert_named_hook(&path, ANTIGRAVITY_HOOK_NAME, &hook).expect("again");
+        guard.install_for_antigravity().expect("again");
 
         let written: Value = serde_json::from_str(&first).expect("json");
         assert_eq!(written["lint"], theirs["lint"]);
@@ -168,8 +184,12 @@ mod tests {
         fs::create_dir_all(&dir).expect("dir");
         fs::write(&path, json!({ANTIGRAVITY_HOOK_NAME: {"enabled": false}}).to_string()).expect("write");
 
-        upsert_named_hook(&path, ANTIGRAVITY_HOOK_NAME, &SecretGuard::at("/bin/egregore").antigravity_hook())
-            .expect("upsert");
+        upsert_named_hook(
+            &path,
+            ANTIGRAVITY_HOOK_NAME,
+            &SecretGuard::new("/bin/egregore", "/nonexistent/hooks.json").antigravity_hook(),
+        )
+        .expect("upsert");
 
         let written: Value = serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
         assert_eq!(written[ANTIGRAVITY_HOOK_NAME]["enabled"], true);

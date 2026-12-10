@@ -81,14 +81,22 @@ const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("demiurge_wait_instruction.md").trim_ascii_end();
 
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, wrapped with `identity` when configured.
-pub(super) fn build_agent_command(spec: &AgentLaunchSpec, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
-    let inner = agent_command(spec)?;
+pub(super) fn build_agent_command(
+    spec: &AgentLaunchSpec,
+    identity: &AgentIdentityConfig,
+    guard: &SecretGuard,
+) -> Result<Vec<String>> {
+    let inner = agent_command(spec, guard)?;
     Ok(wrap_with_identity(inner, identity))
 }
 
 /// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`, wrapped with `identity` when configured.
-pub(super) fn build_demiurge_command(spec: &DemiurgeLaunchSpec, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
-    let inner = demiurge_command(spec)?;
+pub(super) fn build_demiurge_command(
+    spec: &DemiurgeLaunchSpec,
+    identity: &AgentIdentityConfig,
+    guard: &SecretGuard,
+) -> Result<Vec<String>> {
+    let inner = demiurge_command(spec, guard)?;
     Ok(wrap_with_identity(inner, identity))
 }
 
@@ -138,10 +146,9 @@ pub(super) fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityCon
 }
 
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, its terminal titled with `spec.heading`.
-pub(super) fn agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
-    let guard = SecretGuard::for_running_binary()?;
+pub(super) fn agent_command(spec: &AgentLaunchSpec, guard: &SecretGuard) -> Result<Vec<String>> {
     match spec.harness.as_str() {
-        "claude" => Ok(claude_command(spec, &guard)),
+        "claude" => Ok(claude_command(spec, guard)),
         "antigravity" => {
             guard.install_for_antigravity()?;
             Ok(antigravity_command(spec))
@@ -152,10 +159,9 @@ pub(super) fn agent_command(spec: &AgentLaunchSpec) -> Result<Vec<String>> {
 }
 
 /// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`.
-pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec) -> Result<Vec<String>> {
-    let guard = SecretGuard::for_running_binary()?;
+pub(super) fn demiurge_command(spec: &DemiurgeLaunchSpec, guard: &SecretGuard) -> Result<Vec<String>> {
     match spec.harness.as_str() {
-        "claude" => Ok(claude_demiurge_command(spec, &guard)),
+        "claude" => Ok(claude_demiurge_command(spec, guard)),
         "antigravity" => {
             guard.install_for_antigravity()?;
             Ok(antigravity_demiurge_command(spec))
@@ -332,7 +338,7 @@ mod tests {
     use crate::shell_quote;
 
     fn guard() -> SecretGuard {
-        SecretGuard::at("/bin/egregore")
+        SecretGuard::new("/bin/egregore", "/nonexistent/hooks.json")
     }
 
     fn guard_settings() -> String {
@@ -494,7 +500,7 @@ mod tests {
 
     #[test]
     fn an_unknown_harness_is_refused() {
-        assert!(agent_command(&spec("vim", "")).is_err());
+        assert!(agent_command(&spec("vim", ""), &guard()).is_err());
     }
 
     fn demiurge_spec(harness: &str, model: &str, mode: Option<&str>, effort: &str) -> DemiurgeLaunchSpec {
@@ -593,7 +599,7 @@ mod tests {
             }),
             linear_oauth: true,
         };
-        let cmd = build_agent_command(&spec("claude", "opus"), &identity).expect("wrapped cmd");
+        let cmd = build_agent_command(&spec("claude", "opus"), &identity, &guard()).expect("wrapped cmd");
 
         assert_eq!(cmd[0], "/bin/sh");
         assert_eq!(cmd[1], "-c");

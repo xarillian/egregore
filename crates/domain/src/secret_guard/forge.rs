@@ -1,11 +1,12 @@
 //! Rules 2 and 4: which commands write to a forge or tracker, whether the text they send holds command substitution,
 //! and which files they send.
 
+use super::SentFile;
 use super::credential::is_allowed_credential_prefix;
 use super::shell::{Command, Script, Word};
 
 /// `egregore` subcommands that post text to a forge or tracker.
-const EGREGORE_POSTING_SUBCOMMANDS: [&str; 6] = ["file", "open", "spec", "ask", "report", "resolve"];
+const EGREGORE_POSTING_SUBCOMMANDS: [&str; 7] = ["file", "open", "spec", "ask", "report", "resolve", "snag"];
 const HTTP_CLIENTS: [&str; 5] = ["curl", "http", "https", "xh", "xhs"];
 const FORGE_HOSTS: [&str; 6] =
     ["github.com", "api.github.com", "uploads.github.com", "gitlab.com", "linear.app", "api.linear.app"];
@@ -16,33 +17,43 @@ pub(super) fn writes_to_forge(script: &Script, project_host: Option<&str>) -> bo
     script.all_commands().into_iter().any(|command| is_forge_command(command, project_host))
 }
 
-/// Returns whether text `script` runs or sends holds a command substitution, the allowed credential prefix aside.
-pub(super) fn has_substitution(script: &Script) -> bool {
-    !script.heredoc_substitutions.is_empty()
+/// Returns whether text `script` runs or sends holds something the shell expands before it runs: a command
+/// substitution (the allowed credential prefix aside), a variable, a `~`, or a glob.
+pub(super) fn has_expansion(script: &Script) -> bool {
+    script.heredoc_expands
+        || !script.heredoc_substitutions.is_empty()
         || script.commands.iter().any(|command| {
             command.assignments.iter().any(|assignment| {
                 !assignment.substitutions.is_empty() && !is_allowed_credential_prefix(command, assignment)
-            }) || command.substitutions().next().is_some()
-                || command.nested.iter().any(has_substitution)
+            }) || command.all_words().any(|word| !word.substitutions.is_empty() || word.expansions > 0)
+                || command.nested.iter().any(has_expansion)
         })
 }
 
-/// Returns the files `script` sends to a forge or tracker: the file flags of its forge commands, plus every `<` input
-/// and `cat` argument, since a pipeline can carry either into a forge command's stdin.
-pub(super) fn sent_files(script: &Script, project_host: Option<&str>) -> Vec<String> {
-    let mut files = Vec::new();
+/// Returns whether `script` changes directory, after which its relative paths no longer name what the guard reads.
+pub(super) fn changes_directory(script: &Script) -> bool {
+    script.all_commands().into_iter().any(|command| matches!(command.program(), Some("cd" | "pushd" | "popd")))
+}
+
+/// Returns the files `script` may send to a forge or tracker. The file flags of its forge commands and every `<`
+/// input are named files. Every other argument of every command is a mentioned file, since a forge command uploads
+/// some files by position and a pipeline can carry any file into a forge command's stdin.
+pub(super) fn sent_files(script: &Script, project_host: Option<&str>) -> Vec<SentFile> {
+    let mut named = Vec::new();
+    let mut mentioned = Vec::new();
     for command in script.all_commands() {
         if is_forge_command(command, project_host) {
-            files.extend(flag_files(command));
+            named.extend(flag_files(command));
         }
-        files.extend(command.inputs.iter().filter_map(literal));
-        if command.program() == Some("cat") {
-            files.extend(command.argv().iter().skip(1).filter(|word| !word.text.starts_with('-')).filter_map(literal));
-        }
+        named.extend(command.inputs.iter().filter_map(literal));
+        mentioned.extend(command.argv().iter().skip(1).filter(|word| !word.text.starts_with('-')).filter_map(literal));
     }
-    files.retain(|file| file != "-");
-    files.sort_unstable();
-    files.dedup();
+    let mut files: Vec<SentFile> = named.into_iter().map(SentFile::Named).collect();
+    files.extend(mentioned.into_iter().map(SentFile::Mentioned));
+    files.retain(|file| file.path() != "-");
+    // Sort each path's named entry ahead of its mentioned one, so dedup keeps the stricter.
+    files.sort_by(|a, b| a.path().cmp(b.path()).then_with(|| a.cmp(b)));
+    files.dedup_by(|later, earlier| later.path() == earlier.path());
     files
 }
 
@@ -87,7 +98,7 @@ fn flag_files(command: &Command) -> Vec<String> {
         }
         (Some("gh"), _) => option_values(&args, &["--body-file", "-F", "--notes-file"]),
         (Some("glab"), _) => option_values(&args, &["--description-file"]),
-        (Some("egregore"), _) => option_values(&args, &["--body-file", "--file"]),
+        (Some("egregore"), _) => option_values(&args, &["--body-file", "--file", "--revise"]),
         (Some("curl"), _) => curl_files(&args),
         (Some(_), _) => args.iter().filter_map(|arg| httpie_file(arg)).collect(),
         (None, _) => Vec::new(),
@@ -147,19 +158,34 @@ fn literal(word: &Word) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_substitution, sent_files, writes_to_forge};
+    use super::{changes_directory, has_expansion, sent_files, writes_to_forge};
+    use crate::secret_guard::SentFile;
     use crate::secret_guard::shell::parse;
 
     fn forge(command: &str) -> bool {
         writes_to_forge(&parse(command).expect("parse"), Some("https://gitlab.example.com/"))
     }
 
-    fn substituted(command: &str) -> bool {
-        has_substitution(&parse(command).expect("parse"))
+    fn expanded(command: &str) -> bool {
+        has_expansion(&parse(command).expect("parse"))
     }
 
     fn files(command: &str) -> Vec<String> {
+        named(command)
+            .into_iter()
+            .filter_map(|file| if let SentFile::Named(path) = file { Some(path) } else { None })
+            .collect()
+    }
+
+    fn named(command: &str) -> Vec<SentFile> {
         sent_files(&parse(command).expect("parse"), None)
+    }
+
+    fn mentioned(command: &str) -> Vec<String> {
+        named(command)
+            .into_iter()
+            .filter_map(|file| if let SentFile::Mentioned(path) = file { Some(path) } else { None })
+            .collect()
     }
 
     #[test]
@@ -182,21 +208,33 @@ mod tests {
     }
 
     #[test]
-    fn substitution_counts_wherever_the_shell_would_run_it() {
-        assert!(substituted("gh issue comment 1 --body \"$(x)\""));
-        assert!(substituted("gh issue comment 1 --body $(x)"));
-        assert!(substituted("gh issue comment 1 --body \"see `x`\""));
-        assert!(substituted("gh issue comment 1 --body-file - <<EOF\n$(x)\nEOF\n"));
-        assert!(substituted("sh -c 'gh issue comment 1 --body \"$(x)\"'"));
-        assert!(substituted("B=$(x); gh issue comment 1 --body \"$B\""));
+    fn expansion_counts_wherever_the_shell_would_run_it() {
+        assert!(expanded("gh issue comment 1 --body \"$(x)\""));
+        assert!(expanded("gh issue comment 1 --body $(x)"));
+        assert!(expanded("gh issue comment 1 --body \"see `x`\""));
+        assert!(expanded("gh issue comment 1 --body-file - <<EOF\n$(x)\nEOF\n"));
+        assert!(expanded("sh -c 'gh issue comment 1 --body \"$(x)\"'"));
+        assert!(expanded("B=$(x); gh issue comment 1 --body \"$B\""));
+        assert!(expanded("gh issue comment 1 --body \"$GH_TOKEN\""));
+        assert!(expanded("gh issue comment 1 --body-file ~/body.md"));
+        assert!(expanded("gh release upload v1 dist/*"));
+        assert!(expanded("gh issue comment 1 --body-file - <<EOF\n$HOME\nEOF\n"));
     }
 
     #[test]
-    fn quoted_or_escaped_substitution_and_the_credential_prefix_do_not_count() {
-        assert!(!substituted("gh issue comment 1 --body '$(x)'"));
-        assert!(!substituted("gh issue comment 1 --body \"see \\`x\\`\""));
-        assert!(!substituted("gh issue comment 1 --body-file - <<'EOF'\n$(x)\nEOF\n"));
-        assert!(!substituted("GH_TOKEN=\"$(egregore token)\" gh pr edit 3 --body-file b.md"));
+    fn quoted_or_escaped_expansion_arithmetic_and_the_credential_prefix_do_not_count() {
+        assert!(!expanded("gh issue comment 1 --body '$(x)'"));
+        assert!(!expanded("gh issue comment 1 --body \"see \\`x\\`\""));
+        assert!(!expanded("gh issue comment 1 --body-file - <<'EOF'\n$(x)\nEOF\n"));
+        assert!(!expanded("GH_TOKEN=\"$(egregore token)\" gh pr edit 3 --body-file b.md"));
+        assert!(!expanded("gh api graphql -f query='query($n: Int)'"));
+        assert!(!expanded("gh pr comment 1 --body \"took $((2+3))s\""));
+    }
+
+    #[test]
+    fn a_directory_change_anywhere_in_the_script_counts() {
+        assert!(changes_directory(&parse("cd sub && gh issue comment 1 --body-file b.md").expect("parse")));
+        assert!(!changes_directory(&parse("gh issue comment 1 --body-file b.md").expect("parse")));
     }
 
     #[test]
@@ -215,8 +253,18 @@ mod tests {
     }
 
     #[test]
-    fn redirected_and_catted_files_count_and_stdin_does_not() {
-        assert_eq!(files("cat body.md | gh issue comment 1 --body-file -"), ["body.md"]);
+    fn redirected_files_are_named_and_stdin_is_not() {
         assert_eq!(files("gh issue comment 1 --body-file - < body.md"), ["body.md"]);
+    }
+
+    #[test]
+    fn every_other_argument_is_mentioned_once_and_a_named_file_stays_named() {
+        assert_eq!(
+            mentioned("head -50 creds.txt | gh issue comment 1 --body-file -"),
+            ["1", "comment", "creds.txt", "issue"]
+        );
+        assert_eq!(mentioned("gh gist create notes.md"), ["create", "gist", "notes.md"]);
+        assert_eq!(files("cat b.md | gh issue comment 1 --body-file b.md"), ["b.md"]);
+        assert!(!mentioned("cat b.md | gh issue comment 1 --body-file b.md").contains(&"b.md".to_owned()));
     }
 }

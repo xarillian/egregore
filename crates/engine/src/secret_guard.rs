@@ -8,7 +8,7 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::{ScanFailure, SecretFinding, SecretScanner};
 use egregore_domain::secret_guard::{
-    ShellVerdict, ToolCall, ToolInput, check_shell_command, scanner_missing_refusal, secret_found_refusal,
+    SentFile, ShellVerdict, ToolCall, ToolInput, check_shell_command, scanner_missing_refusal, secret_found_refusal,
     unchecked_refusal,
 };
 
@@ -35,14 +35,16 @@ pub fn run_secrets(
         return refusal;
     }
     for file in files {
-        let path = call.cwd.join(&file);
-        let text = match read_file(&path) {
-            Ok(text) => text,
-            // A missing file fails the command on its own, with nothing sent.
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return HookVerdict::Refuse(unchecked_refusal(&format!("cannot read `{file}`: {err}"))),
+        let text = match (read_file(&call.cwd.join(file.path())), &file) {
+            (Ok(text), _) => text,
+            // An argument that names no readable file is not a file the command sends.
+            (Err(_), SentFile::Mentioned(_)) => continue,
+            (Err(err), SentFile::Named(path)) => {
+                return HookVerdict::Refuse(unchecked_refusal(&format!("cannot read `{path}`: {err}")));
+            }
         };
-        if let Some(refusal) = scan_refusal(scanner.scan(&text), &format!("`{file}`"), when_missing.as_ref()) {
+        let place = format!("`{}`", file.path());
+        if let Some(refusal) = scan_refusal(scanner.scan(&text), &place, when_missing.as_ref()) {
             return refusal;
         }
     }
@@ -163,10 +165,29 @@ mod tests {
     }
 
     #[test]
-    fn a_body_file_that_does_not_exist_is_left_to_the_command() {
+    fn a_body_file_the_guard_cannot_find_is_refused_since_the_shell_may_find_it_elsewhere() {
         let call = shell("gh issue comment 1 --body-file missing.md");
 
-        assert_eq!(run_secrets(&call, None, &MarkerScanner, files(&[])), HookVerdict::Allow);
+        let reason = refusal(run_secrets(&call, None, &MarkerScanner, files(&[])));
+
+        assert!(reason.contains("cannot read `missing.md`"), "{reason}");
+    }
+
+    #[test]
+    fn a_secret_in_a_file_piped_into_a_forge_command_is_refused() {
+        let call = shell("head -50 creds.txt | gh issue comment 1 --body-file -");
+        let creds = format!("{MARKER}\n");
+
+        let reason = refusal(run_secrets(&call, None, &MarkerScanner, files(&[("creds.txt", &creds)])));
+
+        assert!(reason.contains("in `creds.txt`"), "{reason}");
+    }
+
+    #[test]
+    fn arguments_that_name_no_file_are_passed_over() {
+        let call = shell("gh issue comment 1 --repo owner/repo --body-file b.md");
+
+        assert_eq!(run_secrets(&call, None, &MarkerScanner, files(&[("b.md", "Body.")])), HookVerdict::Allow);
     }
 
     #[test]

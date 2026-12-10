@@ -18,6 +18,17 @@ fn credential_command(command: &Command) -> Option<&'static str> {
     match (command.program()?, argv.as_slice()) {
         ("egregore", [_, "token", ..]) => Some("egregore token"),
         ("gh", [_, "auth", "token", ..]) => Some("gh auth token"),
+        ("gh", [_, "auth", "status", rest @ ..])
+            if rest.iter().any(|arg| arg.starts_with("--show-token") || is_short_cluster_with(arg, 't')) =>
+        {
+            Some("gh auth status --show-token")
+        }
+        ("git", [_, "credential", "fill", ..]) => Some("git credential fill"),
+        ("security", [_, "find-internet-password", rest @ ..])
+            if rest.iter().any(|arg| is_short_cluster_with(arg, 'w')) =>
+        {
+            Some("security find-internet-password -w")
+        }
         ("security", [_, "find-generic-password", rest @ ..])
             if rest.iter().any(|arg| is_short_cluster_with(arg, 'w')) =>
         {
@@ -27,9 +38,27 @@ fn credential_command(command: &Command) -> Option<&'static str> {
     }
 }
 
-/// Returns whether `assignment` prefixes `command` in the allowed form, as in `GH_TOKEN="$(egregore token)" gh ...`.
+/// Programs that read a token from their environment and keep it to themselves.
+const TOKEN_CONSUMERS: [&str; 4] = ["gh", "glab", "git", "egregore"];
+
+/// Returns whether `assignment` prefixes `command` in the allowed form, as in `GH_TOKEN="$(egregore token)" gh ...`:
+/// the command reads the token from its environment, never runs another script, and never names the variable.
 pub(super) fn is_allowed_credential_prefix(command: &Command, assignment: &Word) -> bool {
-    !command.argv().is_empty() && assigned_credential_command(assignment).is_some()
+    let name = assignment.text.trim_end_matches('=');
+    command.program().is_some_and(|program| TOKEN_CONSUMERS.contains(&program))
+        && command.nested.is_empty()
+        && !command.all_words().any(|word| names_variable(&word.text, name))
+        && assigned_credential_command(assignment).is_some()
+}
+
+/// Returns whether `text` expands the variable `name`, as `$NAME` or `${NAME}`.
+fn names_variable(text: &str, name: &str) -> bool {
+    text.match_indices('$').any(|(at, _)| {
+        let rest = text.get(at + 1..).unwrap_or("");
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
+        rest.strip_prefix(name)
+            .is_some_and(|after| !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_'))
+    })
 }
 
 fn assigned_credential_command(assignment: &Word) -> Option<&Command> {

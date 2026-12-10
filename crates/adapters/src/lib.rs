@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -91,7 +93,10 @@ pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let staged = path.with_extension("json.egregore-tmp");
+    // Name the staging file per process and call, so concurrent launches never write into one another's.
+    static STAGED: AtomicU64 = AtomicU64::new(0);
+    let staged =
+        path.with_extension(format!("egregore-tmp-{}-{}", process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
     fs::write(&staged, text)?;
     fs::rename(&staged, path)?;
     Ok(())

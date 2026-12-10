@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
+use egregore_adapters::herdr::{HerdrAdapter, SecretGuard};
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::notify::discord::DiscordNotifier;
 use egregore_adapters::notify::herdr::HerdrNotifier;
@@ -107,7 +107,8 @@ fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone(
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
@@ -191,7 +192,8 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -237,7 +239,8 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         pre_cooled_dir.join("pre_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let pre_ledger = SqliteLedger::open_in_memory().expect("pre ledger");
     pre_ledger.set_model_cooldown("antigravity", "gemini-pro-orchestrator-neon", 50_000, "quota").expect("pre cool");
     let pre_deps = DaemonDeps {
@@ -265,7 +268,8 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         slow_dir.join("slow_hc.sh").display().to_string(),
         Duration::from_millis(60),
         Duration::from_millis(15),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let slow_ledger = SqliteLedger::open_in_memory().expect("slow ledger");
     let slow_deps = DaemonDeps {
         worktrees: &LocalWorktreeManager,
@@ -305,7 +309,8 @@ fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model(
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -430,7 +435,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
@@ -580,7 +586,8 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         work.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(1),
         Duration::from_millis(10),
-    );
+    )
+    .with_secret_guard(scratch_secret_guard());
     let discord = DiscordNotifier::with_api_base(&server.base_url, "bot-tok", "149367034700890113");
     let herdr = HerdrNotifier::with_bins(
         HerdrNotifyAction::Focus,
@@ -717,7 +724,8 @@ fn watch_hc(temp: &TempRepo, at_start: &DemiurgeAtStart) -> std::io::Result<Herd
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    ))
+    )
+    .with_secret_guard(scratch_secret_guard()))
 }
 
 fn watch_prompts_sent(temp: &TempRepo) -> usize {
@@ -806,4 +814,10 @@ fn without_a_demiurge_table_no_watch_prompt_is_sent() {
     run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass 2");
 
     assert_eq!(watch_prompts_sent(&temp), 0);
+}
+
+/// Returns a secret guard whose agy hook lands in a scratch file, never the developer's own agy hooks file.
+fn scratch_secret_guard() -> SecretGuard {
+    let dir = std::env::temp_dir().join(format!("egregore-it-secret-guard-{}", std::process::id()));
+    SecretGuard::new("egregore", dir.join("hooks.json"))
 }
