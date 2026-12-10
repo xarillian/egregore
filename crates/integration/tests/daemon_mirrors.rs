@@ -661,10 +661,10 @@ fn gitlab_mirror_lists_staged_open_issues_open_mrs_and_closed_mrs() {
             }])
             .to_string(),
         ),
-        ("GET", "/api/v4/projects/group%2Fapp/repository/statuses/sha-8?name=Review%20triage&per_page=20") => {
+        ("GET", "/api/v4/projects/group%2Fapp/repository/commits/sha-8/statuses?name=Review%20triage") => {
             (
                 200,
-                serde_json::json!([{ "id": 1, "status": "success", "description": "Pass", "created_at": "2026-12-07T00:00:00Z" }])
+                serde_json::json!([{ "id": 1, "name": "Review triage", "status": "success", "description": "Pass", "created_at": "2026-12-07T00:00:00Z" }])
                     .to_string(),
             )
         }
