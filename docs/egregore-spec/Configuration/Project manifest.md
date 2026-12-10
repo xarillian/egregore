@@ -32,7 +32,7 @@ kind = "github" # "github" | "gitlab" | "linear"
 # not_ready_state = "Todo"      # failed triage, with a comment saying why
 # closed_state = "Done"         # completed or closed
 # The five states must all differ.
-# maintainer = "austin@example.com" # optional: the maintainer's login, Linear email, or Linear name. Defaults to the repository owner. Only the maintainer's moves to ready stand.
+# maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Required when kind = "linear": without it, `egregore run` refuses to start and `egregore diagnose` fails. Elsewhere it defaults to the repository owner.
 
 [pickup]
 # Required for `egregore run`. Which unclaimed issues the daemon may list; see [[Pickup filter]].

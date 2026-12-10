@@ -91,6 +91,9 @@ pub struct CiRepair;
 pub struct SpecHandover;
 
 /// Reverts any open issue moved to `Ready` by an unauthorized actor back to its prior stage.
+///
+/// Acts only on issues the tracker lists, so the `[tracker]` project and assignee filters bound what it may revert,
+/// comment on, or claim.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StageGuard;
 

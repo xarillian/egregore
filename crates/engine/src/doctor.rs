@@ -5,7 +5,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
-use egregore_domain::config::{ClassifierBackendKind, ForgeKind, ProjectConfig, ReviewConfig, TrackerKind};
+use egregore_domain::config::{
+    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, TrackerConfig,
+    TrackerKind,
+};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::guardrails::{covers, listed_patterns};
@@ -21,6 +24,8 @@ use crate::merge_rule::check_merge_rule;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
     Pass,
+    /// The check passed with a caveat the operator should read.
+    Warn,
     Fail,
     /// The check could not run, so it neither passed nor failed.
     Skip,
@@ -68,6 +73,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(check_triage_secrets(cfg, forge));
             findings.push(check_merge_rule(forge, &cfg.default_branch));
             findings.push(check_pickup(cfg));
+            findings.extend(check_tracker_maintainer(&cfg.tracker));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -99,6 +105,17 @@ fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
         Some(filter) => DoctorFinding::pass("pickup", filter.to_string()),
         None => DoctorFinding::fail("pickup", MISSING_PICKUP),
     }
+}
+
+/// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
+fn check_tracker_maintainer(tracker: &TrackerConfig) -> Option<DoctorFinding> {
+    if tracker.kind != TrackerKind::Linear || tracker.team_key.is_none() {
+        return None;
+    }
+    Some(match tracker.maintainer.as_deref() {
+        Some(maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer),
+        None => DoctorFinding::fail("tracker:maintainer", MISSING_LINEAR_MAINTAINER),
+    })
 }
 
 fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {

@@ -113,6 +113,7 @@ fn unclaimed_assignees(filter: &Value) -> Value {
 }
 
 const VIEWER_OR_NOBODY: &str = "[pickup]\nassignee = [\"@daemon\", \"@none\"]\n";
+const VIEWER_ONLY: &str = "[pickup]\nassignee = [\"@daemon\"]\n";
 const IN_FACTORY: &str = "[pickup]\nproject = \"Factory\"\n";
 
 #[test]
@@ -182,6 +183,17 @@ fn listing_for_the_viewer_or_nobody_leaves_out_other_assignees() {
 }
 
 #[test]
+fn listing_for_the_viewer_asks_linear_for_the_viewers_issues_only() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    list(&format!("{LINEAR_TEAM}{VIEWER_ONLY}"), &linear).expect("listing");
+
+    let filter = listing_filter(&linear);
+    assert_eq!(unclaimed_assignees(&filter), json!([{ "assignee": { "isMe": { "eq": true } } }]));
+    assert_eq!(filter["team"], json!({ "key": { "eq": "OPS" } }));
+}
+
+#[test]
 fn listing_with_both_asks_for_the_projects_issues_held_by_the_viewer_or_nobody() {
     let linear = linear_server(&["proj-factory"], OPEN_ISSUE, None).expect("linear mock");
     let manifest = format!("{LINEAR_TEAM}{VIEWER_OR_NOBODY}project = \"Factory\"");
@@ -247,6 +259,17 @@ fn passing_triage_assigns_nobody_when_the_manifest_leaves_the_assignees_to_the_d
     let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
 
     let outcome = triage(&format!("{LINEAR_TEAM}[pickup]\nlabels = [\"agent\"]\n"), &linear).expect("triage");
+
+    assert_eq!(outcome, IssueTriageOutcome::Ready);
+    assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
+    assert!(sent(&linear, "viewer {").is_empty());
+}
+
+#[test]
+fn passing_triage_leaves_an_unassigned_issue_unassigned_when_only_the_viewers_issues_count() {
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    let outcome = triage(&format!("{LINEAR_TEAM}{VIEWER_ONLY}"), &linear).expect("triage");
 
     assert_eq!(outcome, IssueTriageOutcome::Ready);
     assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-agent-queue" } })]);
