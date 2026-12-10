@@ -1,4 +1,4 @@
-//! The daemon tells the agent in a pull request's checkout each time review triage changes its verdict there.
+//! The daemon tells the agent carrying a pull request's fingerprint each time review triage changes its verdict there.
 
 mod support;
 
@@ -13,7 +13,9 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{LedgerStore, RepoId};
+use egregore_domain::daemon::world::FINGERPRINT_LABEL;
+use egregore_domain::fingerprint::Fingerprint;
+use egregore_domain::ports::{IssueId, LedgerStore, RepoId};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
@@ -26,16 +28,20 @@ type TriageStatus = Arc<Mutex<serde_json::Value>>;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// A project with open pull request #106, its worktree, a fake forge, and a fake `hc` whose terminals a test sets.
+/// A project with open pull request #106 for issue 106, its worktree, a fake forge, and a fake `hc` whose terminals a
+/// test sets. The ledger holds issue 106's fingerprint and the pull request's body carries it.
 struct Factory {
     repo: TempRepo,
     worktree: PathBuf,
     status: TriageStatus,
     github: MockServer,
+    fingerprint: Fingerprint,
 }
 
 impl Factory {
     fn new(prefix: &str) -> TestResult<Self> {
+        let repo_id = RepoId::parse("acme/app")?;
+        let fingerprint = Fingerprint::mint(&repo_id, &IssueId::GitHub(106), "Fix 106");
         let repo = TempRepo::new(prefix)?;
         support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
         repo.init_git_with_base("main")?;
@@ -44,8 +50,9 @@ impl Factory {
         write_fake_hc(&repo.path)?;
 
         let status: TriageStatus = Arc::new(Mutex::new(serde_json::Value::Null));
-        let github = github_with_pull_request_106(Arc::clone(&status))?;
-        let factory = Self { repo, worktree, status, github };
+        let github = github_with_pull_request_106(Arc::clone(&status), fingerprint.marker())?;
+        let factory = Self { repo, worktree, status, github, fingerprint };
+        factory.ledger()?.record_fingerprint(&repo_id, &IssueId::GitHub(106), &factory.fingerprint)?;
         factory.set_terminal(None)?;
         Ok(factory)
     }
@@ -65,10 +72,11 @@ impl Factory {
         }
     }
 
-    /// Puts one agent terminal in the worktree with `status`, or leaves no terminal there.
+    /// Puts one agent carrying the pull request's fingerprint in the worktree with `status`, or leaves no terminal there.
     fn set_terminal(&self, status: Option<&str>) -> TestResult {
+        let labels = serde_json::json!({ (FINGERPRINT_LABEL): self.fingerprint.as_str() });
         let terminals: Vec<_> = status
-            .map(|state| serde_json::json!({ "address": "t10p", "cwd": self.worktree, "status": state }))
+            .map(|state| serde_json::json!({ "address": "t10p", "cwd": self.worktree, "status": state, "labels": labels }))
             .into_iter()
             .collect();
         self.list_terminals(&terminals)
@@ -77,8 +85,10 @@ impl Factory {
     /// Puts the daemon's agent for #106 in the worktree, idle, beside another daemon agent on `claude` in `status`.
     fn set_daemon_agents(&self, other_status: &str) -> TestResult {
         let labels = |issue: &str| serde_json::json!({ "egregore.harness": "claude", "egregore.repo": "acme/app", "egregore.stage": "implement", "egregore.issue": issue });
+        let mut ours = labels("#106");
+        ours[FINGERPRINT_LABEL] = self.fingerprint.as_str().into();
         self.list_terminals(&[
-            serde_json::json!({ "address": "t10p", "cwd": self.worktree, "status": "idle", "labels": labels("#106") }),
+            serde_json::json!({ "address": "t10p", "cwd": self.worktree, "status": "idle", "labels": ours }),
             serde_json::json!({ "address": "t9", "cwd": "/elsewhere", "status": other_status, "labels": labels("#9") }),
         ])
     }
@@ -171,7 +181,7 @@ esac
     create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
 }
 
-fn github_with_pull_request_106(status: TriageStatus) -> std::io::Result<MockServer> {
+fn github_with_pull_request_106(status: TriageStatus, body: String) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
@@ -210,6 +220,7 @@ fn github_with_pull_request_106(status: TriageStatus) -> std::io::Result<MockSer
                             "nodes": [{
                                 "number": 106,
                                 "title": "Fix 106",
+                                "body": body,
                                 "headRefOid": HEAD_SHA,
                                 "headRefName": HEAD_BRANCH,
                                 "baseRefName": "main",
@@ -286,6 +297,19 @@ fn a_verdict_waits_for_a_busy_agent_skips_an_errored_one_and_launches_nobody_wit
     let sends = factory.sends()?;
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert!(sends[0].starts_with("t10p Review triage on acme/app pull request #106"), "{}", sends[0]);
+    Ok(())
+}
+
+#[test]
+fn a_hand_started_agent_in_the_pull_requests_checkout_hears_no_verdict() -> TestResult {
+    let factory = Factory::new("verdict-hand-started")?;
+    factory.set_triage("success", "Bypassed by the maintainer");
+    factory.list_terminals(&[serde_json::json!({ "address": "t-hand", "cwd": factory.worktree, "status": "idle" })])?;
+
+    factory.pass(&factory.ledger()?)?;
+
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    assert_eq!(factory.launches()?, Vec::<String>::new());
     Ok(())
 }
 

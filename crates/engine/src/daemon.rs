@@ -1020,6 +1020,19 @@ mod tests {
     }
 
     #[test]
+    fn the_implementing_agent_keeps_the_fingerprint_marker_that_egregore_open_writes() {
+        let prompt = kickoff(&issue(), "").implement_prompt();
+
+        assert!(
+            prompt.contains(
+                "`egregore open` ends the pull request body with an `egregore:fingerprint` marker. Keep it whenever \
+                 you edit the body: without it, egregore stops sending you work on the pull request."
+            ),
+            "{prompt}"
+        );
+    }
+
+    #[test]
     fn the_implementing_agent_leaves_its_pull_request_open_and_never_merges_it() {
         let issue = issue();
 

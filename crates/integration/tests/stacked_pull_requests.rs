@@ -1,5 +1,6 @@
 //! The daemon moves a stacked pull request onto the base of the pull request underneath once that one merges, and tells
-//! the stacked pull request's agent once, on GitHub and on GitLab, across a daemon restart.
+//! the stacked pull request's agent once, on GitHub and on GitLab, across a daemon restart. The stacked pull request is
+//! factory work: the ledger holds its fingerprint, its body carries the marker, and its agent carries the label.
 
 mod support;
 
@@ -16,7 +17,11 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::reconciler::DEFAULT_RECONCILERS;
-use egregore_domain::ports::{BranchPullRequest, BranchPullRequestState, CodeForge, IssueTracker, LedgerStore, RepoId};
+use egregore_domain::daemon::world::FINGERPRINT_LABEL;
+use egregore_domain::fingerprint::Fingerprint;
+use egregore_domain::ports::{
+    BranchPullRequest, BranchPullRequestState, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId,
+};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, run_pass_with};
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, written_field,
@@ -29,20 +34,22 @@ const RECORDED_BASE: &str = "egregore/issue-87";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// What the fake forge reports: whether #87 under #105 has merged, which branch #105 targets, and whether
-/// another pull request sits open on `egregore/issue-90`, a branch whose pull request lookup fails.
+/// What the fake forge reports: whether #87 under #105 has merged, which branch #105 targets, the body of #105, and
+/// whether another pull request sits open on `egregore/issue-90`, a branch whose pull request lookup fails.
 struct Stack {
     underneath_merged: bool,
     stacked_base: String,
+    stacked_body: String,
     unreadable_neighbour: Option<u64>,
 }
 
 type SharedStack = Arc<Mutex<Stack>>;
 
-fn shared_stack() -> SharedStack {
+fn shared_stack(factory: &Factory) -> SharedStack {
     Arc::new(Mutex::new(Stack {
         underneath_merged: false,
         stacked_base: RECORDED_BASE.to_owned(),
+        stacked_body: format!("Closes #105\n\n{}", factory.fingerprint.marker()),
         unreadable_neighbour: None,
     }))
 }
@@ -58,22 +65,20 @@ struct BaseChange {
     field: &'static str,
 }
 
-/// A checkout of `acme/app` with #87's and #105's branches in managed worktrees, and an idle agent working on #105.
+/// A checkout of `acme/app` with #87's and #105's branches in managed worktrees, and an idle agent carrying #105's
+/// fingerprint.
 struct Factory {
     repo: TempRepo,
+    fingerprint: Fingerprint,
 }
 
 impl Factory {
-    fn new(prefix: &str) -> TestResult<Self> {
+    fn new(prefix: &str, issue: &IssueId) -> TestResult<Self> {
         let origin = TempRepo::new(&format!("{prefix}-origin"))?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
         let repo = TempRepo::new(prefix)?;
         support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
-        repo.write(
-            "README.md",
-            "ok
-",
-        )?;
+        repo.write("README.md", "ok\n")?;
         repo.init_git_with_base("main")?;
         repo.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
         repo.git(&["push", "--quiet", "-u", "origin", "main"])?;
@@ -84,9 +89,17 @@ impl Factory {
         repo.git(&["worktree", "add", "--quiet", "-b", RECORDED_BASE, &underneath.display().to_string()])?;
         let worktree = worktrees.join("issue-105");
         repo.git(&["worktree", "add", "--quiet", "-b", STACKED_BRANCH, &worktree.display().to_string()])?;
-        let terminals = serde_json::json!({ "terminals": [{ "address": "t7", "cwd": worktree, "status": "idle" }] });
+
+        let repo_id = RepoId::parse("acme/app")?;
+        let fingerprint = Fingerprint::mint(&repo_id, issue, "Pull request 105");
+        let labels = serde_json::json!({ "egregore.harness": "claude", (FINGERPRINT_LABEL): fingerprint.as_str() });
+        let terminals = serde_json::json!({
+            "terminals": [{ "address": "t7", "cwd": worktree, "status": "idle", "labels": labels }]
+        });
         fs::write(repo.path.join("terminals.json"), terminals.to_string())?;
-        Ok(Self { repo })
+        let factory = Self { repo, fingerprint };
+        factory.ledger()?.record_fingerprint(&repo_id, issue, &factory.fingerprint)?;
+        Ok(factory)
     }
 
     fn pass<F: CodeForge + IssueTracker>(&self, forge: &F, ledger: &SqliteLedger) -> TestResult {
@@ -257,20 +270,21 @@ fn github_underneath(stack: &Stack) -> serde_json::Value {
 }
 
 fn github_open_pull_requests(stack: &Stack) -> serde_json::Value {
-    let mut nodes = vec![github_open_node(105, STACKED_BRANCH, &stack.stacked_base)];
+    let mut nodes = vec![github_open_node(105, STACKED_BRANCH, &stack.stacked_base, &stack.stacked_body)];
     if !stack.underneath_merged {
-        nodes.push(github_open_node(87, RECORDED_BASE, "main"));
+        nodes.push(github_open_node(87, RECORDED_BASE, "main", ""));
     }
     if let Some(number) = stack.unreadable_neighbour {
-        nodes.push(github_open_node(number, &format!("egregore/issue-{number}"), "egregore/issue-90"));
+        nodes.push(github_open_node(number, &format!("egregore/issue-{number}"), "egregore/issue-90", ""));
     }
     serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": nodes } } } })
 }
 
-fn github_open_node(number: u64, head: &str, base: &str) -> serde_json::Value {
+fn github_open_node(number: u64, head: &str, base: &str, body: &str) -> serde_json::Value {
     serde_json::json!({
         "number": number,
         "title": format!("Pull request {number}"),
+        "body": body,
         "headRefOid": format!("sha-{number}"),
         "headRefName": head,
         "baseRefName": base,
@@ -316,10 +330,10 @@ fn gitlab_forge(stack: &SharedStack) -> std::io::Result<MockServer> {
 }
 
 fn gitlab_open_merge_requests(stack: &Stack) -> serde_json::Value {
-    let open = |iid: u64, source: &str, target: &str| serde_json::json!({ "iid": iid, "title": format!("Merge request {iid}"), "sha": format!("sha-{iid}"), "source_branch": source, "target_branch": target, "labels": [] });
-    let mut mrs = vec![open(105, STACKED_BRANCH, &stack.stacked_base)];
+    let open = |iid: u64, source: &str, target: &str, body: &str| serde_json::json!({ "iid": iid, "title": format!("Merge request {iid}"), "description": body, "sha": format!("sha-{iid}"), "source_branch": source, "target_branch": target, "labels": [] });
+    let mut mrs = vec![open(105, STACKED_BRANCH, &stack.stacked_base, &stack.stacked_body)];
     if !stack.underneath_merged {
-        mrs.push(open(87, RECORDED_BASE, "main"));
+        mrs.push(open(87, RECORDED_BASE, "main", ""));
     }
     serde_json::Value::Array(mrs)
 }
@@ -335,8 +349,8 @@ fn gitlab_underneath(stack: &Stack) -> serde_json::Value {
 #[test]
 fn github_moves_a_stacked_pull_request_onto_main_and_tells_its_agent_once_when_the_one_underneath_merges() -> TestResult
 {
-    let factory = Factory::new("stack-github")?;
-    let stack = shared_stack();
+    let factory = Factory::new("stack-github", &IssueId::GitHub(105))?;
+    let stack = shared_stack(&factory);
     let server = github_forge(&stack)?;
     let repo = RepoId::parse("acme/app")?;
     let forge = GitHubAdapter::with_urls(repo, &server.base_url, format!("{}/graphql", server.base_url), "tok");
@@ -348,8 +362,9 @@ fn github_moves_a_stacked_pull_request_onto_main_and_tells_its_agent_once_when_t
 #[test]
 fn gitlab_moves_a_stacked_merge_request_onto_main_and_tells_its_agent_once_when_the_one_underneath_merges() -> TestResult
 {
-    let factory = Factory::new("stack-gitlab")?;
-    let stack = shared_stack();
+    // The fixture's manifest keeps the default GitHub tracker, so the issue the ledger keys lives there.
+    let factory = Factory::new("stack-gitlab", &IssueId::GitHub(105))?;
+    let stack = shared_stack(&factory);
     let server = gitlab_forge(&stack)?;
     let forge = GitLabAdapter::with_api_base(RepoId::parse("acme/app")?, &server.base_url, "gl-tok");
     let change = BaseChange { method: "PUT", path: "/projects/acme%2Fapp/merge_requests/105", field: "/target_branch" };
@@ -359,8 +374,8 @@ fn gitlab_moves_a_stacked_merge_request_onto_main_and_tells_its_agent_once_when_
 
 #[test]
 fn a_stacked_pull_request_settles_while_another_ones_base_cannot_be_read() -> TestResult {
-    let factory = Factory::new("stack-unreadable")?;
-    let stack = shared_stack();
+    let factory = Factory::new("stack-unreadable", &IssueId::GitHub(105))?;
+    let stack = shared_stack(&factory);
     {
         let mut stack = lock(&stack);
         stack.underneath_merged = true;

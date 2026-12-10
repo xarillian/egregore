@@ -506,6 +506,7 @@ mod tests {
     use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
     use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
     use egregore_domain::error::{Error, Result};
+    use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{
         ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DecisionAnswer, DecisionFilter,
         DecisionLinks, DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus,
@@ -552,6 +553,12 @@ mod tests {
             Self::unused()
         }
         fn record_run_start(&self, _record: &RunRecord) -> Result<()> {
+            Self::unused()
+        }
+        fn record_fingerprint(&self, _repo: &RepoId, _issue: &IssueId, _fp: &Fingerprint) -> Result<Fingerprint> {
+            Self::unused()
+        }
+        fn fingerprints(&self, _repo: &RepoId, _tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
             Self::unused()
         }
         fn is_harness_in_cooldown(&self, _harness: &str, _now: u64) -> Result<bool> {

@@ -1,8 +1,9 @@
 //! Hands each new forge comment to the agent working on the pull request or issue it was left on.
 //!
-//! A comment goes to the agent in the checkout of its branch: a pull request's head branch, or an issue's
-//! `egregore/issue-<n>` branch. Comments by authors without write access, and comments carrying the receiving agent's
-//! own [`AgentMarker`], are skipped and logged once. The rest reach the agent as one message per branch.
+//! A comment goes to the agent carrying the fingerprint of the work it was left on: the fingerprint in a pull request's
+//! body, or the fingerprint the ledger stores for an issue. Comments by authors without write access, comments carrying
+//! the receiving agent's own [`AgentMarker`], and comments on work without a fingerprint are skipped and logged once.
+//! The rest reach the agent as one message per fingerprint.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,6 +14,7 @@ use crate::daemon::effect::{EffectKey, Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::{BranchHandover, Slots};
 use crate::daemon::world::{ProjectWorld, WorldView};
+use crate::fingerprint::Fingerprint;
 use crate::ports::{Checkout, CommentTarget, ForgeComment, IssueId, OpenPullRequest, RepoId, WatchedTargets};
 
 /// Effect kind recording a comment handed to its agent or skipped.
@@ -117,6 +119,7 @@ pub struct CommentBatch {
     /// Title of the issue or pull request, which names an agent launched for the batch. Empty when neither is known.
     pub title: String,
     pub comments: Vec<ForgeComment>,
+    pub fingerprint: Fingerprint,
 }
 
 impl CommentBatch {
@@ -133,6 +136,8 @@ pub enum SkipReason {
     NoWriteAccess,
     /// The receiving agent posted the comment itself.
     OwnComment,
+    /// The pull request or issue carries no fingerprint, so it is not the factory's work.
+    NotFactoryWork,
 }
 
 /// Returns the pull requests and issues whose comments the daemon reads.
@@ -193,8 +198,9 @@ fn format_comment_entry(number: u32, comment: &ForgeComment) -> String {
     )
 }
 
-/// Hands each project's new comments to the agent of their branch: messages an idle or done agent once it has a slot,
-/// waits while the agent works, and launches one in the existing checkout when none is alive.
+/// Hands each project's new comments to the agent carrying their work's fingerprint: messages an idle or done agent
+/// once it has a slot, waits while the agent works, and launches one in the checkout carrying the fingerprint when none
+/// is alive.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CommentHandover;
 
@@ -222,7 +228,7 @@ fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>,
     };
     let issues = project.issues.as_ref().map_or(&[][..], Vec::as_slice);
     let mut skips = Vec::new();
-    let mut batches: BTreeMap<String, CommentBatch> = BTreeMap::new();
+    let mut batches: BTreeMap<Fingerprint, CommentBatch> = BTreeMap::new();
     for comment in comments {
         if world.is_comment_handled(&comment_key(&project.repo, comment)) {
             continue;
@@ -230,17 +236,26 @@ fn sort_comments(world: &WorldView<'_>, project: &ProjectWorld) -> (Vec<Intent>,
         let Some(Route { branch, work, title }) = route(comment.target, open_prs, issues, project.tracker) else {
             continue;
         };
-        if let Some(reason) = skip_reason(comment, &work.marker()) {
-            skips.push(Intent::skip_comment(project.repo.clone(), comment.clone(), reason));
-            continue;
-        }
+        let fingerprint = route_fingerprint(world, &project.repo, comment.target, open_prs, &work);
+        let fingerprint = match (skip_reason(comment, &work.marker()), fingerprint) {
+            (None, Some(fingerprint)) => fingerprint,
+            (Some(reason), _) => {
+                skips.push(Intent::skip_comment(project.repo.clone(), comment.clone(), reason));
+                continue;
+            }
+            (None, None) => {
+                skips.push(Intent::skip_comment(project.repo.clone(), comment.clone(), SkipReason::NotFactoryWork));
+                continue;
+            }
+        };
         let repo = project.repo.clone();
-        let batch = batches.entry(branch.clone()).or_insert_with(|| CommentBatch {
+        let batch = batches.entry(fingerprint.clone()).or_insert_with(|| CommentBatch {
             repo,
             branch,
             work,
             title,
             comments: Vec::new(),
+            fingerprint,
         });
         batch.comments.push(comment.clone());
     }
@@ -261,6 +276,24 @@ fn skip_reason(comment: &ForgeComment, marker: &AgentMarker) -> Option<SkipReaso
     }
 }
 
+/// Returns the fingerprint of the work a comment was left on: the one in its pull request's body, or the one stored for
+/// its issue.
+fn route_fingerprint(
+    world: &WorldView<'_>,
+    repo: &RepoId,
+    target: CommentTarget,
+    open_prs: &[OpenPullRequest],
+    work: &BranchWork,
+) -> Option<Fingerprint> {
+    match (target, work) {
+        (CommentTarget::PullRequest(number), _) => {
+            world.pr_fingerprint(repo, open_prs.iter().find(|pr| pr.number == number)?).cloned()
+        }
+        (CommentTarget::Issue(_), BranchWork::Issue { issue, .. }) => world.issue_fingerprint(repo, issue).cloned(),
+        (CommentTarget::Issue(_), BranchWork::PullRequest(_)) => None,
+    }
+}
+
 /// Holds back comments on an issue whose spec awaits handover: the spec handover starts the implementing agent, and
 /// the comments reach it on a later pass instead of waking the finished spec agent.
 fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> Option<Intent> {
@@ -269,7 +302,7 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, batch: CommentBatch) -> O
     {
         return None;
     }
-    Some(match slots.hand_over_on_branch(world, &batch.repo, &batch.branch)? {
+    Some(match slots.hand_over(world, &batch.repo, &batch.fingerprint, &batch.branch)? {
         BranchHandover::Message(terminal) => Intent::message_comments(batch, terminal),
         BranchHandover::Hold(terminal, reason) => {
             let repo = batch.repo.clone();
@@ -321,7 +354,7 @@ fn route(
 
 /// Returns the issue `branch` belongs to: a listed issue that opens it, else the issue an `egregore/issue-<n>` branch
 /// names on a GitHub or GitLab tracker.
-fn branch_issue(branch: &str, issues: &[QueuedIssue], tracker: TrackerKind) -> Option<IssueId> {
+pub(crate) fn branch_issue(branch: &str, issues: &[QueuedIssue], tracker: TrackerKind) -> Option<IssueId> {
     issues
         .iter()
         .find(|issue| issue.branch() == branch)
@@ -353,11 +386,13 @@ mod tests {
     use crate::config::{AutoMergeMode, TrackerKind};
     use crate::daemon::effect::{Effect, Intent, LaunchIntent, MessagePurpose};
     use crate::daemon::reconciler::Reconciler;
+    use crate::daemon::world::testing::{branch_fingerprint, fingerprint_factory_work};
     use crate::daemon::world::{
         HARNESS_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, WorldDiff, WorldSnapshot,
         WorldView,
     };
-    use crate::daemon::{DaemonConfig, QueuedIssue, Stage};
+    use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
+    use crate::fingerprint::Fingerprint;
     use crate::labels::Priority;
     use crate::ports::Mergeability;
     use crate::ports::{
@@ -402,7 +437,7 @@ mod tests {
     }
 
     fn checkout(branch: &str, path: &str) -> Checkout {
-        Checkout { path: PathBuf::from(path), branch: branch.to_owned(), head: "head".to_owned() }
+        Checkout { path: PathBuf::from(path), branch: branch.to_owned(), head: "head".to_owned(), fingerprint: None }
     }
 
     fn comment(id: u64, target: CommentTarget, created_at: u64) -> ForgeComment {
@@ -485,7 +520,14 @@ mod tests {
     }
 
     impl World {
+        /// Builds a world whose managed worktrees, their agents and pull requests are the factory's work.
         fn new(project: ProjectWorld, terminals: Vec<TerminalInfo>) -> Self {
+            let mut world = Self::unfingerprinted(project, terminals);
+            fingerprint_factory_work(&mut world.snapshot, &mut world.ledger);
+            world
+        }
+
+        fn unfingerprinted(project: ProjectWorld, terminals: Vec<TerminalInfo>) -> Self {
             Self {
                 config: config(1),
                 snapshot: WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 },
@@ -682,7 +724,7 @@ mod tests {
                 vec![checkout(ISSUE_86, ISSUE_86_PATH)],
                 vec![comment(1, CommentTarget::Issue(86), 500)],
             ),
-            vec![agent("t-err", ISSUE_86_PATH, "error")],
+            vec![agent("t-shell", ISSUE_86_PATH, "")],
         );
 
         let intents = world.hand_over();
@@ -697,6 +739,68 @@ mod tests {
         assert_eq!(checkout, &PathBuf::from(ISSUE_86_PATH));
         assert_eq!(entry.harness, "claude");
         assert_eq!(batch.work, BranchWork::Issue { issue: IssueId::GitHub(86), pull_request: None });
+    }
+
+    #[test]
+    fn an_agent_that_stopped_on_an_error_keeps_its_work_so_its_comments_wait_instead_of_starting_a_second_agent() {
+        let world = World::new(
+            project(
+                Vec::new(),
+                vec![checkout(ISSUE_86, ISSUE_86_PATH)],
+                vec![comment(1, CommentTarget::Issue(86), 500)],
+            ),
+            vec![agent("t-err", ISSUE_86_PATH, "error")],
+        );
+
+        let intents = world.hand_over();
+
+        assert_eq!(
+            intents,
+            [Intent::launch_waiting(
+                repo(),
+                "1 comment on issue #86".to_owned(),
+                WaitReason::AgentErrored { terminal: "t-err".to_owned() }
+            )]
+        );
+    }
+
+    #[test]
+    fn a_comment_on_a_pull_request_without_a_fingerprint_is_skipped_once_and_reaches_no_agent() {
+        let world = World::unfingerprinted(
+            project(
+                vec![passing_pr(12, "feature/by-hand")],
+                vec![checkout("feature/by-hand", "/repo")],
+                vec![comment(4, CommentTarget::PullRequest(12), 500)],
+            ),
+            vec![agent("t-hand", "/repo", "idle")],
+        );
+
+        let intents = world.hand_over();
+
+        let skipped = comment(4, CommentTarget::PullRequest(12), 500);
+        assert_eq!(intents, [Intent::skip_comment(repo(), skipped, SkipReason::NotFactoryWork)]);
+    }
+
+    #[test]
+    fn a_ready_agent_hears_nothing_of_a_pull_request_carrying_another_fingerprint_on_its_branch() {
+        let mut world = World::new(
+            project(
+                vec![passing_pr(12, ISSUE_86)],
+                vec![checkout(ISSUE_86, ISSUE_86_PATH)],
+                vec![comment(4, CommentTarget::PullRequest(12), 500)],
+            ),
+            vec![agent("t86", ISSUE_86_PATH, "idle")],
+        );
+        let other = Fingerprint::parse("thr-bbbbbb").expect("fingerprint");
+        world.ledger.fingerprints.insert((repo(), IssueId::GitHub(99)), other.clone());
+        let Observed::Fresh(open_prs) = &mut world.snapshot.projects[0].open_prs else {
+            panic!("open pull requests");
+        };
+        open_prs[0].body = other.marker();
+
+        let intents = world.hand_over();
+
+        assert!(intents.iter().all(|intent| messaged(intent).is_none()), "{intents:?}");
     }
 
     #[test]
@@ -778,6 +882,7 @@ mod tests {
                     ..comment(2, CommentTarget::PullRequest(12), 501)
                 },
             ],
+            fingerprint: branch_fingerprint(ISSUE_86),
         };
 
         let message = format_comment_message(&batch);

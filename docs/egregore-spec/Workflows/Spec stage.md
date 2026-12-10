@@ -8,7 +8,7 @@ A project opts in with `[spec] enabled = true` in its manifest. Without the tabl
 
 1. Dispatch claims a ready issue and launches a spec agent in the issue's worktree, labelled `egregore.stage=spec`. The spec agent reads the issue and the code, and writes no code.
 2. The spec agent runs `egregore spec submit`. Where the spec goes depends on `[spec] destination` (see below). The spec agent's prompt says where its spec will land.
-3. Once the spec agent goes idle or done, the spec handover reconciler closes its terminal and launches an implementing agent in the same worktree, labelled `egregore.stage=implement`. Its kickoff prompt carries the issue title and the description as the tracker holds it, Spec section included. When the description holds no spec because the spec went to a file, the prompt carries the file's text in a `## Spec` section ahead of the description. The handover's effect key names the claim episode, so each episode hands over once, across daemon restarts too.
+3. Once the spec agent goes idle or done, the spec handover reconciler closes its terminal and launches an implementing agent in the same worktree, labelled `egregore.stage=implement` and carrying the spec agent's [[Fingerprints|fingerprint]]. It waits while the issue has no stored fingerprint or another live agent carries it. Its kickoff prompt carries the issue title and the description as the tracker holds it, Spec section included. When the description holds no spec because the spec went to a file, the prompt carries the file's text in a `## Spec` section ahead of the description. The handover's effect key names the claim episode, so each episode hands over once, across daemon restarts too.
 
 ## Where the spec goes
 

@@ -11,7 +11,8 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 - `overrides`: head SHAs where `Review triage` posted `action_required` and the maintainer then approved the same SHA without pushing new commits.
 - `ci_failures`: failing PR head SHAs, workflow names, timestamps, and repair attempt counts.
 - `harness_state`: active slots, recent rate-limit hits, and cooldown expiration timestamps.
-- `snags`: fingerprinted repair and improvement events and linked issue numbers.
+- `snags`: fingerprinted repair and improvement events and linked issue numbers. A snag's fingerprint is a hash of the event, unrelated to work fingerprints.
+- `fingerprints`: the [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue, with when it was minted. The first row recorded wins, and the daemon reads only the rows of the project's current tracker.
 - `agent_activity`: each live agent's last state, status message, and foreground command, and when it last changed. See [[Stall watch]].
 - `daemon_actions`: effect keys the daemon applied, such as issue claims, spec handovers, and each comment handed over or skipped, so no effect runs twice across restarts.
 - `branch_updates`: branch updates the daemon asked the forge for, one row per repository, pull request, and head it updated from, with the tip it brought in, so the agent hears once the new head shows and the queue knows which update is still landing.

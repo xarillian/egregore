@@ -13,6 +13,7 @@ use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::error::Error;
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     ActivityMark, BranchUpdate, ClassifierBackend, ClassifierOverrideStat, DecisionFilter, DecisionNotificationRecord,
     DecisionRecord, DeliveryStatus, DigestSnapshot, HeldMessage, IssueId, LedgerStore, NewDecision, OverrideRecord,
@@ -1055,6 +1056,19 @@ impl LedgerStore for VerdictLedger {
     }
 
     fn record_override(&self, _record: &OverrideRecord) -> Result<(), Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn record_fingerprint(
+        &self,
+        _repo: &RepoId,
+        _issue: &IssueId,
+        _fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint, Error> {
+        Err(unused_ledger_method())
+    }
+
+    fn fingerprints(&self, _repo: &RepoId, _tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>, Error> {
         Err(unused_ledger_method())
     }
 

@@ -20,6 +20,7 @@ use egregore_domain::daemon_log::{AgentTerminal, CleanupReason, ClosedTerminal, 
 use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId,
     LaunchOutcome, ManagedWorktree, RepoId, RunRecord, Stage, TabNaming,
@@ -287,10 +288,13 @@ impl Executor<'_> {
             }
             LaunchIntent::CiRepair { candidate, checkout, entry } => {
                 let worktree = match checkout {
-                    Some(existing) => existing.clone(),
+                    Some(existing) => self.fingerprint_worktree(existing, &candidate.fingerprint)?,
                     None => {
                         let project = self.project(&candidate.repo)?;
-                        self.open_worktree(project, &format!("pr-{}", candidate.pr_number), &candidate.head_ref)?
+                        let slug = format!("pr-{}", candidate.pr_number);
+                        let opened =
+                            self.deps.worktrees.open_for_pull_request(&project.path, &slug, &candidate.head_ref);
+                        self.fingerprint_worktree(&attempt("open worktree", opened)?, &candidate.fingerprint)?
                     }
                 };
                 let target = RepairTarget {
@@ -299,6 +303,7 @@ impl Executor<'_> {
                     title: &candidate.title,
                     head_ref: &candidate.head_ref,
                     worktree,
+                    fingerprint: &candidate.fingerprint,
                 };
                 let demiurge = demiurge_presence(snapshot, overlay);
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
@@ -307,6 +312,7 @@ impl Executor<'_> {
             }
             LaunchIntent::Comments { batch, checkout, entry } => {
                 let project = self.project(&batch.repo)?;
+                let checkout = &self.fingerprint_worktree(checkout, &batch.fingerprint)?;
                 let taken = self.taken_names(snapshot, overlay);
                 let (work, servitor) = match &batch.work {
                     BranchWork::Issue { issue, .. } => {
@@ -332,6 +338,7 @@ impl Executor<'_> {
                     branch: batch.branch.clone(),
                     cargo_target_dir: self.cargo_target_dir(project),
                     environment: agent_environment(project, Role::Implementation, checkout),
+                    fingerprint: batch.fingerprint.clone(),
                 }
             }
             LaunchIntent::ConflictRepair { conflict, checkout, entry } => {
@@ -340,7 +347,8 @@ impl Executor<'_> {
                     pr_number: conflict.pr_number,
                     title: &conflict.title,
                     head_ref: &conflict.head_ref,
-                    worktree: checkout.clone(),
+                    worktree: self.fingerprint_worktree(checkout, &conflict.fingerprint)?,
+                    fingerprint: &conflict.fingerprint,
                 };
                 let demiurge = demiurge_presence(snapshot, overlay);
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
@@ -420,7 +428,15 @@ impl Executor<'_> {
         let issue = &plan.issue;
         let project = self.project(&issue.repo)?;
         let branch = issue.branch();
-        let worktree = self.open_worktree(project, &issue.issue_id.worktree_slug(), &branch)?;
+        let recorded = self.deps.ledger.record_fingerprint(&issue.repo, &issue.issue_id, &plan.fingerprint);
+        let fingerprint = attempt("record fingerprint", recorded)?;
+        let opened = self.deps.worktrees.open_or_reuse(
+            &project.path,
+            &project.config.default_branch,
+            &issue.issue_id.worktree_slug(),
+            &branch,
+        );
+        let worktree = self.fingerprint_worktree(&attempt("open worktree", opened)?, &fingerprint)?;
         let description = attempt("read issue", project.tracker.get_issue(&issue.issue_id))?.body.unwrap_or_default();
         let review_passes = self
             .config
@@ -467,7 +483,27 @@ impl Executor<'_> {
             worktree,
             branch,
             cargo_target_dir: self.cargo_target_dir(project),
+            fingerprint,
         })
+    }
+
+    /// Returns `worktree` once it carries `fingerprint`. A worktree without a fingerprint, such as one this launch
+    /// created, takes it. One carrying other work refuses the launch, so no agent starts beside work that is not its own.
+    fn fingerprint_worktree(&self, worktree: &Path, fingerprint: &Fingerprint) -> Outcome<PathBuf> {
+        match attempt("read worktree fingerprint", self.deps.worktrees.read_fingerprint(worktree))? {
+            None => {
+                attempt("write worktree fingerprint", self.deps.worktrees.write_fingerprint(worktree, fingerprint))?
+            }
+            Some(carried) if carried == *fingerprint => {}
+            Some(carried) => {
+                let error = Error::Validation(format!(
+                    "worktree {} carries fingerprint {carried}, not {fingerprint}, so no agent starts there",
+                    worktree.display()
+                ));
+                return Err(Failure { call: "check worktree fingerprint", error });
+            }
+        }
+        Ok(worktree.to_path_buf())
     }
 
     fn record_issue_run(
@@ -480,6 +516,7 @@ impl Executor<'_> {
     ) -> Outcome<()> {
         let run = run_record(spec, &plan.issue.issue_id, self.now_epoch_secs);
         attempt("record run start", self.deps.ledger.record_run_start(&run))?;
+        overlay.mint(&plan.issue.repo, &plan.issue.issue_id, spec.fingerprint.clone());
         overlay.add_agent(spec, terminal_address);
         summary.launched.push(plan.clone());
         Ok(())
@@ -841,6 +878,7 @@ impl Executor<'_> {
             worktree: target.worktree,
             branch: target.head_ref.to_owned(),
             cargo_target_dir: self.cargo_target_dir(project),
+            fingerprint: target.fingerprint.clone(),
         })
     }
 
@@ -859,11 +897,6 @@ impl Executor<'_> {
     fn project(&self, repo: &RepoId) -> Outcome<&ProjectHandle<'_>> {
         let unknown = || Error::Config(format!("{repo} is not a project this pass polls"));
         attempt("find project", self.projects.iter().find(|project| &project.repo == repo).ok_or_else(unknown))
-    }
-
-    fn open_worktree(&self, project: &ProjectHandle<'_>, slug: &str, branch: &str) -> Outcome<PathBuf> {
-        let opened = self.deps.worktrees.open_or_reuse(&project.path, &project.config.default_branch, slug, branch);
-        attempt("open worktree", opened)
     }
 
     fn cargo_target_dir(&self, project: &ProjectHandle<'_>) -> Option<PathBuf> {
@@ -911,6 +944,7 @@ struct RepairTarget<'a> {
     title: &'a str,
     head_ref: &'a str,
     worktree: PathBuf,
+    fingerprint: &'a Fingerprint,
 }
 
 /// Returns the marker of the agent on `branch`, the head of pull request `pr_number` in `project`.
@@ -1024,6 +1058,7 @@ mod tests {
 
     use egregore_domain::daemon::CiRepairCandidate;
     use egregore_domain::daemon::comment_handover::AgentMarker;
+    use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{IssueId, RepoId};
 
     use super::{DemiurgePresence, format_ci_repair_prompt};
@@ -1039,7 +1074,22 @@ mod tests {
             run_url: "https://ci.example/1".to_owned(),
             failed_at_epoch_secs: 1_700_000_000,
             attempt: 1,
+            fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
         }
+    }
+
+    #[test]
+    fn repair_prompts_tell_the_agent_to_keep_the_fingerprint_marker_in_the_pull_request_body() {
+        let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
+        let ci = format_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, DemiurgePresence::Absent);
+
+        assert!(
+            ci.contains(
+                "The pull request body ends with an `egregore:fingerprint` marker that `egregore open` wrote. Keep it \
+                 whenever you edit the body: without it, egregore stops sending you work on the pull request."
+            ),
+            "{ci}"
+        );
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::daemon::world::MODEL_LABEL;
 use crate::daemon::world::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, DaemonConfig, WaitReason, full_project_limit, harness_hold};
 use crate::demiurge::is_demiurge_terminal;
+use crate::fingerprint::Fingerprint;
 use crate::ports::{AgentStage, HeadCi, OpenPullRequest, RepoId, TerminalInfo};
 
 /// Harness slots, role pool entry slots, and per-project runs held now, updated as a reconciler grants slots and plans
@@ -87,26 +88,35 @@ impl Slots {
         Ok(())
     }
 
-    /// Decides how work on `branch` reaches its implementing agent: a message to a ready agent granted a slot, a held
-    /// message when it gets none, a launch in the branch's checkout on a free `implementation` entry when no agent is
-    /// alive, a wait when no entry is free, or nothing while the agent is busy.
-    pub(crate) fn hand_over_on_branch(
+    /// Decides how work carrying `fingerprint` on `branch` reaches its agent: a message to a ready agent granted a slot,
+    /// a held message when it gets none, a launch in the checkout of `branch` carrying the fingerprint on a free
+    /// `implementation` entry when no agent is alive, a wait when no entry is free, the agent stopped on an error, or
+    /// `branch` is checked out without the fingerprint, or nothing while the agent is busy or `branch` is checked out
+    /// nowhere.
+    pub(crate) fn hand_over(
         &mut self,
         world: &WorldView<'_>,
         repo: &RepoId,
+        fingerprint: &Fingerprint,
         branch: &str,
     ) -> Option<BranchHandover> {
-        match world.implementing_agent(repo, branch)? {
+        match world.fingerprinted_agent(fingerprint) {
             ImplementingAgent::Ready(terminal) => Some(match self.grant(world, terminal) {
                 Ok(()) => BranchHandover::Message(terminal.address.clone()),
                 Err(reason) => BranchHandover::Hold(terminal.address.clone(), reason),
             }),
             ImplementingAgent::Absent => {
-                let checkout = world.checkout_for_branch(repo, branch)?.path.clone();
+                let checkout = match world.launch_checkout(repo, fingerprint, branch) {
+                    Ok(checkout) => checkout?.path.clone(),
+                    Err(reason) => return Some(BranchHandover::Wait(reason)),
+                };
                 Some(match self.take(world, Role::Implementation, repo) {
                     Ok(entry) => BranchHandover::Launch(checkout, entry),
                     Err(reason) => BranchHandover::Wait(reason),
                 })
+            }
+            ImplementingAgent::Errored(terminal) => {
+                Some(BranchHandover::Wait(WaitReason::AgentErrored { terminal: terminal.address.clone() }))
             }
             ImplementingAgent::Busy => None,
         }
@@ -197,7 +207,7 @@ pub(crate) enum BranchHandover {
     Hold(String, HoldReason),
     /// Launch an agent in this checkout on this `implementation` entry.
     Launch(PathBuf, PoolEntry),
-    /// Wait for a later pass, since no agent is alive and no `implementation` entry is free.
+    /// Wait for a later pass, since no `implementation` entry is free or the agent stopped on an error.
     Wait(WaitReason),
 }
 
@@ -501,6 +511,7 @@ mod tests {
                     path: PathBuf::from(WORKTREE),
                     branch: BRANCH.to_owned(),
                     head: "h".to_owned(),
+                    fingerprint: None,
                 }]),
                 comments: Observed::Fresh(Vec::new()),
                 stacked_prs: Observed::Skipped,

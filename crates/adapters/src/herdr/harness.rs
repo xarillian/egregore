@@ -332,6 +332,7 @@ mod tests {
     use std::process::Command;
 
     use egregore_domain::environment::AgentEnvironment;
+    use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, IssueId, RepoId};
 
     use crate::environment::{LaunchEnvironment, Machine};
@@ -362,6 +363,7 @@ mod tests {
             prompt: "Implement #86".to_owned(),
             cargo_target_dir: None,
             environment: AgentEnvironment::demiurge_outside_projects(),
+            fingerprint: Fingerprint::parse("hndvrycm-abc123").expect("fingerprint"),
         }
     }
 

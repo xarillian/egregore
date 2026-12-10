@@ -751,6 +751,7 @@ fn describe_skipped_comment(repo: &RepoId, comment: &ForgeComment, reason: SkipR
     match reason {
         SkipReason::NoWriteAccess => format!("{skipped} by {}, who lacks write access.", comment.author),
         SkipReason::OwnComment => format!("{skipped} because it is the agent's own comment."),
+        SkipReason::NotFactoryWork => format!("{skipped} because its work carries no fingerprint."),
     }
 }
 
@@ -913,6 +914,7 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::fingerprint::Fingerprint;
     use std::path::Path;
 
     use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep};
@@ -1440,6 +1442,7 @@ mod tests {
             work,
             title: String::new(),
             comments,
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         }
     }
 
@@ -1900,6 +1903,7 @@ mod tests {
             default_branch: "main".to_owned(),
             default_tip: "tip-sha".to_owned(),
             attempt: 2,
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         }
     }
 

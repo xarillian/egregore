@@ -1,6 +1,7 @@
 //! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
 
 use egregore_domain::error::Result;
+use egregore_domain::fingerprint::fnv1a_64;
 use egregore_domain::labels::Priority;
 use egregore_domain::ports::{IssueDraft, IssueId, IssueTracker, LedgerStore, SnagInput, SnagKind, SnagRecord};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -19,12 +20,7 @@ pub struct SnagReportOutcome {
 pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
     let normalized_summary = summary.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     let canonical = format!("{}:{}:{}", kind.as_str(), repo.trim().to_ascii_lowercase(), normalized_summary);
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in canonical.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    format!("{:016x}", fnv1a_64(canonical.as_bytes()))
 }
 
 /// Deduplicates `input` in SQLite and opens a triaged issue on `tracker` the first time it appears.

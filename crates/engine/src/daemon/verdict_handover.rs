@@ -99,7 +99,7 @@ fn hand_over_review_verdict(
     view: &WorldView<'_>,
     slots: &mut Slots,
 ) -> Outcome<Option<Delivery>> {
-    let Some(ImplementingAgent::Ready(agent)) = view.implementing_agent(&project.repo, &pr.head_ref) else {
+    let ImplementingAgent::Ready(agent) = view.pr_agent(&project.repo, pr) else {
         return Ok(None);
     };
     let ledger_repo = project.repo.to_string();

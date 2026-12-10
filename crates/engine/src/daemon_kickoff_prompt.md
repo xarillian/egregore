@@ -15,6 +15,7 @@ Otherwise, implement the issue as follows.
 
 Follow `implementation-flow`, `commit-standards`, and `pr-authoring`.
 Open a single pull request closing {{issue_id}} once the project's verification passes. Lints do not block pull request creation. `egregore lint --base origin/{{default_branch}}` and `egregore open` show the lint results as advice. When `egregore lint` exits `2`, the lints cannot run locally. Do not retry it, because review triage in CI judges the lints and passes the pull request anyway. When its verdict names a failing lint, fix what the lint names and push.
+`egregore open` ends the pull request body with an `egregore:fingerprint` marker. Keep it whenever you edit the body: without it, egregore stops sending you work on the pull request.
 Leave the pull request open once you open it, whatever review triage decides. Never merge it.
 Review triage size limits, `max_diff_lines` and the decision model's context, are hold reasons for the maintainer, not targets. Never split, trim, compress, or restack a change to fit them, and never propose doing so. A size hold means the maintainer reviews the change as it is, so leave the pull request alone.
 Once the pull request is open, end your turn instead of watching CI or review triage. egregore messages you when CI fails, when review triage changes its verdict, and when someone comments.

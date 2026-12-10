@@ -16,8 +16,9 @@ use egregore_adapters::sleep::SystemSleepInhibitor;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, SpecDestination};
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::daemon::world::HARNESS_LABEL;
+use egregore_domain::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
 use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::notify::HerdrNotifyAction;
 use egregore_domain::ports::{
     DaemonLog, DecisionFilter, DecisionNotification, DecisionReplyReader, DeliveryStatus, IssueId, LedgerStore,
@@ -427,6 +428,10 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     fs::create_dir_all(&daemon_dir).expect("daemon dir");
     work.git(&["branch", "-M", "main"]).ok();
 
+    let repo = RepoId::parse("acme/app").expect("repo");
+    let issue_id = IssueId::GitHub(5);
+    // The spec agent's launch minted the issue's fingerprint; the implementing agent takes it over.
+    let fingerprint = Fingerprint::mint(&repo, &issue_id, "Spec gated");
     let sends_log = work.path.join("sends.log");
     let runs_log = work.path.join("runs.log");
     let dir = work.path.display();
@@ -436,7 +441,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         &format!(
             "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[\
              {{\"address\":\"t-demiurge\",\"name\":\"egregore-demiurge\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"demiurge\"}}}},\
-             {{\"address\":\"t-spec\",\"name\":\"spec-5\",\"cwd\":\"{dir}\",\"status\":\"done\",\"labels\":{{\"egregore.repo\":\"acme/app\",\"egregore.harness\":\"claude\",\"egregore.issue\":\"#5\",\"egregore.stage\":\"spec\"}}}}\
+             {{\"address\":\"t-spec\",\"name\":\"spec-5\",\"cwd\":\"{dir}\",\"status\":\"done\",\"labels\":{{\"egregore.repo\":\"acme/app\",\"egregore.harness\":\"claude\",\"egregore.issue\":\"#5\",\"egregore.stage\":\"spec\",\"{FINGERPRINT_LABEL}\":\"{fingerprint}\"}}}}\
              ]}}' ;;\n  \
              get) echo '{{\"address\":\"t-impl\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"go\"}},\"labels\":{{}}}}' ;;\n  \
              send) printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\n  \
@@ -500,7 +505,6 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     })
     .expect("mock server");
 
-    let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
     let mut project_cfg = ProjectConfig::load_from_repo(&work.path).expect("cfg");
@@ -536,13 +540,13 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     };
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
 
-    let issue_id = IssueId::GitHub(5);
     ledger
         .record_effect(
             &egregore_domain::daemon::effect::Intent::claim_issue(repo.clone(), issue_id.clone(), 0).key.expect("key"),
             900,
         )
         .expect("claim");
+    ledger.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
     let desk = SpecDesk {
         tracker: &adapter,
         ledger: &ledger,
@@ -568,6 +572,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     assert!(runs.contains("Revised spec covering AC1 thoroughly."), "{runs}");
     assert!(runs.contains("/code-review xhigh"), "{runs}");
     assert!(runs.contains("hc send egregore-demiurge"), "{runs}");
+    assert!(runs.contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{runs}");
 
     // Also verify timeout path (episode 1 not reviewed after spec_review_minutes -> hands over with log line).
     let ledger_timeout = SqliteLedger::open_in_memory().expect("ledger");
@@ -585,6 +590,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
             900,
         )
         .expect("claim");
+    ledger_timeout.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
     let desk_timeout = SpecDesk {
         tracker: &adapter,
         ledger: &ledger_timeout,

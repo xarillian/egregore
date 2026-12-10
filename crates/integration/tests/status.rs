@@ -90,7 +90,7 @@ fn collect_status_reports_agents_stalled_unpushed_queue_and_factory_prs_without_
 set -eu
 case "$1" in
   ls) echo '{{"terminals":[{{"address":"t1","name":"sig","cwd":"{}","status":"working"}}]}}' ;;
-  get) echo '{{"address":"t1","parent":null,"created_ms":{started_ms},"status_ms":{status_ms},"status":{{"state":"working","msg":"Running tests"}},"labels":{{"egregore.repo":"xarillian/app","egregore.issue":"#5","egregore.harness":"claude","egregore.model":"claude-opus"}}}}' ;;
+  get) echo '{{"address":"t1","parent":null,"created_ms":{started_ms},"status_ms":{status_ms},"status":{{"state":"working","msg":"Running tests"}},"labels":{{"egregore.repo":"xarillian/app","egregore.issue":"#5","egregore.harness":"claude","egregore.model":"claude-opus","egregore.fingerprint":"sgnd-5a5a5a"}}}}' ;;
 esac
 "##,
             work.path.join(".agents/worktrees/issue-5").display()
@@ -241,7 +241,7 @@ esac
             "xarillian/app (default branch green)".to_owned(),
             "  Pickup for xarillian/app: no [pickup] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
-            "    #5 in t1: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
+            "    #5 in t1 [sgnd-5a5a5a]: claude, claude-opus, running 1h2m, working for 5m: Running tests; holds a claude slot"
                 .to_owned(),
             "  Held messages: none".to_owned(),
             "  Awaiting decision: none".to_owned(),
@@ -292,7 +292,7 @@ fn status_tells_a_repair_agent_on_a_merge_request_from_the_agent_for_the_issue_w
         r##"#!/usr/bin/env sh
 set -eu
 case "$1" in
-  ls) echo '{"terminals":[{"address":"t-fix","name":"fix","cwd":"/tmp/mr-47","status":"working","labels":{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"repair","egregore.pull_request":"47"}},{"address":"t-spec","name":"spec","cwd":"/tmp/issue-48","status":"working","labels":{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"spec","egregore.issue":"#48"}}]}' ;;
+  ls) echo '{"terminals":[{"address":"t-fix","name":"fix","cwd":"/tmp/mr-47","status":"working","labels":{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"repair","egregore.pull_request":"47","egregore.fingerprint":"spdpc-474747"}},{"address":"t-spec","name":"spec","cwd":"/tmp/issue-48","status":"working","labels":{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"spec","egregore.issue":"#48","egregore.fingerprint":"spcgtd-484848"}}]}' ;;
   get) echo '{"address":"t-x","parent":null,"status":{"state":"working"},"labels":{}}' ;;
 esac
 "##,
@@ -358,8 +358,10 @@ esac
             "acme/app (default branch green)".to_owned(),
             "  Pickup for acme/app: no [pickup] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
-            "    pull request #47 in t-fix: claude, default model, working; holds a claude slot".to_owned(),
-            "    #48 being specced in t-spec: claude, default model, working; holds a claude slot".to_owned(),
+            "    pull request #47 in t-fix [spdpc-474747]: claude, default model, working; holds a claude slot"
+                .to_owned(),
+            "    #48 being specced in t-spec [spcgtd-484848]: claude, default model, working; holds a claude slot"
+                .to_owned(),
             "  Held messages: none".to_owned(),
             "  Awaiting decision: none".to_owned(),
             "  Stalled".to_owned(),
@@ -411,9 +413,9 @@ fn status_shows_who_holds_each_slot_what_an_idle_agent_waits_on_and_the_messages
     let worktrees = LocalWorktreeManager;
     let working = worktrees.open_or_reuse(&work.path, "main", "issue-5", "egregore/issue-5").expect("wt 5");
     let waiting = worktrees.open_or_reuse(&work.path, "main", "issue-6", "egregore/issue-6").expect("wt 6");
-    let labels = |issue: &str| {
+    let labels = |issue: &str, fingerprint: &str| {
         format!(
-            r#"{{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"implement","egregore.issue":"{issue}"}}"#
+            r#"{{"egregore.repo":"acme/app","egregore.harness":"claude","egregore.stage":"implement","egregore.issue":"{issue}","egregore.fingerprint":"{fingerprint}"}}"#
         )
     };
     create_executable_script(
@@ -428,9 +430,9 @@ case "$1" in
 esac
 "#,
             working.display(),
-            labels("#5"),
+            labels("#5", "wrkng-050505"),
             waiting.display(),
-            labels("#6"),
+            labels("#6", "wtng-060606"),
         ),
     )
     .expect("fake hc");
@@ -521,8 +523,9 @@ esac
             "acme/app (default branch green)".to_owned(),
             "  Pickup for acme/app: no [pickup] section, so egregore run will not start.".to_owned(),
             "  Agents".to_owned(),
-            "    #5 in t1: claude, default model, working; holds a claude slot".to_owned(),
-            "    #6 in t6: claude, default model, idle; waiting on review triage, holds no slot".to_owned(),
+            "    #5 in t1 [wrkng-050505]: claude, default model, working; holds a claude slot".to_owned(),
+            "    #6 in t6 [wtng-060606]: claude, default model, idle; waiting on review triage, holds no slot"
+                .to_owned(),
             "  Held messages".to_owned(),
             "    t6: 1 comment on pull request #30 and issue #6: no free claude slot (1 of 1 held), held for 2m"
                 .to_owned(),

@@ -1,6 +1,7 @@
 //! The daemon merges a pull request that passed review triage on a head built on the tip of `main`, brings `main`
 //! into one that fell behind and tells its agent once the new head shows, and hands a conflicting pull request to its
-//! agent, on GitHub and on GitLab.
+//! agent, on GitHub and on GitLab. Pull request #7 is factory work: the ledger holds its fingerprint, its body carries the
+//! marker, its worktree's git directory carries the fingerprint, and its agent carries the fingerprint label.
 
 mod support;
 
@@ -17,7 +18,9 @@ use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{CodeForge, IssueTracker, RepoId};
+use egregore_domain::daemon::world::FINGERPRINT_LABEL;
+use egregore_domain::fingerprint::Fingerprint;
+use egregore_domain::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages, written_field,
@@ -49,6 +52,7 @@ enum Fact {
 
 struct PullRequest {
     head: String,
+    body: String,
     facts: BTreeSet<Fact>,
 }
 
@@ -59,10 +63,6 @@ impl PullRequest {
 }
 
 type Shared = Arc<Mutex<PullRequest>>;
-
-fn shared(facts: &[Fact]) -> Shared {
-    Arc::new(Mutex::new(PullRequest { head: HEAD.to_owned(), facts: facts.iter().copied().collect() }))
-}
 
 fn lock(pr: &Shared) -> MutexGuard<'_, PullRequest> {
     pr.lock().unwrap_or_else(PoisonError::into_inner)
@@ -76,10 +76,11 @@ fn land_branch_update(pr: &Shared) {
     pr.facts.remove(&Fact::TriagePassed);
 }
 
-/// A checkout of `acme/app` that merges by squash, with #7's branch in a managed worktree.
+/// A checkout of `acme/app` that merges by squash, with #7's branch in a managed worktree carrying #7's fingerprint.
 struct Factory {
     repo: TempRepo,
     worktree: PathBuf,
+    fingerprint: Fingerprint,
 }
 
 impl Factory {
@@ -102,16 +103,32 @@ impl Factory {
         write_fake_hc(&repo.path)?;
         let worktree = fs::canonicalize(&repo.path)?.join(".agents/worktrees/issue-7");
         repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &worktree.display().to_string()])?;
-        let factory = Self { repo, worktree };
+
+        let issue = if forge_kind == "gitlab" { IssueId::GitLab(7) } else { IssueId::GitHub(7) };
+        let repo_id = RepoId::parse("acme/app")?;
+        let fingerprint = Fingerprint::mint(&repo_id, &issue, "Fix #7");
+        LocalWorktreeManager.write_fingerprint(&worktree, &fingerprint)?;
+        let factory = Self { repo, worktree, fingerprint };
+        factory.ledger()?.record_fingerprint(&repo_id, &issue, &factory.fingerprint)?;
         factory.set_agent(None)?;
         Ok(factory)
     }
 
-    /// Puts an agent with `status` in #7's worktree, or no agent at all.
+    /// Returns pull request #7 at `HEAD` with `facts`, its body ending with the fingerprint marker.
+    fn pull_request(&self, facts: &[Fact]) -> Shared {
+        let body = format!("Closes #7\n\n{}", self.fingerprint.marker());
+        Arc::new(Mutex::new(PullRequest { head: HEAD.to_owned(), body, facts: facts.iter().copied().collect() }))
+    }
+
+    /// Puts an agent carrying #7's fingerprint with `status` in #7's worktree, or no agent at all.
     fn set_agent(&self, status: Option<&str>) -> TestResult {
+        let labels =
+            serde_json::json!({ "egregore.harness": "claude", (FINGERPRINT_LABEL): self.fingerprint.as_str() });
         let terminals: Vec<_> = status
             .into_iter()
-            .map(|status| serde_json::json!({ "address": "t7", "cwd": self.worktree, "status": status }))
+            .map(|status| {
+                serde_json::json!({ "address": "t7", "cwd": self.worktree, "status": status, "labels": labels })
+            })
             .collect();
         fs::write(self.repo.path.join("terminals.json"), serde_json::json!({ "terminals": terminals }).to_string())?;
         Ok(())
@@ -278,6 +295,7 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
     serde_json::json!({ "data": { "repository": { "pullRequests": { "nodes": [{
         "number": 7,
         "title": "Fix #7",
+        "body": pr.body,
         "headRefOid": pr.head,
         "headRefName": BRANCH,
         "baseRefName": "main",
@@ -298,7 +316,7 @@ fn github_open_pull_requests(pr: &PullRequest) -> serde_json::Value {
 #[test]
 fn github_merges_a_passing_pull_request_built_on_the_tip_of_main_by_its_head_sha() -> TestResult {
     let factory = Factory::new("merge-gh", "github")?;
-    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed]);
+    let pr = factory.pull_request(&[Fact::BuiltOnTip, Fact::TriagePassed]);
     let (server, forge) = github(&pr)?;
     let ledger = factory.ledger()?;
 
@@ -323,7 +341,7 @@ fn github_merges_a_passing_pull_request_built_on_the_tip_of_main_by_its_head_sha
 #[test]
 fn github_leaves_a_pull_request_whose_branch_moved_before_the_merge_for_the_next_pass() -> TestResult {
     let factory = Factory::new("merge-gh-moved", "github")?;
-    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadMovesBeforeMerge]);
+    let pr = factory.pull_request(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadMovesBeforeMerge]);
     let (server, forge) = github(&pr)?;
     let ledger = factory.ledger()?;
 
@@ -343,7 +361,7 @@ fn github_leaves_a_pull_request_whose_branch_moved_before_the_merge_for_the_next
 #[test]
 fn github_merges_nothing_while_a_review_thread_is_unresolved_or_main_is_red() -> TestResult {
     let factory = Factory::new("merge-gh-held", "github")?;
-    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::UnresolvedThread]);
+    let pr = factory.pull_request(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::UnresolvedThread]);
     let (server, forge) = github(&pr)?;
     let ledger = factory.ledger()?;
 
@@ -368,11 +386,11 @@ fn github_merges_nothing_while_a_review_thread_is_unresolved_or_main_is_red() ->
 
 #[test]
 fn neither_forge_is_asked_to_merge_a_draft() -> TestResult {
-    let draft = || shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::Draft]);
+    let draft = [Fact::BuiltOnTip, Fact::TriagePassed, Fact::Draft];
     let on_github = Factory::new("merge-gh-draft", "github")?;
-    let (github_server, github_forge) = github(&draft())?;
+    let (github_server, github_forge) = github(&on_github.pull_request(&draft))?;
     let on_gitlab = Factory::new("merge-gl-draft", "gitlab")?;
-    let (gitlab_server, gitlab_forge) = gitlab(&draft())?;
+    let (gitlab_server, gitlab_forge) = gitlab(&on_gitlab.pull_request(&draft))?;
 
     on_github.pass(&github_forge, &on_github.ledger()?)?;
     on_gitlab.pass(&gitlab_forge, &on_gitlab.ledger()?)?;
@@ -385,7 +403,7 @@ fn neither_forge_is_asked_to_merge_a_draft() -> TestResult {
 #[test]
 fn github_does_not_merge_a_pull_request_that_passed_review_triage_while_its_head_ci_failed() -> TestResult {
     let factory = Factory::new("merge-gh-red-head", "github")?;
-    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadCiFailed]);
+    let pr = factory.pull_request(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::HeadCiFailed]);
     let (server, forge) = github(&pr)?;
 
     factory.pass(&forge, &factory.ledger()?)?;
@@ -402,7 +420,7 @@ fn github_does_not_merge_a_pull_request_that_passed_review_triage_while_its_head
 #[test]
 fn github_ignores_a_passing_review_triage_status_the_agent_identity_posted() -> TestResult {
     let factory = Factory::new("merge-gh-forged", "github")?;
-    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::TriageByAgent]);
+    let pr = factory.pull_request(&[Fact::BuiltOnTip, Fact::TriagePassed, Fact::TriageByAgent]);
     let (server, forge) = github(&pr)?;
 
     factory.pass(&forge, &factory.ledger()?)?;
@@ -420,7 +438,7 @@ fn github_ignores_a_passing_review_triage_status_the_agent_identity_posted() -> 
 fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the_new_head_shows() -> TestResult {
     let factory = Factory::new("update-gh", "github")?;
     factory.set_agent(Some("idle"))?;
-    let pr = shared(&[Fact::TriagePassed]);
+    let pr = factory.pull_request(&[Fact::TriagePassed]);
     let (server, forge) = github(&pr)?;
     let ledger = factory.ledger()?;
 
@@ -466,7 +484,7 @@ fn github_brings_main_into_a_pull_request_behind_it_and_tells_its_agent_once_the
 fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_run_out() -> TestResult {
     let factory = Factory::new("conflict-gh", "github")?;
     factory.set_agent(Some("idle"))?;
-    let pr = shared(&[Fact::TriagePassed, Fact::Conflicting]);
+    let pr = factory.pull_request(&[Fact::TriagePassed, Fact::Conflicting]);
     let (server, forge) = github(&pr)?;
 
     factory.pass(&forge, &factory.ledger()?)?;
@@ -490,7 +508,7 @@ fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_
 #[test]
 fn github_launches_a_conflict_repair_agent_in_the_existing_checkout_when_none_runs() -> TestResult {
     let factory = Factory::new("conflict-gh-launch", "github")?;
-    let pr = shared(&[Fact::TriagePassed, Fact::Conflicting]);
+    let pr = factory.pull_request(&[Fact::TriagePassed, Fact::Conflicting]);
     let (_server, forge) = github(&pr)?;
 
     factory.pass(&forge, &factory.ledger()?)?;
@@ -584,6 +602,7 @@ fn gitlab_open_merge_requests(pr: &PullRequest) -> serde_json::Value {
     serde_json::json!([{
         "iid": 7,
         "title": "Fix #7",
+        "description": pr.body,
         "sha": pr.head,
         "source_branch": BRANCH,
         "target_branch": "main",
@@ -597,7 +616,7 @@ fn gitlab_open_merge_requests(pr: &PullRequest) -> serde_json::Value {
 #[test]
 fn gitlab_merges_a_passing_merge_request_built_on_the_tip_of_main_by_its_head_sha() -> TestResult {
     let factory = Factory::new("merge-gl", "gitlab")?;
-    let pr = shared(&[Fact::BuiltOnTip, Fact::TriagePassed]);
+    let pr = factory.pull_request(&[Fact::BuiltOnTip, Fact::TriagePassed]);
     let (server, forge) = gitlab(&pr)?;
 
     factory.pass(&forge, &factory.ledger()?)?;
@@ -613,7 +632,7 @@ fn gitlab_merges_a_passing_merge_request_built_on_the_tip_of_main_by_its_head_sh
 fn gitlab_rebases_a_merge_request_behind_main_and_tells_its_agent_once_the_new_head_shows() -> TestResult {
     let factory = Factory::new("update-gl", "gitlab")?;
     factory.set_agent(Some("idle"))?;
-    let pr = shared(&[Fact::TriagePassed]);
+    let pr = factory.pull_request(&[Fact::TriagePassed]);
     let (server, forge) = gitlab(&pr)?;
     let ledger = factory.ledger()?;
 
@@ -643,7 +662,7 @@ fn gitlab_rebases_a_merge_request_behind_main_and_tells_its_agent_once_the_new_h
 fn gitlab_hands_a_merge_request_with_conflicts_to_its_idle_agent() -> TestResult {
     let factory = Factory::new("conflict-gl", "gitlab")?;
     factory.set_agent(Some("idle"))?;
-    let pr = shared(&[Fact::Conflicting]);
+    let pr = factory.pull_request(&[Fact::Conflicting]);
     let (server, forge) = gitlab(&pr)?;
 
     factory.pass(&forge, &factory.ledger()?)?;

@@ -18,6 +18,7 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::Result;
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
     RepoId, TabNaming, TerminalInfo,
@@ -210,6 +211,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         prompt: "Implement #200".to_owned(),
         cargo_target_dir: None,
         environment: AgentEnvironment::demiurge_outside_projects(),
+        fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
     })
 }
 

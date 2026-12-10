@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use egregore_domain::error::{Error, Result};
+use egregore_domain::fingerprint::{Fingerprint, with_marker};
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::{CodeForge, CreatedPullRequest, IssueDraft, IssueId, IssueTracker, PullRequestDraft};
 
@@ -28,7 +29,8 @@ pub struct OpenedPullRequest {
     pub notice: Option<String>,
 }
 
-/// Opens the pull request via `forge` once the `preflight` checks on the checkout at `repo_path` pass.
+/// Opens the pull request via `forge` once the `preflight` checks on the checkout at `repo_path` pass. When the
+/// checkout carries a `fingerprint`, the body ends with its marker, added after preflight so no body check reads it.
 ///
 /// # Errors
 ///
@@ -38,6 +40,7 @@ pub fn create_pr(
     repo_path: &Path,
     draft: &PullRequestDraft,
     lints: &LintDeps<'_>,
+    fingerprint: Option<&Fingerprint>,
 ) -> Result<OpenedPullRequest> {
     if draft.title.trim().is_empty() {
         return Err(Error::Validation("pull request title must not be empty".to_owned()));
@@ -47,5 +50,10 @@ pub fn create_pr(
         HookVerdict::AllowWithNotice(notice) => Some(notice),
         HookVerdict::Allow => None,
     };
-    Ok(OpenedPullRequest { pull_request: forge.create_pull_request(draft)?, notice })
+    let pull_request = match fingerprint {
+        Some(fingerprint) => forge
+            .create_pull_request(&PullRequestDraft { body: with_marker(&draft.body, fingerprint), ..draft.clone() })?,
+        None => forge.create_pull_request(draft)?,
+    };
+    Ok(OpenedPullRequest { pull_request, notice })
 }

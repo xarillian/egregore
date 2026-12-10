@@ -1,5 +1,6 @@
-//! The daemon messages the implementing agent when its pull request's CI goes red, and falls back to launching in
-//! an existing checkout before creating a new `pr-<number>` worktree.
+//! The daemon messages the agent carrying a pull request's fingerprint when its CI goes red, and otherwise launches
+//! one in the checkout carrying that fingerprint or in a new `pr-<number>` worktree. A pull request without a
+//! fingerprint gets no agent.
 
 mod support;
 
@@ -8,12 +9,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egregore_adapters::github::GitHubAdapter;
+use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_adapters::herdr::HerdrAdapter;
 use egregore_adapters::ledger::SqliteLedger;
 use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::ports::{LedgerStore, RepoId};
+use egregore_domain::daemon::world::FINGERPRINT_LABEL;
+use egregore_domain::fingerprint::{Fingerprint, with_marker};
+use egregore_domain::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, RepoId, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
@@ -24,19 +28,47 @@ const RUN_URL: &str = "https://github.com/acme/app/actions/runs/47";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// A live terminal the fake `hc` lists: its address, working directory, agent status, and the fingerprint it carries.
+type Terminal<'a> = (&'a str, &'a Path, &'a str, Option<&'a Fingerprint>);
+
+#[derive(Clone, Copy)]
+enum Forge {
+    GitHub,
+    GitLab,
+}
+
 struct Factory {
+    _origin: TempRepo,
     repo: TempRepo,
     main_checkout: PathBuf,
-    github: MockServer,
+    forge: Forge,
+    server: MockServer,
+}
+
+/// Returns the fingerprint egregore mints for issue `number` of acme/app.
+fn minted(number: u64) -> TestResult<Fingerprint> {
+    Ok(Fingerprint::mint(&RepoId::parse("acme/app")?, &IssueId::GitHub(number), &format!("Fix #{number}")))
 }
 
 impl Factory {
-    fn new(prefix: &str, pr_number: u64, head_ref: &str) -> TestResult<Self> {
+    /// Builds acme/app on GitHub with pull request `pr_number` red on `head_ref`, its body `body`.
+    fn new(prefix: &str, pr_number: u64, head_ref: &str, body: &str) -> TestResult<Self> {
+        Self::on(Forge::GitHub, prefix, pr_number, head_ref, body)
+    }
+
+    fn on(forge: Forge, prefix: &str, pr_number: u64, head_ref: &str, body: &str) -> TestResult<Self> {
         let origin = TempRepo::new(&format!("{prefix}-origin"))?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
 
         let repo = TempRepo::new(prefix)?;
         support::write_standard_classifiers(&repo, ClassifierSet::IssuesOnly)?;
+        if let Forge::GitLab = forge {
+            repo.write(
+                ".agents/egregore.toml",
+                "default_branch = \"main\"\nverify_cmd = [\"cargo\", \"test\"]\n\n[forge]\nkind = \"gitlab\"\n\n\
+                 [tracker]\nkind = \"gitlab\"\n\n[review]\nauto_merge = \"off\"\n",
+            )?;
+        }
         repo.write("README.md", "ok\n")?;
         repo.init_git_with_base("main")?;
         repo.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
@@ -44,24 +76,54 @@ impl Factory {
         let main_checkout = fs::canonicalize(&repo.path)?;
         write_fake_hc(&repo.path)?;
 
-        let github = github_with_failed_pr(pr_number, head_ref.to_owned())?;
-        let factory = Self { repo, main_checkout, github };
+        let server = match forge {
+            Forge::GitHub => github_with_failed_pr(pr_number, head_ref.to_owned(), body.to_owned())?,
+            Forge::GitLab => gitlab_with_failed_mr(pr_number, head_ref.to_owned(), body.to_owned())?,
+        };
+        let factory = Self { _origin: origin, repo, main_checkout, forge, server };
         factory.set_terminals(&[])?;
         Ok(factory)
     }
 
-    fn set_terminals(&self, terminals: &[(&str, &Path, &str)]) -> TestResult {
+    /// Builds acme/app whose pull request `pr_number` is factory work for issue `pr_number`: the ledger holds the
+    /// fingerprint and the pull request body carries its marker.
+    fn fingerprinted(prefix: &str, pr_number: u64, head_ref: &str) -> TestResult<(Self, Fingerprint)> {
+        Self::fingerprinted_on(Forge::GitHub, prefix, pr_number, head_ref)
+    }
+
+    fn fingerprinted_on(forge: Forge, prefix: &str, pr_number: u64, head_ref: &str) -> TestResult<(Self, Fingerprint)> {
+        let (repo, issue) = match forge {
+            Forge::GitHub => (RepoId::parse("acme/app")?, IssueId::GitHub(pr_number)),
+            Forge::GitLab => (RepoId::parse("acme/app")?, IssueId::GitLab(pr_number)),
+        };
+        let fingerprint = Fingerprint::mint(&repo, &issue, &format!("Fix #{pr_number}"));
+        let body = with_marker(&format!("Closes #{pr_number}"), &fingerprint);
+        let factory = Self::on(forge, prefix, pr_number, head_ref, &body)?;
+        let recorded = factory.ledger()?.record_fingerprint(&repo, &issue, &fingerprint)?;
+        assert_eq!(recorded, fingerprint);
+        Ok((factory, fingerprint))
+    }
+
+    fn set_terminals(&self, terminals: &[Terminal<'_>]) -> TestResult {
         let list: Vec<_> = terminals
             .iter()
-            .map(|(address, cwd, status)| serde_json::json!({ "address": address, "cwd": cwd, "status": status }))
+            .map(|(address, cwd, status, fingerprint)| {
+                let labels = fingerprint.map_or_else(
+                    || serde_json::json!({}),
+                    |fp| serde_json::json!({ "egregore.harness": "claude", (FINGERPRINT_LABEL): fp.as_str() }),
+                );
+                serde_json::json!({ "address": address, "cwd": cwd, "status": status, "labels": labels })
+            })
             .collect();
         fs::write(self.repo.path.join("terminals.json"), serde_json::json!({ "terminals": list }).to_string())?;
         Ok(())
     }
 
-    fn add_worktree(&self, slug: &str, branch: &str) -> TestResult<PathBuf> {
+    /// Adds a worktree on `branch` whose git directory carries `fingerprint`, as egregore leaves one it created.
+    fn add_worktree(&self, slug: &str, branch: &str, fingerprint: &Fingerprint) -> TestResult<PathBuf> {
         let wt = self.main_checkout.join(".agents/worktrees").join(slug);
         self.repo.git(&["worktree", "add", "--quiet", "-b", branch, &wt.display().to_string()])?;
+        LocalWorktreeManager.write_fingerprint(&wt, fingerprint)?;
         Ok(wt)
     }
 
@@ -74,18 +136,29 @@ impl Factory {
             self.repo.path.display()
         ))?;
         let repo_id = RepoId::parse("acme/app")?;
-        let forge = GitHubAdapter::with_urls(
-            repo_id.clone(),
-            &self.github.base_url,
-            format!("{}/graphql", self.github.base_url),
-            "tok",
-        );
+        match self.forge {
+            Forge::GitHub => {
+                let graphql = format!("{}/graphql", self.server.base_url);
+                self.pass_on(&GitHubAdapter::with_urls(repo_id, &self.server.base_url, graphql, "tok"), &config, ledger)
+            }
+            Forge::GitLab => {
+                self.pass_on(&GitLabAdapter::with_api_base(repo_id, &self.server.base_url, "gl-tok"), &config, ledger)
+            }
+        }
+    }
+
+    fn pass_on<F: CodeForge + IssueTracker>(
+        &self,
+        forge: &F,
+        config: &DaemonConfig,
+        ledger: &SqliteLedger,
+    ) -> TestResult<PassSummary> {
         let projects = [ProjectHandle {
-            repo: repo_id,
+            repo: RepoId::parse("acme/app")?,
             path: self.repo.path.clone(),
             config: ProjectConfig::load_from_repo(&self.repo.path)?,
-            tracker: &forge,
-            forge: &forge,
+            tracker: forge,
+            forge,
         }];
         let launcher = HerdrAdapter::with_bin(
             self.repo.path.join("fake_hc.sh").display().to_string(),
@@ -100,7 +173,7 @@ impl Factory {
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        Ok(run_pass(&config, &projects, &deps, 14, NOW)?)
+        Ok(run_pass(config, &projects, &deps, 14, NOW)?)
     }
 
     fn ledger(&self) -> TestResult<SqliteLedger> {
@@ -153,7 +226,7 @@ esac
     create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
 }
 
-fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<MockServer> {
+fn github_with_failed_pr(pr_number: u64, head_ref: String, body: String) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
@@ -181,6 +254,7 @@ fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<Mo
                             "nodes": [{
                                 "number": pr_number,
                                 "title": format!("Fix #{pr_number}"),
+                                "body": body,
                                 "headRefOid": HEAD_SHA,
                                 "headRefName": head_ref,
                                 "baseRefName": "main",
@@ -215,11 +289,54 @@ fn github_with_failed_pr(pr_number: u64, head_ref: String) -> std::io::Result<Mo
     })
 }
 
+fn gitlab_with_failed_mr(iid: u64, source_branch: String, description: String) -> std::io::Result<MockServer> {
+    MockServer::start(move |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/projects/acme%2Fapp/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true") => (
+            200,
+            serde_json::json!([{
+                "iid": iid,
+                "title": format!("Fix #{iid}"),
+                "description": description,
+                "sha": HEAD_SHA,
+                "source_branch": source_branch,
+                "target_branch": "main",
+                "labels": [],
+                "has_conflicts": false,
+                "merge_status": "can_be_merged",
+                "detailed_merge_status": "mergeable"
+            }])
+            .to_string(),
+        ),
+        ("GET", p) if p.contains(&format!("/pipelines?sha={HEAD_SHA}")) => (
+            200,
+            serde_json::json!([{ "status": "failed", "web_url": RUN_URL, "created_at": FAILED_AT, "name": "CI" }]).to_string(),
+        ),
+        ("GET", p) if p.contains("/pipelines?") => (
+            200,
+            serde_json::json!([{ "status": "success", "web_url": "https://gitlab.example/p/1", "created_at": "2026-12-04T00:00:00Z" }])
+                .to_string(),
+        ),
+        ("GET", p)
+            if p.contains("/issues?")
+                || p.contains("/merge_requests?")
+                || p.contains("/statuses")
+                || p.contains("/notes?")
+                || p.contains("/discussions?") =>
+        {
+            (200, "[]".to_owned())
+        }
+        _ => (404, "{}".to_owned()),
+    }
+    })
+}
+
 #[test]
-fn red_pr_messages_done_agent_in_worktree_once_and_respects_attempt_cap_across_restart() -> TestResult {
-    let factory = Factory::new("ci-msg-wt", 22, "egregore/issue-22")?;
-    let wt = factory.add_worktree("issue-22", "egregore/issue-22")?;
-    factory.set_terminals(&[("t22", &wt, "done")])?;
+fn red_pr_messages_the_done_agent_carrying_its_fingerprint_once_and_respects_attempt_cap_across_restart() -> TestResult
+{
+    let (factory, fingerprint) = Factory::fingerprinted("ci-msg-wt", 22, "egregore/issue-22")?;
+    let wt = factory.add_worktree("issue-22", "egregore/issue-22", &fingerprint)?;
+    factory.set_terminals(&[("t22", &wt, "done", Some(&fingerprint))])?;
 
     let first = factory.pass(&factory.ledger()?, 1)?;
     assert_eq!(first.repaired_prs, vec![22]);
@@ -253,37 +370,51 @@ fn red_pr_messages_done_agent_in_worktree_once_and_respects_attempt_cap_across_r
 }
 
 #[test]
-fn red_pr_messages_hand_started_idle_agent_in_main_checkout_subdirectory() -> TestResult {
-    let factory = Factory::new("ci-msg-main", 25, "hand/ci-fix")?;
+fn a_red_pull_request_without_a_fingerprint_gets_no_message_no_agent_and_no_worktree() -> TestResult {
+    // A hand-made pull request checked out in the main checkout, with an idle hand-started agent beside it.
+    let factory = Factory::new("ci-unfingerprinted", 25, "hand/ci-fix", "Fixes the build.")?;
     factory.repo.git(&["checkout", "--quiet", "-b", "hand/ci-fix"])?;
     let subdir = factory.main_checkout.join(".agents");
-    factory.set_terminals(&[("t-hand", &subdir, "idle")])?;
+    factory.set_terminals(&[("t-hand", &subdir, "idle", None)])?;
+    let ledger = factory.ledger()?;
+
+    let summary = factory.pass(&ledger, 2)?;
+
+    assert!(summary.repaired_prs.is_empty());
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    assert!(!factory.main_checkout.join(".agents/worktrees/pr-25").exists());
+    assert_eq!(ledger.ci_repair_attempts("acme/app", 25, HEAD_SHA)?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_marker_copied_into_a_pull_request_the_ledger_never_minted_gets_no_agent() -> TestResult {
+    let copied = minted(26)?;
+    let factory = Factory::new("ci-copied-marker", 26, "hand/copied", &copied.marker())?;
 
     let summary = factory.pass(&factory.ledger()?, 2)?;
-    assert_eq!(summary.repaired_prs, vec![25]);
-    assert_eq!(factory.launches()?, Vec::<String>::new());
 
-    let sends = factory.sends()?;
-    assert_eq!(sends.len(), 1, "{sends:?}");
-    assert!(sends[0].starts_with("t-hand "), "{}", sends[0]);
-    assert!(sends[0].contains("pull request #25"), "{}", sends[0]);
+    assert!(summary.repaired_prs.is_empty());
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    assert!(!factory.main_checkout.join(".agents/worktrees/pr-26").exists());
     Ok(())
 }
 
 #[test]
 fn busy_agent_holds_repair_until_a_later_pass_when_it_becomes_idle() -> TestResult {
-    let factory = Factory::new("ci-busy-wait", 28, "hand/busy-fix")?;
-    factory.repo.git(&["checkout", "--quiet", "-b", "hand/busy-fix"])?;
+    let (factory, fingerprint) = Factory::fingerprinted("ci-busy-wait", 28, "egregore/issue-28")?;
+    let wt = factory.add_worktree("issue-28", "egregore/issue-28", &fingerprint)?;
     let ledger = factory.ledger()?;
 
-    factory.set_terminals(&[("t-busy", &factory.main_checkout, "working")])?;
+    factory.set_terminals(&[("t-busy", &wt, "working", Some(&fingerprint))])?;
     let first = factory.pass(&ledger, 2)?;
     assert!(first.repaired_prs.is_empty());
     assert_eq!(factory.sends()?, Vec::<String>::new());
     assert_eq!(factory.launches()?, Vec::<String>::new());
     assert_eq!(ledger.ci_repair_attempts("acme/app", 28, HEAD_SHA)?, 0);
 
-    factory.set_terminals(&[("t-busy", &factory.main_checkout, "idle")])?;
+    factory.set_terminals(&[("t-busy", &wt, "idle", Some(&fingerprint))])?;
     let second = factory.pass(&ledger, 2)?;
     assert_eq!(second.repaired_prs, vec![28]);
     assert_eq!(factory.sends()?.len(), 1);
@@ -293,41 +424,100 @@ fn busy_agent_holds_repair_until_a_later_pass_when_it_becomes_idle() -> TestResu
 }
 
 #[test]
-fn launch_fallback_reuses_existing_worktree_or_main_checkout_instead_of_creating_pr_worktree() -> TestResult {
-    // Case A: branch checked out in `.agents/worktrees/issue-30` with an `error` terminal -> launches there.
-    let wt_factory = Factory::new("ci-fallback-wt", 30, "egregore/issue-30")?;
-    let wt = wt_factory.add_worktree("issue-30", "egregore/issue-30")?;
-    wt_factory.set_terminals(&[("t-err", &wt, "error")])?;
+fn with_no_live_agent_the_repair_launches_in_the_worktree_carrying_its_fingerprint() -> TestResult {
+    let (factory, fingerprint) = Factory::fingerprinted("ci-fallback-wt", 30, "egregore/issue-30")?;
+    let wt = factory.add_worktree("issue-30", "egregore/issue-30", &fingerprint)?;
 
-    let wt_summary = wt_factory.pass(&wt_factory.ledger()?, 2)?;
-    assert_eq!(wt_summary.repaired_prs, vec![30]);
-    assert_eq!(wt_factory.sends()?, Vec::<String>::new());
-    let wt_launches = wt_factory.launches()?;
-    assert_eq!(wt_launches.len(), 1, "{wt_launches:?}");
-    assert!(wt_launches[0].contains(&format!("--cwd {}", wt.display())), "{}", wt_launches[0]);
-    assert!(wt_launches[0].contains("--name (PR #30) Fix #30 "), "repair heading: {}", wt_launches[0]);
-    assert!(wt_launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", wt_launches[0]);
-    assert!(!wt_factory.main_checkout.join(".agents/worktrees/pr-30").exists());
+    let summary = factory.pass(&factory.ledger()?, 2)?;
 
-    // Case B: branch checked out in the main checkout with no live agent -> launches in the main checkout.
-    let main_factory = Factory::new("ci-fallback-main", 31, "hand/main-fallback")?;
-    main_factory.repo.git(&["checkout", "--quiet", "-b", "hand/main-fallback"])?;
+    assert_eq!(summary.repaired_prs, vec![30], "{:?}", factory.log_messages()?);
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    let launches = factory.launches()?;
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains(&format!("--cwd {}", wt.display())), "{}", launches[0]);
+    assert!(launches[0].contains("--name (PR #30) Fix #30 "), "repair heading: {}", launches[0]);
+    assert!(launches[0].contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{}", launches[0]);
+    assert!(launches[0].contains("<!-- egregore:agent issue-30 -->"), "{}", launches[0]);
+    assert!(!factory.main_checkout.join(".agents/worktrees/pr-30").exists());
+    Ok(())
+}
 
-    let main_summary = main_factory.pass(&main_factory.ledger()?, 2)?;
-    assert_eq!(main_summary.repaired_prs, vec![31]);
-    assert_eq!(main_factory.sends()?, Vec::<String>::new());
-    let main_launches = main_factory.launches()?;
-    assert_eq!(main_launches.len(), 1, "{main_launches:?}");
-    assert!(
-        main_launches[0].contains(&format!("--cwd {}", main_factory.main_checkout.display())),
-        "{}",
-        main_launches[0]
-    );
-    assert!(
-        main_launches[0].contains("<!-- egregore:agent pr-31 -->"),
-        "a branch naming no issue: {}",
-        main_launches[0]
-    );
-    assert!(!main_factory.main_checkout.join(".agents/worktrees/pr-31").exists());
+#[test]
+fn an_agent_that_stopped_on_an_error_keeps_its_work_so_no_second_agent_starts_beside_it() -> TestResult {
+    let (factory, fingerprint) = Factory::fingerprinted("ci-errored", 32, "egregore/issue-32")?;
+    let wt = factory.add_worktree("issue-32", "egregore/issue-32", &fingerprint)?;
+    factory.set_terminals(&[("t-err", &wt, "error", Some(&fingerprint))])?;
+
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    assert!(summary.repaired_prs.is_empty());
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    let messages = factory.log_messages()?;
+    let waiting = "Waiting: CI repair for pull request #32 on acme/app: agent t-err carries its fingerprint and stopped \
+                   on an error; close it to free the work.";
+    assert!(messages.iter().any(|m| m == waiting), "{messages:?}");
+    Ok(())
+}
+
+#[test]
+fn a_fingerprinted_pull_request_with_no_checkout_gets_a_worktree_at_its_pushed_head() -> TestResult {
+    let (factory, fingerprint) = Factory::fingerprinted("ci-pr-worktree", 31, "feature/x")?;
+    factory.repo.git(&["checkout", "--quiet", "-b", "feature/x"])?;
+    factory.repo.write("feature.txt", "pushed\n")?;
+    factory.repo.git(&["add", "feature.txt"])?;
+    factory.repo.git(&["commit", "--quiet", "-m", "pushed work"])?;
+    let pushed = factory.repo.git(&["rev-parse", "HEAD"])?;
+    factory.repo.git(&["push", "--quiet", "origin", "feature/x"])?;
+    factory.repo.git(&["checkout", "--quiet", "main"])?;
+    factory.repo.git(&["branch", "--quiet", "-D", "feature/x"])?;
+
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    assert_eq!(summary.repaired_prs, vec![31], "{:?}", factory.log_messages()?);
+    let wt = factory.main_checkout.join(".agents/worktrees/pr-31");
+    let in_wt = |args: &[&str]| -> TestResult<String> {
+        let out = std::process::Command::new("git").args(args).current_dir(&wt).output()?;
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    };
+    assert_eq!(in_wt(&["rev-parse", "HEAD"])?, pushed);
+    assert_eq!(in_wt(&["rev-parse", "--abbrev-ref", "@{upstream}"])?, "origin/feature/x");
+    assert_eq!(LocalWorktreeManager.read_fingerprint(&wt)?, Some(fingerprint.clone()));
+    let launches = factory.launches()?;
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains(&format!("--cwd {}", wt.display())), "{}", launches[0]);
+    assert!(launches[0].contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{}", launches[0]);
+    Ok(())
+}
+
+#[test]
+fn a_red_gitlab_merge_request_reaches_the_agent_carrying_its_fingerprint() -> TestResult {
+    let (factory, fingerprint) = Factory::fingerprinted_on(Forge::GitLab, "ci-gitlab", 40, "egregore/issue-40")?;
+    let wt = factory.add_worktree("issue-40", "egregore/issue-40", &fingerprint)?;
+    factory.set_terminals(&[("t40", &wt, "idle", Some(&fingerprint))])?;
+
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    assert_eq!(summary.repaired_prs, vec![40], "{:?}", factory.log_messages()?);
+    let sends = factory.sends()?;
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0].starts_with("t40 "), "{}", sends[0]);
+    assert!(sends[0].contains(RUN_URL), "{}", sends[0]);
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_red_gitlab_merge_request_without_a_fingerprint_gets_no_agent() -> TestResult {
+    let factory = Factory::on(Forge::GitLab, "ci-gitlab-bare", 41, "hand/gitlab-fix", "Fixes the build.")?;
+    factory.repo.git(&["checkout", "--quiet", "-b", "hand/gitlab-fix"])?;
+    factory.set_terminals(&[("t-hand", &factory.main_checkout, "idle", None)])?;
+
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    assert!(summary.repaired_prs.is_empty(), "{:?}", factory.log_messages()?);
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    assert_eq!(factory.launches()?, Vec::<String>::new());
+    assert!(!factory.main_checkout.join(".agents/worktrees/pr-41").exists());
     Ok(())
 }

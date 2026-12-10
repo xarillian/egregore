@@ -13,7 +13,9 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{LinearStates, ProjectConfig, SpecDestination};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
+use egregore_domain::daemon::world::FINGERPRINT_LABEL;
 use egregore_domain::error::Result;
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SleepInhibitor, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_engine::spec::SpecDesk;
@@ -50,11 +52,12 @@ case "$cmd" in
 esac
 "#;
 
-/// A managed repository with issue #21's worktree checked out on `egregore/issue-21`.
+/// A managed repository with issue #21's worktree checked out on `egregore/issue-21`, carrying the issue's fingerprint.
 struct Factory {
     _origin: TempRepo,
     work: TempRepo,
     worktree: PathBuf,
+    fingerprint: Fingerprint,
 }
 
 impl Factory {
@@ -72,7 +75,10 @@ impl Factory {
             .open_or_reuse(&work.path, "main", "issue-21", "egregore/issue-21")
             .map_err(std::io::Error::other)?;
         let worktree = std::fs::canonicalize(opened)?;
-        Ok(Self { _origin: origin, work, worktree })
+        let repo = RepoId::parse("acme/app").map_err(std::io::Error::other)?;
+        let fingerprint = Fingerprint::mint(&repo, &IssueId::GitHub(21), "Add a flag");
+        LocalWorktreeManager.write_fingerprint(&worktree, &fingerprint).map_err(std::io::Error::other)?;
+        Ok(Self { _origin: origin, work, worktree, fingerprint })
     }
 
     fn daemon_config(&self) -> Result<DaemonConfig> {
@@ -108,7 +114,8 @@ impl Factory {
                 "egregore.repo": "acme/app",
                 "egregore.harness": "claude",
                 "egregore.stage": stage,
-                "egregore.issue": "#21"
+                "egregore.issue": "#21",
+                (FINGERPRINT_LABEL): self.fingerprint.as_str()
             }
         }] });
         let detail = serde_json::json!({
@@ -299,6 +306,7 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     let claim =
         EffectKey { kind: CLAIM, subject: issue_subject(&repo, &IssueId::GitHub(21)), event: "episode 0".to_owned() };
     ledger.record_effect(&claim, T0 - 3_600).expect("claim");
+    ledger.record_fingerprint(&repo, &IssueId::GitHub(21), &factory.fingerprint).expect("fingerprint");
     let pass = |at: u64| {
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
@@ -351,6 +359,12 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     assert!(
         factory.runs().expect("runs").iter().any(|run| run.contains("egregore.stage=implement\n")),
         "{:?}",
+        factory.runs().expect("runs")
+    );
+    let carried = format!("{FINGERPRINT_LABEL}={}\n", factory.fingerprint);
+    assert!(
+        factory.runs().expect("runs").iter().any(|run| run.contains(&carried)),
+        "the implementing agent takes over the spec agent's fingerprint: {:?}",
         factory.runs().expect("runs")
     );
     assert_eq!(support::github_status_moves(&server.requests()), [], "the claim stays");

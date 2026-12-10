@@ -13,6 +13,7 @@ pub mod demiurge;
 pub mod diff;
 pub mod environment;
 pub mod error;
+pub mod fingerprint;
 pub mod guardrails;
 pub mod hooks;
 pub mod issue_status;

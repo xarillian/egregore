@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use egregore_domain::config::{ForgeKind, TrackerKind};
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::error::{Error, Result};
+use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     ActivityMark, BranchUpdate, ClassifierOverrideStat, DecisionAnswer, DecisionFilter, DecisionLinks,
     DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DigestSnapshot, HeldMessage, IssueId, LedgerStore,
@@ -131,6 +132,15 @@ CREATE TABLE IF NOT EXISTS agent_activity (
     status_message TEXT,
     foreground TEXT,
     since INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fingerprints (
+    repo TEXT NOT NULL,
+    tracker_kind TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    minted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, tracker_kind, issue)
 );
 
 CREATE TABLE IF NOT EXISTS resolutions (
@@ -499,6 +509,44 @@ impl LedgerStore for SqliteLedger {
             )
             .map_err(|err| Error::Database(err.to_string()))?;
         Ok(())
+    }
+
+    fn record_fingerprint(&self, repo: &RepoId, issue: &IssueId, fingerprint: &Fingerprint) -> Result<Fingerprint> {
+        let (repo, tracker, issue) = (repo.to_string(), issue_tracker_kind(issue).as_str(), issue.to_string());
+        self.conn
+            .execute(
+                "INSERT INTO fingerprints (repo, tracker_kind, issue, fingerprint) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(repo, tracker_kind, issue) DO NOTHING",
+                params![repo, tracker, issue, fingerprint.as_str()],
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let stored: String = self
+            .conn
+            .query_row(
+                "SELECT fingerprint FROM fingerprints WHERE repo = ?1 AND tracker_kind = ?2 AND issue = ?3",
+                params![repo, tracker, issue],
+                |r| r.get(0),
+            )
+            .map_err(|err| Error::Database(err.to_string()))?;
+        parse_fingerprint(&stored)
+    }
+
+    fn fingerprints(&self, repo: &RepoId, tracker: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT issue, fingerprint FROM fingerprints WHERE repo = ?1 AND tracker_kind = ?2 ORDER BY issue")
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![repo.to_string(), tracker.as_str()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|err| Error::Database(err.to_string()))?;
+        let mut fingerprints = Vec::new();
+        for row in rows {
+            let (issue, fingerprint) = row.map_err(|err| Error::Database(err.to_string()))?;
+            fingerprints.push((IssueId::parse_for_tracker(&issue, tracker)?, parse_fingerprint(&fingerprint)?));
+        }
+        Ok(fingerprints)
     }
 
     fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
@@ -1522,6 +1570,10 @@ fn decode_decision_row(raw: RawDecisionRow) -> Result<DecisionRecord> {
     })
 }
 
+fn parse_fingerprint(raw: &str) -> Result<Fingerprint> {
+    Fingerprint::parse(raw).ok_or_else(|| Error::Database(format!("stored fingerprint `{raw}` does not parse")))
+}
+
 fn pr_number_param(pr_number: u64) -> Result<i64> {
     i64::try_from(pr_number).map_err(|err| Error::Validation(format!("PR number out of range: {err}")))
 }
@@ -1549,6 +1601,7 @@ mod tests {
     use egregore_domain::config::ForgeKind;
     use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+    use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{
         ActivityMark, BranchUpdate, ClassifierOverrideStat, DecisionLinks, HeldMessage, IssueId, LedgerStore,
         NewDecision, ObservedPr, OverrideRecord, ProjectMirrorState, RepoId, RequestedFile, Resolution, SpecSubmission,
@@ -1556,6 +1609,35 @@ mod tests {
     };
 
     use super::SqliteLedger;
+
+    #[test]
+    fn the_first_fingerprint_recorded_for_an_issue_wins_and_lists_by_repository() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let (repo, other) = (RepoId::parse("acme/app").expect("repo"), RepoId::parse("acme/other").expect("repo"));
+        let first = Fingerprint::parse("gdpn-1a2b3c").expect("fingerprint");
+        let renamed = Fingerprint::parse("rnmd-1a2b3c").expect("fingerprint");
+
+        let stored = ledger.record_fingerprint(&repo, &IssueId::GitHub(7), &first).expect("record");
+        let kept = ledger.record_fingerprint(&repo, &IssueId::GitHub(7), &renamed).expect("record again");
+        ledger.record_fingerprint(&other, &IssueId::GitHub(7), &renamed).expect("record other");
+
+        assert_eq!((stored, kept), (first.clone(), first.clone()));
+        assert_eq!(ledger.fingerprints(&repo, TrackerKind::GitHub).expect("list"), [(IssueId::GitHub(7), first)]);
+    }
+
+    #[test]
+    fn fingerprints_recorded_under_another_tracker_stay_out_of_the_list() {
+        let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let github = Fingerprint::parse("gdpn-1a2b3c").expect("fingerprint");
+        let linear = Fingerprint::parse("lnr-4d5e6f").expect("fingerprint");
+        ledger.record_fingerprint(&repo, &IssueId::GitHub(12), &github).expect("record github");
+        ledger.record_fingerprint(&repo, &IssueId::Linear("OPS-3".to_owned()), &linear).expect("record linear");
+
+        let listed = ledger.fingerprints(&repo, TrackerKind::Linear).expect("list after a tracker change");
+
+        assert_eq!(listed, [(IssueId::Linear("OPS-3".to_owned()), linear)]);
+    }
 
     fn approval_request() -> NewDecision {
         NewDecision {

@@ -14,7 +14,9 @@ use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
-use egregore_domain::ports::{HeldMessage, IssueId, LedgerStore, RepoId, SpecSubmission};
+use egregore_domain::daemon::world::FINGERPRINT_LABEL;
+use egregore_domain::fingerprint::{Fingerprint, with_marker};
+use egregore_domain::ports::{HeldMessage, IssueId, LedgerStore, RepoId, SpecSubmission, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
 use egregore_engine::status::collect_status;
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
@@ -27,8 +29,8 @@ const REPAIR_BRANCH: &str = "egregore/issue-22";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// acme/app with pull request #22 red past the repair delay, its worktree, a fake forge listing `issues`, and a fake
-/// `hc` whose terminals a test sets.
+/// acme/app with pull request #22 red past the repair delay and fingerprinted as factory work for issue #22, a fake
+/// forge listing `issues`, and a fake `hc` whose terminals a test sets.
 struct Factory {
     repo: TempRepo,
     main_checkout: PathBuf,
@@ -50,15 +52,27 @@ impl Factory {
         let main_checkout = fs::canonicalize(&repo.path)?;
         write_fake_hc(&repo.path)?;
 
-        let github = github_with_red_pull_request(issues)?;
+        let repair = minted(22)?;
+        let github = github_with_red_pull_request(issues, with_marker("Closes #22", &repair))?;
         let factory = Self { repo, main_checkout, github };
+        factory.record_fingerprint(22)?;
         factory.set_terminals(&[])?;
         Ok(factory)
     }
 
-    fn add_worktree(&self, slug: &str, branch: &str) -> TestResult<PathBuf> {
-        let wt = self.main_checkout.join(".agents/worktrees").join(slug);
-        self.repo.git(&["worktree", "add", "--quiet", "-b", branch, &wt.display().to_string()])?;
+    /// Records in the ledger the fingerprint egregore minted when it claimed issue `number`.
+    fn record_fingerprint(&self, number: u64) -> TestResult {
+        let ledger = SqliteLedger::open(&self.repo.path.join("egregore.db"))?;
+        ledger.record_fingerprint(&RepoId::parse("acme/app")?, &IssueId::GitHub(number), &minted(number)?)?;
+        Ok(())
+    }
+
+    /// Adds a worktree for issue `number` whose git directory carries its fingerprint, as egregore leaves one it created.
+    fn add_worktree(&self, number: u64) -> TestResult<PathBuf> {
+        let wt = self.main_checkout.join(".agents/worktrees").join(format!("issue-{number}"));
+        let branch = format!("egregore/issue-{number}");
+        self.repo.git(&["worktree", "add", "--quiet", "-b", &branch, &wt.display().to_string()])?;
+        LocalWorktreeManager.write_fingerprint(&wt, &minted(number)?)?;
         Ok(wt)
     }
 
@@ -128,16 +142,28 @@ impl Factory {
     }
 }
 
-/// An agent terminal the daemon launched on `claude/model` for acme/app.
-fn agent_on(address: &str, cwd: &Path, status: &str, stage: &str, model: &str) -> serde_json::Value {
-    let mut terminal = agent(address, cwd, status, stage, "#9");
-    terminal["labels"]["egregore.model"] = serde_json::json!(model);
-    terminal
+/// Returns the fingerprint egregore mints for issue `number` of acme/app.
+fn minted(number: u64) -> TestResult<Fingerprint> {
+    Ok(Fingerprint::mint(&RepoId::parse("acme/app")?, &IssueId::GitHub(number), &format!("Fix #{number}")))
 }
 
-/// An agent terminal the daemon launched on `claude` for acme/app.
-fn agent(address: &str, cwd: &Path, status: &str, stage: &str, issue: &str) -> serde_json::Value {
-    serde_json::json!({
+/// An agent terminal the daemon launched on `claude/model` for issue `issue` of acme/app.
+fn agent_on(
+    address: &str,
+    cwd: &Path,
+    status: &str,
+    stage: &str,
+    issue: u64,
+    model: &str,
+) -> TestResult<serde_json::Value> {
+    let mut terminal = agent(address, cwd, status, stage, issue)?;
+    terminal["labels"]["egregore.model"] = serde_json::json!(model);
+    Ok(terminal)
+}
+
+/// An agent terminal the daemon launched on `claude` for issue `issue` of acme/app, carrying its fingerprint.
+fn agent(address: &str, cwd: &Path, status: &str, stage: &str, issue: u64) -> TestResult<serde_json::Value> {
+    Ok(serde_json::json!({
         "address": address,
         "cwd": cwd,
         "status": status,
@@ -145,9 +171,10 @@ fn agent(address: &str, cwd: &Path, status: &str, stage: &str, issue: &str) -> s
             "egregore.harness": "claude",
             "egregore.repo": "acme/app",
             "egregore.stage": stage,
-            "egregore.issue": issue,
+            "egregore.issue": format!("#{issue}"),
+            (FINGERPRINT_LABEL): minted(issue)?.as_str(),
         }
-    })
+    }))
 }
 
 fn issue_node(number: u64, title: &str, status: &str) -> serde_json::Value {
@@ -187,7 +214,7 @@ esac
     create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
 }
 
-fn github_with_red_pull_request(issues: serde_json::Value) -> std::io::Result<MockServer> {
+fn github_with_red_pull_request(issues: serde_json::Value, body: String) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
@@ -215,6 +242,7 @@ fn github_with_red_pull_request(issues: serde_json::Value) -> std::io::Result<Mo
                             "nodes": [{
                                 "number": 22,
                                 "title": "Fix #22",
+                                "body": body,
                                 "headRefOid": HEAD_SHA,
                                 "headRefName": REPAIR_BRANCH,
                                 "baseRefName": "main",
@@ -254,13 +282,13 @@ fn github_with_red_pull_request(issues: serde_json::Value) -> std::io::Result<Mo
 #[test]
 fn a_ci_repair_for_an_idle_agent_waits_for_a_slot_across_passes_and_costs_no_attempt_while_held() -> TestResult {
     let factory = Factory::new("slots-held", serde_json::json!([]), "default_branch = \"main\"\n")?;
-    let repairing = factory.add_worktree("issue-22", REPAIR_BRANCH)?;
-    let elsewhere = factory.add_worktree("issue-9", "egregore/issue-9")?;
+    let repairing = factory.add_worktree(22)?;
+    let elsewhere = factory.add_worktree(9)?;
     let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
 
     factory.set_terminals(&[
-        agent("t22", &repairing, "idle", "implement", "#22"),
-        agent("t9", &elsewhere, "working", "implement", "#9"),
+        agent("t22", &repairing, "idle", "implement", 22)?,
+        agent("t9", &elsewhere, "working", "implement", 9)?,
     ])?;
     let first = factory.pass(&ledger)?;
 
@@ -283,8 +311,8 @@ fn a_ci_repair_for_an_idle_agent_waits_for_a_slot_across_passes_and_costs_no_att
     assert_eq!(ledger.held_messages("acme/app")?, [(held, NOW)]);
 
     factory.set_terminals(&[
-        agent("t22", &repairing, "idle", "implement", "#22"),
-        agent("t9", &elsewhere, "done", "implement", "#9"),
+        agent("t22", &repairing, "idle", "implement", 22)?,
+        agent("t9", &elsewhere, "done", "implement", 9)?,
     ])?;
     let second = factory.pass(&ledger)?;
 
@@ -302,16 +330,17 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     let issues =
         serde_json::json!([issue_node(6, "Specced work", "In progress"), issue_node(8, "Ready work", "Todo"),]);
     let factory = Factory::new("slots-order", issues, "default_branch = \"main\"\n\n[spec]\nenabled = true\n")?;
-    let repairing = factory.add_worktree("issue-22", REPAIR_BRANCH)?;
-    let specced = factory.add_worktree("issue-6", "egregore/issue-6")?;
+    let repairing = factory.add_worktree(22)?;
+    let specced = factory.add_worktree(6)?;
+    factory.record_fingerprint(6)?;
     let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
     let (repo, issue) = (RepoId::parse("acme/app")?, IssueId::GitHub(6));
     let claim = EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
     ledger.record_effect(&claim, NOW - 3_600)?;
     ledger.record_spec_submission(&SpecSubmission { repo, issue, episode: 0, commit: "abc".to_owned() })?;
     factory.set_terminals(&[
-        agent("t22", &repairing, "idle", "implement", "#22"),
-        agent("t6", &specced, "done", "spec", "#6"),
+        agent("t22", &repairing, "idle", "implement", 22)?,
+        agent("t6", &specced, "done", "spec", 6)?,
     ])?;
 
     let summary = factory.pass(&ledger)?;
@@ -363,12 +392,13 @@ nighttime_slots = 1
 fn work_waits_for_a_full_implementation_pool_on_a_harness_with_free_slots_and_status_shows_each_pool() -> TestResult {
     let issues = serde_json::json!([issue_node(8, "Ready work", "Todo")]);
     let factory = Factory::new("slots-roles", issues, "default_branch = \"main\"\n")?;
-    let implementing = factory.add_worktree("issue-9", "egregore/issue-9")?;
-    let speccing = factory.add_worktree("issue-6", "egregore/issue-6")?;
+    factory.add_worktree(22)?;
+    let implementing = factory.add_worktree(9)?;
+    let speccing = factory.add_worktree(6)?;
     let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
     factory.set_terminals(&[
-        agent_on("t9", &implementing, "working", "implement", "claude-sonnet"),
-        agent_on("t6", &speccing, "working", "spec", "fable"),
+        agent_on("t9", &implementing, "working", "implement", 9, "claude-sonnet")?,
+        agent_on("t6", &speccing, "working", "spec", 6, "fable")?,
     ])?;
 
     let summary =

@@ -1,6 +1,6 @@
 //! Pure policy reconcilers transforming [`WorldView`] into idempotent [`Intent`] values.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::TrackerKind;
 use crate::daemon::comment_handover::CommentHandover;
@@ -18,9 +18,11 @@ use crate::daemon::world::{
     HARNESS_LABEL, Observed, ProjectWorld, STAGE_LABEL, StackedPullRequest, WorktreeState, WorldView,
 };
 use crate::daemon::{
-    DispatchForecast, DispatchPlan, QueuedIssue, Stage, select_ci_repairs, select_next_dispatch, waiting_issues,
+    DispatchForecast, DispatchPlan, QueuedIssue, Stage, WaitReason, WaitingIssue, select_ci_repairs,
+    select_next_dispatch, waiting_issues,
 };
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
+use crate::fingerprint::Fingerprint;
 use crate::ports::{
     AgentStage, BranchPullRequestState, ClosedPullRequest, HeadCi, IssueId, OpenPrCiStatus, OpenPullRequest,
     PullRequestBranchState, RepoId, TerminalInfo,
@@ -220,7 +222,7 @@ fn settle_intents(world: &WorldView<'_>, slots: &mut Slots, project: &ProjectWor
             // The pull request moved on, by hand or one level down a stack, and a later row tracks its new base.
             StackOutcome::Merged { .. } | StackOutcome::Closed => continue,
         }
-        intents.extend(hand_over(world, slots, settlement));
+        intents.extend(hand_over(world, slots, settlement, world.pr_agent(&project.repo, pr)));
     }
     intents
 }
@@ -252,10 +254,16 @@ fn settlement<'a>(
     Some((pr, settlement))
 }
 
-/// Tells a ready agent once it has a slot, or settles the hand-over silently when no agent works on the branch. A busy
-/// agent, or one whose harness has no slot to give, hears of it on a later pass.
-fn hand_over(world: &WorldView<'_>, slots: &mut Slots, settlement: StackSettlement) -> Option<Intent> {
-    match world.implementing_agent(&settlement.repo, &settlement.head_ref)? {
+/// Tells `agent`, the one carrying the pull request's fingerprint, once it has a slot, or settles the hand-over silently
+/// when no live agent carries it or the pull request has none. A busy agent, or one whose harness has no slot to give,
+/// hears of it on a later pass.
+fn hand_over(
+    world: &WorldView<'_>,
+    slots: &mut Slots,
+    settlement: StackSettlement,
+    agent: ImplementingAgent<'_>,
+) -> Option<Intent> {
+    match agent {
         ImplementingAgent::Ready(terminal) => Some(match slots.grant(world, terminal) {
             Ok(()) => Intent::message_stack_settled(settlement, terminal.address.clone()),
             Err(reason) => {
@@ -265,7 +273,8 @@ fn hand_over(world: &WorldView<'_>, slots: &mut Slots, settlement: StackSettleme
             }
         }),
         ImplementingAgent::Absent => Some(Intent::conclude_stack_handover(&settlement)),
-        ImplementingAgent::Busy => None,
+        // An agent stopped on an error still owns the pull request, so it hears once the maintainer resumes it.
+        ImplementingAgent::Busy | ImplementingAgent::Errored(_) => None,
     }
 }
 
@@ -407,18 +416,23 @@ impl Reconciler for CiRepair {
         );
         let mut ready_messages = Vec::new();
         let mut cold_launches = Vec::new();
+        let mut intents = Vec::new();
         for candidate in repairs {
-            match world.implementing_agent(&candidate.repo, &candidate.head_ref) {
-                Some(ImplementingAgent::Ready(terminal)) => ready_messages.push((candidate, terminal)),
-                Some(ImplementingAgent::Absent) => cold_launches.push(candidate),
-                Some(ImplementingAgent::Busy) | None => {}
+            match world.fingerprinted_agent(&candidate.fingerprint) {
+                ImplementingAgent::Ready(terminal) => ready_messages.push((candidate, terminal)),
+                ImplementingAgent::Absent => cold_launches.push(candidate),
+                ImplementingAgent::Errored(terminal) => {
+                    let work = MessagePurpose::CiRepair(Box::new(candidate.clone())).describe();
+                    let reason = WaitReason::AgentErrored { terminal: terminal.address.clone() };
+                    intents.push(Intent::launch_waiting(candidate.repo, work, reason));
+                }
+                ImplementingAgent::Busy => {}
             }
         }
 
         let mut slots = Slots::from_world(world);
         let mut messaged_terminals = BTreeSet::new();
         let mut claimed_branches = BTreeSet::new();
-        let mut intents = Vec::new();
 
         for (candidate, terminal) in ready_messages {
             if !messaged_terminals.insert(terminal.address.as_str())
@@ -440,6 +454,14 @@ impl Reconciler for CiRepair {
             if !claimed_branches.insert((candidate.repo.clone(), candidate.head_ref.clone())) {
                 continue;
             }
+            let checkout = match world.launch_checkout(&candidate.repo, &candidate.fingerprint, &candidate.head_ref) {
+                Ok(checkout) => checkout.map(|c| c.path.clone()),
+                Err(reason) => {
+                    let work = MessagePurpose::CiRepair(Box::new(candidate.clone())).describe();
+                    intents.push(Intent::launch_waiting(candidate.repo, work, reason));
+                    continue;
+                }
+            };
             let entry = match slots.take(world, Role::Implementation, &candidate.repo) {
                 Ok(entry) => entry,
                 Err(reason) => {
@@ -448,7 +470,6 @@ impl Reconciler for CiRepair {
                     continue;
                 }
             };
-            let checkout = world.checkout_for_branch(&candidate.repo, &candidate.head_ref).map(|c| c.path.clone());
             intents.push(Intent::repair_ci(candidate, checkout, entry));
         }
         intents
@@ -462,7 +483,7 @@ fn failed_prs(world: &WorldView<'_>) -> Vec<(RepoId, OpenPrCiStatus, u32)> {
             continue;
         };
         for pr in open_prs {
-            let HeadCi::Failed(failure) = &pr.ci else {
+            let (HeadCi::Failed(failure), Some(fingerprint)) = (&pr.ci, world.pr_fingerprint(&project.repo, pr)) else {
                 continue;
             };
             let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
@@ -475,6 +496,7 @@ fn failed_prs(world: &WorldView<'_>) -> Vec<(RepoId, OpenPrCiStatus, u32)> {
                 run_url: failure.run_url.clone(),
                 failed_at_epoch_secs: failure.failed_at_epoch_secs,
                 has_newer_run: failure.has_newer_run,
+                fingerprint: fingerprint.clone(),
             };
             failed.push((project.repo.clone(), status, attempts));
         }
@@ -500,6 +522,14 @@ impl Reconciler for SpecHandover {
             if spec_agents.iter().any(|t| world.is_terminal_busy(t)) {
                 continue;
             }
+            let work = || format!("spec hand-over for {}", issue.issue_id);
+            let fingerprint = match handover_fingerprint(world, issue, &spec_agents) {
+                Ok(fingerprint) => fingerprint,
+                Err(reason) => {
+                    intents.push(Intent::launch_waiting(issue.repo.clone(), work(), reason));
+                    continue;
+                }
+            };
             let bypass = match (&world.config.demiurge, world.is_spec_reviewed(&issue.repo, &issue.issue_id, episode)) {
                 (Some(demiurge_cfg), false) => match world.active_demiurge() {
                     Some(demiurge) => match world.spec_review_requested_at(&issue.repo, &issue.issue_id, episode) {
@@ -530,16 +560,34 @@ impl Reconciler for SpecHandover {
             let entry = match slots.take(world, Role::Implementation, &issue.repo) {
                 Ok(entry) => entry,
                 Err(reason) => {
-                    let work = format!("spec hand-over for {}", issue.issue_id);
-                    intents.push(Intent::launch_waiting(issue.repo.clone(), work, reason));
+                    intents.push(Intent::launch_waiting(issue.repo.clone(), work(), reason));
                     continue;
                 }
             };
-            let plan = DispatchPlan { issue: issue.clone(), entry };
+            let plan = DispatchPlan { issue: issue.clone(), entry, fingerprint: fingerprint.clone() };
             let addresses = spec_agents.iter().map(|t| t.address.clone()).collect();
             intents.push(Intent::hand_over_spec_with_bypass(plan, addresses, episode, bypass));
         }
         intents
+    }
+}
+
+/// Returns the fingerprint the implementing agent for `issue` takes over from `spec_agents`.
+///
+/// # Errors
+///
+/// Returns why the hand-over waits: the issue was claimed before fingerprints existed, or a live agent other than the
+/// spec agents the hand-over closes carries its fingerprint.
+fn handover_fingerprint<'a>(
+    world: &WorldView<'a>,
+    issue: &QueuedIssue,
+    spec_agents: &[&TerminalInfo],
+) -> Result<&'a Fingerprint, WaitReason> {
+    let fingerprint = world.issue_fingerprint(&issue.repo, &issue.issue_id).ok_or(WaitReason::NoFingerprint)?;
+    let closing = |terminal: &TerminalInfo| spec_agents.iter().any(|spec| spec.address == terminal.address);
+    match world.live_agents_with(fingerprint).find(|terminal| !closing(terminal)) {
+        Some(other) => Err(WaitReason::FingerprintLive { terminal: other.address.clone() }),
+        None => Ok(fingerprint),
     }
 }
 
@@ -660,16 +708,63 @@ fn forecast(world: &WorldView<'_>, admit: impl Fn(&ProjectWorld, &QueuedIssue) -
         .filter(|project| world.is_spec_enabled(&project.repo))
         .map(|project| project.repo.clone())
         .collect();
+    let mut fingerprints = BTreeMap::new();
+    let mut carried = Vec::new();
+    queued.retain(|issue| match dispatch_fingerprint(world, issue) {
+        Ok(fingerprint) => {
+            fingerprints.insert((issue.repo.clone(), issue.issue_id.clone()), fingerprint);
+            true
+        }
+        Err(reason) => {
+            carried.push(WaitingIssue { issue: issue.clone(), reason });
+            false
+        }
+    });
+    let fingerprint = |issue: &QueuedIssue| {
+        fingerprints
+            .get(&(issue.repo.clone(), issue.issue_id.clone()))
+            .cloned()
+            .unwrap_or_else(|| Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title))
+    };
     let hour = world.snapshot.current_hour;
     let mut slots = Slots::from_world(world);
     let mut dispatched = Vec::new();
-    while let Some(plan) = select_next_dispatch(world.config, &slots, &green_repos, &spec_repos, &queued, hour) {
+    while let Some(plan) =
+        select_next_dispatch(world.config, &slots, &green_repos, &spec_repos, &queued, hour, fingerprint)
+    {
         slots.occupy(&plan.entry, &plan.issue.repo);
         queued.retain(|q| !(q.repo == plan.issue.repo && q.issue_id == plan.issue.issue_id));
         dispatched.push(plan);
     }
-    let waiting = waiting_issues(world.config, &slots, &green_repos, &spec_repos, &queued, hour);
+    let mut waiting = waiting_issues(world.config, &slots, &green_repos, &spec_repos, &queued, hour);
+    waiting.extend(carried);
     DispatchForecast { dispatched, waiting }
+}
+
+/// Returns the fingerprint an agent for `issue` launches with: the one the ledger stores, else the one the issue's
+/// worktree carries after the ledger lost it, else a new one.
+///
+/// # Errors
+///
+/// Returns why the issue waits: a live agent already carries its fingerprint, or its worktree carries other work's.
+fn dispatch_fingerprint(world: &WorldView<'_>, issue: &QueuedIssue) -> Result<Fingerprint, WaitReason> {
+    let branch = issue.branch();
+    let worktree = world
+        .active_checkouts(&issue.repo)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|checkout| checkout.branch == branch && checkout.fingerprint.is_some());
+    let carried = worktree.and_then(|checkout| checkout.fingerprint.as_ref());
+    let fingerprint = match (world.issue_fingerprint(&issue.repo, &issue.issue_id), worktree, carried) {
+        (Some(stored), Some(worktree), Some(carried)) if carried != stored => {
+            return Err(WaitReason::WorktreeCarriesOther { path: worktree.path.clone(), fingerprint: carried.clone() });
+        }
+        (Some(stored), _, _) => stored.clone(),
+        (None, _, Some(carried)) => carried.clone(),
+        (None, _, None) => Fingerprint::mint(&issue.repo, &issue.issue_id, &issue.title),
+    };
+    let live = world.live_agents_with(&fingerprint).next().map(|terminal| terminal.address.clone());
+    live.map_or(Ok(fingerprint), |terminal| Err(WaitReason::FingerprintLive { terminal }))
 }
 
 #[cfg(test)]
@@ -682,8 +777,8 @@ mod tests {
     use crate::daemon::issue_triage::IssueTriage;
     use crate::daemon::roles::Role;
     use crate::daemon::world::{
-        HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL, STAGE_LABEL,
-        SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
+        FINGERPRINT_LABEL, HARNESS_LABEL, ISSUE_LABEL, LedgerSnapshot, Observed, PassOverlay, ProjectWorld, REPO_LABEL,
+        STAGE_LABEL, SourceFailure, StackedPullRequest, WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, QueuedIssue, Stage, WaitReason};
     use crate::daemon_log::{CleanupReason, ClosedTerminal};
@@ -700,9 +795,15 @@ mod tests {
         StackedPullRequests, StageGuard, WorktreeCleanup, forecast_dispatch,
     };
     use crate::daemon::slots::{HoldReason, SkippedEntry, WaitingOn, waiting_on};
+    use crate::daemon::world::testing::fingerprint_factory_work;
+    use crate::fingerprint::Fingerprint;
 
     fn repo(slug: &str) -> RepoId {
         RepoId::parse(slug).expect("repo")
+    }
+
+    fn fingerprint(raw: &str) -> Fingerprint {
+        Fingerprint::parse(raw).expect("fingerprint")
     }
 
     fn base_config() -> DaemonConfig {
@@ -741,6 +842,7 @@ default_effort = "high"
                 path: PathBuf::from(format!("/wt/{name}")),
                 branch: format!("egregore/{name}"),
                 head: format!("head-{name}"),
+                fingerprint: None,
             },
             pull_request,
             dirty: matches!(tree, TreeState::Dirty),
@@ -818,6 +920,7 @@ default_effort = "high"
                     path: PathBuf::from("/wt/merged"),
                     branch: "egregore/merged".to_owned(),
                     head: "head-merged".to_owned(),
+                    fingerprint: None,
                 },
                 reason: CleanupReason::PullRequestMerged,
                 terminals: vec![ClosedTerminal {
@@ -1200,6 +1303,7 @@ default_effort = "high"
                     path: PathBuf::from("/wt/solved"),
                     branch: "egregore/solved".to_owned(),
                     head: "head-solved".to_owned(),
+                    fingerprint: None,
                 },
                 reason: CleanupReason::IssueResolved,
                 terminals: vec![ClosedTerminal {
@@ -1246,7 +1350,7 @@ default_effort = "high"
                         has_newer_run: false,
                     }),
                     review_triage: None,
-                    body: String::new(),
+                    body: fingerprint("fxbg-aaaaaa").marker(),
                     label_actors: Vec::new(),
                 }]),
                 closed_prs: Observed::Fresh(Vec::new()),
@@ -1262,6 +1366,7 @@ default_effort = "high"
         let cfg = base_config();
         let diff = WorldDiff::default();
         let mut ledger = LedgerSnapshot::default();
+        ledger.fingerprints.insert((green.clone(), IssueId::GitHub(11)), fingerprint("fxbg-aaaaaa"));
         ledger.ci_repair_attempts.insert((green, 12, "sha-12".to_owned()), 1);
         let mut overlay = PassOverlay::default();
         overlay.cool_down("claude");
@@ -1276,6 +1381,7 @@ default_effort = "high"
             panic!("expected CI repair launch intent, got {:?}", intents[0].effect);
         };
         assert_eq!(candidate.attempt, 2);
+        assert_eq!(candidate.fingerprint, fingerprint("fxbg-aaaaaa"));
         assert_eq!(entry.harness, "antigravity");
     }
 
@@ -1433,9 +1539,15 @@ default_effort = "high"
                 (REPO_LABEL.to_owned(), repo.to_string()),
                 (ISSUE_LABEL.to_owned(), issue.to_owned()),
                 (STAGE_LABEL.to_owned(), stage.to_owned()),
+                (FINGERPRINT_LABEL.to_owned(), issue_fingerprint(issue).to_string()),
             ]),
             activity: TerminalActivity::default(),
         }
+    }
+
+    /// Returns the fingerprint the agents `agent_on` makes carry for `issue`, such as `#5`.
+    fn issue_fingerprint(issue: &str) -> Fingerprint {
+        fingerprint(&format!("i{}-aaaaaa", issue.trim_start_matches('#')))
     }
 
     fn launches(intents: &[Intent]) -> Vec<&LaunchIntent> {
@@ -1496,6 +1608,7 @@ default_effort = "high"
         let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
         let mut ledger = LedgerSnapshot::default();
         ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 3);
+        ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
 
         let working = world("working");
         let view = WorldView { config: &cfg, snapshot: &working, diff: &diff, ledger: &ledger, overlay: &overlay };
@@ -1513,6 +1626,47 @@ default_effort = "high"
         };
         assert_eq!(spec_agents, &["t-spec".to_owned()]);
         assert_eq!((plan.issue.issue_id.clone(), plan.entry.harness.as_str()), (IssueId::GitHub(5), "claude"));
+        assert_eq!(
+            plan.fingerprint,
+            issue_fingerprint("#5"),
+            "the implementing agent shares the spec agent's fingerprint"
+        );
+    }
+
+    #[test]
+    fn a_spec_waits_for_its_handover_while_its_issue_has_no_fingerprint_or_another_live_agent_carries_it() {
+        let green = repo("acme/green");
+        let snapshot = |terminals| WorldSnapshot {
+            projects: vec![specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)])],
+            terminals,
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let spec_agent = agent_on("t-spec", &green, "#5", "spec", "done");
+        let other = agent_on("t-other", &green, "#5", "implement", "idle");
+        let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+        let mut ledger = LedgerSnapshot::default();
+        ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 1);
+        let reasons = |snapshot: &WorldSnapshot, ledger: &LedgerSnapshot| -> Vec<WaitReason> {
+            let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger, overlay: &overlay };
+            SpecHandover
+                .reconcile(&view)
+                .into_iter()
+                .map(|intent| {
+                    let Effect::LaunchWaiting { reason, .. } = intent.effect else {
+                        panic!("expected a wait, got {intent:?}");
+                    };
+                    reason
+                })
+                .collect()
+        };
+
+        let unfingerprinted = snapshot(vec![spec_agent.clone()]);
+        assert_eq!(reasons(&unfingerprinted, &ledger), [WaitReason::NoFingerprint]);
+
+        ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
+        let beside_another = snapshot(vec![spec_agent, other]);
+        assert_eq!(reasons(&beside_another, &ledger), [WaitReason::FingerprintLive { terminal: "t-other".to_owned() }]);
     }
 
     #[test]
@@ -1534,6 +1688,8 @@ default_effort = "high"
         let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
         let mut ledger = LedgerSnapshot::default();
         ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 0);
+        ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
+        ledger.fingerprints.insert((green.clone(), IssueId::GitHub(6)), issue_fingerprint("#6"));
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
 
         let intents = SpecHandover.reconcile(&view);
@@ -1690,6 +1846,13 @@ default_effort = "high"
         }
     }
 
+    /// Makes `pr` factory work whose worktree is gone: its body carries a fingerprint `ledger` stores.
+    fn without_worktree(repo: &RepoId, pr: OpenPullRequest, ledger: &mut LedgerSnapshot) -> OpenPullRequest {
+        let fingerprint = fingerprint(&format!("pr{}-bbbbbb", pr.number));
+        ledger.fingerprints.insert((repo.clone(), IssueId::GitHub(pr.number + 1_000)), fingerprint.clone());
+        OpenPullRequest { body: fingerprint.marker(), ..pr }
+    }
+
     fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observed<Vec<Checkout>>) -> ProjectWorld {
         let maintainer = repo.owner.clone();
         ProjectWorld {
@@ -1716,22 +1879,28 @@ default_effort = "high"
     }
 
     #[test]
-    fn with_zero_slots_a_daemon_agents_ci_repair_is_held_while_an_agent_outside_the_daemon_still_hears_of_it() {
+    fn with_zero_slots_a_daemon_agents_ci_repair_is_held_and_a_hand_made_pull_request_gets_no_agent() {
         let green = repo("acme/green");
         let cfg = DaemonConfig::parse(
             "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 0\nnighttime_slots = 0\n",
         )
         .expect("cfg");
-        let snapshot = WorldSnapshot {
+        let mut snapshot = WorldSnapshot {
             projects: vec![project_with(
                 green.clone(),
                 vec![failed_pr(12, "egregore/12"), failed_pr(13, "hand/13")],
                 Observed::Fresh(vec![
-                    Checkout { path: PathBuf::from("/repo"), branch: "hand/13".to_owned(), head: "h1".to_owned() },
+                    Checkout {
+                        path: PathBuf::from("/repo"),
+                        branch: "hand/13".to_owned(),
+                        head: "h1".to_owned(),
+                        fingerprint: None,
+                    },
                     Checkout {
                         path: PathBuf::from("/repo/.agents/worktrees/issue-12"),
                         branch: "egregore/12".to_owned(),
                         head: "h2".to_owned(),
+                        fingerprint: None,
                     },
                 ]),
             )],
@@ -1742,90 +1911,151 @@ default_effort = "high"
             current_hour: 14,
             now_epoch_secs: 1_000,
         };
+        let mut ledger = LedgerSnapshot::default();
+        fingerprint_factory_work(&mut snapshot, &mut ledger);
 
         let diff = WorldDiff::default();
-        let ledger = LedgerSnapshot::default();
         let overlay = PassOverlay::default();
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         let intents = CiRepair.reconcile(&view);
 
-        assert_eq!(intents.len(), 2);
+        let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
         assert_eq!(
-            intents[0].effect,
-            Effect::HoldMessage(HeldMessage {
+            effects,
+            [&Effect::HoldMessage(HeldMessage {
                 terminal: "t-wt".to_owned(),
                 about: "CI repair for pull request #12".to_owned(),
                 reason: "no free claude slot (0 of 0 held)".to_owned(),
-            })
+            })]
         );
-        let Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(c) } = &intents[1].effect
-        else {
-            panic!("expected message intent, got {:?}", intents[1].effect);
-        };
-        assert_eq!(terminal, "t-hand");
-        assert_eq!(c.pr_number, 13);
-        assert!(message.contains("https://ci.example/13"), "{message}");
     }
 
     #[test]
-    fn ci_repair_waits_for_busy_agent_and_skips_errored_or_shell_for_existing_checkout_launch() {
+    fn ci_repair_waits_on_a_busy_or_errored_agent_launches_beside_a_shell_and_leaves_unfingerprinted_work_alone() {
         let green = repo("acme/green");
         let mut cfg = base_config();
         cfg.harnesses[0].daytime_slots = 2;
-        let snapshot = WorldSnapshot {
+        let worktree = |issue: u64, branch: &str| Checkout {
+            path: PathBuf::from(format!("/repo/.agents/worktrees/issue-{issue}")),
+            branch: branch.to_owned(),
+            head: format!("h{issue}"),
+            fingerprint: None,
+        };
+        let mut snapshot = WorldSnapshot {
             projects: vec![project_with(
                 green.clone(),
-                vec![failed_pr(1, "busy-wt"), failed_pr(2, "main-branch"), failed_pr(3, "err-wt")],
+                vec![
+                    failed_pr(1, "busy-wt"),
+                    failed_pr(2, "main-branch"),
+                    failed_pr(3, "err-wt"),
+                    failed_pr(4, "shell-wt"),
+                ],
                 Observed::Fresh(vec![
-                    Checkout { path: PathBuf::from("/repo"), branch: "main-branch".to_owned(), head: "h1".to_owned() },
                     Checkout {
-                        path: PathBuf::from("/repo/.agents/worktrees/issue-1"),
-                        branch: "busy-wt".to_owned(),
-                        head: "h2".to_owned(),
+                        path: PathBuf::from("/repo"),
+                        branch: "main-branch".to_owned(),
+                        head: "h0".to_owned(),
+                        fingerprint: None,
                     },
-                    Checkout {
-                        path: PathBuf::from("/repo/.agents/worktrees/issue-3"),
-                        branch: "err-wt".to_owned(),
-                        head: "h3".to_owned(),
-                    },
+                    worktree(1, "busy-wt"),
+                    worktree(3, "err-wt"),
+                    worktree(4, "shell-wt"),
                 ]),
             )],
             terminals: vec![
-                // Busy working agent beside a done agent in issue-1 -> must wait.
+                // A working agent beside a done one carrying issue-1's fingerprint: the work waits.
                 term("t-busy", "/repo/.agents/worktrees/issue-1", "working", Some("claude"), Some(&green)),
                 term("t-done", "/repo/.agents/worktrees/issue-1", "done", Some("claude"), Some(&green)),
-                // Plain shell in main checkout + nested busy agent in issue-1 -> main-branch has no agent, launches in /repo.
-                term("t-shell", "/repo", "", None, None),
-                // Errored agent in issue-3 -> not messaged, launches in existing worktree.
+                // An idle agent in the main checkout carries no fingerprint, so the hand-made pull request is left alone.
+                term("t-hand", "/repo", "idle", Some("claude"), Some(&green)),
+                // An errored agent keeps issue-3's fingerprint, so no second agent starts beside it.
                 term("t-err", "/repo/.agents/worktrees/issue-3", "error", Some("claude"), Some(&green)),
+                // A shell is no agent, so issue-4's repair launches in its worktree.
+                term("t-shell", "/repo/.agents/worktrees/issue-4", "", None, None),
             ],
             current_hour: 14,
             now_epoch_secs: 1_000,
         };
+        let mut ledger = LedgerSnapshot::default();
+        fingerprint_factory_work(&mut snapshot, &mut ledger);
 
         let diff = WorldDiff::default();
-        let ledger = LedgerSnapshot::default();
         let overlay = PassOverlay::default();
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         let intents = CiRepair.reconcile(&view);
 
-        assert_eq!(intents.len(), 2);
+        assert_eq!(intents.len(), 2, "{intents:?}");
+        assert_eq!(
+            intents[0].effect,
+            Effect::LaunchWaiting {
+                work: "CI repair for pull request #3".to_owned(),
+                reason: WaitReason::AgentErrored { terminal: "t-err".to_owned() },
+            }
+        );
+        let Effect::LaunchAgent(launch) = &intents[1].effect else {
+            panic!("expected a launch, got {:?}", intents[1].effect);
+        };
+        let LaunchIntent::CiRepair { candidate, checkout, .. } = launch.as_ref() else {
+            panic!("unexpected launch {launch:?}");
+        };
+        assert_eq!(candidate.pr_number, 4);
+        assert_eq!(checkout.as_deref(), Some(PathBuf::from("/repo/.agents/worktrees/issue-4").as_path()));
+    }
+
+    #[test]
+    fn ci_repair_waits_while_its_branch_is_checked_out_without_its_fingerprint() {
+        let green = repo("acme/green");
+        let mut ledger = LedgerSnapshot::default();
+        let pr = without_worktree(&green, failed_pr(5, "feature/reviewed"), &mut ledger);
+        let hand = Checkout {
+            path: PathBuf::from("/repo"),
+            branch: "feature/reviewed".to_owned(),
+            head: "h".to_owned(),
+            fingerprint: None,
+        };
+        let snapshot = WorldSnapshot {
+            projects: vec![project_with(green, vec![pr], Observed::Fresh(vec![hand]))],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = CiRepair.reconcile(&view);
+
+        let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
+        let reason =
+            WaitReason::CheckedOutElsewhere { branch: "feature/reviewed".to_owned(), path: PathBuf::from("/repo") };
+        assert_eq!(effects, [&Effect::LaunchWaiting { work: "CI repair for pull request #5".to_owned(), reason }]);
+    }
+
+    #[test]
+    fn ci_repair_launches_a_pull_request_worktree_only_for_a_marker_the_ledger_minted() {
+        let green = repo("acme/green");
+        let mut ledger = LedgerSnapshot::default();
+        let minted = without_worktree(&green, failed_pr(5, "feature/minted"), &mut ledger);
+        let copied = OpenPullRequest { body: fingerprint("cpd-cccccc").marker(), ..failed_pr(6, "feature/copied") };
+        let snapshot = WorldSnapshot {
+            projects: vec![project_with(green, vec![minted, copied], Observed::Fresh(Vec::new()))],
+            terminals: Vec::new(),
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let (cfg, diff, overlay) = (base_config(), WorldDiff::default(), PassOverlay::default());
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = CiRepair.reconcile(&view);
+
         let launched: Vec<(u64, Option<PathBuf>)> = intents
             .iter()
-            .map(|i| {
-                let Effect::LaunchAgent(launch) = &i.effect else {
-                    panic!("unexpected effect {:?}", i.effect);
-                };
-                let LaunchIntent::CiRepair { candidate, checkout, .. } = launch.as_ref() else {
-                    panic!("unexpected launch {launch:?}");
-                };
-                (candidate.pr_number, checkout.clone())
+            .filter_map(|intent| {
+                let Effect::LaunchAgent(launch) = &intent.effect else { return None };
+                let LaunchIntent::CiRepair { candidate, checkout, .. } = launch.as_ref() else { return None };
+                Some((candidate.pr_number, checkout.clone()))
             })
             .collect();
-        assert_eq!(
-            launched,
-            vec![(2, Some(PathBuf::from("/repo"))), (3, Some(PathBuf::from("/repo/.agents/worktrees/issue-3"))),]
-        );
+        assert_eq!(launched, [(5, None)], "{intents:?}");
     }
 
     #[test]
@@ -1841,21 +2071,27 @@ default_effort = "high"
         )
         .expect("cfg");
 
-        let snapshot = WorldSnapshot {
+        let mut ledger = LedgerSnapshot::default();
+        let mut snapshot = WorldSnapshot {
             projects: vec![
                 project_with(
                     full.clone(),
-                    vec![failed_pr(10, "full-cold"), failed_pr(11, "full-ready")],
+                    vec![without_worktree(&full, failed_pr(10, "full-cold"), &mut ledger), failed_pr(11, "full-ready")],
                     Observed::Fresh(vec![Checkout {
                         path: PathBuf::from("/full/.agents/worktrees/issue-11"),
                         branch: "full-ready".to_owned(),
                         head: "h11".to_owned(),
+                        fingerprint: None,
                     }]),
                 ),
-                project_with(open.clone(), vec![failed_pr(20, "open-cold")], Observed::Fresh(Vec::new())),
                 project_with(
-                    missing,
-                    vec![failed_pr(30, "missing-branch")],
+                    open.clone(),
+                    vec![without_worktree(&open, failed_pr(20, "open-cold"), &mut ledger)],
+                    Observed::Fresh(Vec::new()),
+                ),
+                project_with(
+                    missing.clone(),
+                    vec![without_worktree(&missing, failed_pr(30, "missing-branch"), &mut ledger)],
                     Observed::Failed(SourceFailure { call: "list checkouts", message: "git error".to_owned() }),
                 ),
             ],
@@ -1864,8 +2100,8 @@ default_effort = "high"
             now_epoch_secs: 1_000,
         };
 
+        fingerprint_factory_work(&mut snapshot, &mut ledger);
         let diff = WorldDiff::default();
-        let ledger = LedgerSnapshot::default();
         let overlay = PassOverlay::default();
         let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
         let intents = CiRepair.reconcile(&view);
@@ -1912,7 +2148,12 @@ default_effort = "high"
 
     fn managed(path: &str, branch: &str) -> WorktreeState {
         WorktreeState {
-            worktree: ManagedWorktree { path: PathBuf::from(path), branch: branch.to_owned(), head: "h".to_owned() },
+            worktree: ManagedWorktree {
+                path: PathBuf::from(path),
+                branch: branch.to_owned(),
+                head: "h".to_owned(),
+                fingerprint: None,
+            },
             pull_request: PullRequestBranchState::Open,
             dirty: false,
         }
@@ -1946,6 +2187,7 @@ default_effort = "high"
                     path: PathBuf::from(STACKED_WORKTREE),
                     branch: STACKED_BRANCH.to_owned(),
                     head: "h".to_owned(),
+                    fingerprint: None,
                 }]),
                 stacked_prs: Observed::Fresh(vec![StackedPullRequest {
                     pr_number: 105,
@@ -1960,12 +2202,18 @@ default_effort = "high"
         }
     }
 
+    /// Reconciles stacks in `snapshot` with its managed worktrees made the factory's work.
     fn reconcile_stacks(snapshot: &WorldSnapshot) -> Vec<Intent> {
+        let (mut snapshot, mut ledger) = (snapshot.clone(), LedgerSnapshot::default());
+        fingerprint_factory_work(&mut snapshot, &mut ledger);
+        reconcile_unfingerprinted_stacks(&snapshot, &ledger)
+    }
+
+    fn reconcile_unfingerprinted_stacks(snapshot: &WorldSnapshot, ledger: &LedgerSnapshot) -> Vec<Intent> {
         let cfg = base_config();
         let diff = WorldDiff::default();
-        let ledger = LedgerSnapshot::default();
         let overlay = PassOverlay::default();
-        let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+        let view = WorldView { config: &cfg, snapshot, diff: &diff, ledger, overlay: &overlay };
         StackedPullRequests.reconcile(&view)
     }
 
@@ -2059,7 +2307,7 @@ default_effort = "high"
 
     #[test]
     fn with_no_live_agent_the_base_still_moves_and_the_hand_over_settles_silently() {
-        let world = stacked_world(RECORDED_BASE, merged_into_main(), Some("error"));
+        let world = stacked_world(RECORDED_BASE, merged_into_main(), None);
 
         let intents = settle_stacks(&world);
 
@@ -2067,6 +2315,26 @@ default_effort = "high"
         assert_eq!(intents[0].effect, move_onto_main());
         assert_eq!(intents[1].effect, Effect::ConcludeHandover);
         assert_eq!(intents[1].key, handover_key("merged"));
+    }
+
+    #[test]
+    fn an_agent_stopped_on_an_error_keeps_the_hand_over_pending_while_the_base_moves() {
+        let world = stacked_world(RECORDED_BASE, merged_into_main(), Some("error"));
+
+        let intents = settle_stacks(&world);
+
+        let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
+        assert_eq!(effects, [&move_onto_main()]);
+    }
+
+    #[test]
+    fn a_stacked_pull_request_without_a_fingerprint_still_moves_but_its_branchs_agent_hears_nothing() {
+        let world = stacked_world(RECORDED_BASE, merged_into_main(), Some("idle"));
+
+        let intents = reconcile_unfingerprinted_stacks(&world, &LedgerSnapshot::default());
+
+        let effects: Vec<&Effect> = intents.iter().map(|intent| &intent.effect).collect();
+        assert_eq!(effects, [&move_onto_main(), &Effect::ConcludeHandover]);
     }
 
     #[test]
@@ -2201,6 +2469,7 @@ default_effort = "high"
                 path: PathBuf::from(WAITING_PATH),
                 branch: WAITING_BRANCH.to_owned(),
                 head: "h".to_owned(),
+                fingerprint: None,
             }]),
             ..plain_project(&repo("acme/green"), issues)
         }
@@ -2216,14 +2485,17 @@ default_effort = "high"
     }
 
     impl SlotWorld {
+        /// Builds a world whose managed worktrees, their agents and pull requests are the factory's work.
         fn new(config: DaemonConfig, project: ProjectWorld, terminals: Vec<TerminalInfo>) -> Self {
-            Self {
+            let mut world = Self {
                 config,
                 snapshot: WorldSnapshot { projects: vec![project], terminals, current_hour: 14, now_epoch_secs: 1_000 },
                 diff: WorldDiff::default(),
                 ledger: LedgerSnapshot::default(),
                 overlay: PassOverlay::default(),
-            }
+            };
+            fingerprint_factory_work(&mut world.snapshot, &mut world.ledger);
+            world
         }
 
         fn view(&self) -> WorldView<'_> {
@@ -2294,6 +2566,76 @@ default_effort = "high"
         assert_eq!((&plan.issue.issue_id, plan.entry.harness.as_str()), (&IssueId::GitHub(8), "claude"));
         assert_eq!(intents[1], Intent::claim_issue(green, IssueId::GitHub(8), 0));
         assert_eq!(waiting_on(&world.view(), &world.snapshot.terminals[0]), Some(WaitingOn::Ci));
+    }
+
+    #[test]
+    fn a_second_agent_is_refused_for_an_issue_while_an_agent_carrying_its_fingerprint_is_live() {
+        let green = repo("acme/green");
+        let world = |status: &str| {
+            let carrier = daemon_agent("t8", "/repo/.agents/worktrees/issue-8", "#8", "implement", status);
+            let mut world = SlotWorld::new(
+                claude_slots(2),
+                plain_project(&green, vec![issue_at(&green, 8, Stage::Ready)]),
+                vec![carrier],
+            );
+            world.ledger.fingerprints.insert((green.clone(), IssueId::GitHub(8)), issue_fingerprint("#8"));
+            world
+        };
+
+        let live = forecast_dispatch(&world("working").view());
+        let closed = forecast_dispatch(&world("").view());
+
+        assert!(live.dispatched.is_empty(), "{live:?}");
+        let waiting: Vec<(IssueId, WaitReason)> =
+            live.waiting.into_iter().map(|waiting| (waiting.issue.issue_id, waiting.reason)).collect();
+        assert_eq!(waiting, [(IssueId::GitHub(8), WaitReason::FingerprintLive { terminal: "t8".to_owned() })]);
+        let dispatched: Vec<(&IssueId, &Fingerprint)> =
+            closed.dispatched.iter().map(|plan| (&plan.issue.issue_id, &plan.fingerprint)).collect();
+        assert_eq!(dispatched, [(&IssueId::GitHub(8), &issue_fingerprint("#8"))], "a shell left behind holds nothing");
+    }
+
+    #[test]
+    fn dispatch_takes_the_fingerprint_its_worktree_carries_and_waits_when_the_ledger_names_another() {
+        let green = repo("acme/green");
+        let issue = issue_at(&green, 8, Stage::Ready);
+        let worktree = Checkout {
+            path: PathBuf::from("/repo/.agents/worktrees/issue-8"),
+            branch: issue.branch(),
+            head: "h".to_owned(),
+            fingerprint: Some(issue_fingerprint("#8")),
+        };
+        let project = ProjectWorld { checkouts: Observed::Fresh(vec![worktree]), ..plain_project(&green, vec![issue]) };
+        let snapshot =
+            WorldSnapshot { projects: vec![project], terminals: Vec::new(), current_hour: 14, now_epoch_secs: 1_000 };
+        let (cfg, diff, overlay) = (claude_slots(1), WorldDiff::default(), PassOverlay::default());
+        let lost = LedgerSnapshot::default();
+        let mut other = LedgerSnapshot::default();
+        other.fingerprints.insert((green, IssueId::GitHub(8)), fingerprint("rnmd-cccccc"));
+
+        let adopted = forecast_dispatch(&WorldView {
+            config: &cfg,
+            snapshot: &snapshot,
+            diff: &diff,
+            ledger: &lost,
+            overlay: &overlay,
+        });
+        let refused = forecast_dispatch(&WorldView {
+            config: &cfg,
+            snapshot: &snapshot,
+            diff: &diff,
+            ledger: &other,
+            overlay: &overlay,
+        });
+
+        let fingerprints: Vec<&Fingerprint> = adopted.dispatched.iter().map(|plan| &plan.fingerprint).collect();
+        assert_eq!(fingerprints, [&issue_fingerprint("#8")]);
+        assert!(refused.dispatched.is_empty(), "{refused:?}");
+        let reasons: Vec<&WaitReason> = refused.waiting.iter().map(|waiting| &waiting.reason).collect();
+        let carries = WaitReason::WorktreeCarriesOther {
+            path: PathBuf::from("/repo/.agents/worktrees/issue-8"),
+            fingerprint: issue_fingerprint("#8"),
+        };
+        assert_eq!(reasons, [&carries]);
     }
 
     #[test]
@@ -2376,12 +2718,49 @@ default_effort = "high"
                 ],
             );
             world.ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(6)), 1);
+            world.ledger.fingerprints.insert((green.clone(), IssueId::GitHub(6)), issue_fingerprint("#6"));
             world.pass()
         };
 
         assert_eq!(pass(1), ["message t5"]);
         assert_eq!(pass(2), ["message t5", "hand over #6"]);
         assert_eq!(pass(3), ["message t5", "hand over #6", "launch #8"]);
+    }
+
+    #[test]
+    fn a_spec_without_a_fingerprint_waits_before_the_demiurge_is_asked_to_review_it() {
+        use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
+
+        let green = repo("acme/green");
+        let cfg = DaemonConfig::parse(
+            "[demiurge]\nspec_review_minutes = 15\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+        )
+        .expect("cfg");
+        let demiurge = TerminalInfo {
+            address: "t-demiurge".to_owned(),
+            name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+            cwd: PathBuf::from("/repo"),
+            status_state: "working".to_owned(),
+            labels: BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]),
+            activity: TerminalActivity::default(),
+        };
+        let snapshot = WorldSnapshot {
+            projects: vec![specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)])],
+            terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), demiurge],
+            current_hour: 14,
+            now_epoch_secs: 1_000,
+        };
+        let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+        let mut ledger = LedgerSnapshot::default();
+        ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
+        let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+        let intents = SpecHandover.reconcile(&view);
+
+        assert_eq!(
+            intents,
+            [Intent::launch_waiting(green, "spec hand-over for #5".to_owned(), WaitReason::NoFingerprint)]
+        );
     }
 
     #[test]
@@ -2425,6 +2804,7 @@ default_effort = "high"
         // 1. Live demiurge, unreviewed, not yet requested -> requests spec review and waits.
         let mut ledger = LedgerSnapshot::default();
         ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
+        ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
         let snap1 = make_snapshot(vec![spec_done.clone(), demiurge.clone()], 1_000);
         let view1 = WorldView { config: &cfg, snapshot: &snap1, diff: &diff, ledger: &ledger, overlay: &overlay };
         let intents1 = SpecHandover.reconcile(&view1);

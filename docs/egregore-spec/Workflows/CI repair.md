@@ -9,10 +9,12 @@ Egregore repairs failing factory PRs without interrupting active runs or fightin
 1. The failed workflow is not `Review triage`.
 2. No newer run of that workflow has started on the PR.
 3. The failure is older than `ci_repair_delay_minutes` (default `10`).
-4. No agent terminal is busy in the innermost checkout of the PR's head branch (a managed worktree, the main checkout, or another linked checkout).
+4. The pull request carries a [[Fingerprints|fingerprint]], and no agent carrying it is busy or stopped on an error.
 5. Fewer than `max_ci_repair_attempts` (default `2`) repairs have run for that head.
 
-When an idle or done agent terminal sits in that checkout, the daemon sends it a message with `hc send` naming the pull request, head SHA, failing workflow, and failed run URL, without launching a new agent. The message waits for a later pass while the agent's harness has no [[Harness slots|slot]] to give. When no live agent sits in that checkout, or only a plain shell or errored terminal sits there, the daemon launches a repair agent in the existing checkout of the head branch. It creates a new `pr-<number>` worktree only when the head branch is not checked out anywhere.
+When an idle or done agent carries the fingerprint, the daemon sends it a message with `hc send` naming the pull request, head SHA, failing workflow, and failed run URL, without launching a new agent. The message waits for a later pass while the agent's harness has no [[Harness slots|slot]] to give. When no live agent carries it, the daemon launches a repair agent with that fingerprint in the checkout whose git directory carries it. When no checkout carries it, the daemon creates a `pr-<number>` worktree at the pull request's pushed head, tracking `origin/<head>`. A local branch behind that head fast-forwards, and a local branch that diverged from it refuses the launch and keeps its commits. An agent carrying the fingerprint that stopped on an error holds the work: the daemon logs that it waits for the maintainer to close that agent.
+
+A pull request without a fingerprint, such as one opened by hand, gets no message, no agent, and no worktree.
 
 Both messages and launches count toward `max_ci_repair_attempts` for that head SHA in SQLite. A held message counts as no attempt. Once attempts run out, the daemon stops repairing that head.
 
