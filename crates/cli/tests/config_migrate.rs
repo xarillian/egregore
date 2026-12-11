@@ -191,7 +191,9 @@ fn write_moves_a_setting_into_every_listed_manifest_and_out_of_the_machine_confi
     assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stdout));
     for manifest in [&green, &red] {
         let text = fs::read_to_string(manifest).expect("manifest");
-        assert_eq!(text, "[ci]\nrepair_delay_minutes = 20\n", "{}", manifest.display());
+        let (schema, body) = text.split_once('\n').expect("a schema line above the settings");
+        assert!(schema.starts_with("#:schema "), "{}: {text}", manifest.display());
+        assert_eq!(body, "[ci]\nrepair_delay_minutes = 20\n", "{}", manifest.display());
     }
     let machine = fs::read_to_string(home.machine_config()).expect("machine config");
     assert!(!machine.contains("ci_repair_delay_minutes"), "{machine}");

@@ -4,6 +4,11 @@ use crate::daemon::DaemonConfig;
 use crate::daemon::roles::Role;
 use crate::error::Result;
 
+const MACHINE_SCHEMA_LINE: &str =
+    "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/machine.schema.json\n";
+const MANIFEST_SCHEMA_LINE: &str =
+    "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json\n";
+
 /// Migrates `text` alone.
 fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
     let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[])?;
@@ -94,9 +99,7 @@ fn a_current_config_without_a_schema_line_gains_only_the_line() {
     let migration = migrate(ConfigFile::Machine, current).expect("migration");
 
     // Assert
-    let schema_line =
-        "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/machine.schema.json\n";
-    assert_eq!(migration.text, format!("{schema_line}{current}"));
+    assert_eq!(migration.text, format!("{MACHINE_SCHEMA_LINE}{current}"));
     assert_eq!(migration.changes, ["Added a #:schema line that points editors at the file's schema."]);
 }
 
@@ -225,7 +228,10 @@ fn comments_on_the_key_line_move_to_the_table_header() {
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
 
     // Assert
-    assert_eq!(migration.text, "# work laptop checkout\n[projects.\"a/b\"]  # main\npath = \"/r\"\n");
+    assert_eq!(
+        migration.text,
+        format!("{MACHINE_SCHEMA_LINE}# work laptop checkout\n[projects.\"a/b\"]  # main\npath = \"/r\"\n")
+    );
 }
 
 #[test]
@@ -612,7 +618,10 @@ fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no
     let migrations = super::migrate(&files, &missing).expect("nothing to receive");
 
     // Assert
-    assert_eq!(migrations[0].changes, ["Moved digest_hour to [digest].hour."]);
+    assert_eq!(
+        migrations[0].changes,
+        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
+    );
 }
 
 #[test]
@@ -631,10 +640,13 @@ fn a_moved_setting_carries_its_trailing_comment_into_the_manifest() {
     let migrations = super::migrate(&files, &[]).expect("migration");
 
     // Assert
-    assert_eq!(migrations[1].text, "[ci]\nrepair_delay_minutes = 20 # our CI is slow\n");
+    assert_eq!(migrations[1].text, format!("{MANIFEST_SCHEMA_LINE}[ci]\nrepair_delay_minutes = 20 # our CI is slow\n"));
     assert_eq!(
         migrations[1].changes,
-        ["Added [ci] repair_delay_minutes = 20, from ci_repair_delay_minutes in config.toml."]
+        [
+            "Added [ci] repair_delay_minutes = 20, from ci_repair_delay_minutes in config.toml.",
+            "Added a #:schema line that points editors at the file's schema."
+        ]
     );
 }
 
