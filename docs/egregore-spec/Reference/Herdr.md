@@ -32,7 +32,7 @@ A terminal has an address such as `t7`, or a name. A terminal also carries **lab
 
 `herdr-app` talks only to an open window and never opens one, so a launch never depends on the app. When the app is closed, the daemon names tabs on a later pass.
 
-An agent's terminal state (`working`, `idle`, `done`, `error`) drives [[Harness slots]], [[Stall watch]], and the sleep inhibitor. The [[Demiurge]] and the daemon each run in a terminal of their own, started by `egregore start`.
+An agent's terminal state (`working`, `idle`, `done`, `error`) drives [[Harness slots]], [[Stall watch]], and the sleep inhibitor. The [[Demiurge]] and the daemon each run in a terminal of their own, started by `egregore`.
 
 ## Agents of your own
 

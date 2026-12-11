@@ -26,7 +26,7 @@ Every key is optional, but the section must set at least one. An issue must pass
 - `assignee` lists who may hold the issue. `"@daemon"` is the account the daemon logs in to the tracker as, `"@maintainer"` is the maintainer (`[tracker] maintainer`, or the repository owner), and `"@none"` is nobody. Any other entry names a user: a login on GitHub and GitLab, or an email, name or display name on Linear. Without the key the daemon takes issues assigned to `@daemon`, `@maintainer` or nobody, so it never picks up an issue someone else holds unless `assignee` names them.
 - `labels` and `exclude_labels` require every listed label, and forbid each excluded one.
 - `status` narrows pickup within the stages the daemon already lists: the GitHub status, or the Linear workflow state. It does not change which status stands for which stage.
-- `project` names a Linear project or a GitHub Projects board. On Linear, issues egregore files, such as snags with `target = "tracker"`, join the same project.
+- `project` names a Linear project or a GitHub Projects board. On Linear, issues egregore issue creates, such as snags with `target = "tracker"`, join the same project.
 - `priority` takes `p0` to `p3`.
 - `creator` names the user who opened the issue.
 - `raw` is GitHub search qualifiers, GitLab query parameters (`key=value&key=value`), or a Linear `IssueFilter` as a JSON object.
@@ -36,7 +36,7 @@ The manifest refuses `status` and `project` on GitLab: the REST issues API canno
 
 ## A project without the section
 
-`egregore run` refuses to start while any project it would poll has no `[pickup]` section, since one missing section stops the daemon for every project. The error lists every such project with its manifest path. A bare `egregore` (`start`) checks first and exits with the same error before it launches the demiurge or the daemon, so the refusal appears in the maintainer's terminal rather than in a daemon tab that closed. `egregore diagnose` fails its `pickup` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees.
+`egregore daemon run` refuses to start while any project it would poll has no `[pickup]` section, since one missing section stops the daemon for every project. The error lists every such project with its manifest path. A bare `egregore` (`start`) checks first and exits with the same error before it launches the demiurge or the daemon, so the refusal appears in the maintainer's terminal rather than in a daemon tab that closed. `egregore diagnose` fails its `pickup` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees.
 
 ## Claimed issues stay listed
 
