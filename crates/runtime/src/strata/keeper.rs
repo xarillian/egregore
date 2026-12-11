@@ -13,28 +13,35 @@ use egregore_domain::strata::StrataModel;
 use super::{StrataServer, Tended, Tending};
 
 /// Why the daemon tends its Strata servers.
+///
+/// Only a looping daemon's shutdown stops a server at once. On every other occasion a server stops only once it has
+/// gone unused for its `idle_stop_minutes`, because another daemon may hold it, or a launch may have readied it for a
+/// pi terminal that does not exist yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Occasion {
-    /// A daemon is starting, and a daemon that stopped without cleaning up may have left a server running.
+    /// A daemon is starting.
     Startup,
-    /// The daemon is running, and a server stops once it has gone unused for its `idle_stop_minutes`.
+    /// A looping daemon is running.
     Idle,
-    /// The daemon is stopping.
+    /// A `--once` run is exiting.
+    OnceExit,
+    /// A looping daemon is stopping.
     Shutdown,
 }
 
 impl Occasion {
     const fn tending(self) -> Tending {
         match self {
-            Self::Idle => Tending::WhenIdle,
-            Self::Startup | Self::Shutdown => Tending::Now,
+            Self::Startup | Self::Idle | Self::OnceExit => Tending::WhenIdle,
+            Self::Shutdown => Tending::Now,
         }
     }
 
     fn stop_reason(self, entry: &StrataModel) -> String {
         match self {
-            Self::Startup => "a daemon that stopped without cleaning up left it running".to_owned(),
-            Self::Idle => format!("no agent used it for {} minutes", entry.idle_stop_minutes),
+            Self::Startup | Self::Idle | Self::OnceExit => {
+                format!("no agent used it for {} minutes", entry.idle_stop_minutes)
+            }
             Self::Shutdown => "the daemon is stopping".to_owned(),
         }
     }

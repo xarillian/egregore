@@ -154,6 +154,17 @@ enum RunMode {
     Loop(Option<Duration>),
 }
 
+impl RunMode {
+    /// Returns how the run tends Strata servers as it exits. A `--once` run may exit beside a looping daemon that
+    /// holds a server, so only a looping daemon stops its servers at once.
+    const fn exit_occasion(self) -> Occasion {
+        match self {
+            Self::Once => Occasion::OnceExit,
+            Self::Loop(_) => Occasion::Shutdown,
+        }
+    }
+}
+
 fn run_foreground(
     config_path: Option<&Path>,
     scope: &ProjectScope,
@@ -242,8 +253,8 @@ fn run_foreground(
             kept.join().map_err(|_panic| Error::Config("the thread that stops idle Strata servers panicked".to_owned()))
         }),
     };
-    // Stop the servers this daemon started even when the pass failed, then report the failure.
-    let tended = keeper.tend(Occasion::Shutdown);
+    // Tend the servers even when the pass failed, then report the failure.
+    let tended = keeper.tend(mode.exit_occasion());
     ran?;
     tended?;
     Ok(ExitCode::SUCCESS)

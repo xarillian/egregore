@@ -630,6 +630,72 @@ fn the_keeper_logs_a_server_it_cannot_stop_without_a_stop_command() -> TestResul
 }
 
 #[test]
+fn startup_and_a_once_exit_leave_a_server_used_within_its_idle_minutes() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-startup-recent")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let entries = [entry];
+    last_used_minutes_ago(&machine, 29)?;
+    let log = daemon_log_in(&machine.dir.path)?;
+    let launcher = RecordingLauncher::default();
+    let keeper = StrataKeeper::new(&server, &entries, &launcher, &log);
+
+    // Execute
+    keeper.tend(Occasion::Startup)?;
+    keeper.tend(Occasion::OnceExit)?;
+
+    // Assert
+    assert_eq!(machine.calls("stop.calls"), 0);
+    assert!(server.started_by_egregore(&entries[0])?);
+    Ok(())
+}
+
+#[test]
+fn startup_stops_a_server_unused_for_its_idle_minutes_and_says_so() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-startup-idle")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let entries = [entry];
+    last_used_minutes_ago(&machine, 31)?;
+    let log = daemon_log_in(&machine.dir.path)?;
+    let launcher = RecordingLauncher::default();
+
+    // Execute
+    StrataKeeper::new(&server, &entries, &launcher, &log).tend(Occasion::Startup)?;
+
+    // Assert
+    assert_eq!(machine.calls("stop.calls"), 1);
+    let messages = logged_messages(&machine.dir.path)?;
+    let stopped = format!(
+        "Stopped the Strata server for {MODEL}, which egregore started, because no agent used it for 30 minutes."
+    );
+    assert!(messages.contains(&stopped), "{messages:?}");
+    Ok(())
+}
+
+#[test]
+fn a_once_exit_stops_a_server_unused_for_its_idle_minutes() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-once-idle")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let entries = [entry];
+    last_used_minutes_ago(&machine, 31)?;
+    let log = daemon_log_in(&machine.dir.path)?;
+    let launcher = RecordingLauncher::default();
+
+    // Execute
+    StrataKeeper::new(&server, &entries, &launcher, &log).tend(Occasion::OnceExit)?;
+
+    // Assert
+    assert_eq!(machine.calls("stop.calls"), 1);
+    assert!(!server.started_by_egregore(&entries[0])?);
+    Ok(())
+}
+
+#[test]
 fn a_failed_log_line_does_not_keep_the_keeper_from_stopping_the_next_server() -> TestResult {
     // Setup
     let machine = Machine::new("strata-log-fails")?;
