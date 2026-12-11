@@ -504,7 +504,7 @@ fn github_hands_a_conflicting_pull_request_to_its_idle_agent_until_its_attempts_
     assert_eq!(count(&factory.log_messages()?, &told), 1);
 
     factory.pass(&forge, &factory.ledger()?)?;
-    assert_eq!(factory.sends()?.len(), 1, "max_ci_repair_attempts = 1 stops a second hand-over");
+    assert_eq!(factory.sends()?.len(), 1, "[ci] max_repair_attempts = 1 stops a second hand-over");
     Ok(())
 }
 

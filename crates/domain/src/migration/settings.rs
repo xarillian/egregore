@@ -3,7 +3,7 @@
 
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
-use super::{ConfigFile, Removal, Rewrite, parsed};
+use super::{ConfigFile, MissingManifest, Removal, Rewrite, parsed};
 use crate::config::{
     DEFAULT_CI_REPAIR_DELAY_MINUTES, DEFAULT_MAX_CI_REPAIR_ATTEMPTS, DEFAULT_SPEC_REVIEW_MINUTES, ReviewConfig,
 };
@@ -89,19 +89,38 @@ impl MovedSetting {
         Self { source: source.to_owned(), ..self }
     }
 
+    /// Returns the value without the comment it carries.
     fn shown(&self) -> String {
-        self.value.to_string().trim().to_owned()
+        self.value.clone().decorated("", "").to_string()
     }
 }
 
 /// Returns the error for settings that have no manifest to move to.
 pub(super) fn no_manifest(settings: &[MovedSetting]) -> String {
-    let named: Vec<String> = settings.iter().map(|setting| format!("{} = {}", setting.old, setting.shown())).collect();
     format!(
         "the machine config sets {}, which each project's manifest holds now, and there is no manifest to move it to: \
          run from a project checkout or pass --manifest",
-        named.join(", ")
+        named(settings)
     )
+}
+
+/// Returns the error for settings that some listed projects have no manifest to receive.
+pub(super) fn missing_manifests(settings: &[MovedSetting], missing: &[MissingManifest]) -> String {
+    let projects: Vec<String> = missing
+        .iter()
+        .map(|project| format!("{} (looked for {})", project.project.display(), project.manifest.display()))
+        .collect();
+    format!(
+        "the machine config sets {}, which each project's manifest holds now, and these projects it lists have no \
+         manifest to move it to: {}. Create each manifest, or correct or remove the project in the machine config",
+        named(settings),
+        projects.join(", ")
+    )
+}
+
+fn named(settings: &[MovedSetting]) -> String {
+    let named: Vec<String> = settings.iter().map(|setting| format!("{} = {}", setting.old, setting.shown())).collect();
+    named.join(", ")
 }
 
 fn old_value<'a>(table: &'a toml::Table, setting: &Move) -> Option<&'a toml::Value> {
@@ -131,7 +150,8 @@ fn take_project_settings(document: &mut DocumentMut, moved: &mut Vec<MovedSettin
         let Some(Item::Value(mut value)) = holder.and_then(|holder| holder.remove(setting.old)) else {
             continue;
         };
-        value.decor_mut().clear();
+        // Keep the trailing comment, so a reason given for the value moves with it.
+        value.decor_mut().set_prefix(" ");
         if Some(old) == (setting.default)().as_ref() {
             changes.push(format!("Deleted {}, which set its default.", setting.qualified_old()));
             continue;

@@ -480,20 +480,23 @@ fn a_directory_of_skills_gives_every_skill_in_it_except_the_excluded_ones() {
 }
 
 #[test]
-fn an_exclusion_that_removes_nothing_fails_the_build() {
+fn an_exclusion_that_names_no_skill_directory_fails_the_build() {
+    // Setup
     let fixture = Fixture::new();
     fixture.write("home/.agents/skills/unslop/SKILL.md", "---\nname: unslop\n---\n");
     let declared = RoleEnvironment {
         skills: vec!["~/.agents/skills".to_owned()],
-        exclude_skills: vec!["skills/prompting-models".to_owned()],
+        exclude_skills: vec!["skills/prompting-modles".to_owned()],
         ..RoleEnvironment::default()
     };
 
+    // Execute
     let err = prepare(&fixture.environment(Role::Spec, declared), Harness::Pi, &fixture.machine)
-        .expect_err("unmatched exclusion")
+        .expect_err("exclusion of no skill directory")
         .to_string();
 
-    assert!(err.contains("exclude_skills lists skills/prompting-models, but no skills entry gives"), "{err}");
+    // Assert
+    assert!(err.contains("exclude_skills lists skills/prompting-modles") && err.contains("holds no SKILL.md"), "{err}");
 }
 
 #[test]
