@@ -11,7 +11,7 @@ Usage:
 
 Without `--write`, the command prints one sentence for each change and writes nothing. With `--write`, it also writes each changed file. The rewrite keeps the file's layout, its permissions, and the comments away from the keys it rewrites. A `[[projects]]`, `[[harnesses]]`, or `[[strata]]` entry keeps its comments on its new table, and `[[routing]]` keeps its comments in the commented-out block. The other rewrites keep at most the comment at the end of a moved value's line, so move any other comments on those keys yourself. When the file is a symlink, as it is when a dotfiles repository holds it, the command writes the file that the link points to, so the link stays a link.
 
-The command checks that each rewritten file loads before it prints the changes. A file that cannot migrate prints the reason and stays as it was, and the command exits with failure. The other file still migrates.
+The command checks that each rewritten file loads before it prints the changes. A rewrite can move a value from one file to the other, so the command migrates the files together. When any file cannot migrate, the command prints the reason, writes no file, and exits with failure.
 
 Config loading refuses a removed key. The error names the replacement and ends with "Run `egregore config migrate` to rewrite the file". Until you run the command, `egregore diagnose` fails its `machine-config` or `manifest` check.
 
@@ -30,6 +30,7 @@ The command applies these rewrites:
 | Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "demiurge"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When it would drop every model, it refuses the file and names them, so you add a harness table or `demiurge` entries yourself. When `demiurge` entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Demiurge configuration]]. |
 | Manifest | `[tracker] project` | Moved to `[pickup] project`. On GitLab, `[pickup]` has no project filter, so the command refuses the file and you set `[pickup] labels` or `raw` yourself. |
 | Manifest | `[tracker] assignee` | Moved to `[pickup] assignee` as a one-item list |
+| Manifest | A `~/` or `/` path under `[agents.<role>]` | Moved to the same key of `[agents.<role>]` in the machine config, once, where it applies to the role in every project. A manifest table that the move leaves empty is deleted. Without a machine config, the command refuses the files. |
 
 The command also rewrites a list written inline, such as `projects = [{ repo = "a/b", path = "/r" }]`. Its tables go to the end of the file, since a table cannot sit among the top-level keys. An inline list loses the comments between its elements.
 

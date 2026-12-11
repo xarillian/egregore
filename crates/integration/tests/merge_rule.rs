@@ -7,6 +7,7 @@ use std::io;
 
 use serde_json::{Value, json};
 
+use egregore_domain::environment::AgentsConfig;
 use egregore_domain::ports::{CodeForge, RepoId};
 use egregore_engine::diagnose::{CheckStatus, DoctorFinding, run_doctor};
 use egregore_engine::merge_rule::{MergeRuleSync, sync_merge_rule};
@@ -196,7 +197,7 @@ fn sync_leaves_a_ruleset_that_already_blocks_merges_alone() {
 fn merge_rule_finding(forge: Result<&dyn CodeForge, &str>) -> Option<DoctorFinding> {
     let repo = TempRepo::new("doctor-merge-rule").ok()?;
     write_standard_classifiers(&repo, ClassifierSet::IssuesAndReview).ok()?;
-    run_doctor(&repo.path, forge).into_iter().find(|f| f.check == "merge-rule")
+    run_doctor(&repo.path, forge, &AgentsConfig::new()).into_iter().find(|f| f.check == "merge-rule")
 }
 
 fn diagnose(rulesets: Vec<Value>) -> Option<DoctorFinding> {

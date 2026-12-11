@@ -107,12 +107,14 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
 [agents.implementation]
 # Optional, one table per role (spec, implementation, demiurge): what an agent in the role receives on top of the
 # baseline. See [[Agent environments]] for every key.
+# Paths are relative to the repository root. Paths on the machine go in the machine config's [agents.<role>].
 skills = ["skills/truesight"]
-context_files = ["~/.agents/build/AGENTS.md"]
 # no_context = true # silences the warning a role with no table gets
 ```
 
 `[tracker] project` and `[tracker] assignee` were removed. A manifest that sets either fails to load and names `[pickup] project` or `[pickup] assignee`.
+
+A path under `[agents.<role>]` that starts with `~/` or `/` fails to load. The error names the path and its key. `egregore config migrate` moves the path to `[agents.<role>]` in the machine config.
 
 ## See also
 

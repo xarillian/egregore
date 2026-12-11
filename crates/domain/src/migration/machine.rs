@@ -3,56 +3,50 @@
 
 use toml_edit::{DocumentMut, Item, Key, RawString, Table, Value};
 
-use super::{ConfigFile, Removal, is_array};
+use super::{ConfigFile, Removal, Rewrite, is_array};
 use crate::error::{Error, Result};
 
 pub(super) const PROJECTS: Removal = Removal {
     file: ConfigFile::Machine,
-    old: "[[projects]]",
+    found: |table| has_projects_list(table).then(|| "[[projects]]".to_owned()),
     replacement: "each project is a [projects.\"<owner>/<repo>\"] table",
-    present: has_projects_list,
-    rewrite: key_projects,
+    rewrite: Rewrite::InPlace(key_projects),
 };
 
 pub(super) const HARNESSES: Removal = Removal {
     file: ConfigFile::Machine,
-    old: "[[harnesses]]",
+    found: |table| has_harnesses_list(table).then(|| "[[harnesses]]".to_owned()),
     replacement: "each harness is a [harnesses.<name>] table",
-    present: has_harnesses_list,
-    rewrite: key_harnesses,
+    rewrite: Rewrite::InPlace(key_harnesses),
 };
 
 pub(super) const STRATA: Removal = Removal {
     file: ConfigFile::Machine,
-    old: "[[strata]]",
+    found: |table| has_strata_list(table).then(|| "[[strata]]".to_owned()),
     replacement: "each Strata model is a [strata.\"<model>\"] table",
-    present: has_strata_list,
-    rewrite: key_strata,
+    rewrite: Rewrite::InPlace(key_strata),
 };
 
 pub(super) const ROUTING: Removal = Removal {
     file: ConfigFile::Machine,
-    old: "[[routing]]",
+    found: |table| has_routing(table).then(|| "[[routing]]".to_owned()),
     replacement: "give each role a slot pool with [[role_slots]] (role, harness, model, effort, daytime_slots, \
                   nighttime_slots)",
-    present: has_routing,
-    rewrite: comment_out_routing,
+    rewrite: Rewrite::InPlace(comment_out_routing),
 };
 
 pub(super) const DIGEST_HOUR: Removal = Removal {
     file: ConfigFile::Machine,
-    old: "digest_hour",
+    found: |table| has_digest_hour(table).then(|| "digest_hour".to_owned()),
     replacement: "set [digest].hour",
-    present: has_digest_hour,
-    rewrite: move_digest_hour,
+    rewrite: Rewrite::InPlace(move_digest_hour),
 };
 
 pub(super) const WORKTREE_BASE_DIR: Removal = Removal {
     file: ConfigFile::Machine,
-    old: "worktree_base_dir",
+    found: |table| has_worktree_base_dir(table).then(|| "worktree_base_dir".to_owned()),
     replacement: "nothing read it, so delete it",
-    present: has_worktree_base_dir,
-    rewrite: delete_worktree_base_dir,
+    rewrite: Rewrite::InPlace(delete_worktree_base_dir),
 };
 
 fn has_projects_list(table: &toml::Table) -> bool {

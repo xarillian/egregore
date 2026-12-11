@@ -61,10 +61,14 @@ fn a_role_without_context_names_the_project_the_role_and_the_silencing_key() {
 
     assert_eq!(
         in_project,
-        "implementation agents in acme/green get only the baseline: .agents/egregore.toml has no \
-         [agents.implementation]. Set no_context = true there to silence this."
+        "implementation agents in acme/green get only the baseline: neither the machine config nor \
+         .agents/egregore.toml has [agents.implementation]. Set no_context = true in either to silence this."
     );
-    assert!(outside.contains("demiurge") && outside.contains("no project"), "{outside}");
+    assert_eq!(
+        outside,
+        "The demiurge gets only the baseline: no project holds the daemon's directory. Add [agents.demiurge] to the \
+         machine config."
+    );
 }
 
 #[test]

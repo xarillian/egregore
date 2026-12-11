@@ -509,7 +509,9 @@ fn world_view_applies_overlay_deltas_without_mutating_snapshot() {
             worktree: PathBuf::from("/work/wt-9"),
             branch: "egregore/9".to_owned(),
             cargo_target_dir: None,
-            environment: crate::environment::AgentEnvironment::demiurge_outside_projects(),
+            environment: crate::environment::AgentEnvironment::demiurge_outside_projects(
+                &crate::environment::AgentsConfig::new(),
+            ),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         },
         "t2".to_owned(),
@@ -547,7 +549,9 @@ fn a_repair_agent_launched_this_pass_names_its_pull_request_and_no_issue() {
             worktree: PathBuf::from("/work/pr-47"),
             branch: "fix/ci".to_owned(),
             cargo_target_dir: None,
-            environment: crate::environment::AgentEnvironment::demiurge_outside_projects(),
+            environment: crate::environment::AgentEnvironment::demiurge_outside_projects(
+                &crate::environment::AgentsConfig::new(),
+            ),
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
         },
         "t3".to_owned(),

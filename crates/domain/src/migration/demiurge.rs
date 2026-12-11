@@ -6,16 +6,15 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
-use super::{ConfigFile, Removal, has_nested};
+use super::{ConfigFile, Removal, Rewrite, has_nested};
 use crate::demiurge::DemiurgeModelCandidate;
 use crate::error::{Error, Result};
 
 pub(super) const HARNESS_AND_MODELS: Removal = Removal {
     file: ConfigFile::Machine,
-    old: "[demiurge].harness and [demiurge.models]",
+    found: |table| has_demiurge_models(table).then(|| "[demiurge].harness and [demiurge.models]".to_owned()),
     replacement: "list the demiurge's harness and model as [[role_slots]] entries with role = \"demiurge\"",
-    present: has_demiurge_models,
-    rewrite: move_chain_to_role_slots,
+    rewrite: Rewrite::InPlace(move_chain_to_role_slots),
 };
 
 /// The parts of the old machine config that decided the demiurge's chain.

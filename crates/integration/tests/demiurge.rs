@@ -153,8 +153,8 @@ fn a_demiurge_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
     assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
     assert!(
         messages.iter().any(|message| message
-            == "demiurge agents in acme/app get only the baseline: .agents/egregore.toml has no [agents.demiurge]. \
-                Set no_context = true there to silence this."),
+            == "demiurge agents in acme/app get only the baseline: neither the machine config nor \
+                .agents/egregore.toml has [agents.demiurge]. Set no_context = true in either to silence this."),
         "{messages:?}"
     );
 }

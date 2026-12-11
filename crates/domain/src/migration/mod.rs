@@ -1,6 +1,7 @@
 //! Keys removed from or reshaped in the machine config and the project manifest. Each one has the error that loading
 //! reports and the rewrite that `egregore config migrate` applies, so no removal ships without its upgrade.
 
+mod agents;
 mod demiurge;
 mod machine;
 mod manifest;
@@ -26,19 +27,24 @@ pub enum ConfigFile {
 /// A key or shape that no longer loads, and how `egregore config migrate` rewrites it.
 struct Removal {
     file: ConfigFile,
-    /// Names the old key or shape in the load error.
-    old: &'static str,
+    /// Returns the old key or shape a parsed file still has, as the load error names it.
+    found: fn(&toml::Table) -> Option<String>,
     /// Says what replaced the old key or shape.
     replacement: &'static str,
-    /// Returns whether a parsed file still has the old key or shape.
-    present: fn(&toml::Table) -> bool,
-    /// Rewrites the old key or shape in place and returns one sentence per change.
-    rewrite: fn(&mut DocumentMut) -> Result<Vec<String>>,
+    rewrite: Rewrite,
+}
+
+/// How `egregore config migrate` rewrites a removal. Each rewrite returns one sentence per change.
+enum Rewrite {
+    /// Rewrites the file in place.
+    InPlace(fn(&mut DocumentMut) -> Result<Vec<String>>),
+    /// Takes entries out of a manifest for the machine config to receive.
+    ToMachine(fn(&mut DocumentMut, &mut Vec<agents::MovedPath>) -> Result<Vec<String>>),
 }
 
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the demiurge rewrite reads
 /// `[harnesses.<name>]`.
-const REMOVALS: [Removal; 9] = [
+const REMOVALS: [Removal; 10] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -48,7 +54,17 @@ const REMOVALS: [Removal; 9] = [
     demiurge::HARNESS_AND_MODELS,
     manifest::TRACKER_PROJECT,
     manifest::TRACKER_ASSIGNEE,
+    agents::MACHINE_PATHS,
 ];
+
+/// One file for `egregore config migrate` to rewrite.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigText<'a> {
+    pub file: ConfigFile,
+    /// Names the file in errors and in the sentences of other files that receive its entries.
+    pub name: &'a str,
+    pub text: &'a str,
+}
 
 /// The rewritten text of one file and the changes that produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,34 +81,70 @@ pub struct Migration {
 ///
 /// Returns [`Error::Config`] for the first removed key or shape that `table` holds.
 pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()> {
-    match removals(file).find(|removal| (removal.present)(table)) {
+    match removals(file).find_map(|removal| Some(((removal.found)(table)?, removal.replacement))) {
         None => Ok(()),
-        Some(removal) => Err(Error::Config(format!(
-            "egregore no longer reads {}: {}. Run `egregore config migrate` to rewrite the file",
-            removal.old, removal.replacement
+        Some((old, replacement)) => Err(Error::Config(format!(
+            "egregore no longer reads {old}: {replacement}. Run `egregore config migrate` to rewrite the file"
         ))),
     }
 }
 
-/// Rewrites every removed key or shape in `text`, keeping the layout and the comments away from the rewritten keys,
-/// then checks that the result loads.
+/// Rewrites every removed key or shape in `files`, keeping the layout and the comments away from the rewritten keys,
+/// then checks that each result loads. Returns one migration per file, in order. Manifest paths on the machine move
+/// into the machine config, so it must be among `files` when a manifest names one.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when `text` is not TOML, when a rewrite cannot carry a value over, or when the rewritten
-/// file still fails to load.
-pub fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
+/// Returns [`Error::Config`], naming the file, when a file is not TOML, when a rewrite cannot carry a value over, or
+/// when a rewritten file still fails to load. A failure in one file migrates none, since values may move between them.
+pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
+    let mut moved = Vec::new();
+    let mut migrations = files
+        .iter()
+        .map(|config| {
+            let mut moved_here = Vec::new();
+            let migration = rewrite_one(config.file, config.text, &mut moved_here).map_err(|err| named(config, err))?;
+            moved.extend(moved_here.into_iter().map(|path| path.from(config.name)));
+            Ok(migration)
+        })
+        .collect::<Result<Vec<(DocumentMut, Vec<String>)>>>()?;
+    if !moved.is_empty() {
+        let machine = files
+            .iter()
+            .position(|config| config.file == ConfigFile::Machine)
+            .ok_or_else(|| Error::Config(agents::NO_MACHINE_CONFIG.to_owned()))?;
+        let (document, changes) = &mut migrations[machine];
+        changes.extend(agents::receive(document, &moved).map_err(|err| named(&files[machine], err))?);
+    }
+    files
+        .iter()
+        .zip(migrations)
+        .map(|(config, (document, changes))| {
+            let text = document.to_string();
+            still_loads(config.file, &text).map_err(|err| named(config, err))?;
+            Ok(Migration { text, changes })
+        })
+        .collect()
+}
+
+fn rewrite_one(file: ConfigFile, text: &str, moved: &mut Vec<agents::MovedPath>) -> Result<(DocumentMut, Vec<String>)> {
     let mut document: DocumentMut =
         text.parse().map_err(|err| Error::Config(format!("cannot migrate a file that is not TOML: {err}")))?;
     let mut changes = Vec::new();
     for removal in removals(file) {
-        if (removal.present)(&parsed(&document)?) {
-            changes.extend((removal.rewrite)(&mut document)?);
+        if (removal.found)(&parsed(&document)?).is_some() {
+            changes.extend(match removal.rewrite {
+                Rewrite::InPlace(rewrite) => rewrite(&mut document)?,
+                Rewrite::ToMachine(rewrite) => rewrite(&mut document, moved)?,
+            });
         }
     }
-    let text = document.to_string();
-    still_loads(file, &text)?;
-    Ok(Migration { text, changes })
+    Ok((document, changes))
+}
+
+fn named(config: &ConfigText<'_>, err: Error) -> Error {
+    let message = if let Error::Config(message) = err { message } else { err.to_string() };
+    Error::Config(format!("{}: {message}", config.name))
 }
 
 fn removals(file: ConfigFile) -> impl Iterator<Item = &'static Removal> {
