@@ -1,5 +1,6 @@
-//! The daemon stops the Strata servers that egregore started: at startup for a server a dead daemon left running, and
-//! when SIGTERM stops it.
+//! The daemon stops the Strata servers that egregore started: at startup and as a `--once` run exits once a server has
+//! gone unused for its idle minutes, and at once when SIGTERM stops a looping daemon. Only a second SIGINT cuts that
+//! shutdown short.
 
 mod isolated;
 
@@ -9,7 +10,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const MODEL: &str = "local/qwen";
 
@@ -35,15 +36,50 @@ impl ScratchDir {
         writer.wait()?.success().then_some(()).ok_or_else(|| io::Error::other("could not write script"))
     }
 
-    /// Records that egregore started the server for `MODEL`, as `StrataServer` does after `serve`.
-    fn mark_started(&self) -> io::Result<()> {
-        let strata = self.0.join("state/egregore/strata");
-        fs::create_dir_all(&strata)?;
-        fs::write(strata.join("local%2Fqwen.started"), "")
+    fn marker(&self) -> PathBuf {
+        self.0.join("state/egregore/strata/local%2Fqwen.started")
+    }
+
+    /// Records that egregore started the server for `MODEL` and an agent last used it `minutes` ago, as
+    /// `StrataServer` does after `serve`.
+    fn mark_started(&self, minutes: u64) -> io::Result<()> {
+        fs::create_dir_all(self.0.join("state/egregore/strata"))?;
+        fs::write(self.marker(), "")?;
+        let last_used = SystemTime::now() - Duration::from_secs(minutes * 60);
+        fs::File::options().write(true).open(self.marker())?.set_modified(last_used)
     }
 
     fn marked_started(&self) -> bool {
-        self.0.join("state/egregore/strata/local%2Fqwen.started").exists()
+        self.marker().exists()
+    }
+
+    /// Writes a fake `hc` that lists no terminals and records each call, and a `stop` that records each call and
+    /// then runs `then`.
+    fn write_fakes(&self, then: &str) -> io::Result<()> {
+        let root = self.0.display();
+        self.write_script(
+            "hc",
+            &format!(
+                "#!/bin/sh
+echo \"$1\" >> '{root}/hc.calls'
+if [ \"$1\" = ls ]; then echo '{{\"terminals\":[]}}'; fi
+"
+            ),
+        )?;
+        self.write_script(
+            "stop.sh",
+            &format!(
+                "#!/bin/sh
+echo stop >> '{root}/stop.calls'
+{then}
+"
+            ),
+        )
+    }
+
+    /// Returns whether the daemon has asked `hc` anything, which it does only after it handles signals.
+    fn asked_hc(&self) -> bool {
+        self.0.join("hc.calls").exists()
     }
 
     fn stop_calls(&self) -> usize {
@@ -76,7 +112,7 @@ fn serving_strata() -> io::Result<String> {
     Ok(base_url)
 }
 
-fn start_daemon(dir: &Path, base_url: &str) -> io::Result<Child> {
+fn start_daemon(dir: &Path, base_url: &str, mode: &str) -> io::Result<Child> {
     let stop = dir.join("bin/stop.sh");
     let config = format!(
         "[strata.\"{MODEL}\"]\nserve = [\"true\"]\nstop = [\"{}\"]\nbase_url = \"{base_url}\"\n",
@@ -84,7 +120,7 @@ fn start_daemon(dir: &Path, base_url: &str) -> io::Result<Child> {
     );
     fs::write(dir.join("config.toml"), config)?;
     isolated::egregore(dir)
-        .args(["daemon", "run", "--foreground", "--config"])
+        .args(["daemon", "run", mode, "--config"])
         .arg(dir.join("config.toml"))
         .arg("--ledger")
         .arg(dir.join("ledger.db"))
@@ -117,26 +153,101 @@ fn wait_for_exit(child: &mut Child, deadline: Duration) -> io::Result<Option<Exi
     Ok(None)
 }
 
+fn signal(daemon: &Child, name: &str) -> io::Result<()> {
+    let sent = Command::new("kill").arg(format!("-{name}")).arg(daemon.id().to_string()).status()?;
+    sent.success().then_some(()).ok_or_else(|| io::Error::other(format!("kill -{name} failed")))
+}
+
+/// Returns whether `daemon` is still running after `after`.
+fn still_running(daemon: &mut Child, after: Duration) -> io::Result<bool> {
+    thread::sleep(after);
+    Ok(daemon.try_wait()?.is_none())
+}
+
 #[test]
-fn the_daemon_stops_a_server_left_by_a_dead_daemon_and_the_one_it_holds_on_sigterm() {
+fn the_daemon_stops_a_server_unused_for_its_idle_minutes_at_startup_and_the_one_it_holds_on_sigterm() {
     // Setup
     let dir = ScratchDir::new("strata-shutdown").expect("scratch");
-    dir.write_script("hc", "#!/bin/sh\nif [ \"$1\" = ls ]; then echo '{\"terminals\":[]}'; fi\nexit 0\n").expect("hc");
-    let calls = dir.0.join("stop.calls");
-    dir.write_script("stop.sh", &format!("#!/bin/sh\necho stop >> '{}'\n", calls.display())).expect("stop");
+    dir.write_fakes("").expect("fakes");
     let base_url = serving_strata().expect("strata");
-    dir.mark_started().expect("marker");
+    dir.mark_started(31).expect("marker");
 
     // Execute
-    let mut daemon = start_daemon(&dir.0, &base_url).expect("daemon");
+    let mut daemon = start_daemon(&dir.0, &base_url, "--foreground").expect("daemon");
     let stopped_at_startup = wait_until(Duration::from_secs(20), || dir.stop_calls() == 1 && !dir.marked_started());
-    dir.mark_started().expect("marker");
-    let terminated = Command::new("kill").args(["-TERM", &daemon.id().to_string()]).status().expect("kill");
+    dir.mark_started(0).expect("marker");
+    signal(&daemon, "TERM").expect("SIGTERM");
     let exit = wait_for_exit(&mut daemon, Duration::from_secs(20)).expect("wait");
 
     // Assert
-    assert!(stopped_at_startup, "the daemon stops the server a dead daemon left running");
-    assert!(terminated.success());
+    assert!(stopped_at_startup, "the daemon stops a server no agent used for 30 minutes");
     assert!(exit.is_some_and(|status| status.success()), "SIGTERM ends the daemon cleanly: {exit:?}");
     assert_eq!(dir.stop_calls(), 2, "the daemon stops the server it holds as it exits");
+}
+
+#[test]
+fn a_once_run_leaves_a_server_used_within_its_idle_minutes() {
+    // Setup
+    let dir = ScratchDir::new("strata-once-recent").expect("scratch");
+    dir.write_fakes("").expect("fakes");
+    let base_url = serving_strata().expect("strata");
+    dir.mark_started(29).expect("marker");
+
+    // Execute
+    let mut daemon = start_daemon(&dir.0, &base_url, "--once").expect("daemon");
+    let exit = wait_for_exit(&mut daemon, Duration::from_secs(20)).expect("wait");
+
+    // Assert
+    assert!(exit.is_some(), "the run exits");
+    assert_eq!(dir.stop_calls(), 0, "a looping daemon beside the run may hold the server");
+    assert!(dir.marked_started());
+}
+
+#[test]
+fn a_once_run_stops_a_server_unused_for_its_idle_minutes() {
+    // Setup
+    let dir = ScratchDir::new("strata-once-idle").expect("scratch");
+    dir.write_fakes("").expect("fakes");
+    let base_url = serving_strata().expect("strata");
+    dir.mark_started(31).expect("marker");
+
+    // Execute
+    let mut daemon = start_daemon(&dir.0, &base_url, "--once").expect("daemon");
+    let exit = wait_for_exit(&mut daemon, Duration::from_secs(20)).expect("wait");
+
+    // Assert
+    assert!(exit.is_some(), "the run exits");
+    assert_eq!(dir.stop_calls(), 1);
+    assert!(!dir.marked_started());
+}
+
+#[test]
+fn only_a_second_sigint_ends_a_daemon_stuck_stopping_its_server() {
+    // Setup
+    let dir = ScratchDir::new("strata-stuck-stop").expect("scratch");
+    let hold = dir.0.join("hold");
+    fs::write(&hold, "").expect("hold");
+    dir.write_fakes(&format!("while [ -e '{}' ]; do sleep 0.1; done", hold.display())).expect("fakes");
+    let base_url = serving_strata().expect("strata");
+    dir.mark_started(0).expect("marker");
+    let mut daemon = start_daemon(&dir.0, &base_url, "--foreground").expect("daemon");
+    assert!(wait_until(Duration::from_secs(20), || dir.asked_hc()), "the daemon starts");
+
+    // Execute
+    signal(&daemon, "HUP").expect("SIGHUP");
+    let stopping = wait_until(Duration::from_secs(20), || dir.stop_calls() == 1);
+    signal(&daemon, "TERM").expect("SIGTERM");
+    signal(&daemon, "HUP").expect("SIGHUP");
+    let after_hup_and_term = still_running(&mut daemon, Duration::from_millis(500)).expect("try_wait");
+    signal(&daemon, "INT").expect("SIGINT");
+    let after_one_sigint = still_running(&mut daemon, Duration::from_millis(500)).expect("try_wait");
+    signal(&daemon, "INT").expect("SIGINT");
+    let exit = wait_for_exit(&mut daemon, Duration::from_secs(5)).expect("wait");
+    drop(fs::remove_file(&hold));
+
+    // Assert
+    assert!(stopping, "the daemon runs stop as it shuts down");
+    assert!(after_hup_and_term, "more SIGHUP and SIGTERM signals leave the shutdown running");
+    assert!(after_one_sigint, "the first SIGINT only asks for a stop");
+    assert_eq!(exit.and_then(|status| status.code()), Some(1), "a second SIGINT ends the daemon");
 }

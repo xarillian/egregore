@@ -37,7 +37,7 @@ const MARKER_TEXT: &str =
 pub enum Tending {
     /// Once the server has gone unused for its entry's `idle_stop_minutes`.
     WhenIdle,
-    /// At once, as the daemon starts or stops.
+    /// At once, as a looping daemon stops.
     Now,
 }
 

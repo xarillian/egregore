@@ -9,7 +9,7 @@ Usage:
 
 `egregore config migrate` rewrites the keys that Egregore no longer reads. It reads the machine config at `~/.config/egregore/config.toml` and the `.agents/egregore.toml` of the checkout that holds the current directory. `--config` and `--manifest` name other files.
 
-Without `--write`, the command prints one sentence for each change and writes nothing. With `--write`, it also writes each changed file. The rewrite keeps the file's comments, layout, and permissions. When the file is a symlink, as it is when a dotfiles repository holds it, the command writes the file that the link points to, so the link stays a link.
+Without `--write`, the command prints one sentence for each change and writes nothing. With `--write`, it also writes each changed file. The rewrite keeps the file's layout, its permissions, and the comments away from the keys it rewrites. A `[[projects]]`, `[[harnesses]]`, or `[[strata]]` entry keeps its comments on its new table, and `[[routing]]` keeps its comments in the commented-out block. The other rewrites keep at most the comment at the end of a moved value's line, so move any other comments on those keys yourself. When the file is a symlink, as it is when a dotfiles repository holds it, the command writes the file that the link points to, so the link stays a link.
 
 The command checks that each rewritten file loads before it prints the changes. A rewrite can move a value from one file to the other, so the command migrates the files together. When any file cannot migrate, the command prints the reason, writes no file, and exits with failure.
 
@@ -27,10 +27,12 @@ The command applies these rewrites:
 | Machine config | `[[routing]]` | Commented out at the end of the file. Role pools have no issue type or label matchers, so you rewrite the entries as `[[role_slots]]` pools yourself. See [[Usage optimization]]. |
 | Machine config | `digest_hour` | Moved to `[digest] hour`. When `[digest] hour` is already set, it took precedence, and the command deletes `digest_hour`. |
 | Machine config | `worktree_base_dir` | Deleted. No code read it. |
-| Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "demiurge"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When `demiurge` entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Demiurge configuration]]. |
+| Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "demiurge"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When it would drop every model, it refuses the file and names them, so you add a harness table or `demiurge` entries yourself. When `demiurge` entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Demiurge configuration]]. |
 | Manifest | `[tracker] project` | Moved to `[pickup] project`. On GitLab, `[pickup]` has no project filter, so the command refuses the file and you set `[pickup] labels` or `raw` yourself. |
 | Manifest | `[tracker] assignee` | Moved to `[pickup] assignee` as a one-item list |
 | Manifest | A `~/` or `/` path under `[agents.<role>]` | Moved to the same key of `[agents.<role>]` in the machine config, once, where it applies to the role in every project. A manifest table that the move leaves empty is deleted. Without a machine config, the command refuses the files. |
+
+The command also rewrites a list written inline, such as `projects = [{ repo = "a/b", path = "/r" }]`. Its tables go to the end of the file, since a table cannot sit among the top-level keys. An inline list loses the comments between its elements.
 
 The daemon reads keyed tables in file order. The order of the `[harnesses.<name>]` tables still sets the order of a role pool that has no `[[role_slots]]` entries.
 

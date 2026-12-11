@@ -1,4 +1,4 @@
-//! The daemon's stop request: SIGINT, SIGTERM, or the SIGHUP a closing Herdr terminal sends.
+//! The daemon's stop request: SIGINT, or the SIGHUP and SIGTERM a closing Herdr terminal sends.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,17 +20,20 @@ pub struct ShutdownSignal {
 }
 
 impl ShutdownSignal {
-    /// Returns a signal that SIGINT, SIGTERM, and SIGHUP raise in place of ending the process. A second signal ends
-    /// the process with status 1, so a daemon stuck in its cleanup still stops.
+    /// Returns a signal that SIGINT, SIGTERM, and SIGHUP raise in place of ending the process. A second SIGINT, as
+    /// from Ctrl-C pressed twice, ends the process with status 1, so a person can stop a daemon stuck in its cleanup.
+    /// More SIGTERM and SIGHUP signals change nothing, because a closing Herdr terminal sends both.
     ///
     /// # Errors
     ///
     /// Returns [`egregore_domain::error::Error::Io`] when a handler cannot be installed.
     pub fn install() -> Result<Self> {
         let requested = Arc::new(AtomicBool::new(false));
+        let interrupted = Arc::new(AtomicBool::new(false));
+        // Register the exit before the flag, so the first SIGINT only sets the flag.
+        flag::register_conditional_shutdown(SIGINT, 1, Arc::clone(&interrupted))?;
+        flag::register(SIGINT, interrupted)?;
         for signal in [SIGINT, SIGTERM, SIGHUP] {
-            // Register the exit before the flag, so the first signal only sets the flag.
-            flag::register_conditional_shutdown(signal, 1, Arc::clone(&requested))?;
             flag::register(signal, Arc::clone(&requested))?;
         }
         Ok(Self { requested })
