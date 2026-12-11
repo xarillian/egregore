@@ -1,11 +1,12 @@
 ---
-summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, and prints their schemas and keys.
+summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape, and prints their keys, values, and schemas.
 tags: [egregore/commands]
 ---
 # config
 
 Usage:
 - `egregore config migrate [--write] [--config <path>] [--manifest <path>]`
+- `egregore config show [<prefix>] [--config <path>] [--manifest <path>]`
 - `egregore config schema <machine|manifest>`
 - `egregore config explain <key>`
 
@@ -39,6 +40,30 @@ The command applies these rewrites:
 The command also rewrites a list written inline, such as `projects = [{ repo = "a/b", path = "/r" }]`. Its tables go to the end of the file, since a table cannot sit among the top-level keys. An inline list loses the comments between its elements.
 
 The daemon reads keyed tables in file order. The order of the `[harnesses.<name>]` tables still sets the order of a role pool that has no `[[role_slots]]` entries.
+
+## Show
+
+`egregore config show` prints every effective key of the machine config and the project manifest, one per line. Each line ends with the file and line that set the value, or `default` when the file leaves the key out. Machine keys start with `machine.` and manifest keys with `manifest.`. The first lines name the files the command read.
+
+```text
+$ egregore config show demiurge
+# machine config: /home/maintainer/.config/egregore/config.toml
+# project manifest: /home/maintainer/dev/projects/egregore/.agents/egregore.toml
+machine.demiurge.effort = "low"                                         # ~/.config/egregore/config.toml:74
+machine.demiurge.watch_minutes = 15                                     # default
+resolved.roles.demiurge[0] = antigravity/gemini-4-neon-low, effort low  # ~/.config/egregore/config.toml:51
+```
+
+A prefix keeps the keys whose dotted segments start with it, so `demiurge` matches `demiurge.effort` but not `demiurge_x`. A prefix that starts with `machine.`, `manifest.`, or `resolved.` matches only that namespace. Without a namespace, the prefix matches keys in all three. When no key matches, the command exits with failure.
+
+The `resolved.roles` lines give each role's pool after harness defaults apply: harness and model, effort, and daytime and nighttime slots. An entry from `[[role_slots]]` names the entry's line. A role without entries draws from every harness, and each of those entries names its `[harnesses.<name>]` table. The demiurge's lines give its model chain. A prefix that names a role, such as `demiurge`, also prints that role's pool.
+
+A key under a table the file leaves out prints its default, with two exceptions:
+
+- In the machine config, an optional table such as `[demiurge]`, `[decision]`, `[notify]`, or `[github_app]` turns its feature on by being present. Without the table, the command prints none of its keys.
+- An empty default such as `[]` under a missing table prints nothing.
+
+The command reads the machine config even when it does not load, such as before `egregore config migrate`. It then prints the keys the file sets and notes that it cannot resolve the pools.
 
 ## Schema and explain
 

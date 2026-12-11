@@ -129,7 +129,7 @@ fn listed_manifests(machine_text: &str) -> (Vec<PathBuf>, Vec<MissingManifest>) 
 }
 
 /// Returns the current checkout's `.agents/egregore.toml`, or `None` outside a checkout or when it has none.
-fn checkout_manifest() -> Result<Option<PathBuf>> {
+pub(super) fn checkout_manifest() -> Result<Option<PathBuf>> {
     let Ok(root) = checkout_root(&std::env::current_dir()?) else {
         return Ok(None);
     };
