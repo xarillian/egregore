@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::migration::{ConfigFile, ConfigText, Migration, listed_project_paths, migrate};
+use egregore_domain::migration::{ConfigFile, ConfigText, Migration, MissingManifest, listed_project_paths, migrate};
 use egregore_runtime::git::checkout_root;
 use egregore_runtime::write_through_links;
 
@@ -43,7 +43,7 @@ pub(crate) fn handle_config(action: ConfigAction) -> Result<ExitCode> {
 /// keeps every file from it.
 fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
-    let files = files_to_migrate(args)?;
+    let Targets { files, missing } = files_to_migrate(args)?;
     let texts = files.iter().map(|(_, path)| read(path)).collect::<Result<Vec<String>>>()?;
     let names: Vec<String> = files.iter().map(|(_, path)| path.display().to_string()).collect();
     let configs: Vec<ConfigText<'_>> = files
@@ -52,7 +52,7 @@ fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
         .zip(&names)
         .map(|(((file, _), text), name)| ConfigText { file: *file, name, text })
         .collect();
-    let migrations = match migrate(&configs) {
+    let migrations = match migrate(&configs, &missing) {
         Ok(migrations) => migrations,
         Err(err) => {
             writeln!(stdout, "Cannot migrate: {err}\nNothing was written.")?;
@@ -72,10 +72,16 @@ fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The files to migrate, and the projects the machine config lists whose manifest is not on disk.
+struct Targets {
+    files: Vec<(ConfigFile, PathBuf)>,
+    missing: Vec<MissingManifest>,
+}
+
 /// Returns the machine config, the project manifest named on the command line or found in the current checkout, and
 /// the manifest of each project the machine config lists, each once. Every listed project gets its manifest migrated,
 /// since review and CI repair settings move from the machine config into each one.
-fn files_to_migrate(args: &MigrateArgs) -> Result<Vec<(ConfigFile, PathBuf)>> {
+fn files_to_migrate(args: &MigrateArgs) -> Result<Targets> {
     let machine = match &args.config {
         Some(path) => Some(path.clone()),
         None => Some(DaemonConfig::default_path()?).filter(|path| path.is_file()),
@@ -84,13 +90,9 @@ fn files_to_migrate(args: &MigrateArgs) -> Result<Vec<(ConfigFile, PathBuf)>> {
         Some(path) => Some(path.clone()),
         None => checkout_manifest()?,
     };
-    let listed = match &machine {
-        Some(path) => listed_project_paths(&read(path)?)
-            .into_iter()
-            .map(|project| project.join(".agents").join("egregore.toml"))
-            .filter(|path| path.is_file())
-            .collect(),
-        None => Vec::new(),
+    let (listed, missing) = match &machine {
+        Some(path) => listed_manifests(&read(path)?),
+        None => (Vec::new(), Vec::new()),
     };
     let mut seen = Vec::new();
     let files: Vec<(ConfigFile, PathBuf)> = [(ConfigFile::Machine, machine), (ConfigFile::Manifest, manifest)]
@@ -109,7 +111,17 @@ fn files_to_migrate(args: &MigrateArgs) -> Result<Vec<(ConfigFile, PathBuf)>> {
             "found no machine config or project manifest to migrate: pass --config or --manifest".to_owned(),
         ));
     }
-    Ok(files)
+    Ok(Targets { files, missing })
+}
+
+/// Splits the projects a machine config lists into the manifests on disk and the projects without one.
+fn listed_manifests(machine_text: &str) -> (Vec<PathBuf>, Vec<MissingManifest>) {
+    let (found, missing): (Vec<_>, Vec<_>) = listed_project_paths(machine_text)
+        .into_iter()
+        .map(|project| (project.join(".agents").join("egregore.toml"), project))
+        .partition(|(manifest, _)| manifest.is_file());
+    let missing = missing.into_iter().map(|(manifest, project)| MissingManifest { project, manifest }).collect();
+    (found.into_iter().map(|(manifest, _)| manifest).collect(), missing)
 }
 
 /// Returns the current checkout's `.agents/egregore.toml`, or `None` outside a checkout or when it has none.

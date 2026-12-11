@@ -1,4 +1,4 @@
-use super::{ConfigFile, ConfigText, Migration};
+use super::{ConfigFile, ConfigText, Migration, MissingManifest};
 use crate::config::ProjectConfig;
 use crate::daemon::DaemonConfig;
 use crate::daemon::roles::Role;
@@ -6,7 +6,7 @@ use crate::error::Result;
 
 /// Migrates `text` alone.
 fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
-    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }])?;
+    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[])?;
     Ok(migrations.remove(0))
 }
 
@@ -305,7 +305,7 @@ fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files).expect("migration");
+    let migrations = super::migrate(&files, &[]).expect("migration");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -342,7 +342,7 @@ fn manifest_paths_on_the_machine_without_a_machine_config_migrate_nothing() {
     let files = [ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS }];
 
     // Execute
-    let refused = super::migrate(&files).expect_err("nowhere to go").to_string();
+    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
 
     // Assert
     assert!(refused.contains("no machine config"), "{refused}");
@@ -357,7 +357,7 @@ fn a_file_that_cannot_migrate_names_itself() {
     ];
 
     // Execute
-    let refused = super::migrate(&files).expect_err("broken manifest").to_string();
+    let refused = super::migrate(&files, &[]).expect_err("broken manifest").to_string();
 
     // Assert
     assert!(refused.starts_with("Configuration error: egregore.toml: cannot migrate"), "{refused}");
@@ -376,7 +376,7 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     ];
 
     // Execute
-    let migrations = super::migrate(&files).expect("migration");
+    let migrations = super::migrate(&files, &[]).expect("migration");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -410,10 +410,40 @@ fn a_moved_setting_without_a_manifest_to_receive_it_migrates_nothing() {
     let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "ci_repair_delay_minutes = 20\n" }];
 
     // Execute
-    let refused = super::migrate(&files).expect_err("nowhere to go").to_string();
+    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
 
     // Assert
     assert!(refused.contains("ci_repair_delay_minutes = 20") && refused.contains("--manifest"), "{refused}");
+}
+
+#[test]
+fn a_moved_setting_with_a_listed_project_missing_its_manifest_migrates_nothing() {
+    // Setup
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "ci_repair_delay_minutes = 20\n" },
+        ConfigText { file: ConfigFile::Manifest, name: "green.toml", text: "" },
+    ];
+    let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
+
+    // Execute
+    let refused = super::migrate(&files, &missing).expect_err("red has no manifest").to_string();
+
+    // Assert
+    assert!(refused.contains("ci_repair_delay_minutes = 20"), "{refused}");
+    assert!(refused.contains("/src/red (looked for /src/red/.agents/egregore.toml)"), "{refused}");
+}
+
+#[test]
+fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no_setting() {
+    // Setup
+    let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "digest_hour = 6\n" }];
+    let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
+
+    // Execute
+    let migrations = super::migrate(&files, &missing).expect("nothing to receive");
+
+    // Assert
+    assert_eq!(migrations[0].changes, ["Moved digest_hour to [digest].hour."]);
 }
 
 #[test]
