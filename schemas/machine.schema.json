@@ -568,6 +568,7 @@
       "type": "object"
     },
     "github_app": {
+      "additionalProperties": false,
       "description": "The GitHub App that agents act as when the machine runs as the servitor.",
       "properties": {
         "app_id": {
@@ -665,9 +666,11 @@
       "description": "Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as\n`servitor` and any other machine as `operator`."
     },
     "notify": {
+      "additionalProperties": false,
       "description": "Where the maintainer hears about pending decisions.",
       "properties": {
         "discord": {
+          "additionalProperties": false,
           "description": "Sends decisions to the maintainer as Discord direct messages.",
           "properties": {
             "user_id": {
@@ -684,6 +687,7 @@
           ]
         },
         "herdr": {
+          "additionalProperties": false,
           "description": "Points Herdr at the demiurge terminal when a decision waits.",
           "properties": {
             "action": {
@@ -804,6 +808,7 @@
       "type": "array"
     },
     "schedule": {
+      "additionalProperties": false,
       "description": "The daytime window, in which harnesses use their daytime slots.",
       "properties": {
         "daytime_end_hour": {

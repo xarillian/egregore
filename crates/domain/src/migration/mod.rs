@@ -82,6 +82,15 @@ pub struct ConfigText<'a> {
     pub text: &'a str,
 }
 
+/// A project the machine config lists whose manifest is not on disk.
+#[derive(Debug, Clone)]
+pub struct MissingManifest {
+    /// The project's checkout path, as the machine config lists it.
+    pub project: PathBuf,
+    /// The manifest path that was looked for.
+    pub manifest: PathBuf,
+}
+
 /// The rewritten text of one file and the changes that produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Migration {
@@ -120,16 +129,18 @@ pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()
     }
 }
 
-/// Rewrites every removed key or shape in `files`, keeping comments and layout, then checks that each result loads.
-/// Returns one migration per file, in order. Manifest paths on the machine move into the machine config, so it must
-/// be among `files` when a manifest names one. Review and CI repair settings move from the machine config into every
-/// manifest among `files`, so at least one must be there when the machine config sets one to other than its default.
+/// Rewrites every removed key or shape in `files`, keeping the layout and the comments away from the rewritten keys,
+/// then checks that each result loads. Returns one migration per file, in order. Manifest paths on the machine move
+/// into the machine config, so it must be among `files` when a manifest names one. Review and CI repair settings move
+/// from the machine config into every manifest among `files`, so at least one must be there, and `missing` must be
+/// empty, when the machine config sets one to other than its default.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`], naming the file, when a file is not TOML, when a rewrite cannot carry a value over, or
-/// when a rewritten file still fails to load. A failure in one file migrates none, since values may move between them.
-pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
+/// when a rewritten file still fails to load. Returns it too when a setting moves and a listed project in `missing`
+/// has no manifest to receive it. A failure in one file migrates none, since values may move between them.
+pub fn migrate(files: &[ConfigText<'_>], missing: &[MissingManifest]) -> Result<Vec<Migration>> {
     let mut carried = Carried::default();
     let mut migrations = files
         .iter()
@@ -149,6 +160,9 @@ pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
         changes.extend(agents::receive(document, &carried.paths).map_err(|err| named(config, err))?);
     }
     if !carried.settings.is_empty() {
+        if !missing.is_empty() {
+            return Err(Error::Config(settings::missing_manifests(&carried.settings, missing)));
+        }
         let manifests: Vec<_> = receivers(ConfigFile::Manifest).collect();
         if manifests.is_empty() {
             return Err(Error::Config(settings::no_manifest(&carried.settings)));
@@ -162,15 +176,26 @@ pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
         .iter()
         .zip(migrations)
         .map(|(config, (document, mut changes))| {
-            let mut text = document.to_string();
-            if !text.starts_with(SCHEMA_LINE_PREFIX) {
-                text = format!("{SCHEMA_LINE_PREFIX} {}\n{text}", crate::schema::url(config.file));
-                changes.push("Added a #:schema line that points editors at the file's schema.".to_owned());
-            }
+            let text = with_schema_line(config, document.to_string(), &mut changes);
             still_loads(config.file, &text).map_err(|err| named(config, err))?;
             Ok(Migration { text, changes })
         })
         .collect()
+}
+
+/// Returns `migrated` with the input's `#:schema` first line, or with one pointing at the schema on `main` when the
+/// input had none. A first-line comment belongs to the first key's decor, so a rewrite that removes that key takes the
+/// user's line with it.
+fn with_schema_line(config: &ConfigText<'_>, migrated: String, changes: &mut Vec<String>) -> String {
+    let original = config.text.lines().next().filter(|line| line.starts_with(SCHEMA_LINE_PREFIX));
+    match original {
+        Some(line) if migrated.starts_with(line) => migrated,
+        Some(line) => format!("{line}\n{migrated}"),
+        None => {
+            changes.push("Added a #:schema line that points editors at the file's schema.".to_owned());
+            format!("{SCHEMA_LINE_PREFIX} {}\n{migrated}", crate::schema::url(config.file))
+        }
+    }
 }
 
 fn rewrite_one(file: ConfigFile, text: &str, carried: &mut Carried) -> Result<(DocumentMut, Vec<String>)> {

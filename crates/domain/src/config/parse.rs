@@ -65,8 +65,7 @@ struct RawForgeConfig {
     /// The forge.
     #[schemars(extend("default" = "github"))]
     kind: Option<ForgeKind>,
-    /// GitLab host URL.
-    #[schemars(extend("default" = "https://gitlab.com"))]
+    /// GitLab host URL. For GitLab, defaults to `https://gitlab.com`.
     host: Option<String>,
 }
 
@@ -78,20 +77,15 @@ struct RawTrackerConfig {
     kind: Option<TrackerKind>,
     /// Linear team key, such as `ENG`.
     team_key: Option<String>,
-    /// Linear state offered for issue triage.
-    #[schemars(extend("default" = DEFAULT_LINEAR_TRIAGE_STATE))]
+    /// Linear state offered for issue triage. For Linear, defaults to `Queued`.
     triage_state: Option<String>,
-    /// Linear state of issues that passed triage, where the daemon picks issues up.
-    #[schemars(extend("default" = DEFAULT_LINEAR_READY_STATE))]
+    /// Linear state of issues that passed triage, where the daemon picks issues up. For Linear, defaults to `Agent Queue`.
     ready_state: Option<String>,
-    /// Linear state of an issue an agent works on.
-    #[schemars(extend("default" = DEFAULT_LINEAR_CLAIMED_STATE))]
+    /// Linear state of an issue an agent works on. For Linear, defaults to `In Progress`.
     claimed_state: Option<String>,
-    /// Linear state of an issue that failed triage.
-    #[schemars(extend("default" = DEFAULT_LINEAR_NOT_READY_STATE))]
+    /// Linear state of an issue that failed triage. For Linear, defaults to `Todo`.
     not_ready_state: Option<String>,
-    /// Linear state of a completed or closed issue.
-    #[schemars(extend("default" = DEFAULT_LINEAR_CLOSED_STATE))]
+    /// Linear state of a completed or closed issue. For Linear, defaults to `Done`.
     closed_state: Option<String>,
     /// The five Linear states as one table, in place of the `*_state` keys.
     states: Option<RawLinearStates>,
@@ -102,15 +96,15 @@ struct RawTrackerConfig {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawLinearStates {
-    /// Linear state offered for issue triage.
+    /// Linear state offered for issue triage. For Linear, defaults to `Queued`.
     triage: Option<String>,
-    /// Linear state of issues that passed triage.
+    /// Linear state of issues that passed triage. For Linear, defaults to `Agent Queue`.
     ready: Option<String>,
-    /// Linear state of an issue an agent works on.
+    /// Linear state of an issue an agent works on. For Linear, defaults to `In Progress`.
     claimed: Option<String>,
-    /// Linear state of an issue that failed triage.
+    /// Linear state of an issue that failed triage. For Linear, defaults to `Todo`.
     not_ready: Option<String>,
-    /// Linear state of a completed or closed issue.
+    /// Linear state of a completed or closed issue. For Linear, defaults to `Done`.
     closed: Option<String>,
 }
 

@@ -54,7 +54,7 @@ fn has_demiurge_models(table: &toml::Table) -> bool {
 }
 
 /// Replaces `[demiurge].harness` and `[demiurge.models]` with one `[[role_slots]]` entry per model of the chain they
-/// chose, in order, each open in both windows. Entries already present win, as they did when both were set.
+/// chose, in order, each open in both windows. Entries already present win.
 fn move_chain_to_role_slots(document: &mut DocumentMut) -> Result<Vec<String>> {
     let old: OldMachine = toml::from_str(&document.to_string())
         .map_err(|err| Error::Config(format!("cannot read [demiurge] to migrate it: {err}")))?;
@@ -76,16 +76,22 @@ fn move_chain_to_role_slots(document: &mut DocumentMut) -> Result<Vec<String>> {
     }
     let chain = old_chain(&demiurge)?;
     let listed = listed_harnesses(document);
+    if !chain.iter().any(|candidate| listed.contains(&candidate.harness)) {
+        return Err(no_listed_harness(&chain));
+    }
     let mut changes = Vec::new();
     let mut entries = Vec::new();
     for candidate in chain {
-        let label = format!("{}/{}", candidate.harness, candidate.model);
         if listed.contains(&candidate.harness) {
-            changes.push(format!("Moved {label} from [demiurge] to a [[role_slots]] entry with role = \"demiurge\"."));
+            changes.push(format!(
+                "Moved {} from [demiurge] to a [[role_slots]] entry with role = \"demiurge\".",
+                label(&candidate)
+            ));
             entries.push(role_slot(&candidate));
         } else {
             changes.push(format!(
-                "Dropped {label} from the demiurge chain, because no [harnesses.{}] table lists its harness.",
+                "Dropped {} from the demiurge chain, because no [harnesses.{}] table lists its harness.",
+                label(&candidate),
                 candidate.harness
             ));
         }
@@ -132,6 +138,22 @@ fn harness_chain(demiurge: &OldDemiurge, harness: &str, defaults: &[&str]) -> Ve
             .collect(),
         None => defaults.iter().map(|model| candidate(model, None)).collect(),
     }
+}
+
+/// Refuses a chain whose every model runs on a harness the file does not list, since dropping them all would leave
+/// the demiurge on the default chain.
+fn no_listed_harness(chain: &[DemiurgeModelCandidate]) -> Error {
+    let models: Vec<String> = chain.iter().map(label).collect();
+    Error::Config(format!(
+        "no model of the demiurge chain ({}) runs on a harness that a [harnesses.<name>] table lists. Add a table for \
+         one of those harnesses, or give the demiurge [[role_slots]] entries with role = \"demiurge\", then run \
+         `egregore config migrate` again",
+        models.join(", ")
+    ))
+}
+
+fn label(candidate: &DemiurgeModelCandidate) -> String {
+    format!("{}/{}", candidate.harness, candidate.model)
 }
 
 fn listed_harnesses(document: &DocumentMut) -> Vec<String> {

@@ -372,7 +372,8 @@ fn red_pr_messages_the_done_agent_carrying_its_fingerprint_once_and_respects_att
     let reopened = factory.ledger()?;
     assert_eq!(reopened.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 1);
 
-    // Re-running with the reopened ledger hits max_ci_repair_attempts=1 and sends no second message.
+    // Re-running with the reopened ledger hits the manifest's [ci] max_repair_attempts = 1 and sends no second
+    // message.
     let second = factory.pass(&reopened, 1)?;
     assert!(second.repaired_prs.is_empty());
     assert_eq!(factory.sends()?.len(), 1);
