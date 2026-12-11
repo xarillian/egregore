@@ -63,6 +63,7 @@ export default function (pi: ExtensionAPI) {
 		if (bin === undefined) {
 			return { block: true, reason: "Refused by the secret guard: no --egregore-bin was given, so this call cannot be checked." };
 		}
+		// Await the guard before the secret guard, so an edit to a guarded path is refused for that reason first.
 		if (EDIT_TOOLS.has(event.toolName)) {
 			const path = (event.input as { path?: string }).path;
 			const guard = await runHook(bin, "guard", JSON.stringify({ path, cwd: ctx.cwd }));

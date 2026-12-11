@@ -106,7 +106,6 @@ impl EgregoreHooks {
         ]
     }
 
-    // The guard comes before the secret guard, so an edit to a guarded path is refused for that reason first.
     const fn claude() -> [Hook; 4] {
         [
             Hook::new("start", "SessionStart", None, TIMEOUT_SECS),
