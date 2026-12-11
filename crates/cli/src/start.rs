@@ -19,7 +19,7 @@ use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{HarnessLauncher as _, RepoId, TerminalInfo};
 use egregore_engine::daemon::{DaemonDeps, ReadPolicy, regina_hour};
-use egregore_engine::demiurge::ensure_demiurge_running;
+use egregore_engine::demiurge::{DemiurgeSite, ensure_demiurge_running};
 
 use crate::projects::{ProjectScope, chosen_projects};
 use crate::{
@@ -91,11 +91,12 @@ fn ensure_demiurge(
     let now = now_epoch_secs();
     let clock = (regina_hour(now), now);
     let environment = demiurge_environment(daemon_cfg, cwd)?;
+    let cli_help = crate::render_cli_help();
     ensure_demiurge_running(
         daemon_cfg,
         &deps,
         &terminals,
-        (cwd, &environment),
+        DemiurgeSite { cwd, environment: &environment, cli_help: &cli_help },
         clock,
         &mut overlay,
         ReadPolicy::Strict,

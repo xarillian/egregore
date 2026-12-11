@@ -716,43 +716,57 @@ pub fn pr_subject(repo: &RepoId, number: u64) -> String {
 /// Formats the single-line prompt sent to an implementing agent when its pull request's CI fails.
 #[must_use]
 pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
-    let run = if candidate.run_url.is_empty() { String::new() } else { format!(" Failed run: {}.", candidate.run_url) };
-    format!(
-        "CI workflow `{}` failed on {} pull request #{} at {}.{run} Inspect the failure, fix the root cause on branch \
-         `{}`, verify locally, and push commits to update the pull request.",
-        candidate.workflow_name, candidate.repo, candidate.pr_number, candidate.head_sha, candidate.head_ref,
-    )
+    let failed_run = if candidate.run_url.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", CI_REPAIR_FAILED_RUN.replace("{{run_url}}", &candidate.run_url))
+    };
+    CI_REPAIR_MESSAGE
+        .replace("{{workflow_name}}", &candidate.workflow_name)
+        .replace("{{repo}}", &candidate.repo.to_string())
+        .replace("{{pr_number}}", &candidate.pr_number.to_string())
+        .replace("{{head_sha}}", &candidate.head_sha)
+        .replace("{{head_ref}}", &candidate.head_ref)
+        .replace("{{failed_run}}", &failed_run)
 }
+
+const CI_REPAIR_MESSAGE: &str = include_str!("prompts/ci_repair_message.md").trim_ascii_end();
+const CI_REPAIR_FAILED_RUN: &str = include_str!("prompts/ci_repair_failed_run.md").trim_ascii_end();
 
 /// Formats the single-line message telling a stacked pull request's agent how the pull request underneath ended.
 #[must_use]
 pub fn format_stack_message(settlement: &StackSettlement) -> String {
     let StackSettlement { repo, pr_number, head_ref, recorded_base, underneath, outcome } = settlement;
-    let lead = format!("{repo} pull request #{underneath}, the base of your pull request #{pr_number},");
-    match outcome {
-        StackOutcome::Merged { merge_commit_sha, new_base } => format!(
-            "{lead} merged as {merge_commit_sha}. Pull request #{pr_number} now targets `{new_base}`. Work you held for \
-             #{underneath} can go on. egregore will bring `{new_base}` into your branch `{head_ref}`, or ask you to \
-             resolve conflicts if it cannot."
-        ),
-        StackOutcome::Closed => {
-            format!("{lead} closed without merging. Pull request #{pr_number} still targets `{recorded_base}`.")
-        }
-    }
+    let message = match outcome {
+        StackOutcome::Merged { merge_commit_sha, new_base } => STACK_MERGED_MESSAGE
+            .replace("{{merge_commit_sha}}", merge_commit_sha)
+            .replace("{{new_base}}", new_base)
+            .replace("{{head_ref}}", head_ref),
+        StackOutcome::Closed => STACK_CLOSED_MESSAGE.replace("{{recorded_base}}", recorded_base),
+    };
+    message
+        .replace("{{repo}}", &repo.to_string())
+        .replace("{{underneath}}", &underneath.to_string())
+        .replace("{{pr_number}}", &pr_number.to_string())
 }
+
+const STACK_MERGED_MESSAGE: &str = include_str!("prompts/stack_merged_message.md").trim_ascii_end();
+const STACK_CLOSED_MESSAGE: &str = include_str!("prompts/stack_closed_message.md").trim_ascii_end();
 
 /// Formats the single-line message asking the demiurge to review a submitted spec.
 #[must_use]
 pub fn format_spec_review_request_message(request: &SpecReviewRequest) -> String {
     let issue_arg = request.issue_id.to_string();
     let issue_arg = issue_arg.trim_start_matches('#');
-    format!(
-        "Spec submitted for {} {} ({}, episode {}). Check the spec against the acceptance criteria and Decided \
-         section, then run `egregore spec review {issue_arg} --approve` or `egregore spec review {issue_arg} --revise \
-         <file>`.",
-        request.repo, request.issue_id, request.title, request.episode
-    )
+    SPEC_REVIEW_REQUEST_MESSAGE
+        .replace("{{repo}}", &request.repo.to_string())
+        .replace("{{issue_id}}", &request.issue_id.to_string())
+        .replace("{{episode}}", &request.episode.to_string())
+        .replace("{{issue_arg}}", issue_arg)
+        .replace("{{title}}", &request.title)
 }
+
+const SPEC_REVIEW_REQUEST_MESSAGE: &str = include_str!("prompts/spec_review_request_message.md").trim_ascii_end();
 
 /// Names the event, not only the base, so a pull request underneath that closes and later merges hands over twice.
 fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {

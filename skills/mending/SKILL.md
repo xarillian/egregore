@@ -12,7 +12,7 @@ Default to recording. Workarounds hide broken setups. Log first, work around sec
 
 **Record when:**
 - A tool, command, or API fails unexpectedly due to setup, schema, or permissions.
-- Repository docs (`AGENTS.md`, `CLAUDE.md`, `SPEC.md`, or a skill) give a stale path, flag, or API signature.
+- Repository docs (`AGENTS.md`, `CLAUDE.md`, project specs, or a skill) give a stale path, flag, or API signature.
 - The host environment shows an unexpected OS, shell, `PATH`, or sandbox quirk.
 - A tool the work needs is missing: `command not found`, not installed, or installed but not on `PATH`. Record it even when you can install it or work without it.
 - The user corrects an approach that contradicted written instructions, or you find a noticeably cleaner workflow for a recurring task.

@@ -16,7 +16,8 @@ pub const HOT_EVERYWHERE_LIMIT: usize = 3;
 /// Maximum hot facts injected for a project scope.
 pub const HOT_PROJECT_LIMIT: usize = 5;
 
-const INSTRUCTIONS: &str = include_str!("MEMORY_INSTRUCTIONS.md");
+const INSTRUCTIONS: &str = include_str!("prompts/MEMORY_INSTRUCTIONS.md");
+const FACTS_PREAMBLE: &str = include_str!("prompts/FACTS_PREAMBLE.md");
 
 /// Combined pinned and hot facts for a single scope (`everywhere` or a project path).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,9 +36,7 @@ pub fn session_context(conn: &Connection, project: &str, now_epoch_secs: i64, no
     let mut sections = vec![INSTRUCTIONS.trim().replace("{{project}}", project)];
     let scopes = shown_by_scope(conn, project, now_epoch_secs, now_iso)?;
     if !scopes.is_empty() {
-        sections.push(
-            "Facts from the log. Each cites the events it came from; read them if a fact looks wrong.".to_owned(),
-        );
+        sections.push(FACTS_PREAMBLE.trim().to_owned());
         for scope in &scopes {
             let mut lines = vec![scope_title(&scope.scope).to_owned()];
             for p in &scope.pinned {

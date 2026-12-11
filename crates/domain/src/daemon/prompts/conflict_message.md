@@ -1,0 +1,1 @@
+{{repo}} pull request #{{pr_number}} on branch `{{head_ref}}` conflicts with `{{default_branch}}` at {{default_tip}}. Fetch `origin`, merge `origin/{{default_branch}}` into `{{head_ref}}`, resolve the conflicts, run the project's `verify_cmd`, and push. Do not rebase or force-push.

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 
 use egregore_adapters::betterleaks::BetterleaksScanner;
 use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
@@ -89,10 +89,24 @@ use update::handle_update;
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
 
 #[derive(Parser)]
-#[command(name = "egregore", version = VERSION, about = "Software factory for agent-driven development")]
+#[command(
+    name = "egregore",
+    version = VERSION,
+    about = "Software factory for agent-driven development",
+    long_about = "Egregore is a software factory for agent-driven development across multiple repositories.\n\n\
+        Its daemon polls configured issue trackers and git forges, triages issues and pull requests with \
+        decision models, dispatches coding agents (servitors) in isolated worktrees inside Herdr terminals, \
+        and automates branch updates, CI repair, and merging. A long-lived orchestrator agent (the demiurge) \
+        sits between the operator and the servitors to review specs, watch the factory, and route blocking decisions."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+}
+
+/// Renders the full output of `egregore --help` for embedding in agent prompts.
+pub(crate) fn render_cli_help() -> String {
+    Cli::command().render_long_help().to_string()
 }
 
 #[derive(Subcommand)]
@@ -1183,6 +1197,7 @@ pub(crate) fn handle_run(
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), StrataServer::for_machine()?);
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let start_dir = env::current_dir()?;
+    let cli_help = render_cli_help();
     let discord_reader = daemon_cfg
         .notify
         .as_ref()
@@ -1192,7 +1207,8 @@ pub(crate) fn handle_run(
         Some(d) => Some(d),
         None => None,
     };
-    let context = PassContext { daemon_cwd: Some(&start_dir), reply_reader, ..PassContext::default() };
+    let context =
+        PassContext { daemon_cwd: Some(&start_dir), reply_reader, cli_help: Some(&cli_help), ..PassContext::default() };
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let judge = decision_model(None, config_path);

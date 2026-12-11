@@ -104,6 +104,9 @@ fn starting_puts_the_daemon_under_the_demiurge_and_shows_the_demiurge() -> io::R
     let runs = setup.hc_runs()?;
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert!(has_pair(&runs[0], "--name", "egregore-demiurge"), "{runs:?}");
+    let raw_runs = fs::read_to_string(setup.0.join("bin/hc_runs"))?;
+    assert!(raw_runs.contains("Egregore is a software factory"), "{raw_runs}");
+    assert!(raw_runs.contains("Usage: egregore <COMMAND>"), "{raw_runs}");
     assert!(has_pair(&runs[1], "--name", "egregore"), "{runs:?}");
     assert!(has_pair(&runs[1], "--parent", "egregore-demiurge"), "{runs:?}");
     assert!(has_pair(&runs[1], "run", "--config"), "{runs:?}");

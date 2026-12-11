@@ -13,6 +13,7 @@ Read [the specification](docs/egregore-spec/Egregore.md), an Obsidian vault with
 # Engineering rules
 
 - Do not add `unwrap`, `expect`, `panic!`, `todo`, `unimplemented`, `unreachable`, or `std::process::exit` in non-test code. Return `Result` or `ExitCode` instead.
+- Do not take `bool` parameters in functions (`max-fn-params-bools = 0`, `fn_params_excessive_bools = "deny"`) or hold more than one `bool` field in a struct (`max-struct-bools = 1`, `struct_excessive_bools = "deny"`). Use a two-variant enum instead.
 - Prefer `From`, `Into`, `TryFrom`, and `TryInto` over numeric `as` casts.
 - Do not silence errors with `.unwrap_or_default()` or `let _ = ...` unless discarding the result is explicitly part of the contract.
 - Do not add `#[allow(...)]` attributes or weaken workspace lints in `Cargo.toml` or `clippy.toml`.

@@ -160,15 +160,14 @@ pub fn watched_targets(open_prs: &[OpenPullRequest], checkouts: &[Checkout], tra
 /// Formats the message handing `batch` to its agent: one line on what to do, then one entry per comment.
 #[must_use]
 pub fn format_comment_message(batch: &CommentBatch) -> String {
-    format!(
-        "New comments on {} {}, oldest first. Address each one, reply on the forge where a reply helps, and end \
-         every comment you post on the forge with `{}`.\n\n{}",
-        batch.repo,
-        batch.work.describe(),
-        batch.work.marker(),
-        format_comment_entries(&batch.comments)
-    )
+    COMMENT_MESSAGE
+        .replace("{{repo}}", &batch.repo.to_string())
+        .replace("{{work}}", &batch.work.describe())
+        .replace("{{agent_marker}}", &batch.work.marker().to_string())
+        .replace("{{comments}}", &format_comment_entries(&batch.comments))
 }
+
+const COMMENT_MESSAGE: &str = include_str!("prompts/comment_message.md").trim_ascii_end();
 
 /// Formats one numbered entry per comment: author, kind, link, file and line for an inline comment, then the text as a
 /// quote.

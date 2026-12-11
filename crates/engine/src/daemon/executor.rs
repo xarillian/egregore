@@ -4,10 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::config::MergeMethod;
-use egregore_domain::daemon::comment_handover::{
-    AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key, format_comment_entries,
-};
-use egregore_domain::daemon::conflict_handover::ConflictRepair;
+use egregore_domain::daemon::comment_handover::{AgentMarker, BranchWork, CommentBatch, SkipReason, comment_key};
 use egregore_domain::daemon::effect::{
     Effect, EffectKey, Intent, LaunchIntent, MessagePurpose, PriorApproval, PullRequestEvent, StackOutcome, StageMove,
 };
@@ -28,14 +25,13 @@ use egregore_domain::ports::{
 use egregore_domain::servitor::Servitor;
 use egregore_domain::spec::extract_spec;
 
-use super::{DECISIONS_PROMPT, DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
+use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
+use crate::prompts::{
+    DemiurgePresence, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
+};
 use crate::spec_folder::{SpecFile, SpecFolder};
 use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
-
-const CI_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../ci_repair_prompt.md");
-const COMMENT_HANDOVER_PROMPT_TEMPLATE: &str = include_str!("../comment_handover_prompt.md");
-const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("../conflict_repair_prompt.md");
 
 /// Carries out primitive reconciler effects for one daemon pass and records each idempotency key in SQLite.
 pub(super) struct Executor<'p> {
@@ -307,7 +303,7 @@ impl Executor<'_> {
                 };
                 let demiurge = demiurge_presence(snapshot, overlay);
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
-                    format_ci_repair_prompt(candidate, worktree, marker, demiurge)
+                    assemble_ci_repair_prompt(candidate, worktree, marker, demiurge)
                 })?
             }
             LaunchIntent::Comments { batch, checkout, entry } => {
@@ -333,7 +329,7 @@ impl Executor<'_> {
                     model: entry.model.clone(),
                     effort: entry.effort.clone(),
                     work,
-                    prompt: format_comment_prompt(batch, checkout, demiurge),
+                    prompt: assemble_comment_handover_prompt(batch, checkout, demiurge),
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
                     cargo_target_dir: self.cargo_target_dir(project),
@@ -352,7 +348,7 @@ impl Executor<'_> {
                 };
                 let demiurge = demiurge_presence(snapshot, overlay);
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
-                    format_conflict_prompt(conflict, worktree, marker, demiurge)
+                    assemble_conflict_repair_prompt(conflict, worktree, marker, demiurge)
                 })?
             }
         };
@@ -958,12 +954,6 @@ fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: 
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DemiurgePresence {
-    Live,
-    Absent,
-}
-
 fn demiurge_presence(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> DemiurgePresence {
     if is_demiurge_live(snapshot, overlay) { DemiurgePresence::Live } else { DemiurgePresence::Absent }
 }
@@ -991,67 +981,6 @@ fn message_with_demiurge_instruction(message: &str, purpose: &MessagePurpose, de
     }
 }
 
-fn format_ci_repair_prompt(
-    candidate: &CiRepairCandidate,
-    worktree: &Path,
-    marker: &AgentMarker,
-    demiurge: DemiurgePresence,
-) -> String {
-    let mut rendered = CI_REPAIR_PROMPT_TEMPLATE
-        .replace("{{decisions}}", &DECISIONS_PROMPT.replace("{{issue_arg}}", "<issue>"))
-        .replace("{{agent_marker}}", &marker.to_string())
-        .replace("{{pr_number}}", &candidate.pr_number.to_string())
-        .replace("{{repo}}", &candidate.repo.to_string())
-        .replace("{{worktree}}", &worktree.display().to_string())
-        .replace("{{branch}}", &candidate.head_ref)
-        .replace("{{head_sha}}", &candidate.head_sha)
-        .replace("{{workflow_name}}", &candidate.workflow_name)
-        .replace("{{run_url}}", &candidate.run_url);
-    if demiurge == DemiurgePresence::Live {
-        rendered.push_str("\n\n");
-        rendered.push_str(DEMIURGE_REPORT_INSTRUCTION);
-    }
-    rendered
-}
-
-fn format_conflict_prompt(
-    conflict: &ConflictRepair,
-    worktree: &Path,
-    marker: &AgentMarker,
-    demiurge: DemiurgePresence,
-) -> String {
-    let mut rendered = CONFLICT_REPAIR_PROMPT_TEMPLATE
-        .replace("{{agent_marker}}", &marker.to_string())
-        .replace("{{pr_number}}", &conflict.pr_number.to_string())
-        .replace("{{repo}}", &conflict.repo.to_string())
-        .replace("{{worktree}}", &worktree.display().to_string())
-        .replace("{{branch}}", &conflict.head_ref)
-        .replace("{{head_sha}}", &conflict.head_sha)
-        .replace("{{default_branch}}", &conflict.default_branch)
-        .replace("{{default_tip}}", &conflict.default_tip);
-    if demiurge == DemiurgePresence::Live {
-        rendered.push_str("\n\n");
-        rendered.push_str(DEMIURGE_REPORT_INSTRUCTION);
-    }
-    rendered
-}
-
-/// Fills the comments in last, so placeholder-like text a commenter wrote stays as written.
-fn format_comment_prompt(batch: &CommentBatch, worktree: &Path, demiurge: DemiurgePresence) -> String {
-    let mut rendered = COMMENT_HANDOVER_PROMPT_TEMPLATE
-        .replace("{{target}}", &batch.work.describe())
-        .replace("{{repo}}", &batch.repo.to_string())
-        .replace("{{worktree}}", &worktree.display().to_string())
-        .replace("{{branch}}", &batch.branch)
-        .replace("{{agent_marker}}", &batch.work.marker().to_string())
-        .replace("{{comments}}", &format_comment_entries(&batch.comments));
-    if demiurge == DemiurgePresence::Live {
-        rendered.push_str("\n\n");
-        rendered.push_str(DEMIURGE_REPORT_INSTRUCTION);
-    }
-    rendered
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1061,7 +990,7 @@ mod tests {
     use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{IssueId, RepoId};
 
-    use super::{DemiurgePresence, format_ci_repair_prompt};
+    use crate::prompts::{DemiurgePresence, assemble_ci_repair_prompt};
 
     fn candidate() -> CiRepairCandidate {
         CiRepairCandidate {
@@ -1081,12 +1010,12 @@ mod tests {
     #[test]
     fn repair_prompts_tell_the_agent_to_keep_the_fingerprint_marker_in_the_pull_request_body() {
         let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
-        let ci = format_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, DemiurgePresence::Absent);
+        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, DemiurgePresence::Absent);
 
         assert!(
             ci.contains(
-                "The pull request body ends with an `egregore:fingerprint` marker that `egregore open` wrote. Keep it \
-                 whenever you edit the body: without it, egregore stops sending you work on the pull request."
+                "Keep the `egregore:fingerprint` marker that `egregore open` wrote in the pull request body whenever \
+                 you edit it"
             ),
             "{ci}"
         );
@@ -1096,7 +1025,7 @@ mod tests {
     fn ci_repair_prompt_reserves_egregore_ask_for_functional_questions() {
         let candidate = candidate();
 
-        let prompt = format_ci_repair_prompt(
+        let prompt = assemble_ci_repair_prompt(
             &candidate,
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
@@ -1104,7 +1033,7 @@ mod tests {
         );
         assert!(!prompt.contains("hc send egregore-demiurge"), "{prompt}");
 
-        let with_demiurge = format_ci_repair_prompt(
+        let with_demiurge = assemble_ci_repair_prompt(
             &candidate,
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
@@ -1113,16 +1042,14 @@ mod tests {
         assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
 
         let decide = prompt
-            .find("Decide implementation, tooling, and verification choices yourself")
+            .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
-        let ask = prompt
-            .find("`egregore ask <issue> --question ... --why ... --option ... --option ... --recommendation ... --context ...` only when")
-            .expect("ask syntax");
+        let ask = prompt.find("To ask a blocking question, run `egregore ask <issue>").expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
-        assert!(prompt.contains("leave a genuine product or behavioral ambiguity"), "{prompt}");
+        assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");
         assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
-        assert!(prompt.contains("Do not ask or message about it; review triage holds it"), "{prompt}");
+        assert!(prompt.contains("so review triage holds it for the maintainer"), "{prompt}");
         assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
         assert!(!prompt.contains("ask about every decision"), "{prompt}");
         assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
@@ -1131,20 +1058,14 @@ mod tests {
 
     #[test]
     fn ci_repair_prompt_treats_review_size_limits_as_hold_reasons_never_targets() {
-        let prompt = format_ci_repair_prompt(
+        let prompt = assemble_ci_repair_prompt(
             &candidate(),
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
             DemiurgePresence::Absent,
         );
 
-        assert!(
-            prompt.contains(
-                "Review triage size limits, `max_diff_lines` and the decision model's context, are hold reasons for the \
-                 maintainer, not targets. Never split, trim, compress, or restack a change to fit them, and never \
-                 propose doing so."
-            ),
-            "{prompt}"
-        );
+        assert!(prompt.contains("hold reasons for the maintainer, not targets"), "{prompt}");
+        assert!(prompt.contains("Never split, trim, compress, restack, or revert in-scope work"), "{prompt}");
     }
 }

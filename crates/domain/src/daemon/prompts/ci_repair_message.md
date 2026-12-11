@@ -1,0 +1,1 @@
+CI workflow `{{workflow_name}}` failed on {{repo}} pull request #{{pr_number}} at {{head_sha}}.{{failed_run}} Inspect the failure, fix the root cause on branch `{{head_ref}}`, verify locally, and push commits to update the pull request.

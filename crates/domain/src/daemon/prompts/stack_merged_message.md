@@ -1,0 +1,1 @@
+{{repo}} pull request #{{underneath}}, the base of your pull request #{{pr_number}}, merged as {{merge_commit_sha}}. Pull request #{{pr_number}} now targets `{{new_base}}`. Work you held for #{{underneath}} can go on. egregore will bring `{{new_base}}` into your branch `{{head_ref}}`, or ask you to resolve conflicts if it cannot.

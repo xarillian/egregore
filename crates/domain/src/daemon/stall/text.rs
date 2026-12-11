@@ -6,21 +6,25 @@ use crate::ports::{AgentStage, HeadCi, StatusVerdict};
 /// Longest command or status, in characters, that a nudge, report, log line, or status line shows.
 const SHOWN_CHARS: usize = 80;
 
+const NUDGE: &str = include_str!("prompts/nudge.md").trim_ascii_end();
+const NUDGE_NO_SPEC: &str = include_str!("prompts/nudge_no_spec.md").trim_ascii_end();
+const NUDGE_NO_PULL_REQUEST: &str = include_str!("prompts/nudge_no_pull_request.md").trim_ascii_end();
+const NUDGE_RED_CI: &str = include_str!("prompts/nudge_red_ci.md").trim_ascii_end();
+const NUDGE_SAME_STATUS: &str = include_str!("prompts/nudge_same_status.md").trim_ascii_end();
+
 impl StallNotice {
     /// Returns the one-line nudge sent to the agent: its stage, what the daemon saw, its next step, and when the
     /// daemon stops it.
     #[must_use]
     pub fn nudge_message(&self) -> String {
         let Self { observation, stall, window_minutes } = self;
-        format!(
-            "Egregore stall watch: you are the {} for {}, and you have been {}{}. {} If you are still stalled in \
-             {window_minutes} minutes, the daemon stops this session.",
-            role(observation.agent.stage),
-            work_ref(&observation.agent),
-            stall.describe(observation),
-            last_seen(observation, stall),
-            next_step(observation, stall),
-        )
+        NUDGE
+            .replace("{{role}}", role(observation.agent.stage))
+            .replace("{{work}}", &work_ref(&observation.agent))
+            .replace("{{window_minutes}}", &window_minutes.to_string())
+            .replace("{{next_step}}", &next_step(observation, stall))
+            .replace("{{stall}}", &stall.describe(observation))
+            .replace("{{last_seen}}", &last_seen(observation, stall))
     }
 
     /// Returns the daemon log line for the nudge.
@@ -172,22 +176,17 @@ fn next_step(observation: &Observation, stall: &Stall) -> String {
                 Work::Issue(issue) => issue.trim_start_matches('#'),
                 Work::PullRequest(_) => "",
             };
-            format!(
-                "Submit the spec with `egregore spec submit {issue} --file <path>`, or send the issue back with \
-                 `egregore spec submit {issue} --blocked \"<reason>\"`."
-            )
+            NUDGE_NO_SPEC.replace("{{issue}}", issue)
         }
-        Stall::NoPullRequest => "Finish the work and open the pull request as your kickoff prompt says.".to_owned(),
+        Stall::NoPullRequest => NUDGE_NO_PULL_REQUEST.to_owned(),
         Stall::RedCi { head_sha, .. } => {
             let branch = observation
                 .branch
                 .as_ref()
                 .map_or_else(|| "the pull request's branch".to_owned(), |b| format!("`{}`", b.name));
-            format!("Push a fix to {branch} for the CI failure at {head_sha}.")
+            NUDGE_RED_CI.replace("{{head_sha}}", head_sha).replace("{{branch}}", &branch)
         }
-        Stall::SameStatus => {
-            "If you are stuck, change approach. If this step really runs this long, carry on.".to_owned()
-        }
+        Stall::SameStatus => NUDGE_SAME_STATUS.to_owned(),
     }
 }
 

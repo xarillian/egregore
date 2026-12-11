@@ -29,12 +29,15 @@ pub struct ConflictRepair {
 #[must_use]
 pub fn format_conflict_message(conflict: &ConflictRepair) -> String {
     let ConflictRepair { repo, pr_number, head_ref, default_branch, default_tip, .. } = conflict;
-    format!(
-        "{repo} pull request #{pr_number} on branch `{head_ref}` conflicts with `{default_branch}` at {default_tip}. \
-         Fetch `origin`, merge `origin/{default_branch}` into `{head_ref}`, resolve the conflicts, run the project's \
-         `verify_cmd`, and push. Do not rebase or force-push."
-    )
+    CONFLICT_MESSAGE
+        .replace("{{repo}}", &repo.to_string())
+        .replace("{{pr_number}}", &pr_number.to_string())
+        .replace("{{head_ref}}", head_ref)
+        .replace("{{default_branch}}", default_branch)
+        .replace("{{default_tip}}", default_tip)
 }
+
+const CONFLICT_MESSAGE: &str = include_str!("prompts/conflict_message.md").trim_ascii_end();
 
 /// Hands each conflicting factory pull request to the agent on its branch until its head runs out of attempts.
 #[derive(Debug, Clone, Copy, Default)]

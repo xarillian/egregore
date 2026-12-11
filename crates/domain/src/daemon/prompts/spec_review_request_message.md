@@ -1,0 +1,1 @@
+Spec submitted for {{repo}} {{issue_id}} ({{title}}, episode {{episode}}). Check the spec against the acceptance criteria and Decided section, then run `egregore spec review {{issue_arg}} --approve` or `egregore spec review {{issue_arg}} --revise <file>`.

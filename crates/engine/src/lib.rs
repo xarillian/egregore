@@ -13,6 +13,7 @@ pub mod doctor;
 pub mod hooks;
 pub mod lint;
 pub mod merge_rule;
+pub(crate) mod prompts;
 pub mod resolve;
 pub mod secret_guard;
 pub mod snags;

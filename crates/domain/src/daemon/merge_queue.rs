@@ -65,11 +65,17 @@ pub fn format_branch_update_message(notice: &BranchUpdateNotice) -> String {
         ForgeKind::GitHub => "git pull --no-rebase",
         ForgeKind::GitLab => "git pull --rebase",
     };
-    format!(
-        "egregore brought `{default_branch}` into branch `{head_ref}` of {repo} pull request #{pr_number}, moving its \
-         head from {old_head_sha} to {new_head_sha}. Run `{pull}` on `{head_ref}` before you push again."
-    )
+    BRANCH_UPDATE_MESSAGE
+        .replace("{{default_branch}}", default_branch)
+        .replace("{{head_ref}}", head_ref)
+        .replace("{{repo}}", &repo.to_string())
+        .replace("{{pr_number}}", &pr_number.to_string())
+        .replace("{{old_head_sha}}", old_head_sha)
+        .replace("{{new_head_sha}}", new_head_sha)
+        .replace("{{pull}}", pull)
 }
+
+const BRANCH_UPDATE_MESSAGE: &str = include_str!("prompts/branch_update_message.md").trim_ascii_end();
 
 /// Merges or updates one pull request per project each pass, and tells agents of the branch updates that landed.
 #[derive(Debug, Clone, Copy, Default)]

@@ -133,7 +133,7 @@ impl ClassifierBackend for HarnessClassifierAdapter {
     }
 }
 
-const CLASSIFY_PROMPT_TEMPLATE: &str = include_str!("classify_prompt.md");
+const CLASSIFY_PROMPT_TEMPLATE: &str = include_str!("prompts/classify_prompt.md");
 
 fn build_classification_prompt(request: &ClassificationRequest) -> Result<String> {
     let state_json = serde_json::to_string_pretty(&request.state)
