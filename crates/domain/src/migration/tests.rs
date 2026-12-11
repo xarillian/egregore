@@ -114,6 +114,19 @@ fn a_current_config_with_a_schema_line_comes_back_unchanged() {
 }
 
 #[test]
+fn a_schema_line_above_a_moved_key_stays_the_first_line() {
+    // Setup
+    let old = "#:schema ./machine.schema.json\ndigest_hour = 6\npoll_interval_secs = 30\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    assert_eq!(migration.text, "#:schema ./machine.schema.json\npoll_interval_secs = 30\n\n[digest]\nhour = 6\n");
+    assert_eq!(migration.changes, ["Moved digest_hour to [digest].hour."]);
+}
+
+#[test]
 fn every_removed_machine_key_fails_to_load_and_names_the_command() {
     // Setup
     let removed = [

@@ -162,15 +162,26 @@ pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
         .iter()
         .zip(migrations)
         .map(|(config, (document, mut changes))| {
-            let mut text = document.to_string();
-            if !text.starts_with(SCHEMA_LINE_PREFIX) {
-                text = format!("{SCHEMA_LINE_PREFIX} {}\n{text}", crate::schema::url(config.file));
-                changes.push("Added a #:schema line that points editors at the file's schema.".to_owned());
-            }
+            let text = with_schema_line(config, document.to_string(), &mut changes);
             still_loads(config.file, &text).map_err(|err| named(config, err))?;
             Ok(Migration { text, changes })
         })
         .collect()
+}
+
+/// Returns `migrated` with the input's `#:schema` first line, or with one pointing at the schema on `main` when the
+/// input had none. A first-line comment belongs to the first key's decor, so a rewrite that removes that key takes the
+/// user's line with it.
+fn with_schema_line(config: &ConfigText<'_>, migrated: String, changes: &mut Vec<String>) -> String {
+    let original = config.text.lines().next().filter(|line| line.starts_with(SCHEMA_LINE_PREFIX));
+    match original {
+        Some(line) if migrated.starts_with(line) => migrated,
+        Some(line) => format!("{line}\n{migrated}"),
+        None => {
+            changes.push("Added a #:schema line that points editors at the file's schema.".to_owned());
+            format!("{SCHEMA_LINE_PREFIX} {}\n{migrated}", crate::schema::url(config.file))
+        }
+    }
 }
 
 fn rewrite_one(file: ConfigFile, text: &str, carried: &mut Carried) -> Result<(DocumentMut, Vec<String>)> {
