@@ -102,25 +102,23 @@ fn failed_prs(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<(RepoId, Ope
         return Vec::new();
     };
     let mut failed = Vec::new();
-    {
-        for pr in open_prs {
-            let (HeadCi::Failed(failure), Some(fingerprint)) = (&pr.ci, world.pr_fingerprint(&project.repo, pr)) else {
-                continue;
-            };
-            let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            let status = OpenPrCiStatus {
-                pr_number: pr.number,
-                title: pr.title.clone(),
-                head_sha: pr.head_sha.clone(),
-                head_ref: pr.head_ref.clone(),
-                workflow_name: failure.workflow_name.clone(),
-                run_url: failure.run_url.clone(),
-                failed_at_epoch_secs: failure.failed_at_epoch_secs,
-                has_newer_run: failure.has_newer_run,
-                fingerprint: fingerprint.clone(),
-            };
-            failed.push((project.repo.clone(), status, attempts));
-        }
+    for pr in open_prs {
+        let (HeadCi::Failed(failure), Some(fingerprint)) = (&pr.ci, world.pr_fingerprint(&project.repo, pr)) else {
+            continue;
+        };
+        let attempts = world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha);
+        let status = OpenPrCiStatus {
+            pr_number: pr.number,
+            title: pr.title.clone(),
+            head_sha: pr.head_sha.clone(),
+            head_ref: pr.head_ref.clone(),
+            workflow_name: failure.workflow_name.clone(),
+            run_url: failure.run_url.clone(),
+            failed_at_epoch_secs: failure.failed_at_epoch_secs,
+            has_newer_run: failure.has_newer_run,
+            fingerprint: fingerprint.clone(),
+        };
+        failed.push((project.repo.clone(), status, attempts));
     }
     failed
 }
