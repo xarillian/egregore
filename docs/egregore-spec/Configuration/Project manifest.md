@@ -208,7 +208,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `classifier.samples` | integer | `3` | Votes the `harness` backend takes per question. |
 | `default_branch` | string | `"main"` | Branch that pull requests target and agents branch from. |
 | `forge` | table |  | Where the repository and its pull requests live. |
-| `forge.host` | string | `"https://gitlab.com"` | GitLab host URL. |
+| `forge.host` | string |  | GitLab host URL. For GitLab, defaults to `https://gitlab.com`. |
 | `forge.kind` | string | `"github"` | The forge. Allowed: `github`, `gitlab`. |
 | `guard_cmd` | list of strings |  | Fast check the `guard` hook runs before each agent edit. |
 | `lint` | table |  | How the decision model judges `.agents/lints/`. |
@@ -243,20 +243,20 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `spec.review_minutes` | integer | `15` | Minutes the spec hand-over waits for the demiurge's review before it proceeds without one. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |
-| `tracker.claimed_state` | string | `"In Progress"` | Linear state of an issue an agent works on. |
-| `tracker.closed_state` | string | `"Done"` | Linear state of a completed or closed issue. |
+| `tracker.claimed_state` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |
+| `tracker.closed_state` | string |  | Linear state of a completed or closed issue. For Linear, defaults to `Done`. |
 | `tracker.kind` | string | `"github"` | The tracker. Allowed: `github`, `gitlab`, `linear`. |
 | `tracker.maintainer` | string |  | The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner. |
-| `tracker.not_ready_state` | string | `"Todo"` | Linear state of an issue that failed triage. |
-| `tracker.ready_state` | string | `"Agent Queue"` | Linear state of issues that passed triage, where the daemon picks issues up. |
+| `tracker.not_ready_state` | string |  | Linear state of an issue that failed triage. For Linear, defaults to `Todo`. |
+| `tracker.ready_state` | string |  | Linear state of issues that passed triage, where the daemon picks issues up. For Linear, defaults to `Agent Queue`. |
 | `tracker.states` | table |  | The five Linear states as one table, in place of the `*_state` keys. |
-| `tracker.states.claimed` | string |  | Linear state of an issue an agent works on. |
-| `tracker.states.closed` | string |  | Linear state of a completed or closed issue. |
-| `tracker.states.not_ready` | string |  | Linear state of an issue that failed triage. |
-| `tracker.states.ready` | string |  | Linear state of issues that passed triage. |
-| `tracker.states.triage` | string |  | Linear state offered for issue triage. |
+| `tracker.states.claimed` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |
+| `tracker.states.closed` | string |  | Linear state of a completed or closed issue. For Linear, defaults to `Done`. |
+| `tracker.states.not_ready` | string |  | Linear state of an issue that failed triage. For Linear, defaults to `Todo`. |
+| `tracker.states.ready` | string |  | Linear state of issues that passed triage. For Linear, defaults to `Agent Queue`. |
+| `tracker.states.triage` | string |  | Linear state offered for issue triage. For Linear, defaults to `Queued`. |
 | `tracker.team_key` | string |  | Linear team key, such as `ENG`. |
-| `tracker.triage_state` | string | `"Queued"` | Linear state offered for issue triage. |
+| `tracker.triage_state` | string |  | Linear state offered for issue triage. For Linear, defaults to `Queued`. |
 | `triage` | table |  | The triage workflow and what a failed issue verdict does. |
 | `triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
 | `triage.on_fail` | string | `"move_and_comment"` | What a failing issue verdict does to the issue. Allowed: `move_and_comment`, `move`, `comment`, `none`. |

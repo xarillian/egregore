@@ -40,7 +40,7 @@ The daemon reads keyed tables in file order. The order of the `[harnesses.<name>
 
 ## Schema and explain
 
-`egregore config schema machine` and `egregore config schema manifest` print the JSON Schema of each file. Egregore generates the schema from the types that parse the file, so the schema lists every key Egregore reads, with its type, default, allowed values, and description. The repository commits the output as `schemas/machine.schema.json` and `schemas/manifest.schema.json`, and a unit test fails when either file is stale.
+`egregore config schema machine` and `egregore config schema manifest` print the JSON Schema of each file. Egregore generates the schema from the types that parse the file, so the schema lists every key Egregore reads, with its type, default, allowed values, and description. A default that holds for only one forge or tracker kind, such as the GitLab host or a Linear state, is not a schema default. The key's description gives it instead. The repository commits the output as `schemas/machine.schema.json` and `schemas/manifest.schema.json`, and a unit test fails when either file is stale.
 
 `egregore config explain <key>` prints one key's description, type, default, and allowed values. Write the key as dotted TOML, such as `demiurge.watch_minutes` or `projects."owner/repo".path`. A key the file chooses, such as the repository under `[projects]`, matches any name. When both files have the key, as `agents.spec.skills` is, the command prints both. When neither file has it, the command exits with failure.
 
