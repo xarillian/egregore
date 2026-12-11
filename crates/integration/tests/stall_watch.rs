@@ -83,7 +83,7 @@ impl Factory {
 
     fn daemon_config(&self) -> Result<DaemonConfig> {
         DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\nstall_minutes = 30\n",
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\nstall_minutes = 30\n",
             self.work.path.display()
         ))
     }

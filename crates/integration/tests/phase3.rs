@@ -175,12 +175,10 @@ esac
 ci_repair_delay_minutes = 10
 max_ci_repair_attempts = 1
 
-[[projects]]
-repo = "xarillian/app"
+[projects."xarillian/app"]
 path = "{}"
 
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 2
 nighttime_slots = 2
 default_model = "claude-sonnet"

@@ -85,7 +85,7 @@ fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
     );
     fs::write(project.join(".agents/egregore.toml"), manifest)?;
     let config_path = dir.0.join("config.toml");
-    fs::write(&config_path, format!("[[projects]]\nrepo = \"acme/billing\"\npath = \"{}\"\n", project.display()))?;
+    fs::write(&config_path, format!("[projects.\"acme/billing\"]\npath = \"{}\"\n", project.display()))?;
     let bin_dir = dir.0.join("bin");
     fs::create_dir_all(&bin_dir)?;
     let fake_hc = bin_dir.join("hc");
@@ -138,7 +138,7 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     )
     .expect("write manifest");
     let config_path = dir.0.join("config.toml");
-    fs::write(&config_path, format!("[[projects]]\nrepo = \"acme/billing\"\npath = \"{}\"\n", project.display()))
+    fs::write(&config_path, format!("[projects.\"acme/billing\"]\npath = \"{}\"\n", project.display()))
         .expect("write config");
     let state_dir = dir.0.join("state");
 

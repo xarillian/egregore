@@ -40,6 +40,9 @@ case "$cmd" in
 esac
 "#;
 
+/// A demiurge on Claude's fable, the model the start tests expect it to launch with.
+const CLAUDE_DEMIURGE: &str = "[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
 struct Setup(PathBuf);
 
 impl Setup {
@@ -61,7 +64,7 @@ impl Setup {
         make_executable(&path.join("bin/hc"))?;
         fs::write(path.join("bin/hc_runs"), "")?;
         fs::write(path.join("bin/hc_attach"), "")?;
-        fs::write(path.join("config.toml"), "[demiurge]\nharness = \"claude\"\n")?;
+        fs::write(path.join("config.toml"), CLAUDE_DEMIURGE)?;
         Ok(Self(path))
     }
 
@@ -256,12 +259,12 @@ fn starting_again_leaves_the_running_demiurge_and_daemon_alone() -> io::Result<(
 #[test]
 fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pickup() -> io::Result<()> {
     let setup = Setup::new()?;
-    let mut projects = String::from("[demiurge]\nharness = \"claude\"\n");
+    let mut projects = String::from(CLAUDE_DEMIURGE);
     for (name, manifest) in [("billing", ""), ("ledger", ""), ("shop", "[pickup]\nunfiltered = true\n")] {
         let path = setup.0.join(name);
         fs::create_dir_all(path.join(".agents"))?;
         fs::write(path.join(".agents/egregore.toml"), format!("default_branch = \"main\"\n\n{manifest}"))?;
-        projects.push_str(&format!("\n[[projects]]\nrepo = \"acme/{name}\"\npath = \"{}\"\n", path.display()));
+        projects.push_str(&format!("\n[projects.\"acme/{name}\"]\npath = \"{}\"\n", path.display()));
     }
     fs::write(setup.0.join("config.toml"), projects)?;
 

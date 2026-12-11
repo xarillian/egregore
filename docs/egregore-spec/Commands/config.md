@@ -1,0 +1,41 @@
+---
+summary: Rewrites the machine config and the project manifest when Egregore stops reading a key or changes its shape.
+tags: [egregore/commands]
+---
+# config
+
+Usage:
+- `egregore config migrate [--write] [--config <path>] [--manifest <path>]`
+
+`egregore config migrate` rewrites the keys that Egregore no longer reads. It reads the machine config at `~/.config/egregore/config.toml` and the `.agents/egregore.toml` of the checkout that holds the current directory. `--config` and `--manifest` name other files.
+
+Without `--write`, the command prints one sentence for each change and writes nothing. With `--write`, it also writes each changed file. The rewrite keeps the file's comments, layout, and permissions. When the file is a symlink, as it is when a dotfiles repository holds it, the command writes the file that the link points to, so the link stays a link.
+
+The command checks that each rewritten file loads before it prints the changes. A file that cannot migrate prints the reason and stays as it was, and the command exits with failure. The other file still migrates.
+
+Config loading refuses a removed key. The error names the replacement and ends with "Run `egregore config migrate` to rewrite the file". Until you run the command, `egregore diagnose` fails its `machine-config` or `manifest` check.
+
+## Rewrites
+
+The command applies these rewrites:
+
+| File | Removed key | Rewrite |
+|---|---|---|
+| Machine config | `[[projects]]` | A `[projects."<owner>/<repo>"]` table named by the entry's `repo`, in the entry's place |
+| Machine config | `[[harnesses]]` | A `[harnesses.<name>]` table named by the entry's `name`, in the entry's place |
+| Machine config | `[[strata]]` | A `[strata."<model>"]` table named by the entry's `model`, in the entry's place |
+| Machine config | `[[routing]]` | Commented out at the end of the file. Role pools have no issue type or label matchers, so you rewrite the entries as `[[role_slots]]` pools yourself. See [[Usage optimization]]. |
+| Machine config | `digest_hour` | Moved to `[digest] hour`. When `[digest] hour` is already set, it took precedence, and the command deletes `digest_hour`. |
+| Machine config | `worktree_base_dir` | Deleted. No code read it. |
+| Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "demiurge"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When `demiurge` entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Demiurge configuration]]. |
+| Manifest | `[tracker] project` | Moved to `[pickup] project`. On GitLab, `[pickup]` has no project filter, so the command refuses the file and you set `[pickup] labels` or `raw` yourself. |
+| Manifest | `[tracker] assignee` | Moved to `[pickup] assignee` as a one-item list |
+
+The daemon reads keyed tables in file order. The order of the `[harnesses.<name>]` tables still sets the order of a role pool that has no `[[role_slots]]` entries.
+
+## See also
+
+- [[Demiurge configuration]]
+- [[Usage optimization]]
+- [[Pickup filter]]
+- [[sync, diagnose, brief, tally]]

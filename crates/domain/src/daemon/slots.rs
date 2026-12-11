@@ -421,7 +421,7 @@ mod tests {
 
     fn config(slots: usize) -> DaemonConfig {
         DaemonConfig::parse(&format!(
-            "max_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = {slots}\n\
+            "max_ci_repair_attempts = 2\n\n[harnesses.claude]\ndaytime_slots = {slots}\n\
              nighttime_slots = {slots}\n"
         ))
         .expect("config")
@@ -596,10 +596,9 @@ mod tests {
     #[test]
     fn a_project_at_its_max_concurrent_holds_the_message_even_with_a_free_harness_slot() {
         let mut cfg = config(3);
-        cfg.projects =
-            DaemonConfig::parse("[[projects]]\nrepo = \"acme/green\"\npath = \"/repo\"\nmax_concurrent = 1\n")
-                .expect("projects")
-                .projects;
+        cfg.projects = DaemonConfig::parse("[projects.\"acme/green\"]\npath = \"/repo\"\nmax_concurrent = 1\n")
+            .expect("projects")
+            .projects;
         let world =
             World::new(cfg, Vec::new(), vec![agent("t1", "implement", "working"), agent("t2", "implement", "idle")]);
         let mut slots = Slots::from_world(&world.view());
@@ -711,14 +710,12 @@ mod tests {
     }
 
     const CLAUDE_POOLS: &str = r#"
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 3
 nighttime_slots = 3
 default_model = "sonnet"
 
-[[harnesses]]
-name = "pi"
+[harnesses.pi]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "qwen"
@@ -744,8 +741,7 @@ nighttime_slots = 1
 "#;
 
     const PI_ONLY: &str = r#"
-[[harnesses]]
-name = "pi"
+[harnesses.pi]
 daytime_slots = 1
 nighttime_slots = 2
 default_model = "qwen"

@@ -369,7 +369,7 @@ fn github_closing_issue_21(closed: Arc<AtomicBool>) -> std::io::Result<MockServe
 /// Daemon config managing `acme/app` in `work` with one Claude harness slot.
 fn daemon_config(work: &TempRepo) -> egregore_domain::error::Result<DaemonConfig> {
     DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
+        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
         work.path.display()
     ))
 }

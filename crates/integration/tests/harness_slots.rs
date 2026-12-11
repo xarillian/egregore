@@ -82,7 +82,7 @@ impl Factory {
     }
 
     fn pass(&self, ledger: &SqliteLedger) -> TestResult<PassSummary> {
-        let harness = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
+        let harness = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
                        default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n";
         self.with(ledger, harness, |config, projects, deps| run_pass(config, projects, deps, 14, NOW))
     }
@@ -96,7 +96,7 @@ impl Factory {
     ) -> TestResult<T> {
         let config = DaemonConfig::parse(&format!(
             "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n\
-             [[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n{slots}",
+             [projects.\"acme/app\"]\npath = \"{}\"\n\n{slots}",
             self.repo.path.display()
         ))?;
         let repo_id = RepoId::parse("acme/app")?;
@@ -367,8 +367,7 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
 }
 
 const ROLE_POOLS: &str = r#"
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 3
 nighttime_slots = 3
 default_model = "claude-sonnet"

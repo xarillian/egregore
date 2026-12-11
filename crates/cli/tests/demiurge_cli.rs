@@ -29,41 +29,48 @@ impl Drop for ScratchHome {
     }
 }
 
-const PI_WITHOUT_MODELS: &str = "[demiurge]\nharness = \"pi\"\n";
+const REMOVED_DEMIURGE_HARNESS: &str = "[demiurge]\nharness = \"pi\"\n";
 
 #[test]
-fn cli_exposes_spec_review_decisions_record_and_diagnose_fails_on_pi_without_models() {
+fn cli_exposes_spec_review_decisions_record_and_diagnose_fails_on_a_removed_demiurge_key() {
+    // Setup
     let home = ScratchHome::new("diagnose-pi").expect("scratch home");
+    let cfg_path = home.0.join("daemon.toml");
+    fs::write(&cfg_path, REMOVED_DEMIURGE_HARNESS).expect("write cfg");
 
+    // Execute
     let spec_help = home.egregore(&["spec", "review", "--help"]).expect("spec review help");
+    let rec_help = home.egregore(&["decision", "record", "--help"]).expect("record help");
+    let diag = home.egregore(&["diagnose", "--config", &cfg_path.display().to_string()]).expect("diagnose");
+
+    // Assert
+
     assert!(spec_help.status.success());
     let spec_out = String::from_utf8_lossy(&spec_help.stdout);
     assert!(spec_out.contains("--approve") && spec_out.contains("--revise"), "{spec_out}");
 
-    let rec_help = home.egregore(&["decision", "record", "--help"]).expect("record help");
     assert!(rec_help.status.success());
     let rec_out = String::from_utf8_lossy(&rec_help.stdout);
     assert!(rec_out.contains("--question") && rec_out.contains("--answer"), "{rec_out}");
 
-    let cfg_path = home.0.join("daemon.toml");
-    fs::write(&cfg_path, PI_WITHOUT_MODELS).expect("write cfg");
-    let diag = home.egregore(&["diagnose", "--config", &cfg_path.display().to_string()]).expect("diagnose");
-
-    assert!(!diag.status.success(), "diagnose must fail when pi has no [demiurge.models]");
+    assert!(!diag.status.success(), "diagnose must fail on a removed key");
     let diag_out = String::from_utf8_lossy(&diag.stdout);
-    assert!(diag_out.contains("[FAIL] demiurge"), "{diag_out}");
+    assert!(diag_out.contains("[FAIL] machine-config") && diag_out.contains("egregore config migrate"), "{diag_out}");
 }
 
 #[test]
 fn diagnose_without_config_reads_the_machine_config_in_its_scratch_home() {
+    // Setup
     let home = ScratchHome::new("diagnose-scratch-home").expect("scratch home");
     fs::create_dir_all(home.0.join(".config/egregore")).expect("config dir");
-    fs::write(home.0.join(".config/egregore/config.toml"), PI_WITHOUT_MODELS).expect("write cfg");
+    fs::write(home.0.join(".config/egregore/config.toml"), REMOVED_DEMIURGE_HARNESS).expect("write cfg");
 
+    // Execute
     let diag = home.egregore(&["diagnose"]).expect("diagnose");
 
+    // Assert
     let diag_out = String::from_utf8_lossy(&diag.stdout);
-    assert!(diag_out.contains("[FAIL] demiurge"), "{diag_out}");
+    assert!(diag_out.contains("[FAIL] machine-config"), "{diag_out}");
 }
 
 #[test]

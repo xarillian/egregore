@@ -23,8 +23,8 @@ Bare `egregore` launches the Herdr workspace with the child `egregore` terminal 
 
 The directory the daemon starts in decides which projects it polls:
 
-- **Inside a project checkout**, the daemon polls that repository alone. A directory is inside a project when the root of its git checkout holds `.agents/egregore.toml`, and a worktree of the project counts. The project's settings come from the main checkout's `.agents/egregore.toml`, so a worktree's edits to its own manifest do not change the run. The slug and path come from the `[[projects]]` entry whose `path` is the main checkout, or else from the checkout's `origin` remote. A remote that names no `owner/repo` is an error that names the remote.
-- **Outside any project, or with `--all`**, the daemon polls the machine config's `[[projects]]` list.
+- **Inside a project checkout**, the daemon polls that repository alone. A directory is inside a project when the root of its git checkout holds `.agents/egregore.toml`, and a worktree of the project counts. The project's settings come from the main checkout's `.agents/egregore.toml`, so a worktree's edits to its own manifest do not change the run. The slug and path come from the `[projects."<owner>/<repo>"]` table whose `path` is the main checkout, or else from the checkout's `origin` remote. A remote that names no `owner/repo` is an error that names the remote.
+- **Outside any project, or with `--all`**, the daemon polls every `[projects."<owner>/<repo>"]` table in the machine config.
 
 Nothing stops a daemon started inside a project from running beside an `--all` daemon, and then both poll that project.
 

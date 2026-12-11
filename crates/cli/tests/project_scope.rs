@@ -49,7 +49,7 @@ impl Scratch {
     fn machine_config(&self, projects: &[(&str, &Path)]) -> io::Result<PathBuf> {
         let entries: String = projects
             .iter()
-            .map(|(repo, path)| format!("[[projects]]\nrepo = \"{repo}\"\npath = \"{}\"\n\n", path.display()))
+            .map(|(repo, path)| format!("[projects.\"{repo}\"]\npath = \"{}\"\n\n", path.display()))
             .collect();
         let path = self.0.join("config.toml");
         fs::write(&path, entries)?;

@@ -1,4 +1,4 @@
-//! A pi launch on a `[[strata]]` model waits for its Strata server: egregore starts the server when nothing listens
+//! A pi launch on a `[strata."<model>"]` model waits for its Strata server: egregore starts the server when nothing listens
 //! and the host has RAM to spare, reuses one that serves the model, refreshes pi's catalog once, and refuses the launch
 //! otherwise without cooling pi down.
 
@@ -376,8 +376,9 @@ fn a_server_that_never_serves_refuses_the_demiurge_without_a_cooldown() -> TestR
     let strata = MockServer::start(loading)?;
     write_fake_hc(&machine.dir.path)?;
     let config = DaemonConfig::parse(&format!(
-        "[demiurge]\nharness = \"pi\"\n[demiurge.models]\npi = [\"{MODEL}\"]\n\n\
-         [[strata]]\nmodel = \"{MODEL}\"\nserve = [\"{serve}\"]\nbase_url = \"{base_url}\"\nready_timeout_secs = 1\n",
+        "[demiurge]\n\n[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+         [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\nmodel = \"{MODEL}\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+         [strata.\"{MODEL}\"]\nserve = [\"{serve}\"]\nbase_url = \"{base_url}\"\nready_timeout_secs = 1\n",
         serve = machine.path("serve.sh").display(),
         base_url = strata.base_url
     ))?;

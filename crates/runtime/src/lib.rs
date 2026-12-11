@@ -68,7 +68,8 @@ pub(crate) fn read_json(path: &Path) -> Result<serde_json::Value> {
     }
 }
 
-/// Replaces the file at `path` with `text` in one rename, creating its directory.
+/// Replaces the file at `path` with `text` in one rename, creating its directory. A replaced file keeps its
+/// permissions.
 pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -78,6 +79,49 @@ pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<()> {
     let staged =
         path.with_extension(format!("egregore-tmp-{}-{}", process::id(), STAGED.fetch_add(1, Ordering::Relaxed)));
     fs::write(&staged, text)?;
+    if let Ok(replaced) = fs::metadata(path) {
+        fs::set_permissions(&staged, replaced.permissions())?;
+    }
     fs::rename(&staged, path)?;
     Ok(())
+}
+
+/// Replaces the file at `path` with `text` in one rename, keeping its permissions. When `path` is a symlink, replaces
+/// the file the link points to, so a file kept in a dotfiles repository stays linked.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] when the directory cannot be created or the file cannot be written or renamed.
+pub fn write_through_links(path: &Path, text: &str) -> Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    write_atomically(&target, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    use super::write_through_links;
+
+    #[test]
+    fn writing_through_a_link_replaces_the_linked_file_and_keeps_the_link_and_its_mode() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-write-through-links-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("dir");
+        let kept = dir.join("dotfiles-config.toml");
+        let link = dir.join("config.toml");
+        fs::write(&kept, "old = true\n").expect("kept file");
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).expect("mode");
+        symlink(&kept, &link).expect("link");
+
+        // Execute
+        write_through_links(&link, "new = true\n").expect("write");
+
+        // Assert
+        assert!(fs::symlink_metadata(&link).expect("link metadata").file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&kept).expect("kept file"), "new = true\n");
+        assert_eq!(fs::metadata(&kept).expect("kept metadata").permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
 }

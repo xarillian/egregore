@@ -16,7 +16,7 @@ strata launch --family qwen4-35b-a3b --model gsq-rco-iq3_xxs --model-path <folde
   --set kv-grow=1 --set vram-reserve-mib=3072 --set ram-keep-gib=12
 ```
 
-The `egregore-gsq-rco-iq3_xxs-256k` launch preset on TECHNICOLOR saves these settings, and the `[[strata]]` entry's `serve` starts it with `strata launch --preset egregore-gsq-rco-iq3_xxs-256k --no-tui --yes`.
+The `egregore-gsq-rco-iq3_xxs-256k` launch preset on TECHNICOLOR saves these settings, and the `[strata."<model>"]` table's `serve` starts it with `strata launch --preset egregore-gsq-rco-iq3_xxs-256k --no-tui --yes`.
 
 - **`vram-reserve-mib=3072`:** the VRAM that stays free for the desktop. A model that fills the card crashed the lock screen once (#33). This engine takes `--vram-reserve-mib` and rejects `--vram-reserve`. The `strata-q4-lite` engine behind the Compact and Balanced builds takes the reverse.
 - **`ram-keep-gib=12`:** the RAM that Strata leaves free while it runs. A lower value keeps more experts resident in RAM. See [[#RAM headroom]].
@@ -42,7 +42,7 @@ The same launch with different `ram-keep-gib` values decoded at 66 (keep 6), 84 
 On 2026-12-09 an idle server at `ram-keep-gib=4` left about 3.5 GiB of RAM free. A `cargo test` run linked with `rust-lld` at the same time, RAM and all 8 GiB of swap ran out, and the desktop crashed. A local model must leave room for a Rust build and the desktop, so two settings now guard RAM:
 
 - **`ram-keep-gib=12` in the launch preset:** Strata keeps about this much RAM free while the model is loaded.
-- **`min_free_ram_gib = 12` in `[[strata]]`:** Egregore does not start the server when `MemAvailable` is already below 12 GiB, for example during a large build.
+- **`min_free_ram_gib = 12` in `[strata."<model>"]`:** Egregore does not start the server when `MemAvailable` is already below 12 GiB, for example during a large build.
 
 Measured on 2026-12-09 on TECHNICOLOR, one run each, with a 227,998-token prompt (89% of the 256k context) and 256 generated tokens. The decode and prefill rates come from the engine log. Lowest `MemAvailable` was sampled every 2 s from launch to stop.
 

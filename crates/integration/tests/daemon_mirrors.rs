@@ -73,10 +73,10 @@ esac
 
 fn daemon_config_for(repos: &[(&str, &TempRepo)]) -> Result<DaemonConfig> {
     let mut raw = String::from(
-        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 4\nnighttime_slots = 4\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+        "[harnesses.claude]\ndaytime_slots = 4\nnighttime_slots = 4\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
     );
     for (slug, dir) in repos {
-        raw.push_str(&format!("\n[[projects]]\nrepo = \"{slug}\"\npath = \"{}\"\n", dir.path.display()));
+        raw.push_str(&format!("\n[projects.\"{slug}\"]\npath = \"{}\"\n", dir.path.display()));
     }
     DaemonConfig::parse(&raw)
 }

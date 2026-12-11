@@ -54,6 +54,11 @@ enum Commands {
     },
     /// Show factory status, active runs, and daemon state.
     Status(commands::status::StatusArgs),
+    /// Rewrite configuration files that still use removed or reshaped keys (migrate).
+    Config {
+        #[command(subcommand)]
+        action: commands::config::ConfigAction,
+    },
     /// Manage maintainer decisions (ask, list, show, answer, record, history).
     Decision {
         #[command(subcommand)]
@@ -126,6 +131,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     match command {
         Commands::Daemon { action } => commands::daemon::handle_daemon(action),
         Commands::Status(args) => commands::status::handle_status(&args),
+        Commands::Config { action } => commands::config::handle_config(action),
         Commands::Decision { action } => commands::decision::handle_decision(action),
         Commands::Issue { action } => commands::issue::handle_issue(action),
         Commands::Pr { action } => commands::pr::handle_pr(action),

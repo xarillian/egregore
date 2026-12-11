@@ -1,0 +1,113 @@
+//! `egregore config`: rewrites configuration files that still use removed or reshaped keys.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, Subcommand};
+
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::migration::{ConfigFile, Migration, migrate};
+use egregore_runtime::git::checkout_root;
+use egregore_runtime::write_through_links;
+
+#[derive(Subcommand)]
+pub(crate) enum ConfigAction {
+    /// Rewrite removed or reshaped keys in the machine config and this checkout's project manifest. Prints the
+    /// changes, and writes them only with `--write`.
+    Migrate(MigrateArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct MigrateArgs {
+    /// Write the rewritten files. Without it, the command prints the changes and writes nothing.
+    #[arg(long)]
+    write: bool,
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Path to the project manifest (`.agents/egregore.toml` in the checkout that holds the current directory).
+    #[arg(long)]
+    manifest: Option<PathBuf>,
+}
+
+pub(crate) fn handle_config(action: ConfigAction) -> Result<ExitCode> {
+    match action {
+        ConfigAction::Migrate(args) => handle_migrate(&args),
+    }
+}
+
+/// Migrates each file in turn, so a file that cannot migrate does not keep the others from it.
+fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
+    let mut stdout = io::stdout().lock();
+    let mut failed = false;
+    for (file, path) in files_to_migrate(args)? {
+        match migrate_file(file, &path) {
+            Ok(migration) => {
+                report(&mut stdout, &path, &migration)?;
+                if args.write && !migration.changes.is_empty() {
+                    write_through_links(&path, &migration.text)?;
+                    writeln!(stdout, "  Wrote {}.", path.display())?;
+                }
+            }
+            Err(err) => {
+                failed = true;
+                writeln!(stdout, "{}\n  Cannot migrate: {err}", path.display())?;
+            }
+        }
+    }
+    if !args.write {
+        writeln!(stdout, "Nothing was written. Run `egregore config migrate --write` to apply these changes.")?;
+    }
+    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+/// Returns the machine config and the project manifest that exist, each named on the command line or found where it
+/// usually lives.
+fn files_to_migrate(args: &MigrateArgs) -> Result<Vec<(ConfigFile, PathBuf)>> {
+    let machine = match &args.config {
+        Some(path) => Some(path.clone()),
+        None => Some(DaemonConfig::default_path()?).filter(|path| path.is_file()),
+    };
+    let manifest = match &args.manifest {
+        Some(path) => Some(path.clone()),
+        None => checkout_manifest()?,
+    };
+    let files: Vec<(ConfigFile, PathBuf)> = [(ConfigFile::Machine, machine), (ConfigFile::Manifest, manifest)]
+        .into_iter()
+        .filter_map(|(file, path)| path.map(|path| (file, path)))
+        .collect();
+    if files.is_empty() {
+        return Err(Error::Config(
+            "found no machine config or project manifest to migrate: pass --config or --manifest".to_owned(),
+        ));
+    }
+    Ok(files)
+}
+
+/// Returns the current checkout's `.agents/egregore.toml`, or `None` outside a checkout or when it has none.
+fn checkout_manifest() -> Result<Option<PathBuf>> {
+    let Ok(root) = checkout_root(&std::env::current_dir()?) else {
+        return Ok(None);
+    };
+    Ok(Some(root.join(".agents").join("egregore.toml")).filter(|path| path.is_file()))
+}
+
+fn migrate_file(file: ConfigFile, path: &Path) -> Result<Migration> {
+    let text =
+        fs::read_to_string(path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))?;
+    migrate(file, &text)
+}
+
+fn report(out: &mut impl Write, path: &Path, migration: &Migration) -> Result<()> {
+    writeln!(out, "{}", path.display())?;
+    if migration.changes.is_empty() {
+        writeln!(out, "  Nothing to migrate.")?;
+    }
+    for change in &migration.changes {
+        writeln!(out, "  {change}")?;
+    }
+    Ok(())
+}

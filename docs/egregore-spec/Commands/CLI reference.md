@@ -9,6 +9,7 @@ tags: [egregore/commands]
 | `egregore` | [[Demiurge]], [[Decision panes]] |
 | `egregore daemon run`, `egregore daemon pause` | [[run]] |
 | `egregore status` | [[status]] |
+| `egregore config migrate` | [[config]] |
 | `egregore decision ask`, `list`, `show`, `answer`, `record`, `history` | [[ask, decisions, and answer]] |
 | `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
 | `egregore pr open` | [[file and open]] |

@@ -136,8 +136,8 @@ impl Factory {
 
     fn pass<F: CodeForge + IssueTracker>(&self, forge: &F, ledger: &SqliteLedger) -> TestResult {
         let config = DaemonConfig::parse(&format!(
-            "max_ci_repair_attempts = 1\n\n[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
-             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
+            "max_ci_repair_attempts = 1\n\n[projects.\"acme/app\"]\npath = \"{}\"\n\n\
+             [harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
              default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
             self.repo.path.display()
         ))?;

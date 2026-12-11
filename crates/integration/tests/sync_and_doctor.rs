@@ -775,7 +775,7 @@ fn machine_config_finding(machine: &str) -> TestResult<DoctorFinding> {
 #[test]
 fn a_machine_config_that_still_routes_fails_diagnose_pointing_at_role_pools() -> TestResult {
     let finding = machine_config_finding(
-        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[routing]]\nharness = \"claude\"\n",
+        "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[routing]]\nharness = \"claude\"\n",
     )?;
 
     assert_eq!((finding.check.as_str(), finding.status), ("machine-config", CheckStatus::Fail));
@@ -786,7 +786,7 @@ fn a_machine_config_that_still_routes_fails_diagnose_pointing_at_role_pools() ->
 #[test]
 fn a_machine_config_with_an_unknown_role_fails_diagnose_naming_it() -> TestResult {
     let finding = machine_config_finding(
-        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+        "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
          [[role_slots]]\nrole = \"reviewer\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )?;
 

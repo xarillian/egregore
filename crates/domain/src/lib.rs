@@ -18,6 +18,7 @@ pub mod guardrails;
 pub mod hooks;
 pub mod issue_status;
 pub mod labels;
+pub mod migration;
 pub mod notify;
 pub mod pickup;
 pub mod ports;

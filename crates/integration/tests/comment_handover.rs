@@ -118,8 +118,8 @@ impl Factory {
     /// Runs one daemon pass against a ledger opened afresh, as a restarted daemon would.
     fn pass(&self) -> TestResult {
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
-             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
+             [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
              default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
             self.repo.path.display()
         ))?;

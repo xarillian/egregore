@@ -1,0 +1,269 @@
+use super::{ConfigFile, migrate};
+use crate::config::ProjectConfig;
+use crate::daemon::DaemonConfig;
+use crate::daemon::roles::Role;
+
+/// The TECHNICOLOR machine config of 2026-12-11, with private values replaced.
+const TECHNICOLOR: &str = r#"# Multi-project configuration for `egregore run`.
+
+poll_interval_secs = 300
+digest_hour = 6
+
+[digest]
+enabled = true
+hour = 7
+to = "maintainer@example.com"
+
+[[projects]]
+repo = "xarillian/egregore"
+path = "/home/maintainer/dev/projects/egregore"
+max_concurrent = 2
+
+[[projects]]
+repo = "xarillian/chorus-rust"
+path = "/home/maintainer/dev/projects/chorus-rust"
+
+# Claude by day and night.
+[[harnesses]]
+name = "claude"
+daytime_slots = 2
+nighttime_slots = 3
+default_model = "opus"
+
+[[harnesses]]
+name = "antigravity"
+daytime_slots = 0
+nighttime_slots = 0
+default_model = "gemini-pro-orchestrator-neon"
+
+[[routing]]
+issue_type = "Docs"
+harness = "antigravity"
+
+[[strata]]
+model = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs"
+serve = ["strata", "launch", "--preset", "egregore-gsq-rco-iq3_xxs-256k", "--no-tui", "--yes"]
+
+[demiurge]
+harness = "antigravity"
+effort = "low"
+
+[demiurge.models]
+antigravity = ["gemini-4-neon-low"]
+"#;
+
+#[test]
+fn the_technicolor_config_of_2026_12_11_migrates_to_a_config_that_loads() {
+    // Setup
+    let refused = DaemonConfig::parse(TECHNICOLOR).expect_err("the old config does not load").to_string();
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, TECHNICOLOR).expect("migration");
+
+    // Assert
+    assert!(refused.contains("Run `egregore config migrate`"), "{refused}");
+    let config = DaemonConfig::parse(&migration.text).expect("the migrated config loads");
+    let repos: Vec<&str> = config.projects.iter().map(|project| project.repo.as_str()).collect();
+    assert_eq!(repos, ["xarillian/egregore", "xarillian/chorus-rust"], "projects keep their file order");
+    let harnesses: Vec<&str> = config.harnesses.iter().map(|harness| harness.name.as_str()).collect();
+    assert_eq!(harnesses, ["claude", "antigravity"], "harnesses keep their file order");
+    assert_eq!(config.strata[0].model, "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs");
+    assert_eq!(config.digest.hour, Some(7), "[digest].hour wins over digest_hour, as it did");
+    let chain: Vec<String> = config.demiurge_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
+    assert_eq!(chain, ["antigravity/gemini-4-neon-low"]);
+    assert!(migration.text.contains("# Claude by day and night.\n[harnesses.claude]"), "{}", migration.text);
+    assert!(migration.text.contains("[projects.\"xarillian/egregore\"]"), "{}", migration.text);
+    assert!(migration.text.contains("# [[routing]]\n# issue_type = \"Docs\""), "{}", migration.text);
+    assert_eq!(migration.changes.len(), 8, "{:?}", migration.changes);
+}
+
+#[test]
+fn a_config_with_nothing_removed_comes_back_unchanged() {
+    // Setup
+    let current = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, current).expect("migration");
+
+    // Assert
+    assert_eq!(migration.text, current);
+    assert!(migration.changes.is_empty());
+}
+
+#[test]
+fn every_removed_machine_key_fails_to_load_and_names_the_command() {
+    // Setup
+    let removed = [
+        "[[projects]]\nrepo = \"a/b\"\npath = \"/r\"\n",
+        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+        "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n",
+        "[[routing]]\nharness = \"claude\"\n",
+        "digest_hour = 7\n",
+        "worktree_base_dir = \"/w\"\n",
+        "[demiurge]\nharness = \"claude\"\n",
+        "[demiurge.models]\nclaude = [\"opus\"]\n",
+    ];
+
+    // Execute
+    let errors: Vec<String> =
+        removed.iter().map(|text| DaemonConfig::parse(text).expect_err(text).to_string()).collect();
+
+    // Assert
+    for error in &errors {
+        assert!(error.contains("no longer reads") && error.contains("egregore config migrate"), "{error}");
+    }
+}
+
+#[test]
+fn every_removed_machine_key_migrates_to_a_config_that_loads() {
+    // Setup
+    let harness = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
+    let removed = [
+        "[[projects]]\nrepo = \"a/b\"\npath = \"/r\"\n".to_owned(),
+        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n".to_owned(),
+        "[[strata]]\nmodel = \"llama.cpp/q\"\nserve = [\"s\"]\n".to_owned(),
+        "[[routing]]\nharness = \"claude\"\n".to_owned(),
+        "digest_hour = 7\n".to_owned(),
+        "worktree_base_dir = \"/w\"\n".to_owned(),
+        format!("{harness}[demiurge]\nharness = \"claude\"\n"),
+        format!("{harness}[demiurge.models]\nclaude = [\"opus\"]\n"),
+    ];
+
+    // Execute
+    let migrated: Vec<String> =
+        removed.iter().map(|text| migrate(ConfigFile::Machine, text).expect(text).text).collect();
+
+    // Assert
+    for text in &migrated {
+        assert!(DaemonConfig::parse(text).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
+    // Execute
+    let migration = migrate(ConfigFile::Machine, "digest_hour = 6\n").expect("migration");
+
+    // Assert
+    assert_eq!(DaemonConfig::parse(&migration.text).expect("config").digest.hour, Some(6));
+    assert_eq!(migration.changes, ["Moved digest_hour to [digest].hour."]);
+}
+
+#[test]
+fn a_demiurge_without_a_harness_keeps_the_antigravity_then_claude_chain_with_its_model_overrides() {
+    // Setup
+    let old = "[harnesses.antigravity]\ndaytime_slots = 0\nnighttime_slots = 0\n\
+               [harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+               [demiurge]\neffort = \"high\"\n\
+               [demiurge.models]\nantigravity = [{ model = \"gemini-neon\", mode = \"orchestrator\" }]\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    let config = DaemonConfig::parse(&migration.text).expect("config");
+    let chain: Vec<(String, String, Option<String>)> =
+        config.demiurge_chain().into_iter().map(|c| (c.harness, c.model, c.mode)).collect();
+    assert_eq!(
+        chain,
+        [
+            ("antigravity".to_owned(), "gemini-neon".to_owned(), Some("orchestrator".to_owned())),
+            ("claude".to_owned(), "fable".to_owned(), None),
+            ("claude".to_owned(), "opus".to_owned(), None),
+        ]
+    );
+    assert_eq!(config.demiurge.as_ref().expect("[demiurge]").effort, "high");
+    assert_eq!(config.role_pool(Role::Demiurge).len(), 3);
+}
+
+#[test]
+fn a_demiurge_model_on_an_unlisted_harness_is_dropped_and_said_so() {
+    // Setup
+    let old = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n[demiurge]\n";
+    let with_models = format!("{old}[demiurge.models]\nantigravity = [\"gemini-neon\"]\n");
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, &with_models).expect("migration");
+
+    // Assert
+    assert!(
+        migration.changes.iter().any(|change| change.contains("Dropped antigravity/gemini-neon")),
+        "{:?}",
+        migration.changes
+    );
+    let chain: Vec<String> = DaemonConfig::parse(&migration.text)
+        .expect("config")
+        .demiurge_chain()
+        .into_iter()
+        .map(|c| format!("{}/{}", c.harness, c.model))
+        .collect();
+    assert_eq!(chain, ["claude/fable", "claude/opus"]);
+}
+
+#[test]
+fn a_demiurge_on_a_harness_without_default_models_cannot_migrate() {
+    // Setup
+    let old = "[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n[demiurge]\nharness = \"pi\"\n";
+
+    // Execute
+    let refused = migrate(ConfigFile::Machine, old).expect_err("no chain").to_string();
+
+    // Assert
+    assert!(refused.contains("selects harness `pi` without models"), "{refused}");
+}
+
+#[test]
+fn demiurge_entries_already_in_role_slots_win_over_the_removed_keys() {
+    // Setup
+    let old = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+               [demiurge]\nharness = \"claude\"\n\
+               [[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"sonnet\"\n\
+               daytime_slots = 1\nnighttime_slots = 1\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    let chain = DaemonConfig::parse(&migration.text).expect("config").demiurge_chain();
+    assert_eq!(chain.iter().map(|c| c.model.as_str()).collect::<Vec<_>>(), ["sonnet"]);
+}
+
+#[test]
+fn removed_tracker_keys_move_to_pickup() {
+    // Setup
+    let old = "[tracker]\nkind = \"github\"\nproject = \"acme/3\"\nassignee = \"@daemon\"\n";
+    let refused = ProjectConfig::parse(old).expect_err("old manifest").to_string();
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migration");
+
+    // Assert
+    assert!(
+        refused.contains("no longer reads tracker.project") && refused.contains("egregore config migrate"),
+        "{refused}"
+    );
+    let pickup = ProjectConfig::parse(&migration.text).expect("manifest").pickup_filter();
+    assert!(format!("{pickup:?}").contains("acme/3"), "{pickup:?}");
+    assert!(migration.text.contains("assignee = [\"@daemon\"]"), "{}", migration.text);
+}
+
+#[test]
+fn a_gitlab_tracker_project_has_nowhere_to_go() {
+    // Setup
+    let old = "[tracker]\nkind = \"gitlab\"\nproject = \"group/app\"\n";
+
+    // Execute
+    let refused = migrate(ConfigFile::Manifest, old).expect_err("gitlab").to_string();
+
+    // Assert
+    assert!(refused.contains("set [pickup] labels or raw by hand"), "{refused}");
+}
+
+#[test]
+fn a_file_that_is_not_toml_is_refused() {
+    // Execute
+    let refused = migrate(ConfigFile::Machine, "[[projects").expect_err("not TOML").to_string();
+
+    // Assert
+    assert!(refused.contains("not TOML"), "{refused}");
+}

@@ -605,9 +605,9 @@ fn loop_mode_isolates_mirror_and_verdict_handover_failures_per_project() {
     .expect("mock");
 
     let cfg = DaemonConfig::parse(&format!(
-        "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 4\nnighttime_slots = 4\n\n\
-         [[projects]]\nrepo = \"acme/bad\"\npath = \"{}\"\n\n\
-         [[projects]]\nrepo = \"acme/good\"\npath = \"{}\"\n",
+        "[harnesses.claude]\ndaytime_slots = 4\nnighttime_slots = 4\n\n\
+         [projects.\"acme/bad\"]\npath = \"{}\"\n\n\
+         [projects.\"acme/good\"]\npath = \"{}\"\n",
         work_bad.path.display(),
         work_good.path.display()
     ))
@@ -696,8 +696,8 @@ fn loop_survives_global_pass_failure_reconciles_sleep_inhibitor_and_runs_next_pa
         _ => (404, "{}".to_owned()),
     })
     .expect("mock");
-    let cfg = DaemonConfig::parse(&format!("[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n", work.path.display()))
-        .expect("cfg");
+    let cfg =
+        DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display())).expect("cfg");
     let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
@@ -880,8 +880,7 @@ fn send_due_digest_skips_connect_when_not_due_and_retries_after_send_failure() {
 fn loop_survives_failed_wait_and_sleeps_remaining_interval() {
     let wt_mgr = LocalWorktreeManager;
 
-    let cfg_harness =
-        DaemonConfig::parse("[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
+    let cfg_harness = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
     // Call 1 runs during observe_world; call 2 fails inside wait_for_next_pass before any sleep.
     let ledger_bad_wait = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 0, Some(2));
     let launcher_idle = FaultyLauncher::new(vec![Ok(Vec::new())]);

@@ -1,31 +1,54 @@
-//! Local Strata servers that serve a `pi` agent's model, configured as `[[strata]]` in the machine config.
-
-use std::collections::BTreeSet;
+//! Local Strata servers that serve a `pi` agent's model, configured as `[strata."<model>"]` in the machine config.
 
 use serde::Deserialize;
 
+use crate::daemon::keyed::Keyed;
 use crate::error::{Error, Result};
 
 /// The only harness whose models a Strata server serves.
 pub const PI_HARNESS: &str = "pi";
 
-/// One `[[strata]]` entry: a pi model that a local Strata server serves, and the command that starts the server.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One `[strata."<model>"]` entry: a pi model that a local Strata server serves, and the command that starts the
+/// server.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrataModel {
     /// Full pi model id, `<provider>/<served id>`, such as `llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs`.
     pub model: String,
     /// Argv that starts the server and exits once it is ready.
     pub serve: Vec<String>,
     /// Server root that answers `/v1/models`.
-    #[serde(default = "default_base_url")]
     pub base_url: String,
     /// Seconds `serve` and the server get to serve the model before the launch is refused.
-    #[serde(default = "default_ready_timeout_secs")]
     pub ready_timeout_secs: u64,
     /// Host `MemAvailable`, in GiB, below which egregore refuses to start the server.
-    #[serde(default = "default_min_free_ram_gib")]
     pub min_free_ram_gib: u64,
+}
+
+/// Fields under a `[strata."<model>"]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StrataFields {
+    serve: Vec<String>,
+    #[serde(default = "default_base_url")]
+    base_url: String,
+    #[serde(default = "default_ready_timeout_secs")]
+    ready_timeout_secs: u64,
+    #[serde(default = "default_min_free_ram_gib")]
+    min_free_ram_gib: u64,
+}
+
+impl Keyed for StrataModel {
+    type Fields = StrataFields;
+
+    fn from_keyed(model: String, fields: StrataFields) -> Self {
+        Self {
+            model,
+            serve: fields.serve,
+            base_url: fields.base_url,
+            ready_timeout_secs: fields.ready_timeout_secs,
+            min_free_ram_gib: fields.min_free_ram_gib,
+        }
+    }
 }
 
 /// What a server root answered at `/v1/models`.
@@ -113,20 +136,13 @@ impl StrataModel {
     }
 }
 
-/// Checks every `[[strata]]` entry and that no two name the same model.
+/// Checks every `[strata."<model>"]` entry. TOML itself refuses a model listed twice.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] naming the first entry that is malformed or repeated.
+/// Returns [`Error::Config`] naming the first entry that is malformed.
 pub fn validate_entries(entries: &[StrataModel]) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    for entry in entries {
-        entry.validate()?;
-        if !seen.insert(entry.model.as_str()) {
-            return Err(Error::Config(format!("strata `{}` is listed twice", entry.model)));
-        }
-    }
-    Ok(())
+    entries.iter().try_for_each(StrataModel::validate)
 }
 
 /// Returns the entry whose server serves `model` when `harness` is pi.
@@ -152,12 +168,15 @@ const fn default_min_free_ram_gib() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::DaemonConfig;
+
     use super::{Readiness, ServerAnswer, StrataModel, strata_model_for, validate_entries};
 
     const MODEL: &str = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs";
 
     fn entry() -> StrataModel {
-        toml::from_str(&format!("model = \"{MODEL}\"\nserve = [\"strata\", \"launch\"]\n")).expect("entry")
+        let config = DaemonConfig::parse(&format!("[strata.\"{MODEL}\"]\nserve = [\"strata\", \"launch\"]\n"));
+        config.expect("config").strata.remove(0)
     }
 
     fn ids(names: &[&str]) -> Vec<String> {
@@ -234,6 +253,17 @@ mod tests {
         assert!(refuse(&[StrataModel { base_url: String::new(), ..entry() }]).contains("base_url"));
         assert!(refuse(&[StrataModel { ready_timeout_secs: 0, ..entry() }]).contains("ready_timeout_secs"));
         assert!(refuse(&[StrataModel { min_free_ram_gib: 0, ..entry() }]).contains("min_free_ram_gib"));
-        assert!(refuse(&[entry(), entry()]).contains("listed twice"));
+    }
+
+    #[test]
+    fn a_model_listed_twice_does_not_load() {
+        // Setup
+        let twice = format!("[strata.\"{MODEL}\"]\nserve = [\"a\"]\n[strata.\"{MODEL}\"]\nserve = [\"b\"]\n");
+
+        // Execute
+        let refused = DaemonConfig::parse(&twice).expect_err("duplicate key").to_string();
+
+        // Assert
+        assert!(refused.contains("duplicate key"), "{refused}");
     }
 }
