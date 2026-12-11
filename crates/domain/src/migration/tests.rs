@@ -154,6 +154,52 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
 }
 
 #[test]
+fn an_inline_list_of_each_kind_becomes_keyed_tables() {
+    // Setup
+    let inline = [
+        "projects = [{ repo = \"a/b\", path = \"/r\" }, { repo = \"c/d\", path = \"/s\" }]\n",
+        "harnesses = [{ name = \"claude\", daytime_slots = 1, nighttime_slots = 1 }, \
+         { name = \"pi\", daytime_slots = 0, nighttime_slots = 1 }]\n",
+        "strata = [{ model = \"llama.cpp/q\", serve = [\"s\"] }, { model = \"llama.cpp/r\", serve = [\"t\"] }]\n",
+    ];
+
+    // Execute
+    let migrated: Vec<DaemonConfig> = inline
+        .iter()
+        .map(|text| DaemonConfig::parse(&migrate(ConfigFile::Machine, text).expect(text).text).expect(text))
+        .collect();
+
+    // Assert
+    let projects: Vec<&str> = migrated[0].projects.iter().map(|project| project.repo.as_str()).collect();
+    assert_eq!(projects, ["a/b", "c/d"]);
+    let harnesses: Vec<&str> = migrated[1].harnesses.iter().map(|harness| harness.name.as_str()).collect();
+    assert_eq!(harnesses, ["claude", "pi"]);
+    let strata: Vec<&str> = migrated[2].strata.iter().map(|model| model.model.as_str()).collect();
+    assert_eq!(strata, ["llama.cpp/q", "llama.cpp/r"]);
+}
+
+#[test]
+fn an_inline_list_element_that_is_not_a_table_is_refused() {
+    // Execute
+    let refused = migrate(ConfigFile::Machine, "projects = [\"a/b\"]\n").expect_err("not a table").to_string();
+
+    // Assert
+    assert!(refused.contains("projects holds an element that is not an inline table"), "{refused}");
+}
+
+#[test]
+fn comments_on_the_key_line_move_to_the_table_header() {
+    // Setup
+    let old = "[[projects]]\n# work laptop checkout\nrepo = \"a/b\"  # main\npath = \"/r\"\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    assert_eq!(migration.text, "# work laptop checkout\n[projects.\"a/b\"]  # main\npath = \"/r\"\n");
+}
+
+#[test]
 fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
     // Execute
     let migration = migrate(ConfigFile::Machine, "digest_hour = 6\n").expect("migration");
@@ -224,6 +270,21 @@ fn a_demiurge_on_a_harness_without_default_models_cannot_migrate() {
 
     // Assert
     assert!(refused.contains("selects harness `pi` without models"), "{refused}");
+}
+
+#[test]
+fn a_demiurge_chain_without_a_listed_harness_cannot_migrate() {
+    // Setup
+    let old = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+               [demiurge]\nharness = \"antigravity\"\n\
+               [demiurge.models]\nantigravity = [\"gemini-neon\", \"gemini-flash\"]\n";
+
+    // Execute
+    let refused = migrate(ConfigFile::Machine, old).expect_err("no chain survives").to_string();
+
+    // Assert
+    assert!(refused.contains("(antigravity/gemini-neon, antigravity/gemini-flash)"), "{refused}");
+    assert!(refused.contains("[[role_slots]] entries with role = \"demiurge\""), "{refused}");
 }
 
 #[test]
@@ -346,6 +407,81 @@ fn manifest_paths_on_the_machine_without_a_machine_config_migrate_nothing() {
 
     // Assert
     assert!(refused.contains("no machine config"), "{refused}");
+}
+
+#[test]
+fn moving_paths_out_of_a_role_keeps_its_tables_that_were_already_empty() {
+    // Setup
+    let manifest = "[agents.spec]\ncontext_files = [\"~/AGENTS.md\"]\n\n[agents.spec.pi]\n";
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "" },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: manifest },
+    ];
+
+    // Execute
+    let migrations = super::migrate(&files).expect("migration");
+
+    // Assert
+    let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
+    let spec = &manifest.agents[&Role::Spec];
+    assert!(spec.context_files.is_empty(), "{}", migrations[1].text);
+    assert!(spec.pi.is_some(), "the empty [agents.spec.pi] stays: {}", migrations[1].text);
+    let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
+    assert_eq!(machine.agents[&Role::Spec].context_files, ["~/AGENTS.md"]);
+}
+
+/// Migrates `MANIFEST_WITH_HOME_PATHS` with `machine` as the machine config, expecting a refusal.
+fn refusal_with_machine(machine: &str) -> String {
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS },
+    ];
+    super::migrate(&files).expect_err("refused").to_string()
+}
+
+#[test]
+fn a_machine_antigravity_hooks_that_differs_from_the_moved_one_is_refused() {
+    // Setup
+    let machine = "[agents.implementation.antigravity]\nhooks = \"~/hooks.json\"\n";
+
+    // Execute
+    let refused = refusal_with_machine(machine);
+
+    // Assert
+    assert!(
+        refused.contains(
+            "config.toml: [agents.implementation] antigravity.hooks in the machine config is ~/hooks.json, so \
+             /etc/agy/hooks.json from egregore.toml has nowhere to go"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_machine_path_key_that_is_not_a_list_is_refused() {
+    // Setup
+    let machine = "[agents.spec]\ncontext_files = \"~/.agents/build/AGENTS.md\"\n";
+
+    // Execute
+    let refused = refusal_with_machine(machine);
+
+    // Assert
+    assert!(
+        refused.contains("config.toml: [agents.spec] context_files in the machine config is not a list"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_machine_agents_item_that_is_not_a_table_is_refused() {
+    // Setup
+    let machine = "[agents]\ndemiurge = \"~/.agents/build/AGENTS.md\"\n";
+
+    // Execute
+    let refused = refusal_with_machine(machine);
+
+    // Assert
+    assert!(refused.contains("config.toml: agents.demiurge in the machine config is not a table"), "{refused}");
 }
 
 #[test]

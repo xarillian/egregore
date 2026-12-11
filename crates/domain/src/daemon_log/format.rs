@@ -526,8 +526,8 @@ fn describe_role_without_context(repo: Option<&RepoId>, role: Role) -> String {
     match repo {
         Some(repo) => format!("{role} agents in {repo} get only the baseline: {}", missing_table_notice(role)),
         None => format!(
-            "The {role} gets only the baseline: no project holds the daemon's directory, so no manifest names its \
-             [agents.{role}]."
+            "The {role} gets only the baseline: no project holds the daemon's directory. Add [agents.{role}] to the \
+             machine config."
         ),
     }
 }

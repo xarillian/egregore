@@ -87,6 +87,41 @@ fn migrate_prints_the_changes_and_writes_them_through_the_dotfiles_link_only_wit
 }
 
 #[test]
+fn migrate_with_write_moves_manifest_paths_on_the_machine_into_the_machine_config() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-both").expect("scratch home");
+    let config = home.0.join(".config/egregore/config.toml");
+    let manifest = home.0.join("repo/.agents/egregore.toml");
+    fs::write(&config, OLD_CONFIG).expect("config");
+    fs::create_dir_all(manifest.parent().expect("manifest directory")).expect("manifest directory");
+    fs::write(
+        &manifest,
+        "default_branch = \"main\"\n\n[agents.spec]\nskills = [\"skills/truesight\"]\n\
+         context_files = [\"~/.agents/build/AGENTS.md\"]\n",
+    )
+    .expect("manifest");
+
+    // Execute
+    let written = home.migrate(&["--write", "--manifest", manifest.to_str().expect("utf8 path")]).expect("write");
+
+    // Assert
+    let out = String::from_utf8_lossy(&written.stdout);
+    assert!(written.status.success(), "{out}");
+    let migrated_config = fs::read_to_string(&config).expect("config");
+    let migrated_manifest = fs::read_to_string(&manifest).expect("manifest");
+    assert!(
+        migrated_config.contains("[harnesses.claude]")
+            && migrated_config.contains("[agents.spec]\ncontext_files = [\"~/.agents/build/AGENTS.md\"]"),
+        "{migrated_config}"
+    );
+    assert!(
+        migrated_manifest.contains("[agents.spec]\nskills = [\"skills/truesight\"]\n")
+            && !migrated_manifest.contains("~/.agents/build/AGENTS.md"),
+        "{migrated_manifest}"
+    );
+}
+
+#[test]
 fn a_config_that_cannot_migrate_fails_and_is_left_alone() {
     // Setup
     let home = ScratchHome::new("config-migrate-refused").expect("scratch home");

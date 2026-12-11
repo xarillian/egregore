@@ -126,11 +126,11 @@ pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()
     }
 }
 
-/// Rewrites every removed key or shape in `files`, keeping comments and layout, then checks that each result loads.
-/// Returns one migration per file, in order. Manifest paths on the machine move into the machine config, so it must
-/// be among `files` when a manifest names one. Review and CI repair settings move from the machine config into every
-/// manifest among `files`, so at least one must be there, and `missing` must be empty, when the machine config sets
-/// one to other than its default.
+/// Rewrites every removed key or shape in `files`, keeping the layout and the comments away from the rewritten keys,
+/// then checks that each result loads. Returns one migration per file, in order. Manifest paths on the machine move
+/// into the machine config, so it must be among `files` when a manifest names one. Review and CI repair settings move
+/// from the machine config into every manifest among `files`, so at least one must be there, and `missing` must be
+/// empty, when the machine config sets one to other than its default.
 ///
 /// # Errors
 ///

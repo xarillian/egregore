@@ -1,7 +1,7 @@
 //! Machine config removals: list tables that became keyed tables, `[[routing]]`, and keys that had a second source
 //! or no reader.
 
-use toml_edit::{DocumentMut, Item, Key, Table};
+use toml_edit::{DocumentMut, Item, Key, RawString, Table, Value};
 
 use super::{ConfigFile, Removal, Rewrite, is_array};
 use crate::error::{Error, Result};
@@ -85,21 +85,21 @@ fn key_strata(document: &mut DocumentMut) -> Result<Vec<String>> {
     key_tables(document, "strata", "model")
 }
 
-/// Turns each `[[list]]` entry into a `[list.<key>]` table named by its `key_field`, keeping the entry's place in the
-/// file and the comments above it.
+/// Turns each entry of `list`, written as `[[list]]` tables or as an inline array of inline tables, into a
+/// `[list.<key>]` table named by its `key_field`, keeping the entry's comments. A `[[list]]` entry keeps its place in
+/// the file. Inline entries go to the end of the file, since tables cannot sit among the top-level keys.
 fn key_tables(document: &mut DocumentMut, list: &str, key_field: &str) -> Result<Vec<String>> {
-    let Some(Item::ArrayOfTables(entries)) = document.remove(list) else {
+    let Some(entries) = document.get(list).map(|item| list_entries(item, list)).transpose()?.flatten() else {
         return Ok(Vec::new());
     };
+    document.remove(list);
     let mut keyed = Table::new();
     keyed.set_implicit(true);
     let mut changes = Vec::new();
     for mut entry in entries {
-        let key = entry.remove(key_field).as_ref().and_then(Item::as_str).map(str::to_owned).ok_or_else(|| {
-            Error::Config(format!("a [[{list}]] entry has no {key_field} string, so it cannot become a keyed table"))
-        })?;
+        let key = take_key(&mut entry, list, key_field)?;
         if keyed.contains_key(&key) {
-            return Err(Error::Config(format!("[[{list}]] lists {key_field} = \"{key}\" twice")));
+            return Err(Error::Config(format!("{list} lists {key_field} = \"{key}\" twice")));
         }
         changes.push(format!(
             "Moved the [[{list}]] entry for {key} to [{list}.{}].",
@@ -109,6 +109,57 @@ fn key_tables(document: &mut DocumentMut, list: &str, key_field: &str) -> Result
     }
     document.insert(list, Item::Table(keyed));
     Ok(changes)
+}
+
+/// Returns the entries of `item` as tables, or `None` when `item` is not a list.
+fn list_entries(item: &Item, list: &str) -> Result<Option<Vec<Table>>> {
+    match item {
+        Item::ArrayOfTables(entries) => Ok(Some(entries.iter().cloned().collect())),
+        Item::Value(Value::Array(entries)) => {
+            entries.iter().map(|entry| inline_entry(entry, list)).collect::<Result<Vec<_>>>().map(Some)
+        }
+        Item::None | Item::Value(_) | Item::Table(_) => Ok(None),
+    }
+}
+
+fn inline_entry(entry: &Value, list: &str) -> Result<Table> {
+    entry.as_inline_table().map(|table| table.clone().into_table()).ok_or_else(|| {
+        Error::Config(format!("{list} holds an element that is not an inline table, so it cannot become a keyed table"))
+    })
+}
+
+/// Removes `key_field` from `entry` and returns its string. The comments above the key line move above the table
+/// header, and the comment after the value moves to the end of the header line.
+fn take_key(entry: &mut Table, list: &str, key_field: &str) -> Result<String> {
+    let missing =
+        || Error::Config(format!("a {list} entry has no {key_field} string, so it cannot become a keyed table"));
+    let (key, item) = entry.remove_entry(key_field).ok_or_else(missing)?;
+    let name = item.as_str().map(str::to_owned).ok_or_else(missing)?;
+    let above = comment_lines(key.leaf_decor().prefix());
+    let after = item.as_value().and_then(|value| raw(value.decor().suffix())).filter(|suffix| suffix.contains('#'));
+    let header = entry.decor_mut();
+    if !above.is_empty() {
+        header.set_prefix(format!("{}{above}", raw(header.prefix()).unwrap_or("")));
+    }
+    if let Some(after) = after {
+        header.set_suffix(format!("{}{after}", raw(header.suffix()).unwrap_or("")));
+    }
+    Ok(name)
+}
+
+/// Returns the comment lines of a key's prefix, each without its indent and ending in a newline.
+fn comment_lines(prefix: Option<&RawString>) -> String {
+    raw(prefix)
+        .into_iter()
+        .flat_map(str::lines)
+        .map(str::trim_start)
+        .filter(|line| line.starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+fn raw(decor: Option<&RawString>) -> Option<&str> {
+    decor.and_then(RawString::as_str)
 }
 
 /// Comments out `[[routing]]` at the end of the file. Routing matched issue type, label, and repository, and role

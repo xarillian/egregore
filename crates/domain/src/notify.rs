@@ -6,6 +6,7 @@ use crate::error::{Error, Result};
 
 /// Notification adapters configured under `[notify]` in `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NotifyConfig {
     pub discord: Option<DiscordNotifyConfig>,
     pub herdr: Option<HerdrNotifyConfig>,
@@ -30,6 +31,7 @@ impl NotifyConfig {
 
 /// Discord Bot DM notification configuration (`[notify.discord]`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DiscordNotifyConfig {
     pub user_id: String,
 }
@@ -56,6 +58,7 @@ impl HerdrNotifyAction {
 
 /// Herdr notification configuration (`[notify.herdr]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HerdrNotifyConfig {
     #[serde(default)]
     pub action: HerdrNotifyAction,
