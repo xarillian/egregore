@@ -124,14 +124,16 @@ fn hook_verdict(
     };
 
     let directory = extract_hook_directory(harness, &payload);
+    // Harnesses report the session's current directory, which follows a `cd`, so the project is found above it.
+    let project = project_root(&directory).unwrap_or(&directory);
     let already_sent_back = extract_already_sent_back(harness, &payload);
 
     let verdict = match event {
-        HookEvent::Start => run_start(&directory)?,
+        HookEvent::Start => run_start(project)?,
         HookEvent::Guard => {
             let target = file_arg.map(Path::to_path_buf).or_else(|| extract_hook_target(harness, &payload));
             match target {
-                Some(path) => run_guard(&directory, &path)?,
+                Some(path) => run_guard(project, &directory.join(path))?,
                 None => HookVerdict::Allow,
             }
         }
@@ -157,7 +159,7 @@ fn hook_verdict(
             if already_sent_back {
                 HookVerdict::Allow
             } else {
-                run_stop(&directory)?
+                run_stop(project)?
             }
         }
         HookEvent::Secrets => secrets_verdict(harness, &payload),
@@ -182,12 +184,119 @@ fn secrets_verdict(harness: HarnessKind, payload: &serde_json::Value) -> HookVer
 }
 
 fn enclosing_project(dir: &Path) -> std::result::Result<Option<ProjectConfig>, String> {
-    let Some(root) = dir.ancestors().find(|ancestor| ancestor.join(".agents").join("egregore.toml").is_file()) else {
+    let Some(root) = project_root(dir) else {
         return Ok(None);
     };
     ProjectConfig::load_from_repo(root).map(Some).map_err(|err| format!("cannot read the project manifest: {err}"))
 }
 
+/// Returns the nearest directory at or above `dir` that holds `.agents/egregore.toml`.
+fn project_root(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|ancestor| ancestor.join(".agents").join("egregore.toml").is_file())
+}
+
 fn read_lossily(path: &Path) -> std::io::Result<String> {
     fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
+
+    use super::hook_verdict;
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    /// A git checkout of a project whose agent works in `crates/cli`, removed on drop.
+    struct Project {
+        root: PathBuf,
+    }
+
+    impl Project {
+        fn new(manifest: &str) -> Self {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("egregore-hook-root-{}-{id}", std::process::id()));
+            drop(fs::remove_dir_all(&root));
+            let project = Self { root };
+            project.write(".agents/egregore.toml", manifest);
+            fs::create_dir_all(project.subdirectory()).expect("subdirectory");
+            project.git(&["init", "--quiet"]);
+            project
+        }
+
+        fn write(&self, relative: &str, content: &str) {
+            let path = self.root.join(relative);
+            fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            fs::write(path, content).expect("write");
+        }
+
+        fn subdirectory(&self) -> PathBuf {
+            self.root.join("crates/cli")
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let output = Command::new("git").args(args).current_dir(&self.root).output().expect("git");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        }
+
+        /// Runs `event` the way Claude Code does from an agent that ran `cd crates/cli`.
+        fn hook_from_subdirectory(&self, event: HookEvent, edited: Option<&Path>) -> HookVerdict {
+            let mut payload = serde_json::json!({ "cwd": self.subdirectory() });
+            if let Some(path) = edited {
+                payload["tool_input"] = serde_json::json!({ "file_path": path });
+            }
+            hook_verdict(HarnessKind::Claude, event, Some(payload.to_string()), None, "HEAD").expect("hook runs")
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.root));
+        }
+    }
+
+    #[test]
+    fn start_from_a_subdirectory_points_the_project_at_its_githooks() {
+        // Setup
+        let project = Project::new("");
+        project.write(".githooks/commit-msg", "#!/bin/sh\n");
+
+        // Execute
+        let verdict = project.hook_from_subdirectory(HookEvent::Start, None);
+
+        // Assert
+        assert_eq!(verdict, HookVerdict::Allow);
+        assert_eq!(project.git(&["config", "core.hooksPath"]), ".githooks");
+    }
+
+    #[test]
+    fn guard_from_a_subdirectory_refuses_an_edit_to_a_guardrail_at_the_project_root() {
+        // Setup
+        let project = Project::new("");
+        project.write(".agents/guardrails", "AGENTS.md\n");
+
+        // Execute
+        let verdict = project.hook_from_subdirectory(HookEvent::Guard, Some(&project.root.join("AGENTS.md")));
+
+        // Assert
+        assert!(matches!(verdict, HookVerdict::Refuse(reason) if reason.contains("AGENTS.md is a guardrail file")));
+    }
+
+    #[test]
+    fn stop_from_a_subdirectory_runs_the_projects_verify_cmd() {
+        // Setup
+        let project = Project::new("verify_cmd = [\"false\"]\n");
+        project.write("crates/cli/src/lib.rs", "pub fn changed() {}\n");
+
+        // Execute
+        let verdict = project.hook_from_subdirectory(HookEvent::Stop, None);
+
+        // Assert
+        assert!(matches!(verdict, HookVerdict::Refuse(reason) if reason.starts_with("Checks failed")));
+    }
 }
