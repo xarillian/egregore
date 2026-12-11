@@ -1,8 +1,11 @@
 //! The JSON schemas of the machine config and the project manifest, generated from the types that parse them, and the
 //! lookups and reference text that `egregore config explain` and the documentation read from them.
 
+mod effective;
 #[cfg(test)]
 mod tests;
+
+pub use effective::{Setting, Source, effective, pools};
 
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
@@ -35,6 +38,9 @@ pub struct KeyDoc {
     pub default: Option<String>,
     /// The values an enumerated key accepts, each with its description when it has one.
     pub allowed: Vec<(String, Option<String>)>,
+    /// Whether the key is an `Option` in the type that parses it, so leaving it out means "not set" rather than "the
+    /// default".
+    pub nullable: bool,
 }
 
 /// Returns every key of `file` in schema order, tables before the keys under them.
@@ -153,7 +159,12 @@ fn describe(key: &str, property: &Value) -> KeyDoc {
         kind: kind(inner),
         default: property.get("default").or_else(|| inner.get("default")).map(Value::to_string),
         allowed: allowed(inner),
+        nullable: !std::ptr::eq(inner, property) || allows_null(property),
     }
+}
+
+fn allows_null(schema: &Value) -> bool {
+    schema.get("type").and_then(Value::as_array).is_some_and(|names| names.contains(&Value::from("null")))
 }
 
 fn kind(schema: &Value) -> String {
@@ -222,7 +233,7 @@ fn allowed(schema: &Value) -> Vec<(String, Option<String>)> {
 }
 
 /// Splits a dotted key into its segments, keeping a quoted segment such as `"acme/app"` whole.
-fn segments(dotted: &str) -> Vec<String> {
+pub(crate) fn segments(dotted: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
