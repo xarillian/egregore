@@ -4,7 +4,6 @@ use serde::Deserialize;
 
 use crate::daemon::effect::EffectKey;
 use crate::error::{Error, Result};
-use crate::labels::Priority;
 use crate::ports::TerminalInfo;
 
 /// Fixed terminal name for the long-lived demiurge agent.
@@ -18,9 +17,6 @@ pub const DEMIURGE_ROLE_LABEL: &str = "egregore.role";
 
 /// Terminal label value marking the demiurge role.
 pub const DEMIURGE_ROLE_VALUE: &str = "demiurge";
-
-/// Default wait window in minutes before spec hand-over proceeds without a demiurge review.
-pub const DEFAULT_SPEC_REVIEW_MINUTES: u64 = 15;
 
 /// Default interval in minutes between demiurge factory watch passes.
 pub const DEFAULT_WATCH_MINUTES: u64 = 15;
@@ -46,38 +42,23 @@ pub struct DemiurgeModelCandidate {
 pub struct DemiurgeConfig {
     #[serde(default)]
     pub effort: String,
-    #[serde(default = "default_review_passes")]
-    pub review_passes: Vec<String>,
-    #[serde(default = "default_thorough_priorities")]
-    pub thorough_priorities: Vec<String>,
-    #[serde(default = "default_spec_review_minutes")]
-    pub spec_review_minutes: u64,
     #[serde(default = "default_watch_minutes")]
     pub watch_minutes: u64,
 }
 
 impl Default for DemiurgeConfig {
     fn default() -> Self {
-        Self {
-            effort: String::new(),
-            review_passes: default_review_passes(),
-            thorough_priorities: default_thorough_priorities(),
-            spec_review_minutes: DEFAULT_SPEC_REVIEW_MINUTES,
-            watch_minutes: DEFAULT_WATCH_MINUTES,
-        }
+        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES }
     }
 }
 
 impl DemiurgeConfig {
-    /// Validates that the demiurge's intervals are positive.
+    /// Validates that the demiurge's watch interval is positive.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if `spec_review_minutes` or `watch_minutes` is zero.
+    /// Returns [`Error::Config`] if `watch_minutes` is zero.
     pub fn validate_bounds(&self) -> Result<()> {
-        if self.spec_review_minutes == 0 {
-            return Err(Error::Config("demiurge.spec_review_minutes must be greater than zero".to_owned()));
-        }
         if self.watch_minutes == 0 {
             return Err(Error::Config("demiurge.watch_minutes must be greater than zero".to_owned()));
         }
@@ -97,40 +78,6 @@ impl DemiurgeConfig {
             })
             .collect()
     }
-
-    /// Returns the review slash commands for an implementing prompt, swapping `/code-review` level to `xhigh` when
-    /// `priority` or any label in `labels` matches `thorough_priorities`.
-    #[must_use]
-    pub fn effective_review_passes(&self, priority: Priority, labels: &[String]) -> Vec<String> {
-        let thorough = self.is_thorough(priority, labels);
-        if !thorough {
-            return self.review_passes.clone();
-        }
-        self.review_passes.iter().map(|pass| upgrade_review_pass(pass)).collect()
-    }
-
-    fn is_thorough(&self, priority: Priority, labels: &[String]) -> bool {
-        let prio_name = priority.name();
-        self.thorough_priorities.iter().any(|target| {
-            let trimmed = target.trim();
-            !trimmed.is_empty()
-                && (prio_name.is_some_and(|p| p.eq_ignore_ascii_case(trimmed))
-                    || labels.iter().any(|l| l.eq_ignore_ascii_case(trimmed)))
-        })
-    }
-}
-
-fn upgrade_review_pass(pass: &str) -> String {
-    let tokens: Vec<&str> = pass.split_whitespace().collect();
-    match tokens.as_slice() {
-        [cmd] if *cmd == "/code-review" => "/code-review xhigh".to_owned(),
-        [cmd, level] if *cmd == "/code-review" || is_review_level(level) => format!("{cmd} xhigh"),
-        _ => pass.to_owned(),
-    }
-}
-
-fn is_review_level(token: &str) -> bool {
-    matches!(token.to_ascii_lowercase().as_str(), "low" | "medium" | "high" | "xhigh" | "max")
 }
 
 /// Returns whether `terminal` is the factory's demiurge terminal.
@@ -170,18 +117,6 @@ pub fn due_watch(launched_at: u64, now: u64, watch_minutes: u64) -> Option<u64> 
     (watch > 0).then_some(watch)
 }
 
-fn default_review_passes() -> Vec<String> {
-    vec!["/simplify".to_owned(), "/code-review medium".to_owned()]
-}
-
-fn default_thorough_priorities() -> Vec<String> {
-    vec!["p0".to_owned()]
-}
-
-const fn default_spec_review_minutes() -> u64 {
-    DEFAULT_SPEC_REVIEW_MINUTES
-}
-
 const fn default_watch_minutes() -> u64 {
     DEFAULT_WATCH_MINUTES
 }
@@ -191,7 +126,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use crate::labels::Priority;
     use crate::ports::{TerminalActivity, TerminalInfo};
 
     use super::{
@@ -225,10 +159,6 @@ mod tests {
         assert_ne!(watch_key("t-demiurge", 1_000, 1), watch_key("t-demiurge", 2_000, 1));
     }
 
-    fn parse(raw: &str) -> DemiurgeConfig {
-        toml::from_str(raw).expect("valid demiurge config")
-    }
-
     #[test]
     fn the_default_chain_starts_on_antigravity_and_falls_back_to_claude() {
         // Execute
@@ -247,23 +177,6 @@ mod tests {
 
         // Assert
         assert!(refused.contains("unknown field `harness`"), "{refused}");
-    }
-
-    #[test]
-    fn effective_review_passes_swaps_level_to_xhigh_for_thorough_priorities() {
-        let cfg = parse("");
-        assert_eq!(
-            cfg.effective_review_passes(Priority::P1, &[]),
-            vec!["/simplify".to_owned(), "/code-review medium".to_owned()]
-        );
-        assert_eq!(
-            cfg.effective_review_passes(Priority::P0, &[]),
-            vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()]
-        );
-        assert_eq!(
-            cfg.effective_review_passes(Priority::Unset, &["p0".to_owned()]),
-            vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()]
-        );
     }
 
     #[test]

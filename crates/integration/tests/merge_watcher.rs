@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{CiConfig, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::FINGERPRINT_LABEL;
 use egregore_domain::fingerprint::Fingerprint;
@@ -136,7 +136,7 @@ impl Factory {
 
     fn pass<F: CodeForge + IssueTracker>(&self, forge: &F, ledger: &SqliteLedger) -> TestResult {
         let config = DaemonConfig::parse(&format!(
-            "max_ci_repair_attempts = 1\n\n[projects.\"acme/app\"]\npath = \"{}\"\n\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
              [harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
              default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
             self.repo.path.display()
@@ -144,7 +144,10 @@ impl Factory {
         let projects = [ProjectHandle {
             repo: RepoId::parse("acme/app")?,
             path: self.repo.path.clone(),
-            config: ProjectConfig::load_from_repo(&self.repo.path)?,
+            config: ProjectConfig {
+                ci: CiConfig { max_repair_attempts: 1, ..CiConfig::default() },
+                ..ProjectConfig::load_from_repo(&self.repo.path)?
+            },
             tracker: forge,
             forge,
         }];

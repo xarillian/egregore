@@ -4,7 +4,7 @@ use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::{EffectKey, SPEC_REVIEW_REQUEST};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueId, LedgerStore, RepoId, SpecReviewOutcome};
-use egregore_engine::spec::pending_spec_reviews;
+use egregore_engine::spec::{SpecReviewProject, pending_spec_reviews};
 use egregore_ledger::SqliteLedger;
 
 const WINDOW_MINUTES: u64 = 30;
@@ -19,8 +19,12 @@ fn request_review(ledger: &SqliteLedger, issue: u64, episode: u64, at: u64) -> R
 }
 
 fn waiting(ledger: &SqliteLedger, now: u64) -> Result<Vec<(IssueId, u64)>> {
-    let projects = [(RepoId::parse("acme/app")?, TrackerKind::GitHub)];
-    Ok(pending_spec_reviews(ledger, &projects, WINDOW_MINUTES, now)?
+    let projects = [SpecReviewProject {
+        repo: RepoId::parse("acme/app")?,
+        tracker: TrackerKind::GitHub,
+        window_minutes: WINDOW_MINUTES,
+    }];
+    Ok(pending_spec_reviews(ledger, &projects, now)?
         .iter()
         .map(|review| (review.issue.clone(), review.closes_at_epoch_secs))
         .collect())

@@ -3,7 +3,7 @@ mod support;
 use std::time::Duration;
 
 use egregore_domain::config::LinearStates;
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{CiConfig, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::fingerprint::{Fingerprint, with_marker};
 use egregore_domain::ports::{
@@ -172,9 +172,6 @@ esac
 
     let daemon_cfg = DaemonConfig::parse(&format!(
         r#"
-ci_repair_delay_minutes = 10
-max_ci_repair_attempts = 1
-
 [projects."xarillian/app"]
 path = "{}"
 
@@ -195,10 +192,11 @@ default_effort = "high"
         format!("{}/graphql", github_server.base_url),
         "tok",
     );
+    let manifest = ProjectConfig::load_from_repo(&work_repo.path).expect("cfg");
     let projects = [ProjectHandle {
         repo: repo_id,
         path: work_repo.path.clone(),
-        config: ProjectConfig::load_from_repo(&work_repo.path).expect("cfg"),
+        config: ProjectConfig { ci: CiConfig { max_repair_attempts: 1, ..CiConfig::default() }, ..manifest },
         tracker: &adapter,
         forge: &adapter,
     }];

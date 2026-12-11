@@ -474,6 +474,8 @@ mod tests {
             failed_runs: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,

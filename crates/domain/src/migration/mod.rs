@@ -5,9 +5,12 @@ mod agents;
 mod demiurge;
 mod machine;
 mod manifest;
+mod settings;
 
 #[cfg(test)]
 mod tests;
+
+use std::path::PathBuf;
 
 use toml_edit::DocumentMut;
 
@@ -40,11 +43,20 @@ enum Rewrite {
     InPlace(fn(&mut DocumentMut) -> Result<Vec<String>>),
     /// Takes entries out of a manifest for the machine config to receive.
     ToMachine(fn(&mut DocumentMut, &mut Vec<agents::MovedPath>) -> Result<Vec<String>>),
+    /// Takes keys out of the machine config for every manifest to receive.
+    ToManifests(fn(&mut DocumentMut, &mut Vec<settings::MovedSetting>) -> Result<Vec<String>>),
+}
+
+/// What rewrites took out of one file for the others to receive.
+#[derive(Default)]
+struct Carried {
+    paths: Vec<agents::MovedPath>,
+    settings: Vec<settings::MovedSetting>,
 }
 
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the demiurge rewrite reads
 /// `[harnesses.<name>]`.
-const REMOVALS: [Removal; 10] = [
+const REMOVALS: [Removal; 11] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -52,6 +64,7 @@ const REMOVALS: [Removal; 10] = [
     machine::DIGEST_HOUR,
     machine::WORKTREE_BASE_DIR,
     demiurge::HARNESS_AND_MODELS,
+    settings::PROJECT_SETTINGS,
     manifest::TRACKER_PROJECT,
     manifest::TRACKER_ASSIGNEE,
     agents::MACHINE_PATHS,
@@ -75,6 +88,21 @@ pub struct Migration {
     pub changes: Vec<String>,
 }
 
+/// Returns the checkout path of each project a machine config lists, whether it keys `[projects]` by repository or
+/// still lists `[[projects]]`, so `egregore config migrate` finds their manifests before it migrates the file.
+#[must_use]
+pub fn listed_project_paths(machine_text: &str) -> Vec<PathBuf> {
+    let Ok(table) = toml::from_str::<toml::Table>(machine_text) else {
+        return Vec::new();
+    };
+    let entries: Vec<&toml::Value> = match table.get("projects") {
+        Some(toml::Value::Array(entries)) => entries.iter().collect(),
+        Some(toml::Value::Table(entries)) => entries.values().collect(),
+        _ => Vec::new(),
+    };
+    entries.into_iter().filter_map(|entry| entry.get("path")?.as_str()).map(PathBuf::from).collect()
+}
+
 /// Refuses a parsed `file` that still has a removed key or shape, naming its replacement and `egregore config migrate`.
 ///
 /// # Errors
@@ -91,30 +119,41 @@ pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()
 
 /// Rewrites every removed key or shape in `files`, keeping comments and layout, then checks that each result loads.
 /// Returns one migration per file, in order. Manifest paths on the machine move into the machine config, so it must
-/// be among `files` when a manifest names one.
+/// be among `files` when a manifest names one. Review and CI repair settings move from the machine config into every
+/// manifest among `files`, so at least one must be there when the machine config sets one to other than its default.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`], naming the file, when a file is not TOML, when a rewrite cannot carry a value over, or
 /// when a rewritten file still fails to load. A failure in one file migrates none, since values may move between them.
 pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
-    let mut moved = Vec::new();
+    let mut carried = Carried::default();
     let mut migrations = files
         .iter()
         .map(|config| {
-            let mut moved_here = Vec::new();
-            let migration = rewrite_one(config.file, config.text, &mut moved_here).map_err(|err| named(config, err))?;
-            moved.extend(moved_here.into_iter().map(|path| path.from(config.name)));
+            let mut here = Carried::default();
+            let migration = rewrite_one(config.file, config.text, &mut here).map_err(|err| named(config, err))?;
+            carried.paths.extend(here.paths.into_iter().map(|path| path.from(config.name)));
+            carried.settings.extend(here.settings.into_iter().map(|setting| setting.from(config.name)));
             Ok(migration)
         })
         .collect::<Result<Vec<(DocumentMut, Vec<String>)>>>()?;
-    if !moved.is_empty() {
-        let machine = files
-            .iter()
-            .position(|config| config.file == ConfigFile::Machine)
-            .ok_or_else(|| Error::Config(agents::NO_MACHINE_CONFIG.to_owned()))?;
+    let receivers = |file: ConfigFile| files.iter().enumerate().filter(move |(_, config)| config.file == file);
+    if !carried.paths.is_empty() {
+        let (machine, config) =
+            receivers(ConfigFile::Machine).next().ok_or_else(|| Error::Config(agents::NO_MACHINE_CONFIG.to_owned()))?;
         let (document, changes) = &mut migrations[machine];
-        changes.extend(agents::receive(document, &moved).map_err(|err| named(&files[machine], err))?);
+        changes.extend(agents::receive(document, &carried.paths).map_err(|err| named(config, err))?);
+    }
+    if !carried.settings.is_empty() {
+        let manifests: Vec<_> = receivers(ConfigFile::Manifest).collect();
+        if manifests.is_empty() {
+            return Err(Error::Config(settings::no_manifest(&carried.settings)));
+        }
+        for (manifest, config) in manifests {
+            let (document, changes) = &mut migrations[manifest];
+            changes.extend(settings::receive(document, &carried.settings).map_err(|err| named(config, err))?);
+        }
     }
     files
         .iter()
@@ -127,7 +166,7 @@ pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
         .collect()
 }
 
-fn rewrite_one(file: ConfigFile, text: &str, moved: &mut Vec<agents::MovedPath>) -> Result<(DocumentMut, Vec<String>)> {
+fn rewrite_one(file: ConfigFile, text: &str, carried: &mut Carried) -> Result<(DocumentMut, Vec<String>)> {
     let mut document: DocumentMut =
         text.parse().map_err(|err| Error::Config(format!("cannot migrate a file that is not TOML: {err}")))?;
     let mut changes = Vec::new();
@@ -135,7 +174,8 @@ fn rewrite_one(file: ConfigFile, text: &str, moved: &mut Vec<agents::MovedPath>)
         if (removal.found)(&parsed(&document)?).is_some() {
             changes.extend(match removal.rewrite {
                 Rewrite::InPlace(rewrite) => rewrite(&mut document)?,
-                Rewrite::ToMachine(rewrite) => rewrite(&mut document, moved)?,
+                Rewrite::ToMachine(rewrite) => rewrite(&mut document, &mut carried.paths)?,
+                Rewrite::ToManifests(rewrite) => rewrite(&mut document, &mut carried.settings)?,
             });
         }
     }
@@ -151,7 +191,7 @@ fn removals(file: ConfigFile) -> impl Iterator<Item = &'static Removal> {
     REMOVALS.iter().filter(move |removal| removal.file == file)
 }
 
-fn parsed(document: &DocumentMut) -> Result<toml::Table> {
+pub(super) fn parsed(document: &DocumentMut) -> Result<toml::Table> {
     toml::from_str(&document.to_string()).map_err(|err| Error::Config(format!("a rewrite left invalid TOML: {err}")))
 }
 

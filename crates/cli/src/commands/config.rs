@@ -9,14 +9,14 @@ use clap::{Args, Subcommand};
 
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::migration::{ConfigFile, ConfigText, Migration, migrate};
+use egregore_domain::migration::{ConfigFile, ConfigText, Migration, listed_project_paths, migrate};
 use egregore_runtime::git::checkout_root;
 use egregore_runtime::write_through_links;
 
 #[derive(Subcommand)]
 pub(crate) enum ConfigAction {
-    /// Rewrite removed or reshaped keys in the machine config and this checkout's project manifest. Prints the
-    /// changes, and writes them only with `--write`.
+    /// Rewrite removed or reshaped keys in the machine config, this checkout's project manifest, and the manifest of
+    /// each project the machine config lists. Prints the changes, and writes them only with `--write`.
     Migrate(MigrateArgs),
 }
 
@@ -72,8 +72,9 @@ fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns the machine config and the project manifest that exist, each named on the command line or found where it
-/// usually lives.
+/// Returns the machine config, the project manifest named on the command line or found in the current checkout, and
+/// the manifest of each project the machine config lists, each once. Every listed project gets its manifest migrated,
+/// since review and CI repair settings move from the machine config into each one.
 fn files_to_migrate(args: &MigrateArgs) -> Result<Vec<(ConfigFile, PathBuf)>> {
     let machine = match &args.config {
         Some(path) => Some(path.clone()),
@@ -83,9 +84,25 @@ fn files_to_migrate(args: &MigrateArgs) -> Result<Vec<(ConfigFile, PathBuf)>> {
         Some(path) => Some(path.clone()),
         None => checkout_manifest()?,
     };
+    let listed = match &machine {
+        Some(path) => listed_project_paths(&read(path)?)
+            .into_iter()
+            .map(|project| project.join(".agents").join("egregore.toml"))
+            .filter(|path| path.is_file())
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut seen = Vec::new();
     let files: Vec<(ConfigFile, PathBuf)> = [(ConfigFile::Machine, machine), (ConfigFile::Manifest, manifest)]
         .into_iter()
         .filter_map(|(file, path)| path.map(|path| (file, path)))
+        .chain(listed.into_iter().map(|path| (ConfigFile::Manifest, path)))
+        .filter(|(_, path)| {
+            let real = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let new = !seen.contains(&real);
+            seen.push(real);
+            new
+        })
         .collect();
     if files.is_empty() {
         return Err(Error::Config(

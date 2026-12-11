@@ -422,6 +422,16 @@ impl<'a> WorldView<'a> {
         self.snapshot.projects.iter().any(|project| &project.repo == repo && project.spec_enabled)
     }
 
+    /// Returns how many minutes a spec hand-over in `repo` waits for the demiurge's review.
+    #[must_use]
+    pub fn spec_review_minutes(&self, repo: &RepoId) -> u64 {
+        self.snapshot
+            .projects
+            .iter()
+            .find(|project| &project.repo == repo)
+            .map_or(crate::config::DEFAULT_SPEC_REVIEW_MINUTES, |project| project.spec_review_minutes)
+    }
+
     /// Returns the claim episode whose submitted spec still waits for an implementing agent on `(repo, issue_id)`.
     #[must_use]
     pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {

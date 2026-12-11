@@ -2,8 +2,8 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use super::{
-    AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback, MergeMethod, ProbabilityFloor,
-    ProjectConfig, SnagTarget, SpecConfig, SpecDestination, TrackerKind,
+    AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback, MergeMethod,
+    ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, SpecDestination, TrackerKind,
 };
 use crate::error::Error;
 use crate::pickup::PickupFilter;
@@ -237,7 +237,7 @@ fn the_spec_stage_stays_off_unless_the_manifest_enables_it() {
     assert_eq!(ProjectConfig::parse("").expect("no table").spec, SpecConfig::default());
     assert_eq!(ProjectConfig::parse("[spec]").expect("empty table").spec, SpecConfig::default());
     let enabled = ProjectConfig::parse("[spec]\nenabled = true").expect("enabled").spec;
-    assert_eq!(enabled, SpecConfig { enabled: true, destination: SpecDestination::Issue });
+    assert_eq!(enabled, SpecConfig { enabled: true, ..SpecConfig::default() });
     assert!(ProjectConfig::parse("[spec]\nmodel = \"opus\"").is_err(), "[spec] carries no model settings");
 }
 
@@ -431,4 +431,35 @@ fn linear_states_accept_nested_table_and_reject_duplicate_flat_and_nested_keys()
         "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nready_state = \"A\"\n[tracker.states]\nready = \"B\"\n",
     );
     assert!(conflict.is_err());
+}
+
+#[test]
+fn review_passes_spec_review_minutes_and_ci_repair_take_defaults_and_manifest_values() {
+    // Setup
+    let set = "[review]\npasses = [\"/simplify\"]\nthorough_priorities = [\"p1\"]\n\
+               [spec]\nreview_minutes = 30\n\
+               [ci]\nrepair_delay_minutes = 5\nmax_repair_attempts = 4\n";
+
+    // Execute
+    let defaults = ProjectConfig::parse("").expect("empty manifest");
+    let configured = ProjectConfig::parse(set).expect("manifest");
+
+    // Assert
+    assert_eq!(defaults.review.passes, ["/simplify", "/code-review medium"]);
+    assert_eq!(defaults.review.thorough_priorities, ["p0"]);
+    assert_eq!(defaults.spec.review_minutes, 15);
+    assert_eq!(defaults.ci, CiConfig { repair_delay_minutes: 10, max_repair_attempts: 2 });
+    assert_eq!(configured.review.passes, ["/simplify"]);
+    assert_eq!(configured.review.thorough_priorities, ["p1"]);
+    assert_eq!(configured.spec.review_minutes, 30);
+    assert_eq!(configured.ci, CiConfig { repair_delay_minutes: 5, max_repair_attempts: 4 });
+}
+
+#[test]
+fn a_zero_spec_review_wait_is_refused() {
+    // Execute
+    let refused = ProjectConfig::parse("[spec]\nreview_minutes = 0\n").expect_err("zero").to_string();
+
+    // Assert
+    assert!(refused.contains("spec.review_minutes"), "{refused}");
 }

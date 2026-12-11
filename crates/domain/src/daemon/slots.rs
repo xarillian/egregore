@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
 use crate::daemon::roles::{PoolEntry, Role};
 use crate::daemon::world::MODEL_LABEL;
-use crate::daemon::world::{HARNESS_LABEL, REPO_LABEL, STAGE_LABEL, WorldView};
+use crate::daemon::world::{HARNESS_LABEL, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, DaemonConfig, WaitReason, full_project_limit, harness_hold};
 use crate::demiurge::is_demiurge_terminal;
 use crate::fingerprint::Fingerprint;
@@ -292,14 +292,14 @@ pub fn waiting_on(world: &WorldView<'_>, terminal: &TerminalInfo) -> Option<Wait
     let branch = &innermost_checkout(&terminal.cwd, &checkouts)?.branch;
     let project = world.snapshot.projects.iter().find(|project| project.repo == repo)?;
     let pr = project.open_prs.as_ref()?.iter().find(|pr| &pr.head_ref == branch)?;
-    Some(classify(world, &repo, pr))
+    Some(classify(world, project, pr))
 }
 
-fn classify(world: &WorldView<'_>, repo: &RepoId, pr: &OpenPullRequest) -> WaitingOn {
+fn classify(world: &WorldView<'_>, project: &ProjectWorld, pr: &OpenPullRequest) -> WaitingOn {
     match &pr.ci {
         HeadCi::Unfinished => WaitingOn::Ci,
         HeadCi::Failed(_)
-            if world.ci_repair_attempts(repo, pr.number, &pr.head_sha) < world.config.max_ci_repair_attempts =>
+            if world.ci_repair_attempts(&project.repo, pr.number, &pr.head_sha) < project.ci.max_repair_attempts =>
         {
             WaitingOn::Ci
         }
@@ -421,7 +421,7 @@ mod tests {
 
     fn config(slots: usize) -> DaemonConfig {
         DaemonConfig::parse(&format!(
-            "max_ci_repair_attempts = 2\n\n[harnesses.claude]\ndaytime_slots = {slots}\n\
+            "\n[harnesses.claude]\ndaytime_slots = {slots}\n\
              nighttime_slots = {slots}\n"
         ))
         .expect("config")
@@ -495,6 +495,8 @@ mod tests {
             let project = ProjectWorld {
                 repo: green(),
                 spec_enabled: false,
+                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+                ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 auto_merge: AutoMergeMode::Off,
                 default_branch: "main".to_owned(),
