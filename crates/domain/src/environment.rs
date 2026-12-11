@@ -118,7 +118,7 @@ fn layered_option<T: Clone>(machine: Option<&T>, manifest: Option<&T>, both: imp
 /// Returns whether `raw` names a path on the machine, under the home directory or from the root, rather than a path
 /// in the repository.
 #[must_use]
-pub fn is_machine_path(raw: &str) -> bool {
+pub(crate) fn is_machine_path(raw: &str) -> bool {
     raw.starts_with("~/") || raw.starts_with('/')
 }
 
@@ -128,7 +128,7 @@ pub fn is_machine_path(raw: &str) -> bool {
 /// # Errors
 ///
 /// Returns [`Error::Config`] naming the role, the key, and the path.
-pub fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
+pub(crate) fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
     for (role, declared) in agents {
         if let Some(path) = declared.declared_paths().find(|path| !is_machine_path(path.raw)) {
             return Err(Error::Config(format!(
