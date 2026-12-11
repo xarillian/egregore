@@ -1,5 +1,6 @@
 //! Configuration, model fallback chain, and terminal identification for the demiurge agent.
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::daemon::effect::EffectKey;
@@ -37,11 +38,13 @@ pub struct DemiurgeModelCandidate {
 
 /// Machine-level configuration for `[demiurge]` in `~/.config/egregore/config.toml`. The demiurge's harness and
 /// model come from `[[role_slots]]` entries with `role = "demiurge"`, or from [`DemiurgeConfig::default_chain`].
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DemiurgeConfig {
+    /// Reasoning effort the demiurge runs at. A `demiurge` role pool entry takes no effort of its own.
     #[serde(default)]
     pub effort: String,
+    /// Minutes between the daemon's watch prompts to the demiurge.
     #[serde(default = "default_watch_minutes")]
     pub watch_minutes: u64,
 }

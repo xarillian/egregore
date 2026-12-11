@@ -22,6 +22,7 @@ pub mod migration;
 pub mod notify;
 pub mod pickup;
 pub mod ports;
+pub mod schema;
 pub mod secret_guard;
 pub mod secrets;
 pub mod servitor;

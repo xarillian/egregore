@@ -6,6 +6,7 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::daemon::keyed::{Keyed, keyed};
@@ -41,11 +42,13 @@ pub mod world;
 pub mod implementing_agent;
 
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleConfig {
+    /// Local hour (0 to 23) when the daytime window opens and harnesses switch to their daytime slots.
     #[serde(default = "default_daytime_start")]
     pub daytime_start_hour: u8,
+    /// Local hour (0 to 23) when the daytime window closes. An end before the start wraps past midnight.
     #[serde(default = "default_daytime_end")]
     pub daytime_end_hour: u8,
 }
@@ -83,10 +86,12 @@ pub struct ProjectEntry {
 }
 
 /// Fields under a `[projects."<owner>/<repo>"]` table.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectFields {
+    /// Path to the repository's main checkout on this machine.
     path: PathBuf,
+    /// Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them.
     max_concurrent: Option<NonZeroUsize>,
 }
 
@@ -111,15 +116,20 @@ pub struct HarnessPoolEntry {
 }
 
 /// Fields under a `[harnesses.<name>]` table.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessFields {
+    /// Agents of this harness that may run at once during the daytime window.
     daytime_slots: usize,
+    /// Agents of this harness that may run at once outside the daytime window.
     nighttime_slots: usize,
+    /// Model a role pool entry on this harness runs when it names none.
     #[serde(default)]
     default_model: String,
+    /// Reasoning effort a role pool entry on this harness runs at when it names none.
     #[serde(default)]
     default_effort: String,
+    /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
     #[serde(default = "default_stall_minutes")]
     stall_minutes: u64,
 }
@@ -148,13 +158,17 @@ impl HarnessPoolEntry {
 }
 
 /// Morning digest delivery settings configured under `[digest]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DigestConfig {
+    /// Sends the morning digest email.
     #[serde(default = "default_digest_enabled")]
     pub enabled: bool,
+    /// Local hour (0 to 23) the digest goes out.
     pub hour: Option<u8>,
+    /// Address the digest goes to.
     pub to: Option<String>,
+    /// Address the digest comes from.
     pub from: Option<String>,
 }
 
@@ -165,11 +179,14 @@ impl Default for DigestConfig {
 }
 
 /// GitHub App authentication settings configured under `[github_app]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GitHubAppConfig {
+    /// ID of the GitHub App that agents act as when the machine runs as the servitor.
     pub app_id: u64,
+    /// ID of the App's installation on the repositories egregore manages.
     pub installation_id: u64,
+    /// Path to the App's private key file. A leading `~/` expands to the home directory.
     pub private_key_path: PathBuf,
 }
 
@@ -213,7 +230,7 @@ impl GitHubAppConfig {
 /// Who agents and the daemon act as on forges and trackers, set by `identity` in the machine configuration.
 ///
 /// One machine may run agents as the operator (at work, say) while another runs them as Egregore's own accounts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Identity {
     /// The operator's own logins: `gh`'s token or `GH_TOKEN`, a personal `LINEAR_API_KEY`, and `GITLAB_TOKEN`.
@@ -223,35 +240,49 @@ pub enum Identity {
 }
 
 /// Daemon configuration parsed from `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
-    /// Projects in file order.
+    /// Repositories that `egregore run` manages, one table per `owner/repo`.
     #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, ProjectFields>")]
     pub projects: Vec<ProjectEntry>,
-    /// Harnesses in file order, which is the order of a role's implicit pool.
+    /// Harnesses on this machine, one table per harness name. Their order is the order of a role pool that has no
+    /// `[[role_slots]]` entries.
     #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, HarnessFields>")]
     pub harnesses: Vec<HarnessPoolEntry>,
-    /// Slot pools per role. A role without entries draws from the harness pools.
+    /// Ordered pools of harness, model, and effort for each role. A role without entries draws from the harnesses.
     #[serde(default)]
     pub role_slots: Vec<RoleSlotEntry>,
+    /// The daytime window, in which harnesses use their daytime slots.
     #[serde(default)]
     pub schedule: ScheduleConfig,
+    /// Seconds between daemon passes.
     #[serde(default = "default_poll_interval_secs")]
     pub poll_interval_secs: u64,
+    /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
+    /// The morning digest email.
     #[serde(default)]
     pub digest: DigestConfig,
+    /// Local decision models for triage.
     pub decision: Option<DecisionConfig>,
+    /// Turns the demiurge on and sets its effort and watch interval.
     pub demiurge: Option<DemiurgeConfig>,
+    /// Where the maintainer hears about pending decisions.
     pub notify: Option<NotifyConfig>,
+    /// The GitHub App that agents act as when the machine runs as the servitor.
     pub github_app: Option<GitHubAppConfig>,
-    /// Who agents and the daemon act as. Read it through [`DaemonConfig::identity`], which supplies the default.
+    /// Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as
+    /// `servitor` and any other machine as `operator`.
+    // Read it through [`DaemonConfig::identity`], which supplies the default.
     #[serde(rename = "identity")]
     pub identity_setting: Option<Identity>,
     /// Local Strata servers that egregore starts before a pi agent runs on their model.
     #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, crate::strata::StrataFields>")]
     pub strata: Vec<StrataModel>,
     /// Paths and servers on this machine that each role receives in every project, under the manifest's tables.
     #[serde(default)]

@@ -1,6 +1,8 @@
 //! Project manifest (`.agents/egregore.toml`) configuration types and parsing.
 
 mod parse;
+
+pub(crate) use parse::manifest_schema;
 mod review_passes;
 
 #[cfg(test)]
@@ -10,6 +12,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::environment::AgentsConfig;
@@ -44,7 +47,7 @@ use parse::default_size_exclude;
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
 
 /// Validated probability floor in the half-open interval `(0.0, 1.0]`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema, Serialize)]
 #[serde(try_from = "f64", into = "f64")]
 pub struct ProbabilityFloor(f64);
 
@@ -90,7 +93,7 @@ impl Default for ProbabilityFloor {
 
 /// `[review].auto_merge`: how the daemon merges a project's passing pull requests, or `Off` to leave merging to the
 /// maintainer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AutoMergeMode {
     #[default]
@@ -134,7 +137,7 @@ impl MergeMethod {
 }
 
 /// Code forge backend configured for a repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ForgeKind {
     #[default]
@@ -194,7 +197,7 @@ impl ForgeConfig {
 }
 
 /// Issue tracker backend configured for a repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackerKind {
     #[default]
@@ -310,7 +313,7 @@ impl TrackerConfig {
 }
 
 /// Model classifier backend configured for issue and review triage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ClassifierBackendKind {
     #[default]
@@ -426,7 +429,7 @@ pub struct LintConfig {
 }
 
 /// Model that judges a project's lints when its own decision model cannot be built or fails a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LintFallback {
     /// Leaves the lints unable to run.
@@ -464,7 +467,7 @@ impl Default for TriageConfig {
 }
 
 /// What issue triage does to an issue it fails, from `[triage] on_fail`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TriageOnFail {
     /// Moves the issue back to the maintainer and comments the reasons.

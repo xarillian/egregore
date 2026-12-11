@@ -2,6 +2,7 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::environment::AgentsConfig;
@@ -12,126 +13,211 @@ use crate::ports::RepoId;
 
 use super::*;
 
-#[derive(Debug, Deserialize)]
+/// The manifest's schema, generated from the type that parses it.
+pub(crate) fn manifest_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    generator.root_schema_for::<RawProjectConfig>()
+}
+
+/// A repository's project manifest, `.agents/egregore.toml`.
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawProjectConfig {
+    /// Branch that pull requests target and agents branch from.
+    #[schemars(extend("default" = DEFAULT_BRANCH))]
     default_branch: Option<String>,
+    /// Command an agent runs to verify its change before it stops.
+    #[schemars(extend("default" = []))]
     verify_cmd: Option<Vec<String>>,
+    /// Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`.
     review_rules_cmd: Option<Vec<String>>,
+    /// Fast check the `guard` hook runs before each agent edit.
     guard_cmd: Option<Vec<String>>,
+    /// Where the repository and its pull requests live.
     forge: Option<RawForgeConfig>,
+    /// Where the repository's issues live, and the Linear states.
     tracker: Option<RawTrackerConfig>,
+    /// The classifier that triages issues and pull requests.
     classifier: Option<RawClassifierConfig>,
+    /// Review triage, merging, and the review passes agents run.
     review: Option<RawReviewConfig>,
+    /// How the decision model judges `.agents/lints/`.
     lint: Option<RawLintConfig>,
+    /// How agent worktrees share build output.
     worktree: Option<RawWorktreeConfig>,
+    /// The triage workflow and what a failed issue verdict does.
     triage: Option<RawTriageConfig>,
+    /// Where `egregore snag` files issues met in this repository.
     snags: Option<RawSnagsConfig>,
+    /// The spec stage that runs before an implementing agent starts.
     spec: Option<RawSpecConfig>,
+    /// When and how often the daemon repairs failed CI.
     ci: Option<RawCiConfig>,
+    /// What each agent role receives on top of the baseline. Paths are relative to the repository root.
     #[serde(default)]
     agents: AgentsConfig,
+    /// Which issues the daemon may pick up. `egregore daemon run` refuses a project without it.
     pickup: Option<RawPickupConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawForgeConfig {
+    /// The forge.
+    #[schemars(extend("default" = "github"))]
     kind: Option<ForgeKind>,
+    /// GitLab host URL. For GitLab, defaults to `https://gitlab.com`.
     host: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawTrackerConfig {
+    /// The tracker.
+    #[schemars(extend("default" = "github"))]
     kind: Option<TrackerKind>,
+    /// Linear team key, such as `ENG`.
     team_key: Option<String>,
+    /// Linear state offered for issue triage. For Linear, defaults to `Queued`.
     triage_state: Option<String>,
+    /// Linear state of issues that passed triage, where the daemon picks issues up. For Linear, defaults to `Agent Queue`.
     ready_state: Option<String>,
+    /// Linear state of an issue an agent works on. For Linear, defaults to `In Progress`.
     claimed_state: Option<String>,
+    /// Linear state of an issue that failed triage. For Linear, defaults to `Todo`.
     not_ready_state: Option<String>,
+    /// Linear state of a completed or closed issue. For Linear, defaults to `Done`.
     closed_state: Option<String>,
+    /// The five Linear states as one table, in place of the `*_state` keys.
     states: Option<RawLinearStates>,
+    /// The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner.
     maintainer: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawLinearStates {
+    /// Linear state offered for issue triage. For Linear, defaults to `Queued`.
     triage: Option<String>,
+    /// Linear state of issues that passed triage. For Linear, defaults to `Agent Queue`.
     ready: Option<String>,
+    /// Linear state of an issue an agent works on. For Linear, defaults to `In Progress`.
     claimed: Option<String>,
+    /// Linear state of an issue that failed triage. For Linear, defaults to `Todo`.
     not_ready: Option<String>,
+    /// Linear state of a completed or closed issue. For Linear, defaults to `Done`.
     closed: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawClassifierConfig {
+    /// Which classifier runs. Naming one beats the machine's `[decision] default`.
     backend: Option<ClassifierBackendKind>,
+    /// Model the backend runs, such as a Jev version.
     model: Option<String>,
+    /// Harness command the `harness` backend runs.
     command: Option<Vec<String>>,
+    /// Votes the `harness` backend takes per question.
+    #[schemars(extend("default" = DEFAULT_HARNESS_SAMPLES))]
     samples: Option<usize>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawReviewConfig {
-    /// Wider than `usize` so a negative or oversized value reaches `parse_max_diff_lines`, which names the key.
+    // Wider than `usize` so a negative or oversized value reaches `parse_max_diff_lines`, which names the key.
+    /// Code lines a change may add or remove before review triage holds it. Zero turns the size hold off.
+    #[schemars(extend("default" = DEFAULT_MAX_DIFF_LINES))]
     max_diff_lines: Option<i128>,
+    /// Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default.
+    #[schemars(extend("default" = DEFAULT_SIZE_EXCLUDE))]
     size_exclude: Option<Vec<String>>,
+    /// Lowest classifier probability review triage accepts.
+    #[schemars(extend("default" = DEFAULT_MIN_PROBABILITY))]
     min_probability: Option<f64>,
+    /// How the daemon merges passing pull requests.
+    #[schemars(extend("default" = "off"))]
     auto_merge: Option<AutoMergeMode>,
+    /// Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs a demiurge.
+    #[schemars(extend("default" = super::review_passes::default_passes()))]
     passes: Option<Vec<String>>,
+    /// Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.
+    #[schemars(extend("default" = super::review_passes::default_thorough_priorities()))]
     thorough_priorities: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawCiConfig {
+    /// Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
+    #[schemars(extend("default" = DEFAULT_CI_REPAIR_DELAY_MINUTES))]
     repair_delay_minutes: Option<u64>,
+    /// CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.
+    #[schemars(extend("default" = DEFAULT_MAX_CI_REPAIR_ATTEMPTS))]
     max_repair_attempts: Option<u32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawLintConfig {
+    /// Lowest decision model probability a lint verdict needs.
+    #[schemars(extend("default" = DEFAULT_MIN_PROBABILITY))]
     min_probability: Option<f64>,
+    /// Model that judges the lints when the project's own cannot be built or fails a call.
+    #[schemars(extend("default" = "none"))]
     fallback: Option<LintFallback>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawWorktreeConfig {
+    /// Shares one Cargo target directory between agent worktrees.
+    #[schemars(extend("default" = true))]
     shared_target_dir: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawTriageConfig {
+    /// GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow.
+    #[schemars(extend("default" = DEFAULT_TRIAGE_ENVIRONMENT))]
     environment: Option<String>,
+    /// What a failing issue verdict does to the issue.
+    #[schemars(extend("default" = "move_and_comment"))]
     on_fail: Option<TriageOnFail>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawSnagsConfig {
+    /// Where snags go.
+    #[schemars(extend("default" = "tracker"))]
     target: Option<RawSnagTargetKind>,
+    /// GitHub repository, as `owner/repo`, that snags go to when `target` is `github`.
     repo: Option<String>,
+    /// Linear team that snags go to when `target` is `linear`.
     team_key: Option<String>,
+    /// Linear project, by name, that snags go to when `target` is `linear`.
     project: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawSpecConfig {
+    /// Runs a spec agent for each issue before an implementing agent starts.
+    #[schemars(extend("default" = false))]
     enabled: Option<bool>,
+    /// Where the spec goes: `issue`, `file`, or `both`.
+    #[schemars(extend("default" = "issue"))]
     destination: Option<String>,
+    /// Directory in the main checkout that holds spec files when `destination` is `file` or `both`.
     dir: Option<String>,
+    /// Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
+    #[schemars(extend("default" = DEFAULT_SPEC_REVIEW_MINUTES))]
     review_minutes: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum RawSnagTargetKind {
     Tracker,

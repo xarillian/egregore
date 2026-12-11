@@ -54,7 +54,8 @@ enum Commands {
     },
     /// Show factory status, active runs, and daemon state.
     Status(commands::status::StatusArgs),
-    /// Rewrite configuration files that still use removed or reshaped keys (migrate).
+    /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
+    /// schema, explain).
     Config {
         #[command(subcommand)]
         action: commands::config::ConfigAction,

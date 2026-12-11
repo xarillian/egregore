@@ -4,6 +4,11 @@ use crate::daemon::DaemonConfig;
 use crate::daemon::roles::Role;
 use crate::error::Result;
 
+const MACHINE_SCHEMA_LINE: &str =
+    "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/machine.schema.json\n";
+const MANIFEST_SCHEMA_LINE: &str =
+    "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json\n";
+
 /// Migrates `text` alone.
 fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
     let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[])?;
@@ -81,11 +86,12 @@ fn the_technicolor_config_of_2026_12_11_migrates_to_a_config_that_loads() {
     assert!(migration.text.contains("# Claude by day and night.\n[harnesses.claude]"), "{}", migration.text);
     assert!(migration.text.contains("[projects.\"xarillian/egregore\"]"), "{}", migration.text);
     assert!(migration.text.contains("# [[routing]]\n# issue_type = \"Docs\""), "{}", migration.text);
-    assert_eq!(migration.changes.len(), 8, "{:?}", migration.changes);
+    assert!(migration.text.starts_with("#:schema https://"), "{}", migration.text);
+    assert_eq!(migration.changes.len(), 9, "{:?}", migration.changes);
 }
 
 #[test]
-fn a_config_with_nothing_removed_comes_back_unchanged() {
+fn a_current_config_without_a_schema_line_gains_only_the_line() {
     // Setup
     let current = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
@@ -93,8 +99,34 @@ fn a_config_with_nothing_removed_comes_back_unchanged() {
     let migration = migrate(ConfigFile::Machine, current).expect("migration");
 
     // Assert
+    assert_eq!(migration.text, format!("{MACHINE_SCHEMA_LINE}{current}"));
+    assert_eq!(migration.changes, ["Added a #:schema line that points editors at the file's schema."]);
+}
+
+#[test]
+fn a_current_config_with_a_schema_line_comes_back_unchanged() {
+    // Setup
+    let current = "#:schema ./machine.schema.json\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, current).expect("migration");
+
+    // Assert
     assert_eq!(migration.text, current);
     assert!(migration.changes.is_empty());
+}
+
+#[test]
+fn a_schema_line_above_a_moved_key_stays_the_first_line() {
+    // Setup
+    let old = "#:schema ./machine.schema.json\ndigest_hour = 6\npoll_interval_secs = 30\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    assert_eq!(migration.text, "#:schema ./machine.schema.json\npoll_interval_secs = 30\n\n[digest]\nhour = 6\n");
+    assert_eq!(migration.changes, ["Moved digest_hour to [digest].hour."]);
 }
 
 #[test]
@@ -196,7 +228,10 @@ fn comments_on_the_key_line_move_to_the_table_header() {
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
 
     // Assert
-    assert_eq!(migration.text, "# work laptop checkout\n[projects.\"a/b\"]  # main\npath = \"/r\"\n");
+    assert_eq!(
+        migration.text,
+        format!("{MACHINE_SCHEMA_LINE}# work laptop checkout\n[projects.\"a/b\"]  # main\npath = \"/r\"\n")
+    );
 }
 
 #[test]
@@ -206,7 +241,10 @@ fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
 
     // Assert
     assert_eq!(DaemonConfig::parse(&migration.text).expect("config").digest.hour, Some(6));
-    assert_eq!(migration.changes, ["Moved digest_hour to [digest].hour."]);
+    assert_eq!(
+        migration.changes,
+        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
+    );
 }
 
 #[test]
@@ -384,6 +422,7 @@ fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
         [
             "Added ~/.agents/build/AGENTS.md to [agents.demiurge] context_files, from egregore.toml.",
             "Added /etc/agy/hooks.json to [agents.implementation] antigravity.hooks, from egregore.toml.",
+            "Added a #:schema line that points editors at the file's schema.",
         ]
     );
     assert!(
@@ -579,7 +618,10 @@ fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no
     let migrations = super::migrate(&files, &missing).expect("nothing to receive");
 
     // Assert
-    assert_eq!(migrations[0].changes, ["Moved digest_hour to [digest].hour."]);
+    assert_eq!(
+        migrations[0].changes,
+        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
+    );
 }
 
 #[test]
@@ -598,10 +640,13 @@ fn a_moved_setting_carries_its_trailing_comment_into_the_manifest() {
     let migrations = super::migrate(&files, &[]).expect("migration");
 
     // Assert
-    assert_eq!(migrations[1].text, "[ci]\nrepair_delay_minutes = 20 # our CI is slow\n");
+    assert_eq!(migrations[1].text, format!("{MANIFEST_SCHEMA_LINE}[ci]\nrepair_delay_minutes = 20 # our CI is slow\n"));
     assert_eq!(
         migrations[1].changes,
-        ["Added [ci] repair_delay_minutes = 20, from ci_repair_delay_minutes in config.toml."]
+        [
+            "Added [ci] repair_delay_minutes = 20, from ci_repair_delay_minutes in config.toml.",
+            "Added a #:schema line that points editors at the file's schema."
+        ]
     );
 }
 
@@ -611,7 +656,13 @@ fn a_machine_config_setting_only_defaults_migrates_alone() {
     let migration = migrate(ConfigFile::Machine, "[demiurge]\nthorough_priorities = [\"p0\"]\n").expect("migration");
 
     // Assert
-    assert_eq!(migration.changes, ["Deleted demiurge.thorough_priorities, which set its default."]);
+    assert_eq!(
+        migration.changes,
+        [
+            "Deleted demiurge.thorough_priorities, which set its default.",
+            "Added a #:schema line that points editors at the file's schema."
+        ]
+    );
     assert!(DaemonConfig::parse(&migration.text).is_ok(), "{}", migration.text);
 }
 

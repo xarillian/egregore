@@ -70,6 +70,9 @@ const REMOVALS: [Removal; 11] = [
     agents::MACHINE_PATHS,
 ];
 
+/// Starts the first line that Taplo and Tombi read the file's schema URL from.
+const SCHEMA_LINE_PREFIX: &str = "#:schema";
+
 /// One file for `egregore config migrate` to rewrite.
 #[derive(Debug, Clone, Copy)]
 pub struct ConfigText<'a> {
@@ -172,12 +175,27 @@ pub fn migrate(files: &[ConfigText<'_>], missing: &[MissingManifest]) -> Result<
     files
         .iter()
         .zip(migrations)
-        .map(|(config, (document, changes))| {
-            let text = document.to_string();
+        .map(|(config, (document, mut changes))| {
+            let text = with_schema_line(config, document.to_string(), &mut changes);
             still_loads(config.file, &text).map_err(|err| named(config, err))?;
             Ok(Migration { text, changes })
         })
         .collect()
+}
+
+/// Returns `migrated` with the input's `#:schema` first line, or with one pointing at the schema on `main` when the
+/// input had none. A first-line comment belongs to the first key's decor, so a rewrite that removes that key takes the
+/// user's line with it.
+fn with_schema_line(config: &ConfigText<'_>, migrated: String, changes: &mut Vec<String>) -> String {
+    let original = config.text.lines().next().filter(|line| line.starts_with(SCHEMA_LINE_PREFIX));
+    match original {
+        Some(line) if migrated.starts_with(line) => migrated,
+        Some(line) => format!("{line}\n{migrated}"),
+        None => {
+            changes.push("Added a #:schema line that points editors at the file's schema.".to_owned());
+            format!("{SCHEMA_LINE_PREFIX} {}\n{migrated}", crate::schema::url(config.file))
+        }
+    }
 }
 
 fn rewrite_one(file: ConfigFile, text: &str, carried: &mut Carried) -> Result<(DocumentMut, Vec<String>)> {

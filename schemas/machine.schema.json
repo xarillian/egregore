@@ -1,0 +1,893 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Daemon configuration parsed from `~/.config/egregore/config.toml`.",
+  "properties": {
+    "agents": {
+      "additionalProperties": false,
+      "description": "Paths and servers on this machine that each role receives in every project, under the manifest's tables.",
+      "properties": {
+        "demiurge": {
+          "additionalProperties": false,
+          "description": "What one role receives on top of the baseline.",
+          "properties": {
+            "antigravity": {
+              "additionalProperties": false,
+              "description": "Settings and hooks only Antigravity reads.",
+              "properties": {
+                "hooks": {
+                  "description": "Hooks file merged into the user's Antigravity hooks.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "settings": {
+                  "additionalProperties": true,
+                  "default": {},
+                  "description": "Antigravity `config.json` settings, such as `plugins`, merged over the user's.",
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "claude": {
+              "additionalProperties": false,
+              "description": "Settings only Claude Code reads.",
+              "properties": {
+                "settings": {
+                  "additionalProperties": true,
+                  "default": {},
+                  "description": "Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.",
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "commands": {
+              "default": [],
+              "description": "Slash command or prompt template files.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "context_files": {
+              "default": [],
+              "description": "Instruction files added to the agent's context.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "exclude_skills": {
+              "default": [],
+              "description": "Skills, or directories of them, taken back out of what `skills` gives.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mcp_servers": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "description": "An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.",
+                "properties": {
+                  "command": {
+                    "description": "Command that starts a stdio server.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "env": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Environment variables for the `command`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "headers": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "HTTP headers sent to the `url`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "description": "URL of an HTTP server.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "description": "MCP servers by name, each a `command` or a `url`.",
+              "type": "object"
+            },
+            "no_context": {
+              "default": false,
+              "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
+              "type": "boolean"
+            },
+            "pi": {
+              "additionalProperties": false,
+              "description": "Extensions only pi loads.",
+              "properties": {
+                "extensions": {
+                  "default": [],
+                  "description": "pi extensions loaded on top of the user's own packages.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "skills": {
+              "default": [],
+              "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "implementation": {
+          "additionalProperties": false,
+          "description": "What one role receives on top of the baseline.",
+          "properties": {
+            "antigravity": {
+              "additionalProperties": false,
+              "description": "Settings and hooks only Antigravity reads.",
+              "properties": {
+                "hooks": {
+                  "description": "Hooks file merged into the user's Antigravity hooks.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "settings": {
+                  "additionalProperties": true,
+                  "default": {},
+                  "description": "Antigravity `config.json` settings, such as `plugins`, merged over the user's.",
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "claude": {
+              "additionalProperties": false,
+              "description": "Settings only Claude Code reads.",
+              "properties": {
+                "settings": {
+                  "additionalProperties": true,
+                  "default": {},
+                  "description": "Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.",
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "commands": {
+              "default": [],
+              "description": "Slash command or prompt template files.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "context_files": {
+              "default": [],
+              "description": "Instruction files added to the agent's context.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "exclude_skills": {
+              "default": [],
+              "description": "Skills, or directories of them, taken back out of what `skills` gives.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mcp_servers": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "description": "An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.",
+                "properties": {
+                  "command": {
+                    "description": "Command that starts a stdio server.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "env": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Environment variables for the `command`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "headers": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "HTTP headers sent to the `url`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "description": "URL of an HTTP server.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "description": "MCP servers by name, each a `command` or a `url`.",
+              "type": "object"
+            },
+            "no_context": {
+              "default": false,
+              "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
+              "type": "boolean"
+            },
+            "pi": {
+              "additionalProperties": false,
+              "description": "Extensions only pi loads.",
+              "properties": {
+                "extensions": {
+                  "default": [],
+                  "description": "pi extensions loaded on top of the user's own packages.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "skills": {
+              "default": [],
+              "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "spec": {
+          "additionalProperties": false,
+          "description": "What one role receives on top of the baseline.",
+          "properties": {
+            "antigravity": {
+              "additionalProperties": false,
+              "description": "Settings and hooks only Antigravity reads.",
+              "properties": {
+                "hooks": {
+                  "description": "Hooks file merged into the user's Antigravity hooks.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "settings": {
+                  "additionalProperties": true,
+                  "default": {},
+                  "description": "Antigravity `config.json` settings, such as `plugins`, merged over the user's.",
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "claude": {
+              "additionalProperties": false,
+              "description": "Settings only Claude Code reads.",
+              "properties": {
+                "settings": {
+                  "additionalProperties": true,
+                  "default": {},
+                  "description": "Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.",
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "commands": {
+              "default": [],
+              "description": "Slash command or prompt template files.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "context_files": {
+              "default": [],
+              "description": "Instruction files added to the agent's context.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "exclude_skills": {
+              "default": [],
+              "description": "Skills, or directories of them, taken back out of what `skills` gives.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mcp_servers": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "description": "An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.",
+                "properties": {
+                  "command": {
+                    "description": "Command that starts a stdio server.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "env": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Environment variables for the `command`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "headers": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "HTTP headers sent to the `url`.",
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "description": "URL of an HTTP server.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "description": "MCP servers by name, each a `command` or a `url`.",
+              "type": "object"
+            },
+            "no_context": {
+              "default": false,
+              "description": "Silences the warning the daemon logs when a role gets the baseline alone.",
+              "type": "boolean"
+            },
+            "pi": {
+              "additionalProperties": false,
+              "description": "Extensions only pi loads.",
+              "properties": {
+                "extensions": {
+                  "default": [],
+                  "description": "pi extensions loaded on top of the user's own packages.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "skills": {
+              "default": [],
+              "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "decision": {
+      "additionalProperties": false,
+      "description": "Local decision models for triage.",
+      "properties": {
+        "default": {
+          "description": "Names the model triage uses when neither the command line nor the project chooses one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "Decision model served on this machine by a `chorus-decide`-compatible command.",
+            "properties": {
+              "command": {
+                "default": [
+                  "chorus-decide"
+                ],
+                "description": "Command that runs the model, with the model path appended as its last argument.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "Absolute path to the model file, passed to `command` as its last argument.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "description": "Local decision models by name, each a model file and the command that serves it.",
+          "type": "object"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "default_cooldown_minutes": {
+      "default": 30,
+      "description": "Minutes the daemon avoids a harness after a rate limit that names no reset time.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "demiurge": {
+      "additionalProperties": false,
+      "description": "Turns the demiurge on and sets its effort and watch interval.",
+      "properties": {
+        "effort": {
+          "default": "",
+          "description": "Reasoning effort the demiurge runs at. A `demiurge` role pool entry takes no effort of its own.",
+          "type": "string"
+        },
+        "watch_minutes": {
+          "default": 15,
+          "description": "Minutes between the daemon's watch prompts to the demiurge.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "digest": {
+      "additionalProperties": false,
+      "description": "The morning digest email.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Sends the morning digest email.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Address the digest comes from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hour": {
+          "description": "Local hour (0 to 23) the digest goes out.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "Address the digest goes to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "github_app": {
+      "additionalProperties": false,
+      "description": "The GitHub App that agents act as when the machine runs as the servitor.",
+      "properties": {
+        "app_id": {
+          "description": "ID of the GitHub App that agents act as when the machine runs as the servitor.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "installation_id": {
+          "description": "ID of the App's installation on the repositories egregore manages.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "private_key_path": {
+          "description": "Path to the App's private key file. A leading `~/` expands to the home directory.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app_id",
+        "installation_id",
+        "private_key_path"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "harnesses": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "Fields under a `[harnesses.<name>]` table.",
+        "properties": {
+          "daytime_slots": {
+            "description": "Agents of this harness that may run at once during the daytime window.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "default_effort": {
+            "default": "",
+            "description": "Reasoning effort a role pool entry on this harness runs at when it names none.",
+            "type": "string"
+          },
+          "default_model": {
+            "default": "",
+            "description": "Model a role pool entry on this harness runs when it names none.",
+            "type": "string"
+          },
+          "nighttime_slots": {
+            "description": "Agents of this harness that may run at once outside the daytime window.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stall_minutes": {
+            "default": 30,
+            "description": "Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "daytime_slots",
+          "nighttime_slots"
+        ],
+        "type": "object"
+      },
+      "description": "Harnesses on this machine, one table per harness name. Their order is the order of a role pool that has no\n`[[role_slots]]` entries.",
+      "type": "object"
+    },
+    "identity": {
+      "anyOf": [
+        {
+          "description": "Who agents and the daemon act as on forges and trackers, set by `identity` in the machine configuration.\n\nOne machine may run agents as the operator (at work, say) while another runs them as Egregore's own accounts.",
+          "oneOf": [
+            {
+              "const": "operator",
+              "description": "The operator's own logins: `gh`'s token or `GH_TOKEN`, a personal `LINEAR_API_KEY`, and `GITLAB_TOKEN`.",
+              "type": "string"
+            },
+            {
+              "const": "servitor",
+              "description": "Egregore's accounts: the `[github_app]` App, the Linear OAuth app, and a GitLab bot's `GITLAB_TOKEN`.",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as\n`servitor` and any other machine as `operator`."
+    },
+    "notify": {
+      "additionalProperties": false,
+      "description": "Where the maintainer hears about pending decisions.",
+      "properties": {
+        "discord": {
+          "additionalProperties": false,
+          "description": "Sends decisions to the maintainer as Discord direct messages.",
+          "properties": {
+            "user_id": {
+              "description": "Numeric Discord user ID of the maintainer.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "user_id"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "herdr": {
+          "additionalProperties": false,
+          "description": "Points Herdr at the demiurge terminal when a decision waits.",
+          "properties": {
+            "action": {
+              "description": "What Herdr does with the demiurge terminal: `focus` switches to it and `peek` shows it without switching.",
+              "enum": [
+                "focus",
+                "peek"
+              ],
+              "type": "string"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "poll_interval_secs": {
+      "default": 300,
+      "description": "Seconds between daemon passes.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "projects": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "Fields under a `[projects.\"<owner>/<repo>\"]` table.",
+        "properties": {
+          "max_concurrent": {
+            "description": "Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them.",
+            "format": "uint",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Path to the repository's main checkout on this machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "description": "Repositories that `egregore run` manages, one table per `owner/repo`.",
+      "type": "object"
+    },
+    "role_slots": {
+      "description": "Ordered pools of harness, model, and effort for each role. A role without entries draws from the harnesses.",
+      "items": {
+        "additionalProperties": false,
+        "description": "One `[[role_slots]]` entry as written in `~/.config/egregore/config.toml`.",
+        "properties": {
+          "daytime_slots": {
+            "description": "Agents of the role this entry may run at once during the daytime window.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effort": {
+            "description": "Reasoning effort the role runs at. Without it, the harness's `default_effort`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "description": "Harness the role runs on. It needs a `[harnesses.<name>]` table.",
+            "type": "string"
+          },
+          "mode": {
+            "description": "Harness-specific agent mode. Only `demiurge` entries take one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "Model the role runs. Without it, the harness's `default_model`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nighttime_slots": {
+            "description": "Agents of the role this entry may run at once outside the daytime window.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "description": "Role the entry serves.",
+            "enum": [
+              "spec",
+              "implementation",
+              "demiurge"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "harness",
+          "daytime_slots",
+          "nighttime_slots"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "schedule": {
+      "additionalProperties": false,
+      "description": "The daytime window, in which harnesses use their daytime slots.",
+      "properties": {
+        "daytime_end_hour": {
+          "default": 22,
+          "description": "Local hour (0 to 23) when the daytime window closes. An end before the start wraps past midnight.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "daytime_start_hour": {
+          "default": 8,
+          "description": "Local hour (0 to 23) when the daytime window opens and harnesses switch to their daytime slots.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "strata": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "Fields under a `[strata.\"<model>\"]` table.",
+        "properties": {
+          "base_url": {
+            "default": "http://127.0.0.1:8080",
+            "description": "URL where the server answers OpenAI-compatible requests.",
+            "type": "string"
+          },
+          "idle_stop_minutes": {
+            "default": 30,
+            "description": "Minutes a server that egregore started may go unused before the running daemon stops it. Zero keeps it running until the daemon stops.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_free_ram_gib": {
+            "default": 12,
+            "description": "GiB of free memory the machine must have before egregore runs `serve`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ready_timeout_secs": {
+            "default": 300,
+            "description": "Seconds egregore waits for the server to answer after `serve` exits.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serve": {
+            "description": "Command that starts the server when no server answers. It must exit once the server is ready.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stop": {
+            "description": "Command that stops a server that egregore started. Without it, egregore leaves every server running.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "serve"
+        ],
+        "type": "object"
+      },
+      "description": "Local Strata servers that egregore starts before a pi agent runs on their model.",
+      "type": "object"
+    }
+  },
+  "title": "egregore machine config",
+  "type": "object"
+}

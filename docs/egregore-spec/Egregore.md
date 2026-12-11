@@ -65,6 +65,7 @@ Terms used across the notes.
 
 The files that configure a project and a machine.
 
+- [[Machine config]]: Every key of ~/.config/egregore/config.toml, generated from the types that parse it.
 - [[Project manifest]]: Every key of .agents/egregore.toml, with defaults and allowed values.
 - [[Agent environments]]: What each agent role receives, the baseline every agent gets, and how each harness is given its environment.
 - [[Pickup filter]]: The [pickup] manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
