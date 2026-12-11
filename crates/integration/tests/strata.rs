@@ -630,6 +630,43 @@ fn the_keeper_logs_a_server_it_cannot_stop_without_a_stop_command() -> TestResul
 }
 
 #[test]
+fn a_marked_server_that_stopped_answering_loses_its_marker_without_a_stop() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-gone")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, strata) = start_through_egregore(&machine, &server)?;
+    drop(strata);
+
+    // Execute
+    let tended = server.tend(&entry, &[], Tending::Now)?;
+
+    // Assert
+    assert_eq!(tended, Tended::LeftAlone);
+    assert!(!marker(&machine).exists());
+    assert_eq!(machine.calls("stop.calls"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_marked_server_that_now_serves_another_model_loses_its_marker_without_a_stop() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-replaced")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let other = MockServer::start(serving(&["other-model"]))?;
+    let replaced = StrataModel { base_url: other.base_url.clone(), ..entry };
+
+    // Execute
+    let tended = server.tend(&replaced, &[], Tending::Now)?;
+
+    // Assert
+    assert_eq!(tended, Tended::LeftAlone);
+    assert!(!marker(&machine).exists());
+    assert_eq!(machine.calls("stop.calls"), 0);
+    Ok(())
+}
+
+#[test]
 fn startup_and_a_once_exit_leave_a_server_used_within_its_idle_minutes() -> TestResult {
     // Setup
     let machine = Machine::new("strata-startup-recent")?;
