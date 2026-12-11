@@ -65,3 +65,15 @@ fn diagnose_without_config_reads_the_machine_config_in_its_scratch_home() {
     let diag_out = String::from_utf8_lossy(&diag.stdout);
     assert!(diag_out.contains("[FAIL] demiurge"), "{diag_out}");
 }
+
+#[test]
+fn help_includes_brief_explainer_and_commands() {
+    let home = ScratchHome::new("help-explainer").expect("scratch home");
+
+    let help = home.egregore(&["--help"]).expect("help");
+
+    assert!(help.status.success());
+    let out = String::from_utf8_lossy(&help.stdout);
+    assert!(out.contains("Egregore is a software factory for agent-driven development"), "{out}");
+    assert!(out.contains("Usage: egregore <COMMAND>"), "{out}");
+}

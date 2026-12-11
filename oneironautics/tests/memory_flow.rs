@@ -341,6 +341,14 @@ fn sqlite_pins_handle_expiry_forget_superseded_exclusion_and_session_context() {
 
     let ctx = session_context(&conn, &proj_str, 1_796_392_800, "2026-12-04T12:00:00Z").expect("context");
     assert!(ctx.contains("## Session Memory"));
+    assert!(ctx.contains("Newer entries win when entries contradict each other"));
+    assert!(ctx.contains("record --supersedes"));
+    assert!(ctx.contains("--limit"));
+    assert!(ctx.contains("--since"));
+    assert!(ctx.contains("--expires"));
+    assert!(ctx.contains("query \"<sql>\""));
+    let instructions = include_str!("../src/prompts/MEMORY_INSTRUCTIONS.md");
+    assert!(instructions.lines().count() < 40, "MEMORY_INSTRUCTIONS.md must stay under 40 lines");
     assert!(ctx.contains("Always verify guardrails"));
     assert!(!ctx.contains("Temporary workaround"));
 

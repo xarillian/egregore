@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use egregore_domain::config::{ProjectConfig, SpecDestination};
-use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::slots::Slots;
 use egregore_domain::daemon::world::{
@@ -25,10 +24,9 @@ use egregore_domain::ports::{
     LedgerStore, NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
-use crate::demiurge::{
-    DEMIURGE_REPORT_INSTRUCTION, ensure_demiurge_running, poll_decision_replies, prompt_demiurge_watch,
-};
+use crate::demiurge::{DemiurgeSite, ensure_demiurge_running, poll_decision_replies, prompt_demiurge_watch};
 use crate::digest::{DigestDelivery, send_due_digest};
+use crate::prompts::{DemiurgePresence, KickoffContext, assemble_kickoff_prompt, assemble_spec_prompt};
 use crate::spec_folder::SpecFile;
 use crate::status::ProjectOutlook;
 
@@ -139,11 +137,18 @@ pub struct PassContext<'a> {
     pub policy: ReadPolicy,
     pub daemon_cwd: Option<&'a Path>,
     pub reply_reader: Option<&'a dyn DecisionReplyReader>,
+    pub cli_help: Option<&'a str>,
 }
 
 impl Default for PassContext<'_> {
     fn default() -> Self {
-        Self { reconcilers: &DEFAULT_RECONCILERS, policy: ReadPolicy::Strict, daemon_cwd: None, reply_reader: None }
+        Self {
+            reconcilers: &DEFAULT_RECONCILERS,
+            policy: ReadPolicy::Strict,
+            daemon_cwd: None,
+            reply_reader: None,
+            cli_help: None,
+        }
     }
 }
 
@@ -242,7 +247,11 @@ pub fn run_pass_with_context(
         config,
         deps,
         &observed.snapshot.terminals,
-        (daemon_cwd, &demiurge_environment),
+        DemiurgeSite {
+            cwd: daemon_cwd,
+            environment: &demiurge_environment,
+            cli_help: context.cli_help.unwrap_or_default(),
+        },
         (current_hour, now_epoch_secs),
         &mut initial_overlay,
         context.policy,
@@ -810,11 +819,6 @@ pub fn update_sleep_inhibitor(inhibitor: &mut dyn SleepInhibitor, active_runs: u
     if active_runs > 0 { inhibitor.acquire("Active egregore agent runs in progress") } else { inhibitor.release() }
 }
 
-/// Holds the `## Decisions` section shared by the kickoff and CI repair prompts, with `{{issue_arg}}` left for the caller.
-pub(crate) const DECISIONS_PROMPT: &str = include_str!("decisions_prompt.md").trim_ascii_end();
-const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("daemon_kickoff_prompt.md");
-const DAEMON_SPEC_PROMPT_TEMPLATE: &str = include_str!("daemon_spec_prompt.md");
-
 /// Issue and checkout an issue agent's kickoff prompt names.
 struct IssueKickoff<'a> {
     issue: &'a QueuedIssue,
@@ -833,82 +837,28 @@ struct IssueKickoff<'a> {
 
 impl IssueKickoff<'_> {
     fn implement_prompt(&self) -> String {
-        let mut rendered = self.fill(DAEMON_KICKOFF_PROMPT_TEMPLATE);
-        let mut extras = Vec::new();
-        if let Some(SpecFile { path, text }) = &self.spec_file {
-            extras.push(format!(
-                "## Spec\n\nA spec agent wrote this as your pathway and saved it in `{}`. The issue's acceptance \
-                 criteria still decide what done means.\n\n{text}",
-                path.display()
-            ));
-        }
-        if !self.review_passes.is_empty() {
-            let list = self.review_passes.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n");
-            let base = self.default_branch;
-            extras.push(format!(
-                "## Review passes\n\nBefore you open the pull request, run these review passes in order on the whole \
-                 change your branch makes against `{base}`, and fix what each one finds:\n{list}\n\nRerun the \
-                 project's verification after those fixes, then open the pull request."
-            ));
-        }
-        if self.demiurge_live {
-            extras.push(format!("## Reporting\n\n{DEMIURGE_REPORT_INSTRUCTION}"));
-        }
-        if !extras.is_empty() {
-            let section = extras.join("\n\n");
-            if let Some((before, after)) = rendered.split_once("## Issue description") {
-                rendered = format!("{}{section}\n\n## Issue description{after}", before);
-            } else {
-                rendered.push_str("\n\n");
-                rendered.push_str(&section);
-            }
-        }
-        rendered
+        assemble_kickoff_prompt(&self.context())
     }
 
     fn spec_prompt(&self) -> String {
-        let mut rendered = self.fill(DAEMON_SPEC_PROMPT_TEMPLATE);
-        if self.demiurge_live {
-            let section = format!("## Reporting\n\n{DEMIURGE_REPORT_INSTRUCTION}");
-            if let Some((before, after)) = rendered.split_once("## Issue description") {
-                rendered = format!("{}{section}\n\n## Issue description{after}", before);
-            } else {
-                rendered.push_str("\n\n");
-                rendered.push_str(&section);
-            }
-        }
-        rendered
+        assemble_spec_prompt(&self.context())
     }
 
-    /// Tells the spec agent where `egregore spec submit` puts the spec.
-    fn spec_landing(&self) -> String {
-        let section = "a collapsed section at the bottom of the issue description";
-        let folder =
-            |dir: &Path| format!("a Markdown file in `{}`, which stays uncommitted", self.checkout.join(dir).display());
-        match self.spec_destination {
-            SpecDestination::Issue => format!("It puts the spec in {section}."),
-            SpecDestination::File { dir } => {
-                format!("It puts the spec in {} and leaves the issue description as it is.", folder(dir))
-            }
-            SpecDestination::Both { dir } => format!("It puts the spec in {section} and in {}.", folder(dir)),
+    fn context(&self) -> KickoffContext<'_> {
+        KickoffContext {
+            repo: &self.issue.repo,
+            issue_id: &self.issue.issue_id,
+            title: &self.issue.title,
+            description: self.description,
+            worktree: self.worktree,
+            branch: self.branch,
+            default_branch: self.default_branch,
+            demiurge: if self.demiurge_live { DemiurgePresence::Live } else { DemiurgePresence::Absent },
+            review_passes: &self.review_passes,
+            spec_destination: self.spec_destination,
+            checkout: self.checkout,
+            spec_file: self.spec_file.as_ref(),
         }
-    }
-
-    /// Fills the description in last, so placeholder-like text a maintainer wrote in it stays as written.
-    fn fill(&self, template: &str) -> String {
-        let issue_id = self.issue.issue_id.to_string();
-        template
-            .replace("{{spec_landing}}", &self.spec_landing())
-            .replace("{{decisions}}", DECISIONS_PROMPT)
-            .replace("{{agent_marker}}", &AgentMarker::for_issue(&self.issue.issue_id).to_string())
-            .replace("{{issue_id}}", &issue_id)
-            .replace("{{issue_arg}}", issue_id.trim_start_matches('#'))
-            .replace("{{repo}}", &self.issue.repo.to_string())
-            .replace("{{worktree}}", &self.worktree.display().to_string())
-            .replace("{{branch}}", self.branch)
-            .replace("{{default_branch}}", self.default_branch)
-            .replace("{{title}}", &self.issue.title)
-            .replace("{{description}}", self.description.trim())
     }
 }
 
@@ -963,14 +913,14 @@ mod tests {
         let prompt = kickoff(&issue, "").implement_prompt();
 
         assert!(
-            prompt.contains("once the project's verification passes. Lints do not block pull request creation."),
+            prompt.contains("Open a single pull request (a merge request on GitLab) closing #12 with `egregore open`."),
             "{prompt}"
         );
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
-        assert!(prompt.contains("review triage in CI judges the lints"), "{prompt}");
+        assert!(prompt.contains("review triage in CI judges them"), "{prompt}");
         assert!(!prompt.contains("until every lint passes"), "{prompt}");
         assert!(
-            prompt.contains("End every comment you post on the forge with `<!-- egregore:agent issue-12 -->`."),
+            prompt.contains("End every comment you post on the git forge with `<!-- egregore:agent issue-12 -->`."),
             "{prompt}"
         );
         assert!(!prompt.contains("{{"), "{prompt}");
@@ -982,16 +932,12 @@ mod tests {
 
         let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
 
-        let check = prompt.find("## Before you change anything").expect("check section");
-        let implement = prompt.find("Follow `implementation-flow`").expect("implementation steps");
+        let check = prompt.find("## Check whether the issue is already solved").expect("check section");
+        let implement = prompt.find("Load and follow `implementation-flow`").expect("implementation steps");
         assert!(check < implement, "the check comes before implementing: {prompt}");
-        assert!(prompt.contains("Run `git fetch origin trunk` and read `origin/trunk`."), "{prompt}");
+        assert!(prompt.contains("Run `git fetch origin trunk` and inspect `origin/trunk`"), "{prompt}");
         assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
-        assert!(
-            prompt
-                .contains("lists each acceptance criterion with the commit, pull request, file, or test that meets it"),
-            "{prompt}"
-        );
+        assert!(prompt.contains("evidence that satisfies it"), "{prompt}");
         assert!(prompt.contains("`egregore resolve 12 --file <path>`"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
@@ -1003,16 +949,16 @@ mod tests {
         let prompt = kickoff(&issue, "").implement_prompt();
 
         let decide = prompt
-            .find("Decide implementation, tooling, and verification choices yourself")
+            .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
-        let ask = prompt
-            .find("`egregore ask 12 --question ... --why ... --option ... --option ... --recommendation ... --context ...` only when")
-            .expect("ask syntax");
+        let ask = prompt.find("To ask a blocking question, run `egregore ask 12").expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
+        assert!(prompt.contains("Decisions are local to this issue and do not carry over across issues."), "{prompt}");
+        assert!(prompt.contains("rather than recording them in the ledger"), "{prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
-        assert!(prompt.contains("leave a genuine product or behavioral ambiguity"), "{prompt}");
+        assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");
         assert!(prompt.contains("would be surprised by what the software does"), "{prompt}");
-        assert!(prompt.contains("Do not ask or message about it; review triage holds it"), "{prompt}");
+        assert!(prompt.contains("so review triage holds it for the maintainer"), "{prompt}");
         assert!(prompt.contains("Keep working on unrelated parts while waiting."), "{prompt}");
         assert!(!prompt.contains("ask about every decision"), "{prompt}");
         assert!(!prompt.contains("the moment a new decision comes up"), "{prompt}");
@@ -1024,10 +970,7 @@ mod tests {
         let prompt = kickoff(&issue(), "").implement_prompt();
 
         assert!(
-            prompt.contains(
-                "`egregore open` ends the pull request body with an `egregore:fingerprint` marker. Keep it whenever \
-                 you edit the body: without it, egregore stops sending you work on the pull request."
-            ),
+            prompt.contains("`egregore open` appends an `egregore:fingerprint` marker to the pull request body"),
             "{prompt}"
         );
     }
@@ -1038,12 +981,7 @@ mod tests {
 
         let prompt = kickoff(&issue, "").implement_prompt();
 
-        assert!(
-            prompt.contains(
-                "Leave the pull request open once you open it, whatever review triage decides. Never merge it."
-            ),
-            "{prompt}"
-        );
+        assert!(prompt.contains("Leave the pull request open once created"), "{prompt}");
         let prompt_lowercase = prompt.to_lowercase();
         assert!(!prompt_lowercase.contains("may merge"), "{prompt}");
         assert!(!prompt_lowercase.contains("merge it yourself"), "{prompt}");
@@ -1057,8 +995,8 @@ mod tests {
 
         assert!(
             prompt.contains(
-                "Once the pull request is open, end your turn instead of watching CI or review triage. egregore \
-                 messages you when CI fails, when review triage changes its verdict, and when someone comments."
+                "end your turn immediately instead of watching CI or review triage. Egregore messages you when CI \
+                 fails, review triage changes its verdict, or someone comments."
             ),
             "{prompt}"
         );
@@ -1123,14 +1061,14 @@ mod tests {
         let prompts = [kickoff.implement_prompt(), kickoff.spec_prompt()];
 
         for prompt in prompts {
-            assert!(prompt.contains(SIZE_LIMITS_ARE_NOT_TARGETS), "{prompt}");
+            assert!(
+                prompt.contains("route the pull request to the maintainer")
+                    || prompt.contains("hold reasons for the maintainer"),
+                "{prompt}"
+            );
+            assert!(prompt.contains("Never split, trim, compress"), "{prompt}");
         }
     }
-
-    const SIZE_LIMITS_ARE_NOT_TARGETS: &str = "Review triage size limits, `max_diff_lines` and the decision model's \
-        context, are hold reasons for the maintainer, not targets. Never split, trim, compress, or restack a change to \
-        fit them, and never propose doing so. A size hold means the maintainer reviews the change as it is, so leave \
-        the pull request alone.";
 
     #[test]
     fn the_spec_agent_submits_its_spec_or_a_block_for_the_bare_issue_number() {

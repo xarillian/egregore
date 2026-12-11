@@ -19,7 +19,7 @@ Use Conventional Commits style: `type(scope): subject`.
   - `style`,
   - `revert`.
   - `chore` when nothing else fits.
-- **Scope:** the workspace the change lives in (e.g. the crate or dir). Omit it when the change spans the workspace.
+- **Scope:** the workspace the change lives in (for example the crate or directory). Omit it when the change spans the workspace.
 - **Subject:** imperative, lowercase, no period, about 60 characters. Name the outcome directly.
 - **One idea per commit.** If two types fit, it is two commits.
 - **Body only when the why is not obvious.** Prose scoped to 72 characters max.

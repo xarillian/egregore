@@ -1,0 +1,1 @@
+Review triage on {{repo}} pull request #{{pr_number}} at {{head_sha}} is now {{state}}: {{description}}.{{triage_run}} If the verdict is a classifier hold (such as `Requires maintainer review: Classifier held diff`) or a size hold, wait on maintainer review and make no code changes unless it names a failing lint or fixed-rule failure.

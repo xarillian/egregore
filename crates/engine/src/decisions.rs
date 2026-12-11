@@ -262,7 +262,11 @@ fn notify_live_demiurge(
         return false;
     };
     let question = collapse_whitespace(&decision.question);
-    let note = format!("Decision #{} raised for {} {}: {question}", decision.id, decision.repo, decision.issue);
+    let note = DECISION_RAISED_NOTE
+        .replace("{{id}}", &decision.id.to_string())
+        .replace("{{repo}}", &decision.repo.to_string())
+        .replace("{{issue}}", &decision.issue.to_string())
+        .replace("{{question}}", &question);
     match launcher.send(&demiurge.address, &note) {
         Ok(()) => true,
         Err(err) => {
@@ -313,11 +317,16 @@ pub fn record_answered_decision(ledger: &dyn LedgerStore, req: &RecordDecisionRe
 /// Formats the message sent to the asking agent's terminal when a decision is answered.
 #[must_use]
 pub fn format_answer_message(decision: &DecisionRecord, answer: &str) -> String {
-    format!(
-        "Decision #{} for {} {} answered.\nQuestion: {}\nAnswer: {}",
-        decision.id, decision.repo, decision.issue, decision.question, answer
-    )
+    DECISION_ANSWER_MESSAGE
+        .replace("{{id}}", &decision.id.to_string())
+        .replace("{{repo}}", &decision.repo.to_string())
+        .replace("{{issue}}", &decision.issue.to_string())
+        .replace("{{question}}", &decision.question)
+        .replace("{{answer}}", answer)
 }
+
+const DECISION_ANSWER_MESSAGE: &str = include_str!("prompts/decision_answer_message.md").trim_ascii_end();
+const DECISION_RAISED_NOTE: &str = include_str!("prompts/decision_raised_note.md").trim_ascii_end();
 
 /// Checks that `decision` has not been answered yet.
 ///

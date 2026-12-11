@@ -230,7 +230,7 @@ fn the_herdr_instructions_are_left_out_when_a_user_hook_gives_them() {
 
     let (_, with_hook) = fixture.build(&fixture.restricted(), Harness::Claude);
 
-    assert!(before.contains("You are running inside Herdr"), "{before}");
+    assert!(before.contains("The environment is Herdr"), "{before}");
     assert!(!fs::read_to_string(with_hook.join("context.md")).expect("context").contains("Herdr"));
 }
 

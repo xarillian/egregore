@@ -48,7 +48,7 @@ pub(super) const BASELINE_SKILLS: &[BaselineSkill] = &[
     BaselineSkill { name: "humanize-technical", files: &[skill_md!("humanize-technical")] },
 ];
 
-const HERDR_INSTRUCTIONS: &str = include_str!("herdr_instructions.md");
+const HERDR_INSTRUCTIONS: &str = include_str!("prompts/herdr_instructions.md");
 
 /// Returns the Herdr instructions, with sub-agent examples that start `program`.
 pub(super) fn herdr_instructions(program: &str) -> String {
@@ -71,6 +71,17 @@ mod tests {
         text.split('`').skip(1).step_by(2)
     }
 
+    fn collect_markdown_files(dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                collect_markdown_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                out.push(fs::read_to_string(path).expect("prompt"));
+            }
+        }
+    }
+
     #[test]
     fn every_skill_an_engine_prompt_or_a_baseline_skill_names_is_in_the_baseline() {
         let root = repo_root();
@@ -79,12 +90,8 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
             .collect();
         let baseline: BTreeSet<&str> = BASELINE_SKILLS.iter().map(|skill| skill.name).collect();
-        let mut texts: Vec<String> = fs::read_dir(root.join("crates/engine/src"))
-            .expect("engine src")
-            .map(|entry| entry.expect("entry").path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-            .map(|path| fs::read_to_string(path).expect("prompt"))
-            .collect();
+        let mut texts: Vec<String> = Vec::new();
+        collect_markdown_files(&root.join("crates/engine/src"), &mut texts);
         texts.extend(BASELINE_SKILLS.iter().flat_map(|skill| skill.files.iter().map(|file| file.content.to_owned())));
 
         let named: BTreeSet<&str> =

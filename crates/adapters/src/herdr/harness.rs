@@ -77,7 +77,7 @@ pub fn default_gh_config_dir() -> Result<PathBuf> {
 const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
 
 /// Opens the demiurge's first message on harnesses that cannot take its prompt as system-level context.
-const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("demiurge_wait_instruction.md").trim_ascii_end();
+const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("prompts/demiurge_wait_instruction.md").trim_ascii_end();
 
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, wrapped with `identity` when configured.
 pub(super) fn build_agent_command(

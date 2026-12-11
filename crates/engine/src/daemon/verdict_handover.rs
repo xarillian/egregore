@@ -179,14 +179,23 @@ enum DemiurgePresence {
     Absent,
 }
 
+const VERDICT_MESSAGE: &str = include_str!("prompts/verdict_message.md").trim_ascii_end();
+const VERDICT_TRIAGE_RUN: &str = include_str!("prompts/verdict_triage_run.md").trim_ascii_end();
+
 fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus, demiurge: DemiurgePresence) -> String {
     let CommitStatus { verdict, target_url, .. } = status;
-    let run = if target_url.is_empty() { String::new() } else { format!(" Triage run: {target_url}") };
-    let base = format!(
-        "Review triage on {repo} pull request #{} at {} is now {}: {}.{run} Act on this verdict as your instructions \
-         say.",
-        pr.number, pr.head_sha, verdict.state, verdict.description
-    );
+    let triage_run = if target_url.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", VERDICT_TRIAGE_RUN.replace("{{target_url}}", target_url))
+    };
+    let base = VERDICT_MESSAGE
+        .replace("{{repo}}", &repo.to_string())
+        .replace("{{pr_number}}", &pr.number.to_string())
+        .replace("{{head_sha}}", &pr.head_sha)
+        .replace("{{state}}", &verdict.state)
+        .replace("{{triage_run}}", &triage_run)
+        .replace("{{description}}", &verdict.description);
     if demiurge == DemiurgePresence::Live { format!("{base} {DEMIURGE_REPORT_INSTRUCTION}") } else { base }
 }
 
@@ -241,11 +250,32 @@ mod tests {
         assert_eq!(
             linked,
             "Review triage on acme/app pull request #106 at abc123 is now success: Approved by the maintainer. Triage \
-             run: https://ci.example/runs/9 Act on this verdict as your instructions say."
+             run: https://ci.example/runs/9 If the verdict is a classifier hold (such as `Requires maintainer review: \
+             Classifier held diff`) or a size hold, wait on maintainer review and make no code changes unless it names \
+             a failing lint or fixed-rule failure."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
         assert!(!unlinked.contains("hc send egregore-demiurge"), "{unlinked}");
         assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
+    }
+
+    #[test]
+    fn a_classifier_hold_tells_the_agent_to_wait_without_editing_code() {
+        let repo = RepoId::parse("acme/app").expect("slug");
+        let status = CommitStatus {
+            verdict: StatusVerdict {
+                state: "action_required".to_owned(),
+                description: "Requires maintainer review: Classifier held diff".to_owned(),
+                creator: Some("github-actions[bot]".to_owned()),
+            },
+            target_url: String::new(),
+            created_at_epoch_secs: 0,
+        };
+
+        let message = verdict_message(&repo, &pull_request(), &status, DemiurgePresence::Absent);
+
+        assert!(message.contains("Requires maintainer review: Classifier held diff"), "{message}");
+        assert!(message.contains("wait on maintainer review and make no code changes"), "{message}");
     }
 
     #[test]

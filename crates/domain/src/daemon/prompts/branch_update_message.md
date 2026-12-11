@@ -1,0 +1,1 @@
+egregore brought `{{default_branch}}` into branch `{{head_ref}}` of {{repo}} pull request #{{pr_number}}, moving its head from {{old_head_sha}} to {{new_head_sha}}. Run `{{pull}}` on `{{head_ref}}` before you push again.
