@@ -55,7 +55,7 @@ fn has_demiurge_models(table: &toml::Table) -> bool {
 }
 
 /// Replaces `[demiurge].harness` and `[demiurge.models]` with one `[[role_slots]]` entry per model of the chain they
-/// chose, in order, each open in both windows. Entries already present win, as they did when both were set.
+/// chose, in order, each open in both windows. Entries already present win.
 fn move_chain_to_role_slots(document: &mut DocumentMut) -> Result<Vec<String>> {
     let old: OldMachine = toml::from_str(&document.to_string())
         .map_err(|err| Error::Config(format!("cannot read [demiurge] to migrate it: {err}")))?;
