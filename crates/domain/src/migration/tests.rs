@@ -419,7 +419,7 @@ fn moving_paths_out_of_a_role_keeps_its_tables_that_were_already_empty() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files).expect("migration");
+    let migrations = super::migrate(&files, &[]).expect("migration");
 
     // Assert
     let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
@@ -436,7 +436,7 @@ fn refusal_with_machine(machine: &str) -> String {
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
         ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS },
     ];
-    super::migrate(&files).expect_err("refused").to_string()
+    super::migrate(&files, &[]).expect_err("refused").to_string()
 }
 
 #[test]
