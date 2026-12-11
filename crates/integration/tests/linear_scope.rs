@@ -277,6 +277,48 @@ fn passing_triage_leaves_an_unassigned_issue_unassigned_when_only_the_viewers_is
 }
 
 #[test]
+fn claiming_an_unassigned_issue_assigns_it_to_the_viewer_in_the_claimed_move() {
+    // Setup
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+    let tracker = tracker_for(LINEAR_TEAM, &linear).expect("tracker");
+
+    // Execute
+    tracker.claim_issue(&IssueId::Linear("OPS-7".to_owned())).expect("claim");
+
+    // Assert
+    assert_eq!(
+        sent(&linear, "issueUpdate"),
+        [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-in-progress", "assigneeId": VIEWER_ID } })]
+    );
+}
+
+#[test]
+fn claiming_an_assigned_issue_leaves_its_assignee() {
+    // Setup
+    let linear = linear_server(&[], OPEN_ISSUE, Some("user-someone")).expect("linear mock");
+    let tracker = tracker_for(LINEAR_TEAM, &linear).expect("tracker");
+
+    // Execute
+    tracker.claim_issue(&IssueId::Linear("OPS-7".to_owned())).expect("claim");
+
+    // Assert
+    assert_eq!(sent(&linear, "issueUpdate"), [json!({ "id": "uuid-ops-7", "input": { "stateId": "st-in-progress" } })]);
+    assert!(sent(&linear, "viewer {").is_empty());
+}
+
+#[test]
+fn listing_a_ready_issue_assigns_nobody() {
+    // Setup
+    let linear = linear_server(&[], OPEN_ISSUE, None).expect("linear mock");
+
+    // Execute
+    list(LINEAR_TEAM, &linear).expect("listing");
+
+    // Assert
+    assert!(sent(&linear, "issueUpdate").is_empty());
+}
+
+#[test]
 fn triage_reads_a_named_issue_outside_the_configured_project() {
     let linear = linear_server(&[], OPEN_ISSUE, Some("user-someone")).expect("linear mock");
 
