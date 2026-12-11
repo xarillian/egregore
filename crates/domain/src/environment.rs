@@ -409,9 +409,12 @@ pub fn resolve_manifest_path(raw: &str, key: &str, repo_root: Option<&Path>, hom
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, resolve_manifest_path};
+    use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, resolve_manifest_path, role_skills};
     use crate::daemon::roles::Role;
 
     #[derive(serde::Deserialize)]
@@ -575,18 +578,61 @@ mod tests {
         assert_eq!(layered.commands, ["commands/x.md"]);
     }
 
+    /// Holds a scratch directory that is removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+            let path = std::env::temp_dir().join(format!("egregore-environment-{name}-{nanos}-{}", std::process::id()));
+            fs::create_dir_all(&path).expect("scratch directory");
+            Self(path)
+        }
+
+        /// Writes a skill directory at `relative` and returns its path.
+        fn skill(&self, relative: &str) -> PathBuf {
+            let dir = self.0.join(relative);
+            fs::create_dir_all(&dir).expect("skill directory");
+            fs::write(dir.join("SKILL.md"), "---\nname: skill\n---\n").expect("SKILL.md");
+            dir
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
+
     #[test]
-    fn an_exclusion_in_either_layer_reaches_skills_from_both() {
+    fn an_exclusion_in_either_table_removes_skills_that_either_table_gives() {
         // Setup
-        let machine = role("skills = [\"~/skills\"]\n");
-        let manifest = role("skills = [\"skills\"]\nexclude_skills = [\"~/skills/noisy\"]\n");
+        let scratch = Scratch::new("layered-exclusions");
+        let (home, repo) = (scratch.0.join("home"), scratch.0.join("repo"));
+        let kept_machine = scratch.skill("home/skills/kept-machine");
+        let noisy_machine = scratch.skill("home/skills/noisy-machine");
+        let kept_project = scratch.skill("repo/skills/kept-project");
+        let noisy_project = scratch.skill("repo/skills/noisy-project");
+        fs::create_dir_all(repo.join("links")).expect("links directory");
+        symlink(&noisy_machine, repo.join("links/noisy-machine")).expect("link to the machine skill");
+        let machine = crate::daemon::DaemonConfig::parse(&format!(
+            "[agents.spec]\nskills = [\"~/skills\"]\nexclude_skills = [\"{}\"]\n",
+            noisy_project.display()
+        ))
+        .expect("machine config")
+        .agents;
+        let manifest = crate::config::ProjectConfig::parse(
+            "[agents.spec]\nskills = [\"skills\"]\nexclude_skills = [\"links/noisy-machine\"]\n",
+        )
+        .expect("manifest")
+        .agents;
 
         // Execute
-        let layered = RoleEnvironment::layered(&machine, &manifest);
+        let layered = RoleEnvironment::layered(&machine[&Role::Spec], &manifest[&Role::Spec]);
+        let skills = role_skills(&layered, Role::Spec, Some(&repo), &home).expect("skills");
 
         // Assert
-        assert_eq!(layered.skills, ["~/skills", "skills"]);
-        assert_eq!(layered.exclude_skills, ["~/skills/noisy"]);
+        assert_eq!(skills, [kept_machine, kept_project]);
     }
 
     #[test]
