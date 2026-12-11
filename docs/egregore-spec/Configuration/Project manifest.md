@@ -60,6 +60,11 @@ max_diff_lines = 500 # 0 turns the size hold off; generated files and size_exclu
 # size_exclude = ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"]
 min_probability = 0.8
 auto_merge = "squash" # how the daemon merges passing pull requests: "off" | "merge" | "squash" | "rebase"
+# Optional. Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine
+# runs a demiurge. The demiurge checks that they ran.
+passes = ["/simplify", "/code-review medium"]
+# Optional. Priorities and labels whose issues get /code-review xhigh in place of the level passes names.
+thorough_priorities = ["p0"]
 
 [lint]
 # Optional. Validated like [review].min_probability, defaulting to 0.8 whatever [review] says.
@@ -79,6 +84,14 @@ destination = "issue"
 # Required when destination is "file" or "both". A relative path inside the project's main checkout. Files are named
 # <YYYY-MM-DD>-<issue key>-<title slug>.md and left uncommitted.
 dir = "docs/specs"
+# Optional. Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
+review_minutes = 15
+
+[ci]
+# Optional. Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
+repair_delay_minutes = 10
+# Optional. CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over.
+max_repair_attempts = 2
 
 [triage]
 # GitHub Actions environment in this repository that holds TYPESAFE_API_KEY.

@@ -28,6 +28,7 @@ struct RawProjectConfig {
     triage: Option<RawTriageConfig>,
     snags: Option<RawSnagsConfig>,
     spec: Option<RawSpecConfig>,
+    ci: Option<RawCiConfig>,
     #[serde(default)]
     agents: AgentsConfig,
     pickup: Option<RawPickupConfig>,
@@ -81,6 +82,15 @@ struct RawReviewConfig {
     size_exclude: Option<Vec<String>>,
     min_probability: Option<f64>,
     auto_merge: Option<AutoMergeMode>,
+    passes: Option<Vec<String>>,
+    thorough_priorities: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCiConfig {
+    repair_delay_minutes: Option<u64>,
+    max_repair_attempts: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,6 +128,7 @@ struct RawSpecConfig {
     enabled: Option<bool>,
     destination: Option<String>,
     dir: Option<String>,
+    review_minutes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -189,6 +200,10 @@ impl ProjectConfig {
         let triage = parse_triage(raw.triage)?;
         let snags = parse_snags(raw.snags)?;
         let spec = parse_spec(raw.spec)?;
+        let ci = raw.ci.map_or_else(CiConfig::default, |ci| CiConfig {
+            repair_delay_minutes: ci.repair_delay_minutes.unwrap_or(DEFAULT_CI_REPAIR_DELAY_MINUTES),
+            max_repair_attempts: ci.max_repair_attempts.unwrap_or(DEFAULT_MAX_CI_REPAIR_ATTEMPTS),
+        });
         let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind)).transpose()?;
 
         Ok(Self {
@@ -205,6 +220,7 @@ impl ProjectConfig {
             triage,
             snags,
             spec,
+            ci,
             agents: raw.agents,
             pickup,
         })
@@ -233,7 +249,11 @@ fn parse_spec(raw: Option<RawSpecConfig>) -> Result<SpecConfig> {
             )));
         }
     };
-    Ok(SpecConfig { enabled, destination })
+    let review_minutes = raw.review_minutes.unwrap_or(DEFAULT_SPEC_REVIEW_MINUTES);
+    if review_minutes == 0 {
+        return Err(Error::Config("spec.review_minutes must be greater than zero".to_owned()));
+    }
+    Ok(SpecConfig { enabled, destination, review_minutes })
 }
 
 /// Checks that `dir` stays inside the main checkout, so a spec file never lands outside the project.
@@ -350,6 +370,8 @@ fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
         size_exclude: r.size_exclude.unwrap_or_else(default_size_exclude),
         min_probability,
         auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
+        passes: r.passes.unwrap_or_else(|| ReviewConfig::default().passes),
+        thorough_priorities: r.thorough_priorities.unwrap_or_else(|| ReviewConfig::default().thorough_priorities),
     })
 }
 

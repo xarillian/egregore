@@ -27,36 +27,43 @@ pub struct PendingSpecReview {
     pub closes_at_epoch_secs: u64,
 }
 
-/// Lists the specs of `projects` (each with its tracker) waiting for review at `now_epoch_secs`, oldest request first.
-/// A spec waits from the daemon's review request until it is reviewed or `window_minutes` pass.
+/// A project whose specs `pending_spec_reviews` lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecReviewProject {
+    pub repo: RepoId,
+    pub tracker: TrackerKind,
+    /// Minutes a spec waits for review, from the manifest's `[spec] review_minutes`.
+    pub window_minutes: u64,
+}
+
+/// Lists the specs of `projects` waiting for review at `now_epoch_secs`, oldest request first. A spec waits from the
+/// daemon's review request until it is reviewed or its project's window passes.
 ///
 /// # Errors
 ///
 /// Returns ledger errors.
 pub fn pending_spec_reviews(
     ledger: &dyn LedgerStore,
-    projects: &[(RepoId, TrackerKind)],
-    window_minutes: u64,
+    projects: &[SpecReviewProject],
     now_epoch_secs: u64,
 ) -> Result<Vec<PendingSpecReview>> {
-    let window_secs = window_minutes.saturating_mul(60);
     let mut pending = Vec::new();
     for request in ledger.effects_of_kind(SPEC_REVIEW_REQUEST)? {
-        let Some((repo, issue)) = projects.iter().find_map(|(repo, tracker)| {
-            let issue = request.subject.strip_prefix(&format!("{repo} "))?;
-            Some((repo, IssueId::parse_for_tracker(issue, *tracker).ok()?))
+        let Some((project, issue)) = projects.iter().find_map(|project| {
+            let issue = request.subject.strip_prefix(&format!("{} ", project.repo))?;
+            Some((project, IssueId::parse_for_tracker(issue, project.tracker).ok()?))
         }) else {
             continue;
         };
         let Some(episode) = request.event.strip_prefix("episode ").and_then(|n| n.parse().ok()) else {
             continue;
         };
-        let closes_at_epoch_secs = request.applied_at.saturating_add(window_secs);
-        if now_epoch_secs >= closes_at_epoch_secs || ledger.spec_reviewed(repo, &issue, episode)? {
+        let closes_at_epoch_secs = request.applied_at.saturating_add(project.window_minutes.saturating_mul(60));
+        if now_epoch_secs >= closes_at_epoch_secs || ledger.spec_reviewed(&project.repo, &issue, episode)? {
             continue;
         }
         pending.push(PendingSpecReview {
-            repo: repo.clone(),
+            repo: project.repo.clone(),
             issue,
             episode,
             requested_at_epoch_secs: request.applied_at,

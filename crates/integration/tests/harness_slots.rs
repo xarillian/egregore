@@ -95,7 +95,7 @@ impl Factory {
         act: impl FnOnce(&DaemonConfig, &[ProjectHandle<'_>], &DaemonDeps<'_>) -> egregore_domain::error::Result<T>,
     ) -> TestResult<T> {
         let config = DaemonConfig::parse(&format!(
-            "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n\
+            "\n\
              [projects.\"acme/app\"]\npath = \"{}\"\n\n{slots}",
             self.repo.path.display()
         ))?;

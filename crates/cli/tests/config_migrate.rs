@@ -2,7 +2,7 @@ mod isolated;
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 use std::process::Output;
 
@@ -19,6 +19,29 @@ impl ScratchHome {
 
     fn migrate(&self, args: &[&str]) -> io::Result<Output> {
         isolated::egregore(&self.0).args(["config", "migrate"]).args(args).current_dir(&self.0).output()
+    }
+
+    fn machine_config(&self) -> PathBuf {
+        self.0.join(".config/egregore/config.toml")
+    }
+
+    /// Writes a machine config that moves `ci_repair_delay_minutes = 20` and lists a project at each of `projects`.
+    fn list_projects(&self, projects: &[&str]) -> io::Result<String> {
+        let mut text = "ci_repair_delay_minutes = 20\n".to_owned();
+        for project in projects {
+            let path = self.0.join(project);
+            text.push_str(&format!("\n[projects.\"acme/{project}\"]\npath = \"{}\"\n", path.display()));
+        }
+        fs::write(self.machine_config(), &text)?;
+        Ok(text)
+    }
+
+    /// Creates the project directory `name` with an empty manifest, and returns the manifest's path.
+    fn project_with_manifest(&self, name: &str) -> io::Result<PathBuf> {
+        let manifest = self.0.join(name).join(".agents/egregore.toml");
+        fs::create_dir_all(self.0.join(name).join(".agents"))?;
+        fs::write(&manifest, "")?;
+        Ok(manifest)
     }
 }
 
@@ -114,4 +137,126 @@ fn a_config_that_cannot_migrate_fails_and_is_left_alone() {
     assert!(!refused.status.success(), "{out}");
     assert!(out.contains("Cannot migrate") && out.contains("selects harness `pi` without models"), "{out}");
     assert_eq!(fs::read_to_string(&config).expect("config"), old);
+}
+
+#[test]
+fn migrate_finds_the_manifest_of_each_listed_project() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-listed").expect("scratch home");
+    let green = home.project_with_manifest("green").expect("green");
+    let red = home.project_with_manifest("red").expect("red");
+    home.list_projects(&["green", "red"]).expect("machine config");
+
+    // Execute
+    let preview = home.migrate(&[]).expect("preview");
+
+    // Assert
+    let out = String::from_utf8_lossy(&preview.stdout);
+    assert!(preview.status.success(), "{out}");
+    for manifest in [&green, &red] {
+        assert!(out.contains(&format!("{}\n  Added [ci] repair_delay_minutes = 20", manifest.display())), "{out}");
+    }
+}
+
+#[test]
+fn a_manifest_reached_by_two_paths_migrates_once() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-dedupe").expect("scratch home");
+    home.project_with_manifest("green").expect("green");
+    symlink(home.0.join("green"), home.0.join("green-link")).expect("link");
+    home.list_projects(&["green"]).expect("machine config");
+    let linked = home.0.join("green-link/.agents/egregore.toml");
+
+    // Execute
+    let preview = home.migrate(&["--manifest", &linked.display().to_string()]).expect("preview");
+
+    // Assert
+    let out = String::from_utf8_lossy(&preview.stdout);
+    assert!(preview.status.success(), "{out}");
+    assert_eq!(out.matches("Added [ci] repair_delay_minutes = 20").count(), 1, "{out}");
+}
+
+#[test]
+fn write_moves_a_setting_into_every_listed_manifest_and_out_of_the_machine_config() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-write-all").expect("scratch home");
+    let green = home.project_with_manifest("green").expect("green");
+    let red = home.project_with_manifest("red").expect("red");
+    home.list_projects(&["green", "red"]).expect("machine config");
+
+    // Execute
+    let written = home.migrate(&["--write"]).expect("write");
+
+    // Assert
+    assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stdout));
+    for manifest in [&green, &red] {
+        let text = fs::read_to_string(manifest).expect("manifest");
+        assert_eq!(text, "[ci]\nrepair_delay_minutes = 20\n", "{}", manifest.display());
+    }
+    let machine = fs::read_to_string(home.machine_config()).expect("machine config");
+    assert!(!machine.contains("ci_repair_delay_minutes"), "{machine}");
+}
+
+#[test]
+fn a_listed_project_without_a_manifest_stops_a_setting_from_moving() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-missing").expect("scratch home");
+    let green = home.project_with_manifest("green").expect("green");
+    let old = home.list_projects(&["green", "red"]).expect("machine config");
+    let red = home.0.join("red");
+
+    // Execute
+    let refused = home.migrate(&["--write"]).expect("migrate");
+
+    // Assert
+    let out = String::from_utf8_lossy(&refused.stdout);
+    assert!(!refused.status.success(), "{out}");
+    let named = format!("{} (looked for {})", red.display(), red.join(".agents/egregore.toml").display());
+    assert!(out.contains(&named), "{out}");
+    assert!(out.contains("Nothing was written."), "{out}");
+    assert_eq!(fs::read_to_string(&green).expect("green"), "");
+    assert_eq!(fs::read_to_string(home.machine_config()).expect("machine config"), old);
+}
+
+#[test]
+fn a_manifest_that_cannot_be_written_leaves_the_setting_in_the_machine_config() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-unwritable").expect("scratch home");
+    let green = home.project_with_manifest("green").expect("green");
+    let old = home.list_projects(&["green"]).expect("machine config");
+    let agents = home.0.join("green/.agents");
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o555)).expect("read-only");
+
+    // Execute
+    let failed = home.migrate(&["--write"]).expect("migrate");
+
+    // Assert
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).expect("writable again");
+    assert!(!failed.status.success(), "{}", String::from_utf8_lossy(&failed.stdout));
+    assert_eq!(fs::read_to_string(&green).expect("green"), "");
+    assert_eq!(fs::read_to_string(home.machine_config()).expect("machine config"), old);
+}
+
+#[test]
+fn a_machine_config_that_cannot_be_written_leaves_every_manifest_unchanged() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-unwritable-machine").expect("scratch home");
+    let green = home.project_with_manifest("green").expect("green");
+    let red = home.project_with_manifest("red").expect("red");
+    let old = home.list_projects(&["green", "red"]).expect("machine config");
+    let machine_dir = home.0.join(".config/egregore");
+    fs::set_permissions(&machine_dir, fs::Permissions::from_mode(0o555)).expect("read-only");
+
+    // Execute
+    let failed = home.migrate(&["--write"]).expect("migrate");
+
+    // Assert
+    fs::set_permissions(&machine_dir, fs::Permissions::from_mode(0o755)).expect("writable again");
+    assert!(!failed.status.success(), "{}", String::from_utf8_lossy(&failed.stdout));
+    for manifest in [&green, &red] {
+        assert_eq!(fs::read_to_string(manifest).expect("manifest"), "", "{}", manifest.display());
+        let agents = manifest.parent().expect("agents dir");
+        assert_eq!(fs::read_dir(agents).expect("agents dir").count(), 1, "no staged copy is left behind");
+    }
+    assert_eq!(fs::read_to_string(home.machine_config()).expect("machine config"), old);
 }

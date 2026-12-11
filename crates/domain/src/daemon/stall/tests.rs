@@ -58,6 +58,8 @@ impl Scene {
         let project = ProjectWorld {
             repo: repo(),
             spec_enabled: true,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Off,
             default_branch: "main".to_owned(),

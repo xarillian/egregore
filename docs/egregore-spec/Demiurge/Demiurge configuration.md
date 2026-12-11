@@ -26,7 +26,7 @@ daytime_slots = 1
 nighttime_slots = 1
 ```
 
-`[demiurge]` turns the demiurge on and holds `effort`, `review_passes`, `thorough_priorities`, `spec_review_minutes`, and `watch_minutes`, the interval between the daemon's watch prompts to the demiurge (see [[Demiurge]]). A `demiurge` entry that sets `effort` fails to load, and so do `demiurge` entries without a `[demiurge]` table.
+`[demiurge]` turns the demiurge on and holds `effort` and `watch_minutes`, the interval between the daemon's watch prompts to the demiurge (see [[Demiurge]]). The review passes, the thorough priorities, and the spec review wait describe how a repository's work is reviewed, so each project's manifest sets them as `[review] passes`, `[review] thorough_priorities`, and `[spec] review_minutes`. See [[Project manifest]]. A `demiurge` entry that sets `effort` fails to load, and so do `demiurge` entries without a `[demiurge]` table.
 
 Egregore no longer reads `[demiurge] harness` or `[demiurge.models]`, and a machine config that sets either fails to load. `egregore config migrate` turns them into `demiurge` entries. See [[config]].
 
@@ -35,9 +35,6 @@ The demiurge carries no `egregore.harness`, so it holds no [[Harness slots|harne
 ```toml
 [demiurge]
 effort = "high"
-review_passes = ["/simplify", "/code-review medium"]
-thorough_priorities = ["p0"]
-spec_review_minutes = 15
 watch_minutes = 15
 ```
 

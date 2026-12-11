@@ -53,17 +53,8 @@ pub fn render_demiurge_prompt(config: &DaemonConfig, demiurge: &DemiurgeConfig, 
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let review_passes =
-        if demiurge.review_passes.is_empty() { "(none)".to_owned() } else { demiurge.review_passes.join(", ") };
-    let thorough = if demiurge.thorough_priorities.is_empty() {
-        "(none)".to_owned()
-    } else {
-        demiurge.thorough_priorities.join(", ")
-    };
     DEMIURGE_PROMPT_TEMPLATE
         .replace("{{projects}}", &projects)
-        .replace("{{review_passes}}", &review_passes)
-        .replace("{{thorough_priorities}}", &thorough)
         .replace("{{watch_minutes}}", &demiurge.watch_minutes.to_string())
         .replace("{{cli_help}}", cli_help.trim_end())
 }
@@ -449,8 +440,6 @@ mod tests {
 path = "/tmp/app"
 
 [demiurge]
-review_passes = ["/simplify", "/code-review medium"]
-thorough_priorities = ["p0"]
 watch_minutes = 15
 "#,
         )
@@ -597,10 +586,7 @@ watch_minutes = 15
         assert!(!prompt.contains("## Boundaries"), "{prompt}");
 
         assert!(prompt.contains("- `acme/app` at `/tmp/app`"), "{prompt}");
-        assert!(
-            prompt.contains("(`/simplify, /code-review medium`, upgraded to `/code-review xhigh` for `p0`)"),
-            "{prompt}"
-        );
+        assert!(prompt.contains("lists under `[review] passes`"), "{prompt}");
         assert!(prompt.contains("Egregore CLI help text"), "{prompt}");
         assert!(prompt.contains("Usage: egregore <COMMAND>"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");

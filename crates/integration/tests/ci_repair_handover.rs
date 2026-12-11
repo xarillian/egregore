@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{CiConfig, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::FINGERPRINT_LABEL;
 use egregore_domain::fingerprint::{Fingerprint, with_marker};
@@ -129,8 +129,7 @@ impl Factory {
 
     fn pass(&self, ledger: &SqliteLedger, max_attempts: u32) -> TestResult<PassSummary> {
         let config = DaemonConfig::parse(&format!(
-            "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = {max_attempts}\n\n\
-             [projects.\"acme/app\"]\npath = \"{}\"\n\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
              [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
              default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
             self.repo.path.display()
@@ -139,11 +138,19 @@ impl Factory {
         match self.forge {
             Forge::GitHub => {
                 let graphql = format!("{}/graphql", self.server.base_url);
-                self.pass_on(&GitHubAdapter::with_urls(repo_id, &self.server.base_url, graphql, "tok"), &config, ledger)
+                self.pass_on(
+                    &GitHubAdapter::with_urls(repo_id, &self.server.base_url, graphql, "tok"),
+                    &config,
+                    ledger,
+                    max_attempts,
+                )
             }
-            Forge::GitLab => {
-                self.pass_on(&GitLabAdapter::with_api_base(repo_id, &self.server.base_url, "gl-tok"), &config, ledger)
-            }
+            Forge::GitLab => self.pass_on(
+                &GitLabAdapter::with_api_base(repo_id, &self.server.base_url, "gl-tok"),
+                &config,
+                ledger,
+                max_attempts,
+            ),
         }
     }
 
@@ -152,11 +159,15 @@ impl Factory {
         forge: &F,
         config: &DaemonConfig,
         ledger: &SqliteLedger,
+        max_attempts: u32,
     ) -> TestResult<PassSummary> {
         let projects = [ProjectHandle {
             repo: RepoId::parse("acme/app")?,
             path: self.repo.path.clone(),
-            config: ProjectConfig::load_from_repo(&self.repo.path)?,
+            config: ProjectConfig {
+                ci: CiConfig { max_repair_attempts: max_attempts, ..CiConfig::default() },
+                ..ProjectConfig::load_from_repo(&self.repo.path)?
+            },
             tracker: forge,
             forge,
         }];
@@ -361,7 +372,8 @@ fn red_pr_messages_the_done_agent_carrying_its_fingerprint_once_and_respects_att
     let reopened = factory.ledger()?;
     assert_eq!(reopened.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 1);
 
-    // Re-running with the reopened ledger hits max_ci_repair_attempts=1 and sends no second message.
+    // Re-running with the reopened ledger hits the manifest's [ci] max_repair_attempts = 1 and sends no second
+    // message.
     let second = factory.pass(&reopened, 1)?;
     assert!(second.repaired_prs.is_empty());
     assert_eq!(factory.sends()?.len(), 1);

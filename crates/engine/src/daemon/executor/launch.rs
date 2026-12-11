@@ -218,12 +218,12 @@ impl Executor<'_> {
         );
         let worktree = self.fingerprint_worktree(&attempt("open worktree", opened)?, &fingerprint)?;
         let description = attempt("read issue", project.tracker.get_issue(&issue.issue_id))?.body.unwrap_or_default();
-        let review_passes = self
-            .config
-            .demiurge
-            .as_ref()
-            .map(|d| d.effective_review_passes(issue.priority, &issue.labels))
-            .unwrap_or_default();
+        // Review passes stay tied to the demiurge, which checks that they ran before calling a pull request ready.
+        let review_passes = if self.config.demiurge.is_some() {
+            project.config.review.effective_passes(issue.priority, &issue.labels)
+        } else {
+            Vec::new()
+        };
         let spec_file = match stage {
             AgentStage::Spec => None,
             AgentStage::Implement | AgentStage::Repair => {

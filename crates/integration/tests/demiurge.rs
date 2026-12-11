@@ -517,7 +517,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     }];
 
     let cfg = DaemonConfig::parse(&format!(
-        "[demiurge]\nspec_review_minutes = 15\n\n\
+        "[demiurge]\n\n\
          [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\n\
          [projects.\"acme/app\"]\npath = \"{}\"\n",
         work.path.display()

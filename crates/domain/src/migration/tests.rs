@@ -1,4 +1,4 @@
-use super::{ConfigFile, ConfigText, Migration};
+use super::{ConfigFile, ConfigText, Migration, MissingManifest};
 use crate::config::ProjectConfig;
 use crate::daemon::DaemonConfig;
 use crate::daemon::roles::Role;
@@ -6,7 +6,7 @@ use crate::error::Result;
 
 /// Migrates `text` alone.
 fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
-    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }])?;
+    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }], &[])?;
     Ok(migrations.remove(0))
 }
 
@@ -109,6 +109,11 @@ fn every_removed_machine_key_fails_to_load_and_names_the_command() {
         "worktree_base_dir = \"/w\"\n",
         "[demiurge]\nharness = \"claude\"\n",
         "[demiurge.models]\nclaude = [\"opus\"]\n",
+        "ci_repair_delay_minutes = 20\n",
+        "max_ci_repair_attempts = 2\n",
+        "[demiurge]\nreview_passes = [\"/simplify\"]\n",
+        "[demiurge]\nthorough_priorities = []\n",
+        "[demiurge]\nspec_review_minutes = 30\n",
     ];
 
     // Execute
@@ -134,6 +139,8 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
         "worktree_base_dir = \"/w\"\n".to_owned(),
         format!("{harness}[demiurge]\nharness = \"claude\"\n"),
         format!("{harness}[demiurge.models]\nclaude = [\"opus\"]\n"),
+        "max_ci_repair_attempts = 2\n".to_owned(),
+        "[demiurge]\nspec_review_minutes = 15\n".to_owned(),
     ];
 
     // Execute
@@ -359,7 +366,7 @@ fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files).expect("migration");
+    let migrations = super::migrate(&files, &[]).expect("migration");
 
     // Assert
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
@@ -396,7 +403,7 @@ fn manifest_paths_on_the_machine_without_a_machine_config_migrate_nothing() {
     let files = [ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS }];
 
     // Execute
-    let refused = super::migrate(&files).expect_err("nowhere to go").to_string();
+    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
 
     // Assert
     assert!(refused.contains("no machine config"), "{refused}");
@@ -412,7 +419,7 @@ fn moving_paths_out_of_a_role_keeps_its_tables_that_were_already_empty() {
     ];
 
     // Execute
-    let migrations = super::migrate(&files).expect("migration");
+    let migrations = super::migrate(&files, &[]).expect("migration");
 
     // Assert
     let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
@@ -429,7 +436,7 @@ fn refusal_with_machine(machine: &str) -> String {
         ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
         ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS },
     ];
-    super::migrate(&files).expect_err("refused").to_string()
+    super::migrate(&files, &[]).expect_err("refused").to_string()
 }
 
 #[test]
@@ -486,8 +493,135 @@ fn a_file_that_cannot_migrate_names_itself() {
     ];
 
     // Execute
-    let refused = super::migrate(&files).expect_err("broken manifest").to_string();
+    let refused = super::migrate(&files, &[]).expect_err("broken manifest").to_string();
 
     // Assert
     assert!(refused.starts_with("Configuration error: egregore.toml: cannot migrate"), "{refused}");
+}
+
+#[test]
+fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_default() {
+    // Setup
+    let machine = "max_ci_repair_attempts = 2\nci_repair_delay_minutes = 20\n\n\
+                   [demiurge]\nreview_passes = [\"/simplify\"]\nspec_review_minutes = 15\n";
+    let overrides = "[ci]\nrepair_delay_minutes = 5\n";
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
+        ConfigText { file: ConfigFile::Manifest, name: "green.toml", text: "" },
+        ConfigText { file: ConfigFile::Manifest, name: "red.toml", text: overrides },
+    ];
+
+    // Execute
+    let migrations = super::migrate(&files, &[]).expect("migration");
+
+    // Assert
+    let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
+    let green = ProjectConfig::parse(&migrations[1].text).expect("green manifest");
+    let red = ProjectConfig::parse(&migrations[2].text).expect("red manifest");
+    assert!(machine.demiurge.is_some(), "the emptied [demiurge] still turns the demiurge on");
+    assert_eq!(green.ci.repair_delay_minutes, 20);
+    assert_eq!(green.review.passes, ["/simplify"]);
+    assert_eq!(red.ci.repair_delay_minutes, 5, "a manifest's own value wins");
+    assert_eq!(red.review.passes, ["/simplify"]);
+    assert!(!migrations[1].text.contains("max_repair_attempts"), "a default needs no manifest entry");
+    assert!(!migrations[1].text.contains("review_minutes"), "a default needs no manifest entry");
+    assert!(
+        migrations[0].changes.contains(&"Deleted max_ci_repair_attempts, which set its default.".to_owned()),
+        "{:?}",
+        migrations[0].changes
+    );
+    assert!(
+        migrations[2].changes.contains(
+            &"Kept [ci] repair_delay_minutes, which already overrides ci_repair_delay_minutes from config.toml."
+                .to_owned()
+        ),
+        "{:?}",
+        migrations[2].changes
+    );
+}
+
+#[test]
+fn a_moved_setting_without_a_manifest_to_receive_it_migrates_nothing() {
+    // Setup
+    let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "ci_repair_delay_minutes = 20\n" }];
+
+    // Execute
+    let refused = super::migrate(&files, &[]).expect_err("nowhere to go").to_string();
+
+    // Assert
+    assert!(refused.contains("ci_repair_delay_minutes = 20") && refused.contains("--manifest"), "{refused}");
+}
+
+#[test]
+fn a_moved_setting_with_a_listed_project_missing_its_manifest_migrates_nothing() {
+    // Setup
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "ci_repair_delay_minutes = 20\n" },
+        ConfigText { file: ConfigFile::Manifest, name: "green.toml", text: "" },
+    ];
+    let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
+
+    // Execute
+    let refused = super::migrate(&files, &missing).expect_err("red has no manifest").to_string();
+
+    // Assert
+    assert!(refused.contains("ci_repair_delay_minutes = 20"), "{refused}");
+    assert!(refused.contains("/src/red (looked for /src/red/.agents/egregore.toml)"), "{refused}");
+}
+
+#[test]
+fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no_setting() {
+    // Setup
+    let files = [ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "digest_hour = 6\n" }];
+    let missing = [MissingManifest { project: "/src/red".into(), manifest: "/src/red/.agents/egregore.toml".into() }];
+
+    // Execute
+    let migrations = super::migrate(&files, &missing).expect("nothing to receive");
+
+    // Assert
+    assert_eq!(migrations[0].changes, ["Moved digest_hour to [digest].hour."]);
+}
+
+#[test]
+fn a_moved_setting_carries_its_trailing_comment_into_the_manifest() {
+    // Setup
+    let files = [
+        ConfigText {
+            file: ConfigFile::Machine,
+            name: "config.toml",
+            text: "ci_repair_delay_minutes = 20 # our CI is slow\n",
+        },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: "" },
+    ];
+
+    // Execute
+    let migrations = super::migrate(&files, &[]).expect("migration");
+
+    // Assert
+    assert_eq!(migrations[1].text, "[ci]\nrepair_delay_minutes = 20 # our CI is slow\n");
+    assert_eq!(
+        migrations[1].changes,
+        ["Added [ci] repair_delay_minutes = 20, from ci_repair_delay_minutes in config.toml."]
+    );
+}
+
+#[test]
+fn a_machine_config_setting_only_defaults_migrates_alone() {
+    // Execute
+    let migration = migrate(ConfigFile::Machine, "[demiurge]\nthorough_priorities = [\"p0\"]\n").expect("migration");
+
+    // Assert
+    assert_eq!(migration.changes, ["Deleted demiurge.thorough_priorities, which set its default."]);
+    assert!(DaemonConfig::parse(&migration.text).is_ok(), "{}", migration.text);
+}
+
+#[test]
+fn listed_project_paths_come_from_keyed_or_listed_projects() {
+    // Execute
+    let keyed = super::listed_project_paths("[projects.\"a/b\"]\npath = \"/src/b\"\n");
+    let listed = super::listed_project_paths("[[projects]]\nrepo = \"a/c\"\npath = \"/src/c\"\n");
+
+    // Assert
+    assert_eq!(keyed, [std::path::PathBuf::from("/src/b")]);
+    assert_eq!(listed, [std::path::PathBuf::from("/src/c")]);
 }

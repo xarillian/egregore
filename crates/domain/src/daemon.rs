@@ -241,10 +241,6 @@ pub struct DaemonConfig {
     pub poll_interval_secs: u64,
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
-    #[serde(default = "default_ci_repair_delay_minutes")]
-    pub ci_repair_delay_minutes: u64,
-    #[serde(default = "default_max_ci_repair_attempts")]
-    pub max_ci_repair_attempts: u32,
     #[serde(default)]
     pub digest: DigestConfig,
     pub decision: Option<DecisionConfig>,
@@ -676,14 +672,6 @@ const fn default_poll_interval_secs() -> u64 {
 
 const fn default_cooldown_minutes() -> u64 {
     30
-}
-
-const fn default_ci_repair_delay_minutes() -> u64 {
-    10
-}
-
-const fn default_max_ci_repair_attempts() -> u32 {
-    2
 }
 
 /// Stall window for a harness whose `[harnesses.<name>]` table sets no `stall_minutes`.

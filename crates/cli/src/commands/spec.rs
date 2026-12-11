@@ -8,11 +8,11 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
-use egregore_domain::config::{ProjectConfig, TrackerKind};
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::stall::{LabelledAgent, Work};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome};
-use egregore_engine::spec::{PendingSpecReview, SpecDesk, pending_spec_reviews};
+use egregore_engine::spec::{PendingSpecReview, SpecDesk, SpecReviewProject, pending_spec_reviews};
 use egregore_engine::spec_folder::SpecFolder;
 use egregore_engine::time::epoch_secs_to_iso;
 use egregore_runtime::git::{commit_of, main_checkout_root, origin_url};
@@ -96,17 +96,22 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
 fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
     let config = load_optional_daemon_config(args.config.as_deref())?;
-    let Some((config, window)) =
-        config.as_ref().and_then(|config| Some((config, config.demiurge.as_ref()?.spec_review_minutes)))
-    else {
+    // Only a demiurge reviews specs, so without one nothing waits.
+    let Some(config) = config.as_ref().filter(|config| config.demiurge.is_some()) else {
         return print_pending(args.format, &ledger_path, &[]);
     };
     let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| readable_project(&p.path)).collect();
-    let trackers: Vec<(RepoId, TrackerKind)> =
-        projects.iter().map(|p| (p.repo.clone(), p.config.tracker.kind)).collect();
+    let windows: Vec<SpecReviewProject> = projects
+        .iter()
+        .map(|p| SpecReviewProject {
+            repo: p.repo.clone(),
+            tracker: p.config.tracker.kind,
+            window_minutes: p.config.spec.review_minutes,
+        })
+        .collect();
     let ledger = open_ledger(Some(&ledger_path))?;
     let now = now_epoch_secs();
-    let reviews = pending_spec_reviews(&ledger, &trackers, window, now)?;
+    let reviews = pending_spec_reviews(&ledger, &windows, now)?;
     let agents = if reviews.is_empty() { Vec::new() } else { live_agents()? };
     let views = reviews
         .iter()
