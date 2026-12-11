@@ -154,9 +154,13 @@ gitlab_open_work() {
     fi
     mr_line='"\(.updated_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | strflocaltime("%m-%d"))  \(.references.full | split("/") | last)  \(.detailed_merge_status)  \(.title[0:80])"'
 
-    echo "### $host: my open MRs (last updated, merge status)"
+    echo "### $host: my open MRs (last updated, merge status, reviewers, approved by)"
     glab api --hostname "$host" --paginate 'merge_requests?scope=created_by_me&state=opened&per_page=100' \
-        | jq -s -r "add[] | $mr_line + \"  reviewers: \([.reviewers[].username] | join(\", \"))\""
+        | jq -s -c 'add[]' | while read -r mr; do
+            approvers="$(glab api --hostname "$host" "projects/$(jq .project_id <<<"$mr")/merge_requests/$(jq .iid <<<"$mr")/approvals" \
+                | jq -r '[.approved_by[].user.username] | join(", ")')"
+            jq -r --arg approvers "$approvers" "$mr_line + \"  reviewers: \([.reviewers[].username] | join(\", \"))  approved by: \(\$approvers)\"" <<<"$mr"
+        done
 
     echo "### $host: reviews asked of me, not yet approved"
     glab api --hostname "$host" --paginate "merge_requests?reviewer_username=$me&state=opened&scope=all&per_page=100" \

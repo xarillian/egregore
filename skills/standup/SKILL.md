@@ -36,7 +36,7 @@ Goal: Write a daily standup in enough detail to be useful, but concise enough to
 8. Sort the threads into three groups before going on. These are working groups, not the note's headings.
    - Yesterday: what moved in the window.
    - Today: threads still open, reviews asked of me, and meetings today that take a real share of the day. Only what a source shows is open or scheduled; never invent a plan.
-   - Blockers: my work that waits on someone else, such as an MR whose merge status shows it waiting on a review, or a re-review after I addressed changes. Name who it waits on when the reviewers show it. A draft, or an MR I can merge myself, is not blocked. In the note, a blocked thread goes under Today, or under Priority.
+   - Blockers: my work that waits on someone else, such as an MR whose merge status shows it waiting on a review, or a re-review after I addressed changes. Name who it waits on when the reviewers show it. A draft, or an MR I can merge myself, is not blocked. Read who approved each MR from the script's "approved by" column: an MR its reviewers have approved waits on me to merge, not on them. In the note, a blocked thread goes under Today, or under Priority.
 9. Resolve what seems to be a priority. Open issues that are actively being worked on (not those that have sat in review for 2 weeks without action), long agent sessions, big slack threads, or high-priority items from project tracking that have moved are examples of high priority items.
 10. Write the note to the weekly log. See "## Weekly log".
 
