@@ -40,6 +40,7 @@ How Egregore is built and where its boundaries sit.
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
 - [[Workspace and distribution]]: The six-crate workspace, the public repository, and the caller stub each GitHub repository carries.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
+- [[Secrets]]: Where Egregore reads secrets, which identity agents act as on each machine, and how the daemon gives agents credentials without giving them secrets.
 - [[Secret guard]]: The pre-tool-use hook every launched agent runs, which refuses tool calls that would send a secret to a forge or tracker or print a credential.
 
 ### Forge

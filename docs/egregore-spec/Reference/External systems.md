@@ -6,7 +6,7 @@ tags: [egregore/reference]
 
 | System | Used for | Notes |
 |---|---|---|
-| GitHub | Code forge and issue tracker | [[Forge and tracker contract]]. Token from `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` |
+| GitHub | Code forge and issue tracker | [[Forge and tracker contract]]. Credentials from [[Secrets]] |
 | GitLab | Code forge and issue tracker | Merge requests stand in for pull requests. Labels only; no caller stub |
 | Linear | Issue tracker | Workflow states stand in for stage labels. See [[Project manifest]] |
 | [[Jev]] (TypeSafe) | Hosted decision model | `TYPESAFE_API_KEY` |
