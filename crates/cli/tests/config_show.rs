@@ -78,3 +78,20 @@ fn show_fails_on_a_prefix_no_key_starts_with() {
     assert!(!unknown.status.success(), "{out}");
     assert!(out.contains("No key starts with demiurge_x."), "{out}");
 }
+
+#[test]
+fn show_prints_only_the_headers_when_it_reads_no_file() {
+    // Setup
+    let home = ScratchHome::new("config-show-empty").expect("scratch home");
+
+    // Execute
+    let show = home.show(&[]).expect("show");
+
+    // Assert
+    let out = String::from_utf8_lossy(&show.stdout);
+    assert!(show.status.success(), "{out}");
+    assert!(out.contains("# machine config: none at"), "{out}");
+    assert!(out.contains("# project manifest: none at"), "{out}");
+    assert!(out.lines().all(|line| line.starts_with('#')), "{out}");
+}
+
