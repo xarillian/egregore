@@ -146,27 +146,36 @@ gitlab_events() {
     ' <<<"$events"
 }
 
+# Prints an MR's approvals, or null when GitLab cannot be read, so one failed call does not end the script.
+mr_approvals() {
+    local host="$1" mr="$2"
+    glab api --hostname "$host" "projects/$(jq .project_id <<<"$mr")/merge_requests/$(jq .iid <<<"$mr")/approvals" || echo null
+}
+
 gitlab_open_work() {
-    local host="$1" me mr_line
+    local host="$1" me mr_line approvers_summary approvers
     if ! me="$(glab api --hostname "$host" user | jq -r .username)"; then
         echo "### $host: glab could not read open MRs"
         return 0
     fi
+    approvers_summary='def left: .approvals_left // 0;
+        if . == null then "unknown"
+        else [([.approved_by[].user.username] | join(", ")), (if left > 0 then "\(left) more needed" else empty end)]
+            | map(select(. != "")) | join("; ")
+        end'
     mr_line='"\(.updated_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | strflocaltime("%m-%d"))  \(.references.full | split("/") | last)  \(.detailed_merge_status)  \(.title[0:80])"'
 
-    echo "### $host: my open MRs (last updated, merge status, reviewers, approved by)"
+    echo "### $host: my open MRs (last updated, merge status, reviewers, approved by; \"more needed\" counts the approvals still owed)"
     glab api --hostname "$host" --paginate 'merge_requests?scope=created_by_me&state=opened&per_page=100' \
         | jq -s -c 'add[]' | while read -r mr; do
-            approvers="$(glab api --hostname "$host" "projects/$(jq .project_id <<<"$mr")/merge_requests/$(jq .iid <<<"$mr")/approvals" \
-                | jq -r '[.approved_by[].user.username] | join(", ")')"
+            approvers="$(mr_approvals "$host" "$mr" | jq -r "$approvers_summary")"
             jq -r --arg approvers "$approvers" "$mr_line + \"  reviewers: \([.reviewers[].username] | join(\", \"))  approved by: \(\$approvers)\"" <<<"$mr"
         done
 
     echo "### $host: reviews asked of me, not yet approved"
     glab api --hostname "$host" --paginate "merge_requests?reviewer_username=$me&state=opened&scope=all&per_page=100" \
         | jq -s -c 'add[]' | while read -r mr; do
-            approved="$(glab api --hostname "$host" "projects/$(jq .project_id <<<"$mr")/merge_requests/$(jq .iid <<<"$mr")/approvals" \
-                | jq --arg me "$me" 'any(.approved_by[]; .user.username == $me)')"
+            approved="$(mr_approvals "$host" "$mr" | jq --arg me "$me" 'any((.approved_by // [])[]; .user.username == $me)')"
             [[ "$approved" == true ]] || jq -r "$mr_line" <<<"$mr"
         done
 }
