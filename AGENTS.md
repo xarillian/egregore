@@ -25,6 +25,7 @@ Read [the specification](docs/egregore-spec/Egregore.md), an Obsidian vault with
 - Default to private fields and narrow visibility (`pub(crate)` when internal sharing suffices).
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization. Ask for it with `egregore decision ask <issue> --file <path> <reason>`, one `--file` per file.
 - Every library crate root (`crates/*/src/lib.rs`) and `crates/cli/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
+- Unit tests must be in "Setup", "Execute", "Assert" format. Tests that are not in that format that you encounter should be updated.
 
 # Documentation and comments
 
