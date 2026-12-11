@@ -9,7 +9,7 @@ Usage:
 
 `egregore config migrate` rewrites the keys that Egregore no longer reads. It reads the machine config at `~/.config/egregore/config.toml` and the `.agents/egregore.toml` of the checkout that holds the current directory. `--config` and `--manifest` name other files.
 
-Without `--write`, the command prints one sentence for each change and writes nothing. With `--write`, it also writes each changed file. The rewrite keeps the file's comments, layout, and permissions. When the file is a symlink, as it is when a dotfiles repository holds it, the command writes the file that the link points to, so the link stays a link.
+Without `--write`, the command prints one sentence for each change and writes nothing. With `--write`, it also writes each changed file. The rewrite keeps the file's layout, its permissions, and the comments away from the keys it rewrites. A `[[projects]]`, `[[harnesses]]`, or `[[strata]]` entry keeps its comments on its new table, and `[[routing]]` keeps its comments in the commented-out block. The other rewrites keep at most the comment at the end of a moved value's line, so move any other comments on those keys yourself. When the file is a symlink, as it is when a dotfiles repository holds it, the command writes the file that the link points to, so the link stays a link.
 
 The command checks that each rewritten file loads before it prints the changes. A file that cannot migrate prints the reason and stays as it was, and the command exits with failure. The other file still migrates.
 

@@ -1,7 +1,7 @@
 //! Machine config removals: list tables that became keyed tables, `[[routing]]`, and keys that had a second source
 //! or no reader.
 
-use toml_edit::{DocumentMut, Item, Key, Table, Value};
+use toml_edit::{DocumentMut, Item, Key, RawString, Table, Value};
 
 use super::{ConfigFile, Removal, is_array};
 use crate::error::{Error, Result};
@@ -92,7 +92,7 @@ fn key_strata(document: &mut DocumentMut) -> Result<Vec<String>> {
 }
 
 /// Turns each entry of `list`, written as `[[list]]` tables or as an inline array of inline tables, into a
-/// `[list.<key>]` table named by its `key_field`, keeping the comments above it. A `[[list]]` entry keeps its place in
+/// `[list.<key>]` table named by its `key_field`, keeping the entry's comments. A `[[list]]` entry keeps its place in
 /// the file. Inline entries go to the end of the file, since tables cannot sit among the top-level keys.
 fn key_tables(document: &mut DocumentMut, list: &str, key_field: &str) -> Result<Vec<String>> {
     let Some(entries) = document.get(list).map(|item| list_entries(item, list)).transpose()?.flatten() else {
@@ -134,10 +134,38 @@ fn inline_entry(entry: &Value, list: &str) -> Result<Table> {
     })
 }
 
+/// Removes `key_field` from `entry` and returns its string. The comments above the key line move above the table
+/// header, and the comment after the value moves to the end of the header line.
 fn take_key(entry: &mut Table, list: &str, key_field: &str) -> Result<String> {
-    entry.remove(key_field).as_ref().and_then(Item::as_str).map(str::to_owned).ok_or_else(|| {
-        Error::Config(format!("a {list} entry has no {key_field} string, so it cannot become a keyed table"))
-    })
+    let missing =
+        || Error::Config(format!("a {list} entry has no {key_field} string, so it cannot become a keyed table"));
+    let (key, item) = entry.remove_entry(key_field).ok_or_else(missing)?;
+    let name = item.as_str().map(str::to_owned).ok_or_else(missing)?;
+    let above = comment_lines(key.leaf_decor().prefix());
+    let after = item.as_value().and_then(|value| raw(value.decor().suffix())).filter(|suffix| suffix.contains('#'));
+    let header = entry.decor_mut();
+    if !above.is_empty() {
+        header.set_prefix(format!("{}{above}", raw(header.prefix()).unwrap_or("")));
+    }
+    if let Some(after) = after {
+        header.set_suffix(format!("{}{after}", raw(header.suffix()).unwrap_or("")));
+    }
+    Ok(name)
+}
+
+/// Returns the comment lines of a key's prefix, each without its indent and ending in a newline.
+fn comment_lines(prefix: Option<&RawString>) -> String {
+    raw(prefix)
+        .into_iter()
+        .flat_map(str::lines)
+        .map(str::trim_start)
+        .filter(|line| line.starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+fn raw(decor: Option<&RawString>) -> Option<&str> {
+    decor.and_then(RawString::as_str)
 }
 
 /// Comments out `[[routing]]` at the end of the file. Routing matched issue type, label, and repository, and role

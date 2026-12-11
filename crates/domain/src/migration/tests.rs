@@ -174,6 +174,18 @@ fn an_inline_list_element_that_is_not_a_table_is_refused() {
 }
 
 #[test]
+fn comments_on_the_key_line_move_to_the_table_header() {
+    // Setup
+    let old = "[[projects]]\n# work laptop checkout\nrepo = \"a/b\"  # main\npath = \"/r\"\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, old).expect("migration");
+
+    // Assert
+    assert_eq!(migration.text, "# work laptop checkout\n[projects.\"a/b\"]  # main\npath = \"/r\"\n");
+}
+
+#[test]
 fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
     // Execute
     let migration = migrate(ConfigFile::Machine, "digest_hour = 6\n").expect("migration");
