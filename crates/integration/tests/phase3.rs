@@ -231,7 +231,8 @@ default_effort = "high"
     assert!(runs.contains("--name\nfxthsl\n"), "{runs}");
     assert!(runs.contains("--label\negregore.title=PR #22: Fix the stale suite\n"), "{runs}");
 
-    // Pass 2 (+60s): PR #22 is capped at max_ci_repair_attempts=1, and PR #23 is still inside the 10m grace window.
+    // Pass 2 (+60s): PR #22 is capped by the manifest's [ci] max_repair_attempts = 1, and PR #23 is still inside the
+    // 10m grace window.
     let second = run_pass(&daemon_cfg, &projects, &deps, 14, now_epoch + 60).expect("pass 2");
     assert!(second.repaired_prs.is_empty());
 
