@@ -233,7 +233,7 @@ fn allowed(schema: &Value) -> Vec<(String, Option<String>)> {
 }
 
 /// Splits a dotted key into its segments, keeping a quoted segment such as `"acme/app"` whole.
-pub(crate) fn segments(dotted: &str) -> Vec<String> {
+fn segments(dotted: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
