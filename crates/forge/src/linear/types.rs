@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
+/// Linear's `/oauth/token` answer, which follows OAuth's snake_case field names, unlike its camelCase GraphQL API.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct OAuthTokenResponse {
     pub(super) access_token: String,
 }
