@@ -362,6 +362,60 @@ fn moving_paths_out_of_a_role_keeps_its_tables_that_were_already_empty() {
     assert_eq!(machine.agents[&Role::Spec].context_files, ["~/AGENTS.md"]);
 }
 
+/// Migrates `MANIFEST_WITH_HOME_PATHS` with `machine` as the machine config, expecting a refusal.
+fn refusal_with_machine(machine: &str) -> String {
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS },
+    ];
+    super::migrate(&files).expect_err("refused").to_string()
+}
+
+#[test]
+fn a_machine_antigravity_hooks_that_differs_from_the_moved_one_is_refused() {
+    // Setup
+    let machine = "[agents.implementation.antigravity]\nhooks = \"~/hooks.json\"\n";
+
+    // Execute
+    let refused = refusal_with_machine(machine);
+
+    // Assert
+    assert!(
+        refused.contains(
+            "config.toml: [agents.implementation] antigravity.hooks in the machine config is ~/hooks.json, so \
+             /etc/agy/hooks.json from egregore.toml has nowhere to go"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_machine_path_key_that_is_not_a_list_is_refused() {
+    // Setup
+    let machine = "[agents.spec]\ncontext_files = \"~/.agents/build/AGENTS.md\"\n";
+
+    // Execute
+    let refused = refusal_with_machine(machine);
+
+    // Assert
+    assert!(
+        refused.contains("config.toml: [agents.spec] context_files in the machine config is not a list"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_machine_agents_item_that_is_not_a_table_is_refused() {
+    // Setup
+    let machine = "[agents]\ndemiurge = \"~/.agents/build/AGENTS.md\"\n";
+
+    // Execute
+    let refused = refusal_with_machine(machine);
+
+    // Assert
+    assert!(refused.contains("config.toml: agents.demiurge in the machine config is not a table"), "{refused}");
+}
+
 #[test]
 fn a_file_that_cannot_migrate_names_itself() {
     // Setup
