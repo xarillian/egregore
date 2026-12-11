@@ -245,7 +245,7 @@ fn unset_optional_secrets(
     if daemon_cfg.notify.as_ref().is_some_and(|notify| notify.discord.is_some()) {
         wanted.push((Secret::DiscordBotToken, "[notify.discord] is set, but no decision reaches Discord".to_owned()));
     }
-    if digest_addresses(Some(daemon_cfg), None, None).0.is_some() {
+    if daemon_cfg.digest.enabled && digest_addresses(Some(daemon_cfg), None, None).0.is_some() {
         wanted.push((Secret::ResendApiKey, "[digest] has a recipient, but no digest is emailed".to_owned()));
     }
     for project in projects.iter().filter(|project| triages_with_jev(daemon_cfg, project)) {
@@ -328,6 +328,18 @@ mod tests {
             warnings[1].starts_with("acme/widgets triages with Jev, which will fail: TYPESAFE_API_KEY is not set"),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn a_digest_that_is_turned_off_needs_no_resend_key() {
+        // Setup
+        let cfg = machine("[digest]\nenabled = false\nto = \"me@example.com\"\n");
+
+        // Execute
+        let warnings = unset_optional_secrets(&cfg, &[], only(&[]));
+
+        // Assert
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]

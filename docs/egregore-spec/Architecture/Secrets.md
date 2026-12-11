@@ -75,7 +75,7 @@ A client sends one line and reads one line back. The request is `github`, `linea
 An optional secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the demiurge, in these cases:
 - A password manager fails. The warning names the secrets it left unset, and the other secrets still load.
 - `[notify.discord]` is set, and `DISCORD_BOT_TOKEN` is not.
-- `[digest]` names a recipient, and `RESEND_API_KEY` is not set.
+- `[digest]` is enabled and names a recipient, and `RESEND_API_KEY` is not set.
 - A project triages with Jev, and `TYPESAFE_API_KEY` is not set.
 
 A credential that a configured project cannot run without, such as the Linear credentials of a Linear project, still stops the daemon.
