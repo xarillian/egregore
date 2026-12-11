@@ -218,7 +218,9 @@ fn run_foreground(
         )
         .map(drop),
         RunMode::Loop(interval_override) => thread::scope(|scope| {
-            let kept = scope.spawn(|| keeper.keep(&shutdown, STRATA_TENDING_INTERVAL));
+            let kept = scope.spawn(|| {
+                keeper.keep(STRATA_TENDING_INTERVAL, |duration| shutdown.sleep(duration), || !shutdown.requested());
+            });
             let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
             run_loop_with_context(
                 &daemon_cfg,
@@ -237,8 +239,7 @@ fn run_foreground(
                 },
                 &context,
             );
-            kept.join()
-                .map_err(|_panic| Error::Config("the thread that stops idle Strata servers panicked".to_owned()))?
+            kept.join().map_err(|_panic| Error::Config("the thread that stops idle Strata servers panicked".to_owned()))
         }),
     };
     // Stop the servers this daemon started even when the pass failed, then report the failure.

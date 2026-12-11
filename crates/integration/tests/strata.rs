@@ -4,8 +4,10 @@
 
 mod support;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,16 +16,18 @@ use std::time::{Duration, Instant, SystemTime};
 
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::MODEL_LABEL;
+use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::Result;
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
-    AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
-    RepoId, TabNaming, TerminalActivity, TerminalInfo,
+    AgentLaunchSpec, AgentWork, DaemonLog, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
+    NamedTab, RepoId, TabNaming, TerminalActivity, TerminalInfo,
 };
 use egregore_domain::strata::StrataModel;
 use egregore_engine::daemon::{DaemonDeps, PassContext, run_pass_with_context};
 use egregore_ledger::SqliteLedger;
+use egregore_runtime::daemon_log::DaemonLogWriter;
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
 use egregore_runtime::worktree::LocalWorktreeManager;
@@ -452,16 +456,59 @@ fn pi_terminal(address: &str) -> TerminalInfo {
     }
 }
 
+/// Returns the marker file that records that egregore started the server for `MODEL`.
+fn marker(machine: &Machine) -> PathBuf {
+    machine.path("state/strata/llama.cpp%2Fqwen4-35b-a3b-gsq-rco-iq3_xxs.started")
+}
+
 /// Moves the time an agent last used the server egregore started back by `minutes`.
 fn last_used_minutes_ago(machine: &Machine, minutes: u64) -> TestResult {
-    let marker = fs::read_dir(machine.path("state/strata"))?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|extension| extension == "started"))
-        .ok_or("no marker")?;
     let earlier = SystemTime::now() - Duration::from_secs(minutes * 60);
-    fs::File::options().write(true).open(marker)?.set_modified(earlier)?;
+    fs::File::options().write(true).open(marker(machine))?.set_modified(earlier)?;
     Ok(())
+}
+
+/// Writes a `stop` script named `name` that records each run in `$calls`, the file `stop.calls`, and then runs
+/// `then`.
+fn stop_script(machine: &Machine, name: &str, then: &str) -> TestResult<Vec<String>> {
+    let calls = machine.path("stop.calls").display().to_string();
+    create_executable_script(
+        &machine.dir.path,
+        name,
+        &format!("#!/bin/sh\ncalls='{calls}'\necho run >> \"$calls\"\n{then}\n"),
+    )?;
+    Ok(vec![machine.path(name).display().to_string()])
+}
+
+/// A daemon log whose first `failures` lines fail, as a log whose console has closed does.
+struct FlakyLog {
+    log: DaemonLogWriter<fs::File>,
+    failures: Mutex<usize>,
+}
+
+impl FlakyLog {
+    fn new(dir: &Path, failures: usize) -> TestResult<Self> {
+        Ok(Self { log: daemon_log_in(dir)?, failures: Mutex::new(failures) })
+    }
+}
+
+impl DaemonLog for FlakyLog {
+    fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+        let mut failures = self.failures.lock().map_err(|_poisoned| io::Error::other("poisoned"))?;
+        if *failures > 0 {
+            *failures -= 1;
+            return Err(io::Error::other("the console is closed").into());
+        }
+        self.log.record(event)
+    }
+
+    fn local_time(&self, epoch_secs: u64) -> String {
+        self.log.local_time(epoch_secs)
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.log.path()
+    }
 }
 
 #[test]
@@ -579,5 +626,61 @@ fn the_keeper_logs_a_server_it_cannot_stop_without_a_stop_command() -> TestResul
     let messages = logged_messages(&machine.dir.path)?;
     assert!(messages.iter().any(|message| message.contains("sets no stop command")), "{messages:?}");
     assert_eq!(machine.calls("stop.calls"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_failed_log_line_does_not_keep_the_keeper_from_stopping_the_next_server() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-log-fails")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let second_strata = MockServer::start(serving(&["second"]))?;
+    let second =
+        StrataModel { model: "llama.cpp/second".to_owned(), base_url: second_strata.base_url.clone(), ..entry.clone() };
+    fs::write(machine.path("state/strata/llama.cpp%2Fsecond.started"), "")?;
+    let entries = [entry, second];
+    let log = FlakyLog::new(&machine.dir.path, usize::MAX)?;
+    let launcher = RecordingLauncher::default();
+
+    // Execute
+    let tended = StrataKeeper::new(&server, &entries, &launcher, &log).tend(Occasion::Shutdown);
+
+    // Assert
+    assert!(tended.is_err(), "the keeper reports the log line it could not write");
+    assert_eq!(machine.calls("stop.calls"), 2);
+    assert!(!server.started_by_egregore(&entries[0])?);
+    assert!(!server.started_by_egregore(&entries[1])?);
+    Ok(())
+}
+
+#[test]
+fn the_keeper_keeps_tending_after_a_failed_round() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-keep")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let fails_once = stop_script(&machine, "stop-fails-once.sh", "[ \"$(wc -l < \"$calls\")\" -gt 1 ]")?;
+    let entries = [StrataModel { stop: Some(fails_once), ..entry }];
+    last_used_minutes_ago(&machine, 31)?;
+    let log = FlakyLog::new(&machine.dir.path, 1)?;
+    let launcher = RecordingLauncher::default();
+    let rounds = Cell::new(0);
+
+    // Execute
+    StrataKeeper::new(&server, &entries, &launcher, &log).keep(
+        Duration::ZERO,
+        |_every| {},
+        || {
+            rounds.set(rounds.get() + 1);
+            rounds.get() <= 2
+        },
+    );
+
+    // Assert
+    assert_eq!(machine.calls("stop.calls"), 2, "the second round ran stop again");
+    assert!(!server.started_by_egregore(&entries[0])?);
+    let messages = logged_messages(&machine.dir.path)?;
+    assert!(messages.iter().any(|message| message.starts_with("tend Strata servers failed:")), "{messages:?}");
     Ok(())
 }

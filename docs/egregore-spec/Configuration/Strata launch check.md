@@ -35,7 +35,7 @@ The daemon runs the entry's `stop` command for a marked server that no agent use
 - Every minute while it runs, once the server has gone unused for `idle_stop_minutes`.
 - When it exits after `--once`, after a failed pass, or on SIGINT, SIGTERM, or SIGHUP. Herdr sends SIGHUP when the daemon's terminal closes. A second signal ends the daemon at once.
 
-After `stop` succeeds, Egregore deletes the marker. Agent terminals outlive the daemon in Herdr, so at startup and exit the daemon leaves a server in use running and logs the terminals that use it. It also logs a server it leaves running because its table sets no `stop`, and a `stop` that fails. A marked server that no longer answers loses its marker without a `stop`. The `stop` command writes its output to `<model>.stop.log` beside the marker and gets 60 seconds to finish.
+After `stop` succeeds, Egregore deletes the marker. Agent terminals outlive the daemon in Herdr, so at startup and exit the daemon leaves a server in use running and logs the terminals that use it. It also logs a server it leaves running because its table sets no `stop`, and a `stop` that fails. A log line that cannot be written does not keep the daemon from tending the next server, and a looping daemon tends again a minute after a round that failed. A marked server that no longer answers loses its marker without a `stop`. The `stop` command writes its output to `<model>.stop.log` beside the marker and gets 60 seconds to finish.
 
 ## Catalog refresh
 

@@ -2,15 +2,15 @@
 //! its last pi agent.
 
 use std::fmt;
+use std::io::{self, Write as _};
 use std::time::Duration;
 
 use egregore_domain::daemon_log::DaemonEvent;
-use egregore_domain::error::Result;
-use egregore_domain::ports::{DaemonLog, HarnessLauncher};
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{DaemonLog, HarnessLauncher, TerminalInfo};
 use egregore_domain::strata::StrataModel;
 
 use super::{StrataServer, Tended, Tending};
-use crate::shutdown::ShutdownSignal;
 
 /// Why the daemon tends its Strata servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,12 +62,14 @@ impl<'a, L: HarnessLauncher, G: DaemonLog> StrataKeeper<'a, L, G> {
         Self { server, entries, launcher, log }
     }
 
-    /// Tends every server egregore started once. Logs each server it stops or fails to stop, and on startup or
-    /// shutdown each server it leaves running.
+    /// Tends every server egregore started once. Logs each server it stops or fails to stop, and outside the running
+    /// daemon's rounds each server it leaves running. A failed log line does not keep it from tending the servers after
+    /// it.
     ///
     /// # Errors
     ///
-    /// Returns [`egregore_domain::error::Error::Io`] when a marker file cannot be read or the log cannot be written.
+    /// Returns [`egregore_domain::error::Error::Io`] when a marker file cannot be read, or the first log line that
+    /// cannot be written.
     pub fn tend(&self, occasion: Occasion) -> Result<()> {
         let mut started = Vec::new();
         for entry in self.entries {
@@ -80,40 +82,51 @@ impl<'a, L: HarnessLauncher, G: DaemonLog> StrataKeeper<'a, L, G> {
         }
         let terminals = match self.launcher.list_terminals() {
             Ok(terminals) => terminals,
-            Err(err) => return self.leave_all(&started, occasion, &format!("listing agent terminals failed: {err}")),
-        };
-        for entry in started {
-            match self.server.tend(entry, &terminals, occasion.tending()) {
-                Ok(Tended::Stopped) => {
-                    let reason = occasion.stop_reason(entry);
-                    self.log.record(&DaemonEvent::StrataServerStopped { model: &entry.model, reason: &reason })?;
-                }
-                Ok(Tended::InUse(users)) => self.leave(entry, occasion, &using(&users))?,
-                Ok(Tended::NoStopCommand) => {
-                    let reason = format!("its [strata.\"{}\"] table sets no stop command", entry.model);
-                    self.leave(entry, occasion, &reason)?;
-                }
-                Ok(Tended::LeftAlone) => {}
-                Err(err) => self
-                    .log
-                    .record(&DaemonEvent::StrataServerStopFailed { model: &entry.model, error: &err.to_string() })?,
+            Err(err) => {
+                let reason = format!("listing agent terminals failed: {err}");
+                return first_error(started.iter().map(|entry| self.leave(entry, occasion, &reason)));
             }
-        }
-        Ok(())
+        };
+        first_error(started.iter().map(|entry| self.tend_one(entry, &terminals, occasion)))
     }
 
-    /// Tends the servers every `every` until `shutdown` is requested.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first error [`Self::tend`] returns.
-    pub fn keep(&self, shutdown: &ShutdownSignal, every: Duration) -> Result<()> {
+    /// Tends the servers every `every`, sleeping with `sleep`, while `keep_running` returns true. A failed round
+    /// goes to the daemon log, or to stderr when the log fails, and the next round runs as usual.
+    pub fn keep(&self, every: Duration, sleep: impl Fn(Duration), keep_running: impl Fn() -> bool) {
         loop {
-            shutdown.sleep(every);
-            if shutdown.requested() {
-                return Ok(());
+            sleep(every);
+            if !keep_running() {
+                return;
             }
-            self.tend(Occasion::Idle)?;
+            if let Err(err) = self.tend(Occasion::Idle) {
+                self.report(&err);
+            }
+        }
+    }
+
+    fn tend_one(&self, entry: &StrataModel, terminals: &[TerminalInfo], occasion: Occasion) -> Result<()> {
+        match self.server.tend(entry, terminals, occasion.tending()) {
+            Ok(Tended::Stopped) => {
+                let reason = occasion.stop_reason(entry);
+                self.log.record(&DaemonEvent::StrataServerStopped { model: &entry.model, reason: &reason })
+            }
+            Ok(Tended::InUse(users)) => self.leave(entry, occasion, &using(&users)),
+            Ok(Tended::NoStopCommand) => {
+                let reason = format!("its [strata.\"{}\"] table sets no stop command", entry.model);
+                self.leave(entry, occasion, &reason)
+            }
+            Ok(Tended::LeftAlone) => Ok(()),
+            Err(err) => {
+                self.log.record(&DaemonEvent::StrataServerStopFailed { model: &entry.model, error: &err.to_string() })
+            }
+        }
+    }
+
+    fn report(&self, err: &Error) {
+        let event = DaemonEvent::CallFailed { repo: None, call: "tend Strata servers", error: err };
+        if let Err(log_err) = self.log.record(&event) {
+            // The daemon log itself failed, so stderr is the only remaining channel.
+            drop(writeln!(io::stderr().lock(), "Daemon log write failed: {log_err}"));
         }
     }
 
@@ -124,10 +137,11 @@ impl<'a, L: HarnessLauncher, G: DaemonLog> StrataKeeper<'a, L, G> {
         }
         self.log.record(&DaemonEvent::StrataServerLeftRunning { model: &entry.model, reason })
     }
+}
 
-    fn leave_all(&self, entries: &[&StrataModel], occasion: Occasion, reason: &str) -> Result<()> {
-        entries.iter().try_for_each(|entry| self.leave(entry, occasion, reason))
-    }
+/// Returns the first error among `results` once every one has run.
+fn first_error(results: impl Iterator<Item = Result<()>>) -> Result<()> {
+    results.fold(Ok(()), Result::and)
 }
 
 /// Returns why a server stays: the terminals that run on its model.
