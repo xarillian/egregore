@@ -11,7 +11,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::migration::{ConfigFile, ConfigText, Migration, MissingManifest, listed_project_paths, migrate};
 use egregore_runtime::git::checkout_root;
-use egregore_runtime::write_through_links;
+use egregore_runtime::stage_through_links;
 
 #[derive(Subcommand)]
 pub(crate) enum ConfigAction {
@@ -70,14 +70,20 @@ fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Writes each changed file, the manifests before the machine config. A failed manifest write then leaves a moved
-/// setting in the machine config, where the next run moves it again, rather than in neither file.
+/// Writes each changed file. Every file is staged beside its target before any replaces its target, so a file that
+/// cannot be written leaves every file as it was, since values move between them. The manifests replace theirs before
+/// the machine config, so a failed rename leaves a moved setting in the machine config, where the next run moves it
+/// again.
 fn write_all(out: &mut impl Write, files: &[(ConfigFile, PathBuf)], migrations: &[Migration]) -> Result<()> {
     let changed = || files.iter().zip(migrations).filter(|(_, migration)| !migration.changes.is_empty());
     let manifests = changed().filter(|((file, _), _)| *file == ConfigFile::Manifest);
     let machine = changed().filter(|((file, _), _)| *file == ConfigFile::Machine);
-    for ((_, path), migration) in manifests.chain(machine) {
-        write_through_links(path, &migration.text)?;
+    let staged = manifests
+        .chain(machine)
+        .map(|((_, path), migration)| Ok((path, stage_through_links(path, &migration.text)?)))
+        .collect::<Result<Vec<_>>>()?;
+    for (path, file) in staged {
+        file.replace()?;
         writeln!(out, "Wrote {}.", path.display())?;
     }
     Ok(())

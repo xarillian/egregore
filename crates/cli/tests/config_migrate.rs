@@ -201,3 +201,27 @@ fn a_manifest_that_cannot_be_written_leaves_the_setting_in_the_machine_config() 
     assert_eq!(fs::read_to_string(&green).expect("green"), "");
     assert_eq!(fs::read_to_string(home.machine_config()).expect("machine config"), old);
 }
+
+#[test]
+fn a_machine_config_that_cannot_be_written_leaves_every_manifest_unchanged() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-unwritable-machine").expect("scratch home");
+    let green = home.project_with_manifest("green").expect("green");
+    let red = home.project_with_manifest("red").expect("red");
+    let old = home.list_projects(&["green", "red"]).expect("machine config");
+    let machine_dir = home.0.join(".config/egregore");
+    fs::set_permissions(&machine_dir, fs::Permissions::from_mode(0o555)).expect("read-only");
+
+    // Execute
+    let failed = home.migrate(&["--write"]).expect("migrate");
+
+    // Assert
+    fs::set_permissions(&machine_dir, fs::Permissions::from_mode(0o755)).expect("writable again");
+    assert!(!failed.status.success(), "{}", String::from_utf8_lossy(&failed.stdout));
+    for manifest in [&green, &red] {
+        assert_eq!(fs::read_to_string(manifest).expect("manifest"), "", "{}", manifest.display());
+        let agents = manifest.parent().expect("agents dir");
+        assert_eq!(fs::read_dir(agents).expect("agents dir").count(), 1, "no staged copy is left behind");
+    }
+    assert_eq!(fs::read_to_string(home.machine_config()).expect("machine config"), old);
+}
