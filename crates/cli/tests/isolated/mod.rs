@@ -1,6 +1,7 @@
 //! Runs the binary under test with its home and every XDG base directory inside a test's scratch directory, so a test
 //! never reads the machine's egregore config, secrets file, GitHub App key, token caches, or running daemon's credential
-//! socket, nor writes its ledger or logs.
+//! socket, nor writes its ledger or logs. The session bus points nowhere, so `secret-tool` cannot read the machine's
+//! keyring.
 //! Credential variables such as `GH_TOKEN` pass through untouched: each test sets or removes the ones it relies on.
 
 use std::ffi::OsStr;
@@ -21,6 +22,7 @@ pub(crate) fn binary(program: impl AsRef<OsStr>, home: &Path) -> Command {
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("XDG_STATE_HOME", home.join(".local/state"))
-        .env("XDG_RUNTIME_DIR", home.join(".run"));
+        .env("XDG_RUNTIME_DIR", home.join(".run"))
+        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", home.join(".run/no-session-bus").display()));
     command
 }
