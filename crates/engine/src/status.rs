@@ -11,10 +11,9 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue};
 use egregore_domain::error::Result;
-use egregore_domain::ports::Stage;
 use egregore_domain::ports::{
-    AgentStage, CommitMessage, DecisionFilter, DecisionRecord, FailedTriageRun, HeldMessage, OpenPullRequest, RepoId,
-    TerminalInfo,
+    AgentStage, CommitMessage, DaemonPollingState, DecisionFilter, DecisionRecord, FailedTriageRun, HeldMessage,
+    OpenPullRequest, RepoId, Stage, TerminalInfo,
 };
 
 /// Order of agents in the pass summary; agents without a stage come after these.
@@ -25,6 +24,7 @@ use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, observe_world};
 /// Current state across every configured repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoryStatus {
+    pub daemon_polling: DaemonPollingState,
     pub harness_slots: Vec<HarnessSlots>,
     pub role_slots: Vec<RoleSlots>,
     pub projects: Vec<ProjectStatus>,
@@ -150,6 +150,7 @@ pub fn collect_status(
         overlay: &overlay,
     };
     let forecast = forecast_dispatch(&view);
+    let daemon_polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
     let pending_decisions =
         deps.check(None, "list pending decisions", deps.ledger.list_decisions(DecisionFilter::PendingOnly))?;
     let projects = observed
@@ -161,7 +162,7 @@ pub fn collect_status(
             project_status(project, config, &view, &forecast, &pending_decisions, deps)
         })
         .collect::<Result<_>>()?;
-    Ok(FactoryStatus { harness_slots: harness_slots(&view), role_slots: role_slots(&view), projects })
+    Ok(FactoryStatus { daemon_polling, harness_slots: harness_slots(&view), role_slots: role_slots(&view), projects })
 }
 
 fn project_status(
@@ -365,12 +366,18 @@ impl FactoryStatus {
     /// Renders all project statuses as indented human-readable lines.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        let slots = self.harness_slots.iter().map(harness_slots_line);
-        let mut lines = if self.harness_slots.is_empty() {
-            vec!["Harness slots: none".to_owned()]
-        } else {
-            std::iter::once("Harness slots".to_owned()).chain(slots.map(|line| format!("  {line}"))).collect()
+        let daemon_line = match self.daemon_polling {
+            DaemonPollingState::Polling => "Daemon: polling".to_owned(),
+            DaemonPollingState::Paused => "Daemon: paused (run `egregore daemon run` to start polling)".to_owned(),
         };
+        let mut lines = vec![daemon_line];
+        let slots = self.harness_slots.iter().map(harness_slots_line);
+        if self.harness_slots.is_empty() {
+            lines.push("Harness slots: none".to_owned());
+        } else {
+            lines.push("Harness slots".to_owned());
+            lines.extend(slots.map(|line| format!("  {line}")));
+        }
         if self.role_slots.is_empty() {
             lines.push("Role slots: none".to_owned());
         } else {
@@ -568,6 +575,7 @@ mod tests {
             implicit,
         };
         let status = FactoryStatus {
+            daemon_polling: super::DaemonPollingState::Polling,
             harness_slots: vec![HarnessSlots {
                 harness: "claude".to_owned(),
                 limit: 2,
@@ -585,6 +593,7 @@ mod tests {
         assert_eq!(
             status.lines(),
             [
+                "Daemon: polling",
                 "Harness slots",
                 "  claude: 1 of 2 held (t3)",
                 "Role slots",
@@ -597,9 +606,14 @@ mod tests {
 
     #[test]
     fn status_says_no_role_slots_without_harnesses_or_a_live_demiurge() {
-        let status = FactoryStatus { harness_slots: Vec::new(), role_slots: Vec::new(), projects: Vec::new() };
+        let status = FactoryStatus {
+            daemon_polling: super::DaemonPollingState::Polling,
+            harness_slots: Vec::new(),
+            role_slots: Vec::new(),
+            projects: Vec::new(),
+        };
 
-        assert_eq!(status.lines(), ["Harness slots: none", "Role slots: none"]);
+        assert_eq!(status.lines(), ["Daemon: polling", "Harness slots: none", "Role slots: none"]);
     }
 
     fn green() -> RepoId {

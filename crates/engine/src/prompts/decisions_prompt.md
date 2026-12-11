@@ -8,6 +8,6 @@ A change departs from an acceptance criterion when the maintainer, reading only 
 - **Build and document without asking.** Unavoidable behavior beyond the acceptance criteria. Avoid adding scope. When the change requires it, build it and list it under `## Differences from the issue` so review triage holds it for the maintainer.
 - **Decide yourself.** Names, file layout, helpers, a path other than the spec's, tests, wording, or refactors that preserve behavior.
 
-To ask a blocking question, run `egregore ask {{issue_arg}} --question ... --why ... --option ... --option ... --recommendation ... --context ...`. Set `--why` to the comment, diff hunk, or failure forcing the question now. Never ask what the issue, `## Decided`, or spec already answer. Keep working on unrelated parts while waiting.
+To ask a blocking question, run `egregore decision ask {{issue_arg}} --question ... --why ... --option ... --option ... --recommendation ... --context ...`. Set `--why` to the comment, diff hunk, or failure forcing the question now. Never ask what the issue, `## Decided`, or spec already answer. Keep working on unrelated parts while waiting.
 
-To edit a file protected by `.agents/guardrails`, request approval with `egregore ask {{issue_arg}} --file <path> <reason>` (repeat once per exact file, as directories and patterns are refused) and wait for approval before touching the file.
+To edit a file protected by `.agents/guardrails`, request approval with `egregore decision ask {{issue_arg}} --file <path> <reason>` (repeat once per exact file, as directories and patterns are refused) and wait for approval before touching the file.

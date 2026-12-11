@@ -1,0 +1,486 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::daemon::comment_handover::comment_key;
+use crate::daemon::effect::EffectKey;
+use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
+use crate::daemon::{DaemonConfig, WaitReason};
+use crate::daemon_log::ClosedTerminal;
+use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
+use crate::fingerprint::Fingerprint;
+use crate::ports::{
+    ActivityMark, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, DemiurgeLaunchSpec, IssueId, OpenPullRequest,
+    RepoId, TerminalActivity, TerminalInfo,
+};
+
+use super::*;
+
+/// Preloaded ledger state read once during observation so reconcilers stay pure and synchronous.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LedgerSnapshot {
+    pub cooling_harnesses: BTreeSet<String>,
+    /// `(harness, model)` pairs of role pool entries cooling down after a rate limit.
+    pub cooling_models: BTreeSet<(String, String)>,
+    pub ci_repair_attempts: BTreeMap<(RepoId, u64, String), u32>,
+    pub claim_episodes: BTreeMap<(RepoId, IssueId), u64>,
+    /// Claimed issues whose spec was submitted in their current claim episode, by that episode, until an implementing
+    /// agent takes over.
+    pub awaiting_handover: BTreeMap<(RepoId, IssueId), u64>,
+    /// Branches of managed worktrees whose issue an agent closed as already solved in the issue's current claim
+    /// episode, leaving out branches with commits beyond the default branch.
+    pub resolved_branches: BTreeSet<(RepoId, String)>,
+    /// Keys of snapshot comments already handed to an agent or skipped.
+    pub handled_comments: BTreeSet<EffectKey>,
+    /// Conflict hand-overs per conflicting open pull request's head, counted apart from `ci_repair_attempts`.
+    pub conflict_repair_attempts: BTreeMap<(RepoId, u64, String), u64>,
+    /// Latest branch update of each open pull request whose agent has yet to hear of it.
+    pub pending_branch_updates: BTreeMap<RepoId, Vec<BranchUpdate>>,
+    /// Closes of each open pull request that returned its issue to implementation, by repository and number.
+    pub returns: BTreeMap<(RepoId, u64), u64>,
+    /// Claimed issues in spec-enabled projects whose current claim episode has no submitted spec, by that episode.
+    pub unspecced: BTreeMap<(RepoId, IssueId), u64>,
+    /// Activity marks of live agent terminals, advanced to this pass, by terminal address.
+    pub activity: BTreeMap<String, ActivityMark>,
+    /// When the stall watch nudged an agent, by stall subject and event.
+    pub nudges: BTreeMap<(String, String), u64>,
+    /// Claim episodes whose submitted spec has been reviewed (`approved` or `revised`) by the demiurge.
+    pub spec_reviewed: BTreeSet<(RepoId, IssueId, u64)>,
+    /// When the daemon asked the demiurge to review `(repo, issue, episode)` (Unix epoch seconds).
+    pub spec_review_requested_at: BTreeMap<(RepoId, IssueId, u64), u64>,
+    /// Fingerprint stored for each issue the daemon launched an agent for.
+    pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
+}
+
+/// Mutable in-pass delta applied by the executor so later reconcilers see earlier effects without mutating
+/// [`WorldSnapshot`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassOverlay {
+    pub removed_worktrees: BTreeSet<(RepoId, PathBuf)>,
+    pub killed_terminals: BTreeSet<String>,
+    pub launched_agents: Vec<TerminalInfo>,
+    pub launched_branches: BTreeSet<(RepoId, String)>,
+    pub messaged_terminals: BTreeSet<String>,
+    pub claimed_issues: BTreeSet<(RepoId, IssueId)>,
+    pub reverted_issues: BTreeSet<(RepoId, IssueId)>,
+    /// Offered issues that passed issue triage in this pass and wait for dispatch to claim them.
+    pub passed_triage: BTreeSet<(RepoId, IssueId)>,
+    /// Offered issues that issue triage sent back to the maintainer in this pass, so they left the queue.
+    pub sent_back: BTreeSet<(RepoId, IssueId)>,
+    pub cooling_harnesses: BTreeSet<String>,
+    pub taken_terminal_names: BTreeSet<String>,
+    pub handled_comments: BTreeSet<EffectKey>,
+    /// Fingerprints minted for issues whose first agent launched in this pass.
+    pub minted: BTreeMap<(RepoId, IssueId), Fingerprint>,
+}
+
+impl PassOverlay {
+    /// Marks a worktree and its occupied terminals as removed in this pass.
+    pub fn remove_worktree(&mut self, repo: &RepoId, path: &Path, killed: &[ClosedTerminal]) {
+        self.removed_worktrees.insert((repo.clone(), path.to_path_buf()));
+        for terminal in killed {
+            self.killed_terminals.insert(terminal.address.clone());
+        }
+    }
+
+    /// Marks terminals closed in this pass so later reconcilers no longer see them.
+    pub fn close_terminals(&mut self, addresses: &[String]) {
+        self.killed_terminals.extend(addresses.iter().cloned());
+    }
+
+    /// Reserves a terminal display name before launching so failover retries never collide on a failed handle.
+    pub fn reserve_terminal_name(&mut self, name: String) {
+        self.taken_terminal_names.insert(name);
+    }
+
+    /// Records an agent launched in this pass so later reconcilers count its slot and occupied branch.
+    pub fn add_agent(&mut self, spec: &AgentLaunchSpec, address: String) {
+        let mut labels = BTreeMap::from([
+            (HARNESS_LABEL.to_owned(), spec.harness.clone()),
+            (REPO_LABEL.to_owned(), spec.repo.to_string()),
+            (MODEL_LABEL.to_owned(), spec.model.clone()),
+        ]);
+        labels.extend(spec.work_labels().map(|(key, value)| (key.to_owned(), value)));
+        self.taken_terminal_names.insert(spec.name.clone());
+        self.launched_agents.push(TerminalInfo {
+            address,
+            name: Some(spec.name.clone()),
+            cwd: spec.worktree.clone(),
+            status_state: "working".to_owned(),
+            labels,
+            activity: TerminalActivity::default(),
+        });
+        self.launched_branches.insert((spec.repo.clone(), spec.branch.clone()));
+    }
+
+    /// Records a demiurge terminal launched in this pass. Leaves `egregore.harness` off so it holds no slot.
+    pub fn add_demiurge(&mut self, spec: &DemiurgeLaunchSpec, address: String) {
+        let mut labels = BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]);
+        if !spec.model.trim().is_empty() {
+            labels.insert(MODEL_LABEL.to_owned(), spec.model.clone());
+        }
+        self.taken_terminal_names.insert(spec.name.clone());
+        self.launched_agents.push(TerminalInfo {
+            address,
+            name: Some(spec.name.clone()),
+            cwd: spec.cwd.clone(),
+            status_state: "working".to_owned(),
+            labels,
+            activity: TerminalActivity::default(),
+        });
+    }
+
+    /// Records the fingerprint stored for `issue_id` in `repo` when its agent launched in this pass.
+    pub fn mint(&mut self, repo: &RepoId, issue_id: &IssueId, fingerprint: Fingerprint) {
+        self.minted.insert((repo.clone(), issue_id.clone()), fingerprint);
+    }
+
+    /// Records that this pass claimed `issue_id` on `repo`.
+    pub fn claim_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.claimed_issues.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that `issue_id` in `repo` passed issue triage in this pass.
+    pub fn pass_triage(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.passed_triage.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that issue triage sent `issue_id` in `repo` back to the maintainer in this pass.
+    pub fn send_back(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.sent_back.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that this pass reverted an unauthorized move to `Ready` on `issue_id` in `repo`.
+    pub fn revert_issue(&mut self, repo: &RepoId, issue_id: &IssueId) {
+        self.reverted_issues.insert((repo.clone(), issue_id.clone()));
+    }
+
+    /// Records that `harness` hit a rate limit and should cool down for the rest of this pass.
+    pub fn cool_down(&mut self, harness: &str) {
+        self.cooling_harnesses.insert(harness.to_owned());
+    }
+
+    /// Records that a terminal was sent a prompt in this pass so later reconcilers treat it as busy.
+    pub fn message_terminal(&mut self, address: impl Into<String>) {
+        self.messaged_terminals.insert(address.into());
+    }
+
+    /// Records comments handed to an agent or skipped in this pass, by key.
+    pub fn handle_comments(&mut self, keys: impl IntoIterator<Item = EffectKey>) {
+        self.handled_comments.extend(keys);
+    }
+}
+
+/// Combined read-only view over the pass config, snapshot, diff, ledger snapshot, and in-pass overlay.
+#[derive(Debug)]
+pub struct WorldView<'a> {
+    pub config: &'a DaemonConfig,
+    pub snapshot: &'a WorldSnapshot,
+    pub diff: &'a WorldDiff,
+    pub ledger: &'a LedgerSnapshot,
+    pub overlay: &'a PassOverlay,
+}
+
+impl<'a> WorldView<'a> {
+    /// Iterates over all live terminals, including agents launched earlier in this pass and excluding killed ones.
+    pub fn active_terminals(&self) -> impl Iterator<Item = &'a TerminalInfo> {
+        self.snapshot
+            .terminals
+            .iter()
+            .chain(self.overlay.launched_agents.iter())
+            .filter(|t| !self.overlay.killed_terminals.contains(&t.address))
+    }
+
+    /// Returns active terminals whose working directory equals or lies inside `root`.
+    pub fn terminals_in(&self, root: &'a Path) -> impl Iterator<Item = &'a TerminalInfo> {
+        self.active_terminals().filter(move |t| t.cwd == root || t.cwd.starts_with(root))
+    }
+
+    /// Returns the live agents at `stage` labelled with `issue_id` in `repo`.
+    pub fn agents_on(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        stage: AgentStage,
+    ) -> impl Iterator<Item = &'a TerminalInfo> {
+        let (repo, issue, stage) = (repo.to_string(), issue_id.to_string(), stage.as_str());
+        self.active_terminals().filter(move |t| {
+            let label = |key: &str| t.labels.get(key).map(String::as_str);
+            label(REPO_LABEL) == Some(repo.as_str())
+                && label(ISSUE_LABEL) == Some(issue.as_str())
+                && label(STAGE_LABEL) == Some(stage)
+        })
+    }
+
+    /// Returns whether `terminal` is actively working or was messaged earlier in this pass.
+    #[must_use]
+    pub fn is_terminal_busy(&self, terminal: &TerminalInfo) -> bool {
+        is_busy_status(&terminal.status_state) || self.overlay.messaged_terminals.contains(&terminal.address)
+    }
+
+    /// Returns whether `terminal` holds a slot on its harness: a daemon agent holds one while it works or once the
+    /// daemon messaged it this pass, and gives it up when it goes idle, done, or into error, though its terminal and
+    /// claim stay.
+    #[must_use]
+    pub fn holds_slot(&self, terminal: &TerminalInfo) -> bool {
+        terminal.labels.contains_key(HARNESS_LABEL) && self.is_terminal_busy(terminal)
+    }
+
+    /// Counts the agents holding a slot per repository.
+    #[must_use]
+    pub fn active_runs_by_repo(&self) -> BTreeMap<RepoId, usize> {
+        let mut counts = BTreeMap::new();
+        for term in self.active_terminals() {
+            if self.holds_slot(term)
+                && let Some(repo_str) = term.labels.get(REPO_LABEL)
+                && let Ok(repo) = RepoId::parse(repo_str)
+            {
+                *counts.entry(repo).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+
+    /// Returns all live branch checkouts in `repo`, excluding worktrees removed earlier in this pass.
+    ///
+    /// Returns `None` when `repo` is unknown or its checkouts were not freshly read.
+    #[must_use]
+    pub fn active_checkouts(&self, repo: &RepoId) -> Option<Vec<&'a Checkout>> {
+        let project = self.snapshot.projects.iter().find(|p| &p.repo == repo)?;
+        let checkouts = project.checkouts.as_ref()?;
+        Some(checkouts.iter().filter(|c| !self.is_worktree_removed(repo, &c.path)).collect())
+    }
+
+    /// Returns the fingerprint stored for `issue_id` in `repo`, or minted for it earlier in this pass.
+    #[must_use]
+    pub fn issue_fingerprint(&self, repo: &RepoId, issue_id: &IssueId) -> Option<&'a Fingerprint> {
+        let key = (repo.clone(), issue_id.clone());
+        self.ledger.fingerprints.get(&key).or_else(|| self.overlay.minted.get(&key))
+    }
+
+    /// Returns the fingerprint `pr`'s body carries when it names work the daemon launched in `repo` and no other open
+    /// pull request there carries it. A marker copied into a hand-made pull request names no such work, or names work
+    /// two pull requests now claim, and either way counts as none, so the copy never draws an agent to the wrong branch.
+    #[must_use]
+    pub fn pr_fingerprint(&self, repo: &RepoId, pr: &OpenPullRequest) -> Option<&'a Fingerprint> {
+        let fingerprint = Fingerprint::in_body(&pr.body)?;
+        let mut known = self.ledger.fingerprints.iter().chain(&self.overlay.minted);
+        let stored =
+            known.find(|((owner, _), stored)| owner == repo && **stored == fingerprint).map(|(_, stored)| stored)?;
+        let open_prs = self.snapshot.projects.iter().find(|project| project.repo == *repo)?.open_prs.as_ref()?;
+        let shared = open_prs
+            .iter()
+            .any(|other| other.number != pr.number && Fingerprint::in_body(&other.body).as_ref() == Some(stored));
+        (!shared).then_some(stored)
+    }
+
+    /// Resolves the agent carrying `pr`'s fingerprint. A pull request without one has no agent.
+    #[must_use]
+    pub fn pr_agent(&self, repo: &RepoId, pr: &OpenPullRequest) -> ImplementingAgent<'a> {
+        self.pr_fingerprint(repo, pr)
+            .map_or(ImplementingAgent::Absent, |fingerprint| self.fingerprinted_agent(fingerprint))
+    }
+
+    /// Returns the live agents labelled with `fingerprint`, in any status, `error` included. A terminal without an
+    /// agent status is a shell and never counts.
+    pub fn live_agents_with(&self, fingerprint: &Fingerprint) -> impl Iterator<Item = &'a TerminalInfo> {
+        let fingerprint = fingerprint.as_str().to_owned();
+        self.active_terminals().filter(move |t| {
+            !t.status_state.is_empty() && t.labels.get(FINGERPRINT_LABEL).is_some_and(|label| *label == fingerprint)
+        })
+    }
+
+    /// Resolves the agent carrying `fingerprint`, counting agents messaged earlier in this pass as busy.
+    #[must_use]
+    pub fn fingerprinted_agent(&self, fingerprint: &Fingerprint) -> ImplementingAgent<'a> {
+        classify_agents(self.live_agents_with(fingerprint), |t| self.is_terminal_busy(t))
+    }
+
+    /// Returns where an agent for work carrying `fingerprint` on `branch` starts in `repo`: the checkout of `branch`
+    /// whose git directory carries the fingerprint, or `None` when `branch` is checked out nowhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WaitReason::CheckedOutElsewhere`] when `branch` is checked out only without the fingerprint, where
+    /// no agent may start and git refuses a second worktree.
+    pub fn launch_checkout(
+        &self,
+        repo: &RepoId,
+        fingerprint: &Fingerprint,
+        branch: &str,
+    ) -> Result<Option<&'a Checkout>, WaitReason> {
+        let on_branch: Vec<&'a Checkout> =
+            self.active_checkouts(repo).unwrap_or_default().into_iter().filter(|c| c.branch == branch).collect();
+        if let Some(carrying) = on_branch.iter().find(|c| c.fingerprint.as_ref() == Some(fingerprint)) {
+            return Ok(Some(carrying));
+        }
+        match on_branch.first() {
+            Some(other) => Err(WaitReason::CheckedOutElsewhere { branch: branch.to_owned(), path: other.path.clone() }),
+            None => Ok(None),
+        }
+    }
+
+    /// Returns `(repo, branch)` pairs occupied by working agents or launched earlier in this pass.
+    #[must_use]
+    pub fn busy_branches(&self) -> BTreeSet<(RepoId, String)> {
+        let mut busy = self.overlay.launched_branches.clone();
+        for project in &self.snapshot.projects {
+            let Some(checkouts) = self.active_checkouts(&project.repo) else {
+                continue;
+            };
+            let working = self.active_terminals().filter(|t| !t.status_state.is_empty() && self.is_terminal_busy(t));
+            for terminal in working {
+                if let Some(checkout) = innermost_checkout(&terminal.cwd, &checkouts) {
+                    busy.insert((project.repo.clone(), checkout.branch.clone()));
+                }
+            }
+        }
+        busy
+    }
+
+    /// Returns whether `harness` is cooling down in either persisted ledger state or this pass's overlay.
+    #[must_use]
+    pub fn is_harness_cooling(&self, harness: &str) -> bool {
+        self.ledger.cooling_harnesses.contains(harness) || self.overlay.cooling_harnesses.contains(harness)
+    }
+
+    /// Returns whether `model` on `harness` is cooling down in persisted ledger state.
+    #[must_use]
+    pub fn is_model_cooling(&self, harness: &str, model: &str) -> bool {
+        self.ledger.cooling_models.iter().any(|(h, m)| h == harness && m == model)
+    }
+
+    /// Collects all terminal names currently in use or reserved during this pass.
+    #[must_use]
+    pub fn taken_terminal_names(&self) -> BTreeSet<String> {
+        let mut names = self.overlay.taken_terminal_names.clone();
+        for term in self.active_terminals() {
+            if let Some(name) = &term.name {
+                names.insert(name.clone());
+            }
+        }
+        names
+    }
+
+    /// Returns whether `worktree_path` in `repo` has already been removed in this pass.
+    #[must_use]
+    pub fn is_worktree_removed(&self, repo: &RepoId, worktree_path: &Path) -> bool {
+        self.overlay.removed_worktrees.contains(&(repo.clone(), worktree_path.to_path_buf()))
+    }
+
+    /// Returns whether `issue_id` in `repo` was claimed earlier in this pass.
+    #[must_use]
+    pub fn is_issue_claimed(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.claimed_issues.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether `issue_id` in `repo` passed issue triage earlier in this pass.
+    #[must_use]
+    pub fn passed_triage(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.passed_triage.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether issue triage sent `issue_id` in `repo` back to the maintainer earlier in this pass.
+    #[must_use]
+    pub fn was_sent_back(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.sent_back.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns whether `issue_id` in `repo` had an unauthorized `Ready` stage reverted earlier in this pass.
+    #[must_use]
+    pub fn is_issue_reverted(&self, repo: &RepoId, issue_id: &IssueId) -> bool {
+        self.overlay.reverted_issues.contains(&(repo.clone(), issue_id.clone()))
+    }
+
+    /// Returns prior CI repair attempts recorded for `(repo, pr_number, head_sha)`.
+    #[must_use]
+    pub fn ci_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u32 {
+        self.ledger.ci_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
+    }
+
+    /// Returns prior conflict hand-overs recorded for `(repo, pr_number, head_sha)`.
+    #[must_use]
+    pub fn conflict_repair_attempts(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> u64 {
+        self.ledger.conflict_repair_attempts.get(&(repo.clone(), pr_number, head_sha.to_owned())).copied().unwrap_or(0)
+    }
+
+    /// Returns the branch updates in `repo` whose agent has yet to hear of them.
+    #[must_use]
+    pub fn pending_branch_updates(&self, repo: &RepoId) -> &'a [BranchUpdate] {
+        self.ledger.pending_branch_updates.get(repo).map_or(&[], Vec::as_slice)
+    }
+
+    /// Counts the closes of pull request `pr_number` in `repo` that returned its issue, or 0 for a pull request the
+    /// mirror did not list as open.
+    #[must_use]
+    pub fn returns_of(&self, repo: &RepoId, pr_number: u64) -> u64 {
+        self.ledger.returns.get(&(repo.clone(), pr_number)).copied().unwrap_or(0)
+    }
+
+    /// Returns whether `repo`'s manifest enables the `[spec]` stage.
+    #[must_use]
+    pub fn is_spec_enabled(&self, repo: &RepoId) -> bool {
+        self.snapshot.projects.iter().any(|project| &project.repo == repo && project.spec_enabled)
+    }
+
+    /// Returns the claim episode whose submitted spec still waits for an implementing agent on `(repo, issue_id)`.
+    #[must_use]
+    pub fn awaiting_handover(&self, repo: &RepoId, issue_id: &IssueId) -> Option<u64> {
+        self.ledger.awaiting_handover.get(&(repo.clone(), issue_id.clone())).copied()
+    }
+
+    /// Returns whether an agent closed the issue on `branch` in `repo` as already solved in its current claim episode
+    /// and the branch holds no commits beyond the default branch.
+    #[must_use]
+    pub fn is_branch_resolved(&self, repo: &RepoId, branch: &str) -> bool {
+        self.ledger.resolved_branches.contains(&(repo.clone(), branch.to_owned()))
+    }
+
+    /// Returns whether the comment under `key` was handed to an agent or skipped, in an earlier pass or this one.
+    #[must_use]
+    pub fn is_comment_handled(&self, key: &EffectKey) -> bool {
+        self.ledger.handled_comments.contains(key) || self.overlay.handled_comments.contains(key)
+    }
+
+    /// Returns when the earliest of `repo`'s snapshot comments that still waits for its agent was created.
+    #[must_use]
+    pub fn pending_comment_floor(&self, repo: &RepoId) -> Option<u64> {
+        let project = self.snapshot.projects.iter().find(|project| &project.repo == repo)?;
+        project
+            .comments
+            .as_ref()?
+            .iter()
+            .filter(|comment| !self.is_comment_handled(&comment_key(repo, comment)))
+            .map(|comment| comment.created_at_epoch_secs)
+            .min()
+    }
+
+    /// Returns the dispatch episode count for `(repo, issue_id)`.
+    #[must_use]
+    pub fn claim_episode(&self, repo: &RepoId, issue_id: &IssueId) -> u64 {
+        self.ledger.claim_episodes.get(&(repo.clone(), issue_id.clone())).copied().unwrap_or(0)
+    }
+
+    /// Returns the live demiurge terminal, if one is running.
+    #[must_use]
+    pub fn active_demiurge(&self) -> Option<&'a TerminalInfo> {
+        self.active_terminals().find(|t| is_demiurge_terminal(t))
+    }
+
+    /// Returns whether a demiurge terminal is currently live.
+    #[must_use]
+    pub fn is_demiurge_live(&self) -> bool {
+        self.active_demiurge().is_some()
+    }
+
+    /// Returns whether `(repo, issue_id, episode)` has already been reviewed by the demiurge.
+    #[must_use]
+    pub fn is_spec_reviewed(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> bool {
+        self.ledger.spec_reviewed.contains(&(repo.clone(), issue_id.clone(), episode))
+    }
+
+    /// Returns when the daemon requested a demiurge spec review for `(repo, issue_id, episode)`, if it did.
+    #[must_use]
+    pub fn spec_review_requested_at(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> Option<u64> {
+        self.ledger.spec_review_requested_at.get(&(repo.clone(), issue_id.clone(), episode)).copied()
+    }
+}

@@ -20,8 +20,8 @@ use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassifierBackend, CodeForge, DaemonLog, DecisionReplyReader, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
-    LedgerStore, NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
+    ClassifierBackend, CodeForge, DaemonLog, DaemonPollingState, DecisionReplyReader, HarnessLauncher, HeldMessage,
+    IssueId, IssueTracker, LedgerStore, NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
 use crate::demiurge::{DemiurgeSite, ensure_demiurge_running, poll_decision_replies, prompt_demiurge_watch};
@@ -437,16 +437,13 @@ pub fn log_failure<T>(log: &dyn DaemonLog, repo: Option<&RepoId>, call: &str, re
     })
 }
 
-/// Returns the local hour (`0..24`) in `America/Regina` (UTC-6) for `epoch_secs`.
-#[must_use]
-pub fn regina_hour(epoch_secs: u64) -> u8 {
-    u8::try_from((epoch_secs.saturating_sub(6 * 3600) / 3600) % 24).unwrap_or(0)
-}
+pub use crate::time::regina_hour;
 
 /// Clock, sleep, digest, stop-condition, and stderr hooks for [`run_loop`].
 pub struct LoopOptions<N, S, D, C, W> {
     pub interval: Duration,
     pub poll_step: Duration,
+    pub standby_step: Duration,
     pub now_epoch_secs: N,
     pub sleep_fn: S,
     pub connect_digest: D,
@@ -459,6 +456,7 @@ impl<N, S, D, C, W> fmt::Debug for LoopOptions<N, S, D, C, W> {
         f.debug_struct("LoopOptions")
             .field("interval", &self.interval)
             .field("poll_step", &self.poll_step)
+            .field("standby_step", &self.standby_step)
             .finish_non_exhaustive()
     }
 }
@@ -562,7 +560,38 @@ pub fn run_loop_with_context<N, S, D, C, W>(
     C: FnMut() -> bool,
     W: Write,
 {
+    let mut paused_logged = false;
     loop {
+        match deps.ledger.daemon_polling_state() {
+            Ok(DaemonPollingState::Paused) => {
+                if let Err(err) = update_sleep_inhibitor(inhibitor, 0) {
+                    log_loop_failure(deps.log, &mut options.stderr, "release sleep inhibitor", &err);
+                }
+                if !paused_logged {
+                    record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonPaused);
+                    paused_logged = true;
+                }
+                if !(options.keep_running)() {
+                    break;
+                }
+                (options.sleep_fn)(options.standby_step);
+                continue;
+            }
+            Ok(DaemonPollingState::Polling) => {
+                if paused_logged {
+                    record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonResumed);
+                    paused_logged = false;
+                }
+            }
+            Err(err) => {
+                log_loop_failure(deps.log, &mut options.stderr, "read daemon polling state", &err);
+                if !(options.keep_running)() {
+                    break;
+                }
+                (options.sleep_fn)(options.standby_step);
+                continue;
+            }
+        }
         let started_at = (options.now_epoch_secs)();
         let hour = regina_hour(started_at);
         let pass_log = PassLog::new(deps.log);
@@ -913,7 +942,9 @@ mod tests {
         let prompt = kickoff(&issue, "").implement_prompt();
 
         assert!(
-            prompt.contains("Open a single pull request (a merge request on GitLab) closing #12 with `egregore open`."),
+            prompt.contains(
+                "Open a single pull request (a merge request on GitLab) closing #12 with `egregore pr open`."
+            ),
             "{prompt}"
         );
         assert!(prompt.contains("`egregore lint --base origin/trunk`"), "{prompt}");
@@ -938,7 +969,7 @@ mod tests {
         assert!(prompt.contains("Run `git fetch origin trunk` and inspect `origin/trunk`"), "{prompt}");
         assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
         assert!(prompt.contains("evidence that satisfies it"), "{prompt}");
-        assert!(prompt.contains("`egregore resolve 12 --file <path>`"), "{prompt}");
+        assert!(prompt.contains("`egregore issue resolve 12 --file <path>`"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
@@ -951,7 +982,7 @@ mod tests {
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
-        let ask = prompt.find("To ask a blocking question, run `egregore ask 12").expect("ask syntax");
+        let ask = prompt.find("To ask a blocking question, run `egregore decision ask 12").expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("Decisions are local to this issue and do not carry over across issues."), "{prompt}");
         assert!(prompt.contains("rather than recording them in the ledger"), "{prompt}");
@@ -970,7 +1001,7 @@ mod tests {
         let prompt = kickoff(&issue(), "").implement_prompt();
 
         assert!(
-            prompt.contains("`egregore open` appends an `egregore:fingerprint` marker to the pull request body"),
+            prompt.contains("`egregore pr open` appends an `egregore:fingerprint` marker to the pull request body"),
             "{prompt}"
         );
     }
@@ -1080,5 +1111,352 @@ mod tests {
         assert!(prompt.contains("`egregore spec submit 12 --file <path>`"), "{prompt}");
         assert!(prompt.contains("`egregore spec submit 12 --blocked \"<reason>\"`"), "{prompt}");
         assert!(prompt.ends_with("## Issue description\n\nAdd a flag.\n"), "{prompt}");
+    }
+
+    #[test]
+    fn paused_daemon_loop_skips_passes_until_polling_resumes() {
+        use std::cell::{Cell, RefCell};
+        use std::collections::BTreeMap;
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use super::{DaemonDeps, LoopOptions, run_loop};
+        use egregore_domain::config::{ProjectConfig, TrackerKind};
+        use egregore_domain::daemon::DaemonConfig;
+        use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
+        use egregore_domain::daemon_log::DaemonEvent;
+        use egregore_domain::error::Result;
+        use egregore_domain::fingerprint::Fingerprint;
+        use egregore_domain::ports::{
+            ActivityMark, BranchUpdate, ClassifierOverrideStat, DaemonLog, DaemonPollingState, DecisionFilter,
+            DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DigestSnapshot, HarnessLauncher, HeldMessage,
+            IssueId, LaunchOutcome, LedgerStore, NamedTab, NewDecision, OverrideRecord, ProjectMirrorState, RepoId,
+            Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecReviewOutcome, SpecSubmission,
+            StackedBase, StatusVerdict, TerminalInfo, TriageVerdictRecord, WorktreeManager,
+        };
+
+        #[derive(Default)]
+        struct LoopLedger {
+            state: Cell<Option<DaemonPollingState>>,
+        }
+
+        impl LoopLedger {
+            fn new(initial: DaemonPollingState) -> Self {
+                Self { state: Cell::new(Some(initial)) }
+            }
+        }
+
+        impl LedgerStore for LoopLedger {
+            fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
+                Ok(self.state.get().unwrap_or(DaemonPollingState::Polling))
+            }
+            fn set_daemon_polling_state(&self, state: DaemonPollingState, _: u64) -> Result<()> {
+                self.state.set(Some(state));
+                Ok(())
+            }
+            fn record_triage_verdict(&self, _: &TriageVerdictRecord) -> Result<()> {
+                Ok(())
+            }
+            fn record_override(&self, _: &OverrideRecord) -> Result<()> {
+                Ok(())
+            }
+            fn held_classifiers_for_sha(&self, _: &str, _: u64, _: &str) -> Result<Option<String>> {
+                Ok(None)
+            }
+            fn classifier_override_stats(&self) -> Result<Vec<ClassifierOverrideStat>> {
+                Ok(Vec::new())
+            }
+            fn record_run_start(&self, _: &RunRecord) -> Result<()> {
+                Ok(())
+            }
+            fn record_fingerprint(&self, _: &RepoId, _: &IssueId, fp: &Fingerprint) -> Result<Fingerprint> {
+                Ok(fp.clone())
+            }
+            fn fingerprints(&self, _: &RepoId, _: TrackerKind) -> Result<Vec<(IssueId, Fingerprint)>> {
+                Ok(Vec::new())
+            }
+            fn is_harness_in_cooldown(&self, _: &str, _: u64) -> Result<bool> {
+                Ok(false)
+            }
+            fn set_harness_cooldown(&self, _: &str, _: u64, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn ci_repair_attempts(&self, _: &str, _: u64, _: &str) -> Result<u32> {
+                Ok(0)
+            }
+            fn record_ci_repair_attempt(&self, _: &str, _: u64, _: &str, _: &str, _: &str) -> Result<u32> {
+                Ok(1)
+            }
+            fn handed_over_verdict(&self, _: &str, _: u64, _: &str) -> Result<Option<StatusVerdict>> {
+                Ok(None)
+            }
+            fn record_handed_over_verdict(&self, _: &str, _: u64, _: &str, _: &StatusVerdict) -> Result<()> {
+                Ok(())
+            }
+            fn record_spec_submission(&self, _: &SpecSubmission) -> Result<()> {
+                Ok(())
+            }
+            fn spec_submitted(&self, _: &RepoId, _: &IssueId, _: u64) -> Result<bool> {
+                Ok(false)
+            }
+            fn record_resolution(&self, _: &Resolution) -> Result<()> {
+                Ok(())
+            }
+            fn resolution_on_branch(&self, _: &RepoId, _: &str, _: TrackerKind) -> Result<Option<Resolution>> {
+                Ok(None)
+            }
+            fn is_effect_applied(&self, _: &EffectKey) -> Result<bool> {
+                Ok(false)
+            }
+            fn record_effect(&self, _: &EffectKey, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn applied_effects(&self, _: &str, _: &str) -> Result<Vec<AppliedEffect>> {
+                Ok(Vec::new())
+            }
+            fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
+                Ok(Vec::new())
+            }
+            fn save_agent_activity(&self, _: &[ActivityMark]) -> Result<()> {
+                Ok(())
+            }
+            fn count_effects(&self, _: &str, _: &str) -> Result<u64> {
+                Ok(0)
+            }
+            fn load_project_mirror(&self, _: &RepoId) -> Result<ProjectMirrorState> {
+                Ok(ProjectMirrorState::default())
+            }
+            fn save_project_mirror(&self, _: &RepoId, _: &ProjectMirrorState) -> Result<()> {
+                Ok(())
+            }
+            fn record_branch_update(&self, _: &RepoId, _: &BranchUpdate) -> Result<()> {
+                Ok(())
+            }
+            fn latest_branch_updates(&self, _: &RepoId) -> Result<Vec<BranchUpdate>> {
+                Ok(Vec::new())
+            }
+            fn record_stacked_base(&self, _: &RepoId, _: u64, _: &str, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn stacked_bases(&self, _: &RepoId) -> Result<Vec<StackedBase>> {
+                Ok(Vec::new())
+            }
+            fn replace_held_messages(&self, _: &str, _: &[HeldMessage], _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn held_messages(&self, _: &str) -> Result<Vec<(HeldMessage, u64)>> {
+                Ok(Vec::new())
+            }
+            fn upsert_snag(&self, _: &str, _: &SnagInput) -> Result<SnagRecord> {
+                Err(egregore_domain::error::Error::Config("unused in test".to_owned()))
+            }
+            fn link_snag_issue(&self, _: &str, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn list_recent_snags(&self, _: usize) -> Result<Vec<SnagRecord>> {
+                Ok(Vec::new())
+            }
+            fn last_digest_cursor(&self) -> Result<Option<String>> {
+                Ok(None)
+            }
+            fn record_digest_sent(&self, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn digest_snapshot(&self, _: Option<&str>) -> Result<DigestSnapshot> {
+                Ok(DigestSnapshot::default())
+            }
+            fn record_decision(&self, _: &NewDecision) -> Result<u64> {
+                Ok(1)
+            }
+            fn get_decision(&self, _: u64) -> Result<Option<DecisionRecord>> {
+                Ok(None)
+            }
+            fn list_decisions(&self, _: DecisionFilter) -> Result<Vec<DecisionRecord>> {
+                Ok(Vec::new())
+            }
+            fn pending_decisions_count(&self, _: &RepoId, _: &IssueId) -> Result<u64> {
+                Ok(0)
+            }
+            fn record_decision_answer(&self, _: u64, _: &str, _: u64, _: DeliveryStatus) -> Result<()> {
+                Ok(())
+            }
+            fn set_decision_delivery(&self, _: u64, _: DeliveryStatus) -> Result<()> {
+                Ok(())
+            }
+            fn open_pull_request_on_branch(&self, _: &RepoId, _: &str) -> Result<Option<u64>> {
+                Ok(None)
+            }
+            fn effects_of_kind(&self, _: &str) -> Result<Vec<RecordedEffect>> {
+                Ok(Vec::new())
+            }
+            fn is_model_in_cooldown(&self, _: &str, _: &str, _: u64) -> Result<bool> {
+                Ok(false)
+            }
+            fn set_model_cooldown(&self, _: &str, _: &str, _: u64, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn record_spec_review(&self, _: &RepoId, _: &IssueId, _: u64, _: SpecReviewOutcome, _: u64) -> Result<()> {
+                Ok(())
+            }
+            fn spec_reviewed(&self, _: &RepoId, _: &IssueId, _: u64) -> Result<bool> {
+                Ok(false)
+            }
+            fn record_decision_notification(&self, _: &DecisionNotificationRecord) -> Result<()> {
+                Ok(())
+            }
+            fn list_decision_notifications(&self, _: &str) -> Result<Vec<DecisionNotificationRecord>> {
+                Ok(Vec::new())
+            }
+            fn notification_cursor(&self, _: &str, _: &str) -> Result<Option<String>> {
+                Ok(None)
+            }
+            fn set_notification_cursor(&self, _: &str, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        struct NoopWorktrees;
+        impl WorktreeManager for NoopWorktrees {
+            fn list_managed(&self, _: &Path) -> Result<Vec<egregore_domain::ports::Checkout>> {
+                Ok(Vec::new())
+            }
+            fn list_checkouts(&self, _: &Path) -> Result<Vec<egregore_domain::ports::Checkout>> {
+                Ok(Vec::new())
+            }
+            fn open_or_reuse(&self, _: &Path, _: &str, _: &str, _: &str) -> Result<PathBuf> {
+                Err(egregore_domain::error::Error::Config("unused in test".to_owned()))
+            }
+            fn open_for_pull_request(&self, _: &Path, _: &str, _: &str) -> Result<PathBuf> {
+                Err(egregore_domain::error::Error::Config("unused in test".to_owned()))
+            }
+            fn write_fingerprint(&self, _: &Path, _: &Fingerprint) -> Result<()> {
+                Ok(())
+            }
+            fn read_fingerprint(&self, _: &Path) -> Result<Option<Fingerprint>> {
+                Ok(None)
+            }
+            fn is_dirty(&self, _: &Path) -> Result<bool> {
+                Ok(false)
+            }
+            fn unpushed_commits(&self, _: &Path) -> Result<Vec<egregore_domain::ports::CommitMessage>> {
+                Ok(Vec::new())
+            }
+            fn has_commits_beyond(&self, _: &Path, _: &str) -> Result<bool> {
+                Ok(false)
+            }
+            fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
+                repo_path.to_path_buf()
+            }
+        }
+
+        #[derive(Default)]
+        struct CountingLauncher {
+            list_calls: AtomicUsize,
+        }
+        impl HarnessLauncher for CountingLauncher {
+            fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
+                self.list_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(Vec::new())
+            }
+            fn launch(&self, _: &egregore_domain::ports::AgentLaunchSpec) -> Result<LaunchOutcome> {
+                Err(egregore_domain::error::Error::Config("unused in test".to_owned()))
+            }
+            fn launch_demiurge(&self, _: &egregore_domain::ports::DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+                Err(egregore_domain::error::Error::Config("unused in test".to_owned()))
+            }
+            fn send(&self, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn kill_and_remove(&self, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn name_pending_tabs(&self, _: &[TerminalInfo]) -> Result<Vec<NamedTab>> {
+                Ok(Vec::new())
+            }
+        }
+
+        #[derive(Default)]
+        struct CaptureLog {
+            lines: RefCell<Vec<String>>,
+        }
+        impl DaemonLog for CaptureLog {
+            fn record(&self, event: &DaemonEvent<'_>) -> Result<()> {
+                self.lines.borrow_mut().push(event.describe(&|s| s.to_string()));
+                Ok(())
+            }
+            fn local_time(&self, epoch_secs: u64) -> String {
+                epoch_secs.to_string()
+            }
+            fn path(&self) -> Option<&Path> {
+                None
+            }
+        }
+
+        #[derive(Default)]
+        struct NoopInhibitor;
+        impl SleepInhibitor for NoopInhibitor {
+            fn acquire(&mut self, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn release(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn is_active(&self) -> bool {
+                false
+            }
+        }
+
+        let cfg = DaemonConfig::parse("").expect("cfg");
+        let ledger = LoopLedger::new(DaemonPollingState::Paused);
+        let worktrees = NoopWorktrees;
+        let launcher = CountingLauncher::default();
+        let log = CaptureLog::default();
+        let judge = |_: &ProjectConfig| Ok(None);
+        let deps = DaemonDeps {
+            worktrees: &worktrees,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &judge,
+        };
+        let mut inhibitor = NoopInhibitor;
+
+        // Sleep 1 (while paused) -> wake to Polling -> run 1 pass -> pause again -> stop.
+        let sleeps = Cell::new(0usize);
+        let mut stderr = Vec::new();
+        let _unused = BTreeMap::<String, String>::new();
+        run_loop(
+            &cfg,
+            &[],
+            &deps,
+            &mut inhibitor,
+            LoopOptions {
+                interval: Duration::from_secs(60),
+                poll_step: Duration::from_secs(5),
+                standby_step: Duration::from_secs(1),
+                now_epoch_secs: || 1_700_000_000,
+                sleep_fn: |_| {
+                    let n = sleeps.get() + 1;
+                    sleeps.set(n);
+                    if n == 2 {
+                        ledger.set_daemon_polling_state(DaemonPollingState::Polling, 1_700_000_001).expect("unpause");
+                    }
+                },
+                connect_digest: || None,
+                keep_running: || launcher.list_calls.load(Ordering::Relaxed) == 0,
+                stderr: &mut stderr,
+            },
+        );
+
+        let lines = log.lines.borrow();
+        let passes_started = lines.iter().filter(|l| l.starts_with("Pass started")).count();
+        assert_eq!(passes_started, 1, "exactly one pass ran after unpausing: {lines:?}");
+        assert_eq!(launcher.list_calls.load(Ordering::Relaxed), 1, "only the one active pass polled terminals");
+        assert!(lines.iter().any(|l| l.contains("Daemon paused (not polling)")), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "Daemon polling resumed."), "{lines:?}");
     }
 }

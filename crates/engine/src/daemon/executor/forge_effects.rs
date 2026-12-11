@@ -1,0 +1,241 @@
+//! Applies primitive effects emitted by pure reconcilers while isolating failures per `(reconciler, repo)`.
+
+use egregore_domain::config::MergeMethod;
+use egregore_domain::daemon::CiRepairCandidate;
+use egregore_domain::daemon::comment_handover::{CommentBatch, SkipReason, comment_key};
+use egregore_domain::daemon::effect::{EffectKey, PriorApproval, PullRequestEvent, StageMove};
+use egregore_domain::daemon::world::PassOverlay;
+use egregore_domain::daemon_log::{DaemonEvent, QueueStep};
+use egregore_domain::ports::{BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, RepoId, Stage};
+
+use super::PassSummary;
+use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
+
+use super::{Applied, Executor, Outcome, attempt};
+
+impl Executor<'_> {
+    pub(super) fn merge_pull_request(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        head_sha: &str,
+        method: MergeMethod,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        match attempt("merge pull request", project.forge.merge_pull_request(pr_number, head_sha, method))? {
+            HeadGuarded::Applied => {
+                let default_branch = &project.config.default_branch;
+                self.log(&DaemonEvent::PullRequestMerged { repo, pr_number, head_sha, method, default_branch })?;
+                Ok(Applied::Done)
+            }
+            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::Merge),
+        }
+    }
+
+    /// Records the update before the forge's asynchronous merge lands, so a later pass can tell the agent once the new
+    /// head shows.
+    pub(super) fn update_branch(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        head_sha: &str,
+        default_tip: &str,
+        prior_approval: PriorApproval,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        match attempt("update pull request branch", project.forge.update_pull_request_branch(pr_number, head_sha))? {
+            HeadGuarded::Applied => {
+                let update = BranchUpdate {
+                    pr_number,
+                    old_head_sha: head_sha.to_owned(),
+                    default_tip_sha: default_tip.to_owned(),
+                    updated_at: self.now_epoch_secs,
+                    was_approved: prior_approval.is_maintainer(),
+                };
+                attempt("record branch update", self.deps.ledger.record_branch_update(repo, &update))?;
+                let default_branch = &project.config.default_branch;
+                self.log(&DaemonEvent::BranchUpdated { repo, pr_number, head_sha, default_branch, default_tip })?;
+                Ok(Applied::Done)
+            }
+            HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::BranchUpdate),
+        }
+    }
+
+    pub(super) fn notify_reapproval_needed(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        old_head_sha: &str,
+        new_head_sha: &str,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let default_branch = &project.config.default_branch;
+        let body = format!(
+            "Updating this branch with `{default_branch}` moved the head from `{old_head_sha}` to `{new_head_sha}`. \
+             Approvals cover one head commit, so this pull request needs a fresh maintainer approval before it can merge."
+        );
+        attempt("comment on pull request", project.forge.comment_on_pull_request(pr_number, &body))?;
+        self.log(&DaemonEvent::ReapprovalNotified { repo, pr_number, new_head_sha })?;
+        Ok(Applied::Done)
+    }
+
+    pub(super) fn revert_ready_stage(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        actor: &str,
+        target: Stage,
+        note: &str,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let _transition = attempt("revert issue stage", project.tracker.revert_stage(issue_id, target, note))?;
+        overlay.revert_issue(repo, issue_id);
+        self.log(&DaemonEvent::IssueStageReverted { repo, issue_id, actor, target })?;
+        Ok(Applied::Done)
+    }
+
+    pub(super) fn defer(&self, repo: &RepoId, pr_number: u64, head_sha: &str, step: QueueStep) -> Outcome<Applied> {
+        self.log(&DaemonEvent::MergeDeferred { repo, pr_number, head_sha, step })?;
+        Ok(Applied::Deferred)
+    }
+
+    pub(super) fn change_base(
+        &self,
+        repo: &RepoId,
+        pr_number: u64,
+        underneath: u64,
+        from: &str,
+        to: &str,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        attempt("change pull request base", project.forge.change_pull_request_base(pr_number, to))?;
+        self.log(&DaemonEvent::PullRequestBaseChanged { repo, pr_number, underneath, from, to })?;
+        Ok(Applied::Done)
+    }
+
+    /// Records each comment of `batch` as handed over, so neither a later reconciler nor a restarted daemon hands it
+    /// over again.
+    pub(super) fn record_comments(&self, batch: &CommentBatch, overlay: &mut PassOverlay) -> Outcome<()> {
+        let keys: Vec<EffectKey> = batch.keys().collect();
+        for key in &keys {
+            attempt("record effect", self.deps.ledger.record_effect(key, self.now_epoch_secs))?;
+        }
+        overlay.handle_comments(keys);
+        Ok(())
+    }
+
+    pub(super) fn skip_comment(
+        &self,
+        repo: &RepoId,
+        comment: &ForgeComment,
+        reason: SkipReason,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        self.log(&DaemonEvent::CommentSkipped { repo, comment, reason })?;
+        overlay.handle_comments([comment_key(repo, comment)]);
+        Ok(Applied::Done)
+    }
+
+    /// Logs a held message once per pass, since a reconciler run again after a rate limit holds it a second time.
+    pub(super) fn hold_message(
+        &self,
+        repo: &RepoId,
+        held: &HeldMessage,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let entry = (repo.clone(), held.clone());
+        if !summary.held_messages.contains(&entry) {
+            self.log(&DaemonEvent::MessageHeld { repo, held })?;
+            summary.held_messages.push(entry);
+        }
+        Ok(Applied::Done)
+    }
+
+    pub(super) fn record_repair_attempt(&self, candidate: &CiRepairCandidate) -> Outcome<()> {
+        let recorded = self.deps.ledger.record_ci_repair_attempt(
+            &candidate.repo.to_string(),
+            candidate.pr_number,
+            &candidate.head_sha,
+            &candidate.workflow_name,
+            &candidate.failed_at_epoch_secs.to_string(),
+        );
+        attempt("record CI repair attempt", recorded).map(drop)
+    }
+
+    pub(super) fn claim_issue(&self, repo: &RepoId, issue_id: &IssueId, overlay: &mut PassOverlay) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let transition = attempt("claim issue", project.tracker.claim_issue(issue_id))?;
+        self.log(&DaemonEvent::IssueClaimed { repo, issue_id, transition: &transition })?;
+        overlay.claim_issue(repo, issue_id);
+        Ok(Applied::Done)
+    }
+
+    pub(super) fn release_issue(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        labels: &[String],
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        attempt("release issue", project.tracker.release_issue(issue_id, labels))?;
+        self.log(&DaemonEvent::IssueReleased { repo, issue_id, removed: labels })?;
+        summary.released_issues.push((repo.clone(), issue_id.clone()));
+        Ok(Applied::Done)
+    }
+
+    /// Claims a reclaimed issue in the overlay too, so dispatch launches no agent on it in the same pass.
+    pub(super) fn move_issue_stage(
+        &self,
+        repo: &RepoId,
+        moved: &StageMove,
+        overlay: &mut PassOverlay,
+        summary: &mut PassSummary,
+    ) -> Outcome<Applied> {
+        let StageMove { issue_id, pr_number, cause, to } = moved;
+        let project = self.project(repo)?;
+        let transition = attempt("move issue stage", project.tracker.set_stage(issue_id, *to))?;
+        let event =
+            DaemonEvent::IssueMoved { repo, issue_id, pr_number: *pr_number, cause: *cause, transition: &transition };
+        self.log(&event)?;
+        if *cause == PullRequestEvent::Reopened {
+            overlay.claim_issue(repo, issue_id);
+        }
+        summary.moved_issues.push((repo.clone(), issue_id.clone()));
+        Ok(Applied::Done)
+    }
+
+    /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and a failing one leaves the
+    /// queue, since triage moved it to Backlog.
+    pub(super) fn triage_issue(
+        &self,
+        repo: &RepoId,
+        issue_id: &IssueId,
+        overlay: &mut PassOverlay,
+    ) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let backend = attempt("triage issue", (self.deps.decision_model)(&project.config))?;
+        let label = repo.to_string();
+        let triaged = run_issue_triage(
+            project.tracker,
+            backend.as_deref(),
+            &label,
+            issue_id,
+            &project.path,
+            Some(self.deps.ledger),
+        );
+        let outcome = attempt("triage issue", triaged)?;
+        match outcome {
+            IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),
+            IssueTriageOutcome::NotReady(_) => overlay.send_back(repo, issue_id),
+        }
+        self.log(&DaemonEvent::IssueTriaged {
+            repo,
+            issue_id,
+            outcome: &outcome,
+            on_fail: project.config.triage.on_fail,
+        })?;
+        Ok(Applied::Done)
+    }
+}

@@ -7,7 +7,7 @@ use egregore_domain::error::Result;
 use egregore_domain::ports::IssueId;
 use egregore_domain::spec::{is_spec_file_of, spec_file_name};
 
-use crate::digest::epoch_secs_to_iso;
+use crate::time::epoch_secs_to_iso;
 
 /// A spec read back from its file.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,0 +1,472 @@
+use std::fs;
+use std::num::NonZeroUsize;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::environment::AgentsConfig;
+use crate::error::{Error, Result};
+use crate::pickup::{PickupFilter, RawPickupConfig};
+use crate::ports::RepoId;
+
+use super::*;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProjectConfig {
+    default_branch: Option<String>,
+    verify_cmd: Option<Vec<String>>,
+    review_rules_cmd: Option<Vec<String>>,
+    guard_cmd: Option<Vec<String>>,
+    forge: Option<RawForgeConfig>,
+    tracker: Option<RawTrackerConfig>,
+    classifier: Option<RawClassifierConfig>,
+    review: Option<RawReviewConfig>,
+    lint: Option<RawLintConfig>,
+    worktree: Option<RawWorktreeConfig>,
+    triage: Option<RawTriageConfig>,
+    snags: Option<RawSnagsConfig>,
+    spec: Option<RawSpecConfig>,
+    #[serde(default)]
+    agents: AgentsConfig,
+    pickup: Option<RawPickupConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawForgeConfig {
+    kind: Option<ForgeKind>,
+    host: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTrackerConfig {
+    kind: Option<TrackerKind>,
+    team_key: Option<String>,
+    triage_state: Option<String>,
+    ready_state: Option<String>,
+    claimed_state: Option<String>,
+    not_ready_state: Option<String>,
+    closed_state: Option<String>,
+    states: Option<RawLinearStates>,
+    /// Read only so that the removed key fails naming `[pickup] project`, its replacement.
+    project: Option<toml::Value>,
+    /// Read only so that the removed key fails naming `[pickup] assignee`, its replacement.
+    assignee: Option<toml::Value>,
+    maintainer: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLinearStates {
+    triage: Option<String>,
+    ready: Option<String>,
+    claimed: Option<String>,
+    not_ready: Option<String>,
+    closed: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClassifierConfig {
+    backend: Option<ClassifierBackendKind>,
+    model: Option<String>,
+    command: Option<Vec<String>>,
+    samples: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawReviewConfig {
+    /// Wider than `usize` so a negative or oversized value reaches `parse_max_diff_lines`, which names the key.
+    max_diff_lines: Option<i128>,
+    size_exclude: Option<Vec<String>>,
+    min_probability: Option<f64>,
+    auto_merge: Option<AutoMergeMode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLintConfig {
+    min_probability: Option<f64>,
+    fallback: Option<LintFallback>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWorktreeConfig {
+    shared_target_dir: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTriageConfig {
+    environment: Option<String>,
+    on_fail: Option<TriageOnFail>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSnagsConfig {
+    target: Option<RawSnagTargetKind>,
+    repo: Option<String>,
+    team_key: Option<String>,
+    project: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSpecConfig {
+    enabled: Option<bool>,
+    destination: Option<String>,
+    dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawSnagTargetKind {
+    Tracker,
+    Ledger,
+    GitHub,
+    Linear,
+}
+
+impl ProjectConfig {
+    /// Loads and validates `.agents/egregore.toml` from `repo_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if the file cannot be read or fails validation.
+    pub fn load_from_repo(repo_path: &Path) -> Result<Self> {
+        let path = repo_path.join(".agents").join("egregore.toml");
+        let raw = fs::read_to_string(&path)
+            .map_err(|err| Error::Config(format!("failed to read {}: {err}", path.display())))?;
+        Self::parse(&raw)
+    }
+
+    /// Loads `.agents/egregore.toml` from `repo_path`, or returns default configuration when the manifest is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if an existing manifest cannot be read or fails validation.
+    pub fn load_or_default(repo_path: &Path) -> Result<Self> {
+        if repo_path.join(".agents").join("egregore.toml").is_file() {
+            Self::load_from_repo(repo_path)
+        } else {
+            Self::parse("")
+        }
+    }
+
+    /// Parses and validates TOML contents of `.agents/egregore.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when TOML syntax or any domain constraint fails.
+    pub fn parse(toml_str: &str) -> Result<Self> {
+        let raw: RawProjectConfig =
+            toml::from_str(toml_str).map_err(|err| Error::Config(format!("invalid egregore.toml: {err}")))?;
+
+        let default_branch = raw.default_branch.unwrap_or_else(|| DEFAULT_BRANCH.to_owned());
+        if default_branch.trim().is_empty() {
+            return Err(Error::Config("default_branch must not be empty".to_owned()));
+        }
+
+        let verify_cmd = raw.verify_cmd.unwrap_or_default();
+        validate_optional_cmd("review_rules_cmd", raw.review_rules_cmd.as_deref())?;
+        validate_optional_cmd("guard_cmd", raw.guard_cmd.as_deref())?;
+
+        let forge = parse_forge(raw.forge)?;
+        let tracker = parse_tracker(raw.tracker)?;
+        let classifier = parse_classifier(raw.classifier)?;
+        let review = parse_review(raw.review)?;
+        let lint = parse_lint(raw.lint)?;
+        let worktree = match raw.worktree {
+            Some(w) => WorktreeConfig { shared_target_dir: w.shared_target_dir.unwrap_or(true) },
+            None => WorktreeConfig::default(),
+        };
+        let triage = parse_triage(raw.triage)?;
+        let snags = parse_snags(raw.snags)?;
+        let spec = parse_spec(raw.spec)?;
+        let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind)).transpose()?;
+
+        Ok(Self {
+            default_branch,
+            verify_cmd,
+            review_rules_cmd: raw.review_rules_cmd,
+            guard_cmd: raw.guard_cmd,
+            forge,
+            tracker,
+            classifier,
+            review,
+            lint,
+            worktree,
+            triage,
+            snags,
+            spec,
+            agents: raw.agents,
+            pickup,
+        })
+    }
+
+    /// Returns the `[pickup]` filter, or the default (the credentials' user, the maintainer, or nobody) when the
+    /// manifest has none, so commands other than `run` still leave other people's issues alone.
+    #[must_use]
+    pub fn pickup_filter(&self) -> PickupFilter {
+        self.pickup.clone().unwrap_or_default()
+    }
+}
+
+fn parse_spec(raw: Option<RawSpecConfig>) -> Result<SpecConfig> {
+    let Some(raw) = raw else {
+        return Ok(SpecConfig::default());
+    };
+    let enabled = raw.enabled.unwrap_or(false);
+    let destination = match raw.destination.as_deref().unwrap_or("issue") {
+        "issue" => SpecDestination::Issue,
+        "file" => SpecDestination::File { dir: spec_dir(raw.dir.as_deref(), "file")? },
+        "both" => SpecDestination::Both { dir: spec_dir(raw.dir.as_deref(), "both")? },
+        other => {
+            return Err(Error::Config(format!(
+                "spec.destination must be \"issue\", \"file\", or \"both\", got \"{other}\""
+            )));
+        }
+    };
+    Ok(SpecConfig { enabled, destination })
+}
+
+/// Checks that `dir` stays inside the main checkout, so a spec file never lands outside the project.
+fn spec_dir(dir: Option<&str>, destination: &str) -> Result<PathBuf> {
+    let dir = dir
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .ok_or_else(|| Error::Config(format!("spec.dir is required when spec.destination is \"{destination}\"")))?;
+    let path = PathBuf::from(dir);
+    if path.is_absolute() || path.components().any(|part| matches!(part, Component::ParentDir)) {
+        return Err(Error::Config(format!(
+            "spec.dir must be relative to the main checkout and stay inside it, got \"{dir}\""
+        )));
+    }
+    Ok(path)
+}
+
+fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
+    let Some(f) = raw else {
+        return Ok(ForgeConfig::default());
+    };
+    let host = match f.host {
+        Some(h) if h.trim().is_empty() => {
+            return Err(Error::Config("forge.host must not be empty".to_owned()));
+        }
+        Some(h) => Some(h.trim().to_owned()),
+        None => None,
+    };
+    Ok(ForgeConfig { kind: f.kind.unwrap_or(ForgeKind::GitHub), host })
+}
+
+fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
+    let Some(t) = raw else {
+        return Ok(TrackerConfig::default());
+    };
+    let kind = t.kind.unwrap_or(TrackerKind::GitHub);
+    let team_key = t.team_key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    if kind == TrackerKind::Linear && team_key.is_none() {
+        return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
+    }
+    if t.project.is_some() {
+        return Err(Error::Config(
+            "tracker.project was removed: set [pickup] project instead, or on GitLab [pickup] labels or raw".to_owned(),
+        ));
+    }
+    if t.assignee.is_some() {
+        return Err(Error::Config(
+            "tracker.assignee was removed: set [pickup] assignee (\"@daemon\", \"@none\", or a user) instead"
+                .to_owned(),
+        ));
+    }
+    let maintainer = trimmed_name(t.maintainer, "tracker.maintainer")?;
+    let nested = t.states.unwrap_or_default();
+    let states = LinearStates {
+        triage: merge_linear_state(t.triage_state, nested.triage, DEFAULT_LINEAR_TRIAGE_STATE, "triage")?,
+        ready: merge_linear_state(t.ready_state, nested.ready, DEFAULT_LINEAR_READY_STATE, "ready")?,
+        claimed: merge_linear_state(t.claimed_state, nested.claimed, DEFAULT_LINEAR_CLAIMED_STATE, "claimed")?,
+        not_ready: merge_linear_state(
+            t.not_ready_state,
+            nested.not_ready,
+            DEFAULT_LINEAR_NOT_READY_STATE,
+            "not_ready",
+        )?,
+        closed: merge_linear_state(t.closed_state, nested.closed, DEFAULT_LINEAR_CLOSED_STATE, "closed")?,
+    };
+    let names = [&states.triage, &states.ready, &states.claimed, &states.not_ready, &states.closed];
+    // Each state marks a different step, so two steps sharing a state would let an issue skip one.
+    if names.iter().enumerate().any(|(i, name)| names.iter().skip(i + 1).any(|other| other == name)) {
+        return Err(Error::Config(
+            "tracker Linear states (triage, ready, claimed, not_ready, closed) must all differ".to_owned(),
+        ));
+    }
+
+    Ok(TrackerConfig { kind, team_key, maintainer, states })
+}
+
+fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &str, name: &str) -> Result<String> {
+    match (flat, nested) {
+        (Some(_), Some(_)) => {
+            Err(Error::Config(format!("set either tracker.{name}_state or tracker.states.{name}, not both")))
+        }
+        (Some(v), None) => non_empty_or(Some(v), default, &format!("tracker.{name}_state")),
+        (None, Some(v)) => non_empty_or(Some(v), default, &format!("tracker.states.{name}")),
+        (None, None) => Ok(default.to_owned()),
+    }
+}
+
+fn parse_classifier(raw: Option<RawClassifierConfig>) -> Result<ClassifierConfig> {
+    let Some(c) = raw else {
+        return Ok(ClassifierConfig::default());
+    };
+    let explicit_backend = c.backend.is_some();
+    let backend = c.backend.unwrap_or(ClassifierBackendKind::Jev);
+    validate_optional_cmd("classifier.command", c.command.as_deref())?;
+    let model = match c.model {
+        Some(m) if m.trim().is_empty() => {
+            return Err(Error::Config("classifier.model must not be empty".to_owned()));
+        }
+        Some(m) => m,
+        None => match backend {
+            ClassifierBackendKind::Jev => DEFAULT_JEV_MODEL.to_owned(),
+            ClassifierBackendKind::Harness => "claude".to_owned(),
+            ClassifierBackendKind::Local => "local".to_owned(),
+            ClassifierBackendKind::None => "none".to_owned(),
+        },
+    };
+    let raw_samples = c.samples.unwrap_or(DEFAULT_HARNESS_SAMPLES);
+    let samples = NonZeroUsize::new(raw_samples)
+        .ok_or_else(|| Error::Config("classifier.samples must be greater than zero".to_owned()))?;
+
+    Ok(ClassifierConfig { backend, model, command: c.command, samples, explicit_backend })
+}
+
+fn parse_review(raw: Option<RawReviewConfig>) -> Result<ReviewConfig> {
+    let Some(r) = raw else {
+        return Ok(ReviewConfig::default());
+    };
+    let max_diff_lines = parse_max_diff_lines(r.max_diff_lines)?;
+    let min_probability = match r.min_probability {
+        Some(v) => ProbabilityFloor::new(v)?,
+        None => ProbabilityFloor::default(),
+    };
+    Ok(ReviewConfig {
+        max_diff_lines,
+        size_exclude: r.size_exclude.unwrap_or_else(default_size_exclude),
+        min_probability,
+        auto_merge: r.auto_merge.unwrap_or(AutoMergeMode::Off),
+    })
+}
+
+/// Reads `review.max_diff_lines`, where a missing key means the default and `0` turns the size hold off.
+fn parse_max_diff_lines(raw: Option<i128>) -> Result<Option<NonZeroUsize>> {
+    let Some(raw) = raw else {
+        return Ok(NonZeroUsize::new(DEFAULT_MAX_DIFF_LINES));
+    };
+    let lines = usize::try_from(raw).map_err(|err| {
+        Error::Config(format!(
+            "review.max_diff_lines must be 0 (no size limit) or a positive number of lines, not {raw} ({err})"
+        ))
+    })?;
+    Ok(NonZeroUsize::new(lines))
+}
+
+pub(super) fn default_size_exclude() -> Vec<String> {
+    DEFAULT_SIZE_EXCLUDE.map(str::to_owned).to_vec()
+}
+
+fn parse_lint(raw: Option<RawLintConfig>) -> Result<LintConfig> {
+    let Some(l) = raw else {
+        return Ok(LintConfig::default());
+    };
+    let min_probability = match l.min_probability {
+        Some(value) => ProbabilityFloor::new(value)?,
+        None => ProbabilityFloor::default(),
+    };
+    Ok(LintConfig { min_probability, fallback: l.fallback.unwrap_or_default() })
+}
+
+fn parse_triage(raw: Option<RawTriageConfig>) -> Result<TriageConfig> {
+    let Some(raw) = raw else {
+        return Ok(TriageConfig::default());
+    };
+    let on_fail = raw.on_fail.unwrap_or_default();
+    let Some(environment) = raw.environment else {
+        return Ok(TriageConfig { on_fail, ..TriageConfig::default() });
+    };
+    // Sync writes the name into a double-quoted YAML string, so quotes, backslashes and newlines must not pass.
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
+    if environment.trim().is_empty() || environment.trim() != environment || !environment.chars().all(plain) {
+        return Err(Error::Config(
+            "triage.environment must be trimmed, non-empty, and use only letters, digits, spaces, '_', '-' or '.'"
+                .to_owned(),
+        ));
+    }
+    Ok(TriageConfig { environment, on_fail })
+}
+
+fn parse_snags(raw: Option<RawSnagsConfig>) -> Result<SnagTarget> {
+    let Some(RawSnagsConfig { target, repo, team_key, project }) = raw else {
+        return Ok(SnagTarget::default());
+    };
+    let target = target.unwrap_or(RawSnagTargetKind::Tracker);
+    let github_only = || Error::Config("snags.repo applies only when snags.target = \"github\"".to_owned());
+    let linear_only =
+        || Error::Config("snags.team_key and snags.project apply only when snags.target = \"linear\"".to_owned());
+    if repo.is_some() && !matches!(target, RawSnagTargetKind::GitHub) {
+        return Err(github_only());
+    }
+    if (team_key.is_some() || project.is_some()) && !matches!(target, RawSnagTargetKind::Linear) {
+        return Err(linear_only());
+    }
+    match target {
+        RawSnagTargetKind::Tracker => Ok(SnagTarget::Tracker),
+        RawSnagTargetKind::Ledger => Ok(SnagTarget::Ledger),
+        RawSnagTargetKind::GitHub => {
+            let repo =
+                repo.ok_or_else(|| Error::Config("snags.repo is required when snags.target = \"github\"".to_owned()))?;
+            RepoId::parse(&repo)
+                .map(SnagTarget::GitHub)
+                .map_err(|err| Error::Config(format!("snags.repo is not a repository: {err}")))
+        }
+        RawSnagTargetKind::Linear => {
+            let team_key = team_key
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| Error::Config("snags.team_key is required when snags.target = \"linear\"".to_owned()))?;
+            let project = trimmed_name(project, "snags.project")?;
+            Ok(SnagTarget::Linear { team_key, project })
+        }
+    }
+}
+
+/// Trims an optional name, refusing one that is present but blank.
+fn trimmed_name(value: Option<String>, field: &str) -> Result<Option<String>> {
+    match value {
+        Some(raw) if raw.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
+        Some(raw) => Ok(Some(raw.trim().to_owned())),
+        None => Ok(None),
+    }
+}
+
+fn non_empty_or(value: Option<String>, default: &str, field: &str) -> Result<String> {
+    match value {
+        Some(v) if v.trim().is_empty() => Err(Error::Config(format!("{field} must not be empty"))),
+        Some(v) => Ok(v),
+        None => Ok(default.to_owned()),
+    }
+}
+
+fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {
+    if let Some(parts) = cmd
+        && (parts.is_empty() || parts.iter().any(|part| part.trim().is_empty()))
+    {
+        return Err(Error::Config(format!("{field} must be a non-empty command array")));
+    }
+    Ok(())
+}

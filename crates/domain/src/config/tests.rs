@@ -1,0 +1,434 @@
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+
+use super::{
+    AutoMergeMode, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback, MergeMethod, ProbabilityFloor,
+    ProjectConfig, SnagTarget, SpecConfig, SpecDestination, TrackerKind,
+};
+use crate::error::Error;
+use crate::pickup::PickupFilter;
+use crate::ports::{RepoId, Stage};
+
+#[test]
+fn github_holds_a_review_stage_but_no_ready_stage_so_it_triages_at_pickup() {
+    assert!(TrackerKind::GitHub.holds(Stage::InReview));
+    assert!(!TrackerKind::GitHub.holds(Stage::Ready));
+    assert_eq!(TrackerKind::GitHub.pickup_stage(), Stage::Triage);
+    for tracker in [TrackerKind::GitLab, TrackerKind::Linear] {
+        assert!(!tracker.holds(Stage::InReview));
+        assert_eq!(tracker.pickup_stage(), Stage::Ready);
+    }
+}
+
+#[test]
+fn parses_gitlab_forge_and_tracker_configuration() {
+    let toml = r#"
+[forge]
+kind = "gitlab"
+host = "https://gitlab.example.com/"
+
+[tracker]
+kind = "gitlab"
+"#;
+    let config = ProjectConfig::parse(toml).expect("valid gitlab config");
+    assert_eq!(config.forge.kind, ForgeKind::GitLab);
+    assert_eq!(config.forge.effective_gitlab_api_base(), "https://gitlab.example.com/api/v4");
+    assert_eq!(config.tracker.kind, TrackerKind::GitLab);
+    assert!(ProjectConfig::parse("[forge]\nhost = \"  \"").is_err());
+}
+
+#[test]
+fn parses_linear_and_harness_configuration() {
+    let toml = r#"
+default_branch = "master"
+verify_cmd = ["cargo", "xtask"]
+review_rules_cmd = ["cargo", "xtask", "review-rules"]
+
+[tracker]
+kind = "linear"
+team_key = "ENG"
+triage_state = "Triage"
+ready_state = "Ready for Agent"
+
+[classifier]
+backend = "harness"
+model = "claude-sonnet"
+command = ["claude", "-p", "--output-format", "json"]
+samples = 5
+
+[review]
+max_diff_lines = 400
+min_probability = 0.85
+auto_merge = "squash"
+
+[worktree]
+shared_target_dir = false
+"#;
+
+    let config = ProjectConfig::parse(toml).expect("valid config parses");
+    assert_eq!(config.default_branch, "master");
+    assert_eq!(config.tracker.kind, TrackerKind::Linear);
+    assert_eq!(config.tracker.team_key.as_deref(), Some("ENG"));
+    assert_eq!(config.tracker.states.triage, "Triage");
+    assert_eq!(config.tracker.states.ready, "Ready for Agent");
+    assert_eq!(config.tracker.states.claimed, "In Progress");
+    assert_eq!(config.classifier.backend, ClassifierBackendKind::Harness);
+    assert_eq!(config.classifier.samples.get(), 5);
+    assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(400));
+    assert_eq!(config.review.min_probability.get(), 0.85);
+    assert_eq!(config.review.auto_merge, AutoMergeMode::Squash);
+    assert!(!config.worktree.shared_target_dir);
+}
+
+#[test]
+fn defaults_populate_github_and_jev() {
+    let config = ProjectConfig::parse("").expect("empty config uses defaults");
+    assert_eq!(config.default_branch, "main");
+    assert_eq!(config.tracker.kind, TrackerKind::GitHub);
+    assert_eq!(config.classifier.backend, ClassifierBackendKind::Jev);
+    assert_eq!(config.classifier.model, "jev-1.14.0");
+    assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(500));
+    assert_eq!(config.review.min_probability.get(), 0.8);
+    assert_eq!(config.review.auto_merge, AutoMergeMode::Off);
+    assert!(config.worktree.shared_target_dir);
+}
+
+#[test]
+fn zero_max_diff_lines_turns_the_size_limit_off() {
+    let config = ProjectConfig::parse("[review]\nmax_diff_lines = 0").expect("zero loads");
+
+    assert_eq!(config.review.max_diff_lines, None);
+}
+
+#[test]
+fn review_table_without_max_diff_lines_keeps_the_default_limit() {
+    let config = ProjectConfig::parse("[review]\nmin_probability = 0.9").expect("no max_diff_lines");
+
+    assert_eq!(config.review.max_diff_lines, NonZeroUsize::new(500));
+}
+
+#[test]
+fn max_diff_lines_outside_usize_fails_naming_the_key() {
+    for value in ["-1", "99999999999999999999"] {
+        let err = ProjectConfig::parse(&format!("[review]\nmax_diff_lines = {value}")).expect_err(value);
+
+        assert!(err.to_string().contains("review.max_diff_lines"), "{value}: {err}");
+    }
+}
+
+#[test]
+fn size_exclude_defaults_to_tests_and_docs_and_a_listed_value_replaces_it() {
+    let silent = ProjectConfig::parse("[review]\nmax_diff_lines = 1500").expect("no size_exclude");
+    let custom = ProjectConfig::parse("[review]\nsize_exclude = [\"vendor/\"]").expect("custom size_exclude");
+    let empty = ProjectConfig::parse("[review]\nsize_exclude = []").expect("empty size_exclude");
+
+    assert_eq!(silent.review.size_exclude, DEFAULT_SIZE_EXCLUDE);
+    assert_eq!(ProjectConfig::parse("").expect("empty manifest").review.size_exclude, DEFAULT_SIZE_EXCLUDE);
+    assert_eq!(custom.review.size_exclude, ["vendor/"]);
+    assert!(empty.review.size_exclude.is_empty());
+}
+
+#[test]
+fn auto_merge_off_merges_nothing_and_each_other_mode_merges_by_its_own_method() {
+    let methods = [AutoMergeMode::Off, AutoMergeMode::Merge, AutoMergeMode::Squash, AutoMergeMode::Rebase]
+        .map(|mode| mode.merge_method().map(MergeMethod::as_str));
+
+    assert_eq!(methods, [None, Some("merge"), Some("squash"), Some("rebase")]);
+}
+
+#[test]
+fn classifier_records_whether_the_manifest_named_a_backend() {
+    let named = ProjectConfig::parse("[classifier]\nbackend = \"jev\"").expect("named backend");
+    let model_only = ProjectConfig::parse("[classifier]\nmodel = \"jev-2.0.0\"").expect("model only");
+    let silent = ProjectConfig::parse("").expect("empty manifest");
+
+    assert!(named.classifier.explicit_backend);
+    assert!(!model_only.classifier.explicit_backend);
+    assert!(!silent.classifier.explicit_backend);
+}
+
+#[test]
+fn rejects_invalid_probabilities_missing_linear_team_and_zero_bounds() {
+    assert!(ProbabilityFloor::new(0.0).is_err());
+    assert!(ProbabilityFloor::new(1.01).is_err());
+    assert!(ProbabilityFloor::new(f64::NAN).is_err());
+    assert!(ProbabilityFloor::new(1.0).is_ok());
+
+    assert!(ProjectConfig::parse("default_branch = \"  \"").is_err());
+    assert!(ProjectConfig::parse("[tracker]\nkind = \"linear\"").is_err());
+    assert!(ProjectConfig::parse("[classifier]\nsamples = 0").is_err());
+    assert!(ProjectConfig::parse("[review]\nmin_probability = 0.0").is_err());
+    assert!(ProjectConfig::parse("review_rules_cmd = []").is_err());
+}
+
+#[test]
+fn lint_floor_defaults_to_review_default_and_reads_its_own_table() {
+    let silent = ProjectConfig::parse("[review]\nmin_probability = 0.6").expect("review only");
+    let named = ProjectConfig::parse("[lint]\nmin_probability = 0.95").expect("lint table");
+
+    assert_eq!(silent.lint.min_probability.get(), 0.8);
+    assert_eq!(named.lint.min_probability.get(), 0.95);
+}
+
+#[test]
+fn lint_floor_is_validated_like_the_review_floor() {
+    assert!(ProjectConfig::parse("[lint]\nmin_probability = 0.0").is_err());
+    assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.5").is_err());
+    assert!(ProjectConfig::parse("[lint]\nmin_probability = 1.0").is_ok());
+    assert!(ProjectConfig::parse("[lint]\nfloor = 0.9").is_err());
+}
+
+#[test]
+fn lint_fallback_defaults_to_none_and_reads_local() {
+    let silent = ProjectConfig::parse("[lint]\nmin_probability = 0.9").expect("lint table");
+    let local = ProjectConfig::parse("[lint]\nfallback = \"local\"").expect("local fallback");
+
+    assert_eq!(ProjectConfig::parse("").expect("empty").lint.fallback, LintFallback::None);
+    assert_eq!(silent.lint.fallback, LintFallback::None);
+    assert_eq!(local.lint.fallback, LintFallback::Local);
+    assert_eq!(local.lint.min_probability.get(), 0.8);
+}
+
+#[test]
+fn unknown_lint_fallback_is_a_config_error() {
+    let result = ProjectConfig::parse("[lint]\nfallback = \"jev\"");
+
+    let Err(Error::Config(message)) = result else { panic!("expected a config error, got {result:?}") };
+    assert!(message.contains("unknown variant `jev`"), "{message}");
+}
+
+#[test]
+fn triage_environment_defaults_to_triage_and_accepts_a_named_environment() {
+    assert_eq!(ProjectConfig::parse("").expect("empty manifest").triage.environment, "Triage");
+    let named = ProjectConfig::parse("[triage]\nenvironment = \"Classifier Keys\"").expect("named environment");
+    assert_eq!(named.triage.environment, "Classifier Keys");
+}
+
+#[test]
+fn a_failing_issue_verdict_moves_and_comments_unless_the_manifest_says_otherwise() {
+    use super::TriageOnFail;
+    let on_fail = |manifest: &str| ProjectConfig::parse(manifest).expect("manifest").triage.on_fail;
+
+    assert_eq!(on_fail(""), TriageOnFail::MoveAndComment);
+    assert_eq!(on_fail("[triage]\nenvironment = \"Keys\""), TriageOnFail::MoveAndComment);
+    assert_eq!(on_fail("[triage]\non_fail = \"move_and_comment\""), TriageOnFail::MoveAndComment);
+    assert_eq!(on_fail("[triage]\non_fail = \"move\""), TriageOnFail::Move);
+    assert_eq!(on_fail("[triage]\non_fail = \"comment\""), TriageOnFail::Comment);
+    assert_eq!(on_fail("[triage]\non_fail = \"none\""), TriageOnFail::Nothing);
+}
+
+#[test]
+fn an_unknown_on_fail_value_is_refused_naming_the_accepted_ones() {
+    let err = ProjectConfig::parse("[triage]\non_fail = \"send_back\"").expect_err("unknown value");
+
+    let message = err.to_string();
+    assert!(["move_and_comment", "comment", "none"].iter().all(|name| message.contains(name)), "{message}");
+}
+
+#[test]
+fn triage_environment_rejects_empty_names_and_yaml_syntax() {
+    assert!(ProjectConfig::parse("[triage]\nenvironment = \" \"").is_err());
+    assert!(ProjectConfig::parse("[triage]\nenvironment = \"Triage\\n  injected: true\"").is_err());
+    assert!(ProjectConfig::parse("[triage]\nenvironment = \"a: b\"").is_err());
+}
+
+#[test]
+fn the_spec_stage_stays_off_unless_the_manifest_enables_it() {
+    assert_eq!(ProjectConfig::parse("").expect("no table").spec, SpecConfig::default());
+    assert_eq!(ProjectConfig::parse("[spec]").expect("empty table").spec, SpecConfig::default());
+    let enabled = ProjectConfig::parse("[spec]\nenabled = true").expect("enabled").spec;
+    assert_eq!(enabled, SpecConfig { enabled: true, destination: SpecDestination::Issue });
+    assert!(ProjectConfig::parse("[spec]\nmodel = \"opus\"").is_err(), "[spec] carries no model settings");
+}
+
+#[test]
+fn the_spec_destination_names_where_the_spec_goes_and_the_files_dir_for_file_and_both() {
+    let spec = |toml: &str| ProjectConfig::parse(&format!("[spec]\nenabled = true\n{toml}")).map(|c| c.spec);
+    let dir = PathBuf::from("docs/specs");
+
+    let file = spec("destination = \"file\"\ndir = \"docs/specs\"").expect("file");
+    let both = spec("destination = \"both\"\ndir = \"docs/specs\"").expect("both");
+    let issue = spec("destination = \"issue\"").expect("issue");
+
+    assert_eq!(file.destination, SpecDestination::File { dir: dir.clone() });
+    assert_eq!(both.destination, SpecDestination::Both { dir });
+    assert_eq!(issue.destination, SpecDestination::Issue);
+    assert!(!file.destination.writes_issue() && both.destination.writes_issue() && issue.destination.writes_issue());
+}
+
+#[test]
+fn a_bad_spec_destination_is_a_config_error() {
+    let bad = |toml: &str| ProjectConfig::parse(&format!("[spec]\n{toml}")).expect_err(toml).to_string();
+
+    assert!(bad("destination = \"wiki\"").contains("must be \"issue\", \"file\", or \"both\""));
+    for destination in ["file", "both"] {
+        let head = format!("destination = \"{destination}\"\n");
+        assert!(bad(&head).contains("spec.dir is required"), "missing dir");
+        assert!(bad(&format!("{head}dir = \"  \"")).contains("spec.dir is required"), "blank dir");
+        assert!(bad(&format!("{head}dir = \"/etc\"")).contains("relative to the main checkout"), "absolute dir");
+        assert!(bad(&format!("{head}dir = \"../elsewhere\"")).contains("stay inside it"), "escaping dir");
+    }
+}
+
+#[test]
+fn snags_go_to_the_project_tracker_unless_the_manifest_says_otherwise() {
+    assert_eq!(ProjectConfig::parse("").expect("empty manifest").snags, SnagTarget::Tracker);
+    assert_eq!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"").expect("ledger").snags, SnagTarget::Ledger);
+    let github = ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"").expect("github");
+    assert_eq!(github.snags, SnagTarget::GitHub(RepoId::parse("acme/factory").expect("slug")));
+    let linear = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"")
+        .expect("linear");
+    assert_eq!(linear.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) });
+}
+
+#[test]
+fn snags_repo_must_accompany_a_github_target_and_nothing_else() {
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"github\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"not-a-repo\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\nrepo = \"acme/factory\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"ledger\"\nrepo = \"acme/factory\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"slack\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\nproject = \"Debt\"").is_err());
+}
+
+#[test]
+fn snags_linear_target_needs_a_team_and_takes_only_linear_fields() {
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" \"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"  \"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nrepo = \"acme/factory\"").is_err());
+    assert!(ProjectConfig::parse("[snags]\ntarget = \"tracker\"\nteam_key = \"OPS\"").is_err());
+    let team_only = ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"").expect("team only");
+    assert_eq!(team_only.snags, SnagTarget::Linear { team_key: "OPS".to_owned(), project: None });
+    let trimmed_project =
+        ProjectConfig::parse("[snags]\ntarget = \"linear\"\nteam_key = \" OPS \"\nproject = \" Tech Debt \"")
+            .expect("trimmed linear snag target");
+    assert_eq!(
+        trimmed_project.snags,
+        SnagTarget::Linear { team_key: "OPS".to_owned(), project: Some("Tech Debt".to_owned()) }
+    );
+}
+
+#[test]
+fn load_or_default_reads_present_manifest_returns_defaults_when_absent_and_errors_when_invalid() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+    let root = std::env::temp_dir().join(format!("egregore-config-load-{nanos}-{}", std::process::id()));
+    fs::create_dir_all(&root).expect("temp root");
+
+    let absent = ProjectConfig::load_or_default(&root).expect("absent manifest uses defaults");
+    assert_eq!(absent, ProjectConfig::parse("").expect("default config"));
+
+    fs::create_dir_all(root.join(".agents")).expect("agents dir");
+    fs::write(root.join(".agents/egregore.toml"), "default_branch = \"trunk\"\n").expect("valid manifest");
+    let loaded = ProjectConfig::load_or_default(&root).expect("valid manifest loads");
+    assert_eq!(loaded.default_branch, "trunk");
+
+    fs::write(root.join(".agents/egregore.toml"), "default_branch = \"  \"\n").expect("invalid manifest");
+    assert!(ProjectConfig::load_or_default(&root).is_err());
+
+    let _cleanup = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn linear_states_default_to_separate_triage_ready_claimed_and_not_ready_steps() {
+    let states =
+        ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker.states;
+    assert_eq!(
+        [states.triage.as_str(), states.ready.as_str(), states.claimed.as_str(), states.not_ready.as_str()],
+        ["Queued", "Agent Queue", "In Progress", "Todo"]
+    );
+}
+
+#[test]
+fn a_removed_tracker_project_or_assignee_fails_naming_its_pickup_replacement() {
+    for kind in ["github", "linear"] {
+        let tracker = format!("[tracker]\nkind = \"{kind}\"\nteam_key = \"OPS\"\n");
+
+        let project = ProjectConfig::parse(&format!("{tracker}project = \"X\"")).expect_err("project");
+        let assignee = ProjectConfig::parse(&format!("{tracker}assignee = \"viewer\"")).expect_err("assignee");
+
+        assert!(project.to_string().contains("[pickup] project"), "{kind}: {project}");
+        assert!(assignee.to_string().contains("[pickup] assignee"), "{kind}: {assignee}");
+    }
+}
+
+#[test]
+fn a_manifest_without_pickup_parses_and_lists_by_the_default_filter() {
+    let config = ProjectConfig::parse("[tracker]\nkind = \"github\"").expect("no pickup");
+
+    assert_eq!(config.pickup, None);
+    assert_eq!(config.pickup_filter(), PickupFilter::default());
+}
+
+#[test]
+fn a_pickup_section_is_the_filter_the_trackers_list_by() {
+    let config = ProjectConfig::parse("[pickup]\nlabels = [\"agent\"]").expect("pickup");
+
+    assert_eq!(config.pickup_filter().labels(), ["agent"]);
+}
+
+#[test]
+fn pickup_is_checked_against_the_tracker_kind() {
+    let gitlab = "[tracker]\nkind = \"gitlab\"\n[pickup]\n";
+
+    let err = ProjectConfig::parse(&format!("{gitlab}status = [\"Doing\"]")).expect_err("gitlab status");
+
+    assert!(err.to_string().contains("pickup.status is not available on GitLab"), "{err}");
+}
+
+#[test]
+fn a_linear_tracker_without_a_maintainer_misses_its_required_maintainer() {
+    let tracker = ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"").expect("linear").tracker;
+
+    assert!(tracker.missing_required_maintainer());
+}
+
+#[test]
+fn a_named_linear_maintainer_or_another_tracker_kind_misses_nothing() {
+    let named = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"";
+    let manifests = [named, "[tracker]\nkind = \"github\"", "[tracker]\nkind = \"gitlab\""];
+
+    for manifest in manifests {
+        let tracker = ProjectConfig::parse(manifest).expect("manifest").tracker;
+        assert!(!tracker.missing_required_maintainer(), "{manifest}");
+    }
+}
+
+#[test]
+fn linear_states_must_all_differ() {
+    let shared = "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nready_state = \"In Progress\"";
+    assert!(ProjectConfig::parse(shared).is_err());
+    assert!(
+        ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nqueue_state = \"Queued\"").is_err()
+    );
+    assert!(
+        ProjectConfig::parse("[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n[tracker.states]\nclosed = \"Todo\"")
+            .is_err()
+    );
+}
+
+#[test]
+fn linear_states_accept_nested_table_and_reject_duplicate_flat_and_nested_keys() {
+    let cfg = ProjectConfig::parse(
+        "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nmaintainer = \"austin@example.com\"\n\
+         [tracker.states]\ntriage = \"Inbox\"\nnot_ready = \"Backlog\"\nready = \"Ready\"\n\
+         claimed = \"Working\"\nclosed = \"Completed\"\n",
+    )
+    .expect("nested states");
+    assert_eq!(cfg.tracker.states.triage, "Inbox");
+    assert_eq!(cfg.tracker.states.not_ready, "Backlog");
+    assert_eq!(cfg.tracker.states.ready, "Ready");
+    assert_eq!(cfg.tracker.states.claimed, "Working");
+    assert_eq!(cfg.tracker.states.closed, "Completed");
+    let repo = RepoId::parse("acme/app").expect("repo");
+    assert_eq!(cfg.tracker.effective_maintainer(&repo), "austin@example.com");
+
+    let conflict = ProjectConfig::parse(
+        "[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\nready_state = \"A\"\n[tracker.states]\nready = \"B\"\n",
+    );
+    assert!(conflict.is_err());
+}

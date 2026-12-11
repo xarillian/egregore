@@ -1,0 +1,565 @@
+//! Project manifest (`.agents/egregore.toml`) configuration types and parsing.
+
+mod parse;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::environment::AgentsConfig;
+use crate::error::{Error, Result};
+use crate::pickup::PickupFilter;
+use crate::ports::{RepoId, Stage};
+
+pub(super) const DEFAULT_BRANCH: &str = "main";
+pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
+
+/// `size_exclude`.
+pub const DEFAULT_SIZE_EXCLUDE: [&str; 5] =
+    ["**/tests/", "crates/integration/", "**/*_test.rs", "**/tests.rs", "**/*.md"];
+pub(super) const DEFAULT_MIN_PROBABILITY: f64 = 0.8;
+pub(super) const DEFAULT_HARNESS_SAMPLES: usize = 3;
+pub(super) const DEFAULT_LINEAR_TRIAGE_STATE: &str = "Queued";
+pub(super) const DEFAULT_LINEAR_READY_STATE: &str = "Agent Queue";
+pub(super) const DEFAULT_LINEAR_CLAIMED_STATE: &str = "In Progress";
+pub(super) const DEFAULT_LINEAR_NOT_READY_STATE: &str = "Todo";
+pub(super) const DEFAULT_LINEAR_CLOSED_STATE: &str = "Done";
+pub(super) const DEFAULT_TRIAGE_ENVIRONMENT: &str = "Triage";
+
+use parse::default_size_exclude;
+
+/// Names the Jev model triage asks for when the manifest names none.
+pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
+
+/// Validated probability floor in the half-open interval `(0.0, 1.0]`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct ProbabilityFloor(f64);
+
+impl ProbabilityFloor {
+    /// Constructs a validated probability floor in `(0.0, 1.0]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when `value` is non-finite, `<= 0.0`, or `> 1.0`.
+    pub fn new(value: f64) -> Result<Self> {
+        if !value.is_finite() || value <= 0.0 || value > 1.0 {
+            return Err(Error::Config(format!("min_probability must be finite and in (0.0, 1.0], got {value}")));
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the underlying probability threshold.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for ProbabilityFloor {
+    type Error = Error;
+
+    fn try_from(value: f64) -> Result<Self> {
+        Self::new(value)
+    }
+}
+
+impl From<ProbabilityFloor> for f64 {
+    fn from(floor: ProbabilityFloor) -> Self {
+        floor.0
+    }
+}
+
+impl Default for ProbabilityFloor {
+    fn default() -> Self {
+        Self(DEFAULT_MIN_PROBABILITY)
+    }
+}
+
+/// `[review].auto_merge`: how the daemon merges a project's passing pull requests, or `Off` to leave merging to the
+/// maintainer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoMergeMode {
+    #[default]
+    Off,
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl AutoMergeMode {
+    /// Returns the method the daemon merges with, or `None` when the daemon does not merge this project.
+    #[must_use]
+    pub const fn merge_method(self) -> Option<MergeMethod> {
+        match self {
+            Self::Off => None,
+            Self::Merge => Some(MergeMethod::Merge),
+            Self::Squash => Some(MergeMethod::Squash),
+            Self::Rebase => Some(MergeMethod::Rebase),
+        }
+    }
+}
+
+/// How the daemon merges a pull request into the default branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl MergeMethod {
+    /// Returns the method's name as the manifest spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Squash => "squash",
+            Self::Rebase => "rebase",
+        }
+    }
+}
+
+/// Code forge backend configured for a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForgeKind {
+    #[default]
+    GitHub,
+    GitLab,
+}
+
+impl ForgeKind {
+    /// Returns the canonical lowercase forge kind string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+        }
+    }
+
+    /// Parses a stored forge kind string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "github" => Some(Self::GitHub),
+            "gitlab" => Some(Self::GitLab),
+            _ => None,
+        }
+    }
+
+    /// Returns the repository path of the CI file that runs Egregore on this forge.
+    #[must_use]
+    pub const fn ci_entry_point(self) -> &'static str {
+        match self {
+            Self::GitHub => ".github/workflows/egregore.yml",
+            Self::GitLab => ".gitlab-ci.yml",
+        }
+    }
+}
+
+/// Code forge configuration from `[forge]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForgeConfig {
+    pub kind: ForgeKind,
+    pub host: Option<String>,
+}
+
+impl ForgeConfig {
+    /// Returns the GitLab v4 REST API base URL (`https://gitlab.com/api/v4` when `host` is unset).
+    #[must_use]
+    pub fn effective_gitlab_api_base(&self) -> String {
+        match &self.host {
+            None => "https://gitlab.com/api/v4".to_owned(),
+            Some(host) => {
+                let trimmed = host.trim_end_matches('/');
+                if trimmed.ends_with("/api/v4") { trimmed.to_owned() } else { format!("{trimmed}/api/v4") }
+            }
+        }
+    }
+}
+
+/// Issue tracker backend configured for a repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackerKind {
+    #[default]
+    GitHub,
+    GitLab,
+    Linear,
+}
+
+impl TrackerKind {
+    /// Returns the canonical lowercase tracker kind string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+            Self::Linear => "linear",
+        }
+    }
+
+    /// Returns whether the tracker can hold an issue at `stage`. GitHub's statuses hold no ready stage, and only GitHub
+    /// has a review status.
+    #[must_use]
+    pub const fn holds(self, stage: Stage) -> bool {
+        match self {
+            Self::GitHub => !matches!(stage, Stage::Ready),
+            Self::GitLab | Self::Linear => !matches!(stage, Stage::InReview),
+        }
+    }
+
+    /// Returns whether the daemon triages the tracker's offered issues itself when it picks them up, which it must where
+    /// no ready stage exists between triage and claim.
+    #[must_use]
+    pub const fn triages_at_pickup(self) -> bool {
+        !self.holds(Stage::Ready)
+    }
+
+    /// Returns the stage at which the daemon picks an issue up: `Triage` where it triages at pickup, `Ready` elsewhere.
+    #[must_use]
+    pub const fn pickup_stage(self) -> Stage {
+        if self.triages_at_pickup() { Stage::Triage } else { Stage::Ready }
+    }
+
+    /// Parses a tracker kind string (`github`, `gitlab`, `linear`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "github" => Some(Self::GitHub),
+            "gitlab" => Some(Self::GitLab),
+            "linear" => Some(Self::Linear),
+            _ => None,
+        }
+    }
+}
+
+/// Linear workflow states that carry an issue from triage to completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearStates {
+    /// Holds issues offered for readiness triage.
+    pub triage: String,
+    /// Holds issues that passed triage and wait for an agent.
+    pub ready: String,
+    /// Holds issues an agent has claimed.
+    pub claimed: String,
+    /// Holds issues that failed triage.
+    pub not_ready: String,
+    /// Holds issues that are completed or closed.
+    pub closed: String,
+}
+
+impl Default for LinearStates {
+    fn default() -> Self {
+        Self {
+            triage: DEFAULT_LINEAR_TRIAGE_STATE.to_owned(),
+            ready: DEFAULT_LINEAR_READY_STATE.to_owned(),
+            claimed: DEFAULT_LINEAR_CLAIMED_STATE.to_owned(),
+            not_ready: DEFAULT_LINEAR_NOT_READY_STATE.to_owned(),
+            closed: DEFAULT_LINEAR_CLOSED_STATE.to_owned(),
+        }
+    }
+}
+
+/// Explains why a Linear tracker without `[tracker] maintainer` is refused.
+pub const MISSING_LINEAR_MAINTAINER: &str = "tracker.maintainer is required when tracker.kind = \"linear\": set it to \
+                                             the maintainer's Linear email or name, since only the maintainer's moves \
+                                             to ready stand";
+
+/// Issue tracker configuration from `[tracker]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrackerConfig {
+    pub kind: TrackerKind,
+    pub team_key: Option<String>,
+    /// Maintainer account name, email, or login on trackers where `repo.owner` does not identify the maintainer
+    /// (such as Linear workspaces or GitLab groups). Required on Linear; defaults to `repo.owner` elsewhere.
+    pub maintainer: Option<String>,
+    pub states: LinearStates,
+}
+
+impl TrackerConfig {
+    /// Returns the configured maintainer identifier, falling back to `repo.owner`.
+    ///
+    /// Linear projects must set `maintainer`: the daemon refuses to run them otherwise (see [`Self::missing_required_maintainer`]).
+    #[must_use]
+    pub fn effective_maintainer<'a>(&'a self, repo: &'a RepoId) -> &'a str {
+        self.maintainer.as_deref().unwrap_or(&repo.owner)
+    }
+
+    /// Returns whether this is a Linear tracker without `maintainer`, which the daemon refuses to run, since only the
+    /// maintainer's moves to ready stand.
+    #[must_use]
+    pub fn missing_required_maintainer(&self) -> bool {
+        self.kind == TrackerKind::Linear && self.maintainer.is_none()
+    }
+}
+
+/// Model classifier backend configured for issue and review triage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClassifierBackendKind {
+    #[default]
+    Jev,
+    Harness,
+    /// Runs only decision models declared on the machine, so the project's code never reaches Jev.
+    Local,
+    None,
+}
+
+impl ClassifierBackendKind {
+    /// Returns the secret names the triage workflows need for this backend.
+    #[must_use]
+    pub const fn required_triage_secrets(self) -> &'static [&'static str] {
+        match self {
+            Self::Jev => &["TYPESAFE_API_KEY"],
+            Self::Harness | Self::Local | Self::None => &[],
+        }
+    }
+}
+
+/// Classifier evaluation configuration from `[classifier]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifierConfig {
+    pub backend: ClassifierBackendKind,
+    pub model: String,
+    pub command: Option<Vec<String>>,
+    pub samples: NonZeroUsize,
+    /// Records whether the manifest named `backend`, since a manifest that does not lets the machine's default decide.
+    pub(crate) explicit_backend: bool,
+}
+
+impl Default for ClassifierConfig {
+    fn default() -> Self {
+        Self {
+            backend: ClassifierBackendKind::Jev,
+            model: DEFAULT_JEV_MODEL.to_owned(),
+            command: None,
+            samples: NonZeroUsize::MIN.saturating_add(DEFAULT_HARNESS_SAMPLES - 1),
+            explicit_backend: false,
+        }
+    }
+}
+
+impl ClassifierConfig {
+    /// Returns this configuration switched to Jev, keeping the manifest's model only when it already names a Jev model.
+    pub(crate) fn as_jev(&self) -> Self {
+        let model =
+            if self.backend == ClassifierBackendKind::Jev { self.model.clone() } else { DEFAULT_JEV_MODEL.to_owned() };
+        Self { backend: ClassifierBackendKind::Jev, model, ..self.clone() }
+    }
+
+    /// Returns the configured CLI command for [`ClassifierBackendKind::Harness`], defaulting to `["claude", "-p"]`.
+    #[must_use]
+    pub fn effective_harness_command(&self) -> Vec<String> {
+        self.command.clone().unwrap_or_else(|| vec!["claude".to_owned(), "-p".to_owned()])
+    }
+}
+
+/// Review triage configuration from `[review]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewConfig {
+    /// Caps the code lines a change may add or remove before review triage holds it. `None`, from
+    /// `max_diff_lines = 0`, turns the size hold off.
+    pub max_diff_lines: Option<NonZeroUsize>,
+    /// Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. They apply only
+    /// while there is a limit.
+    pub size_exclude: Vec<String>,
+    pub min_probability: ProbabilityFloor,
+    pub auto_merge: AutoMergeMode,
+}
+
+impl Default for ReviewConfig {
+    fn default() -> Self {
+        Self {
+            max_diff_lines: NonZeroUsize::new(DEFAULT_MAX_DIFF_LINES),
+            size_exclude: default_size_exclude(),
+            min_probability: ProbabilityFloor::default(),
+            auto_merge: AutoMergeMode::Off,
+        }
+    }
+}
+
+/// Decision-model lint configuration from `[lint]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LintConfig {
+    pub min_probability: ProbabilityFloor,
+    pub fallback: LintFallback,
+}
+
+/// Model that judges a project's lints when its own decision model cannot be built or fails a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LintFallback {
+    /// Leaves the lints unable to run.
+    #[default]
+    None,
+    /// Falls back to the machine's `[decision].default` local model, when the machine names one.
+    Local,
+}
+
+/// Worktree configuration from `[worktree]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorktreeConfig {
+    pub shared_target_dir: bool,
+}
+
+impl Default for WorktreeConfig {
+    fn default() -> Self {
+        Self { shared_target_dir: true }
+    }
+}
+
+/// Triage workflow configuration from `[triage]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageConfig {
+    /// Names the GitHub Actions environment whose secrets the triage jobs read.
+    pub environment: String,
+    /// What a failing issue verdict does to the issue.
+    pub on_fail: TriageOnFail,
+}
+
+impl Default for TriageConfig {
+    fn default() -> Self {
+        Self { environment: DEFAULT_TRIAGE_ENVIRONMENT.to_owned(), on_fail: TriageOnFail::default() }
+    }
+}
+
+/// What issue triage does to an issue it fails, from `[triage] on_fail`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriageOnFail {
+    /// Moves the issue back to the maintainer and comments the reasons.
+    #[default]
+    MoveAndComment,
+    /// Moves the issue back to the maintainer and writes the reasons to the daemon log alone.
+    Move,
+    /// Comments the reasons and leaves the issue's status where it is.
+    Comment,
+    /// Changes nothing on the issue: no move, no label, no comment. The verdict reaches the maintainer through the
+    /// daemon log and the command's output alone.
+    #[serde(rename = "none")]
+    Nothing,
+}
+
+impl TriageOnFail {
+    /// Returns whether a failed issue leaves its current stage.
+    #[must_use]
+    pub const fn moves(self) -> bool {
+        matches!(self, Self::MoveAndComment | Self::Move)
+    }
+
+    /// Returns whether a failed issue is left untouched on the tracker.
+    #[must_use]
+    pub const fn is_silent(self) -> bool {
+        matches!(self, Self::Nothing)
+    }
+
+    /// Returns whether a failed issue gets a feedback comment.
+    #[must_use]
+    pub const fn comments(self) -> bool {
+        matches!(self, Self::MoveAndComment | Self::Comment)
+    }
+
+    /// Returns the value as the manifest spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MoveAndComment => "move_and_comment",
+            Self::Move => "move",
+            Self::Comment => "comment",
+            Self::Nothing => "none",
+        }
+    }
+}
+
+/// Spec stage configuration from `[spec]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SpecConfig {
+    /// Whether a spec agent writes the pathway for each ready issue before an implementing agent starts.
+    pub enabled: bool,
+    /// Where the spec agent's spec lands.
+    pub destination: SpecDestination,
+}
+
+/// Where `egregore spec submit` puts a spec.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SpecDestination {
+    /// A collapsed Spec section at the bottom of the issue description.
+    #[default]
+    Issue,
+    /// A Markdown file under `dir` in the project's main checkout, and nothing in the issue.
+    File { dir: PathBuf },
+    /// Both the file and the issue section.
+    Both { dir: PathBuf },
+}
+
+impl SpecDestination {
+    /// Returns the directory, relative to the main checkout, that holds the spec files, if the destination has one.
+    #[must_use]
+    pub fn dir(&self) -> Option<&Path> {
+        match self {
+            Self::Issue => None,
+            Self::File { dir } | Self::Both { dir } => Some(dir),
+        }
+    }
+
+    /// Returns whether the spec goes into the issue description.
+    #[must_use]
+    pub const fn writes_issue(&self) -> bool {
+        !matches!(self, Self::File { .. })
+    }
+}
+
+impl fmt::Display for SpecDestination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Issue => f.write_str("issue"),
+            Self::File { dir } => write!(f, "file in {}", dir.display()),
+            Self::Both { dir } => write!(f, "issue and file in {}", dir.display()),
+        }
+    }
+}
+
+/// Destination for issues filed by `egregore report`, from `[snags]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SnagTarget {
+    /// Files snags in the project's own `[tracker]`, so a snag never leaves the place the project's issues live.
+    #[default]
+    Tracker,
+    /// Keeps snags in the local ledger without filing anything.
+    Ledger,
+    /// Files snags in the named GitHub repository.
+    GitHub(RepoId),
+    /// Files snags in a Linear team, inside one of its projects when `project` names one.
+    Linear { team_key: String, project: Option<String> },
+}
+
+/// Parsed and validated `.agents/egregore.toml` manifest for a repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectConfig {
+    pub default_branch: String,
+    pub verify_cmd: Vec<String>,
+    pub review_rules_cmd: Option<Vec<String>>,
+    pub guard_cmd: Option<Vec<String>>,
+    pub forge: ForgeConfig,
+    pub tracker: TrackerConfig,
+    pub classifier: ClassifierConfig,
+    pub review: ReviewConfig,
+    pub lint: LintConfig,
+    pub worktree: WorktreeConfig,
+    pub triage: TriageConfig,
+    pub snags: SnagTarget,
+    pub spec: SpecConfig,
+    /// What each agent role receives on top of the baseline.
+    pub agents: AgentsConfig,
+    /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
+    pub pickup: Option<PickupFilter>,
+}
