@@ -447,6 +447,29 @@ fn a_listed_project_missing_its_manifest_does_not_stop_a_migration_that_moves_no
 }
 
 #[test]
+fn a_moved_setting_carries_its_trailing_comment_into_the_manifest() {
+    // Setup
+    let files = [
+        ConfigText {
+            file: ConfigFile::Machine,
+            name: "config.toml",
+            text: "ci_repair_delay_minutes = 20 # our CI is slow\n",
+        },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: "" },
+    ];
+
+    // Execute
+    let migrations = super::migrate(&files, &[]).expect("migration");
+
+    // Assert
+    assert_eq!(migrations[1].text, "[ci]\nrepair_delay_minutes = 20 # our CI is slow\n");
+    assert_eq!(
+        migrations[1].changes,
+        ["Added [ci] repair_delay_minutes = 20, from ci_repair_delay_minutes in config.toml."]
+    );
+}
+
+#[test]
 fn a_machine_config_setting_only_defaults_migrates_alone() {
     // Execute
     let migration = migrate(ConfigFile::Machine, "[demiurge]\nthorough_priorities = [\"p0\"]\n").expect("migration");

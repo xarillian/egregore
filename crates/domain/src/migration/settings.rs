@@ -89,8 +89,9 @@ impl MovedSetting {
         Self { source: source.to_owned(), ..self }
     }
 
+    /// Returns the value without the comment it carries.
     fn shown(&self) -> String {
-        self.value.to_string().trim().to_owned()
+        self.value.clone().decorated("", "").to_string()
     }
 }
 
@@ -149,7 +150,8 @@ fn take_project_settings(document: &mut DocumentMut, moved: &mut Vec<MovedSettin
         let Some(Item::Value(mut value)) = holder.and_then(|holder| holder.remove(setting.old)) else {
             continue;
         };
-        value.decor_mut().clear();
+        // Keep the trailing comment, so a reason given for the value moves with it.
+        value.decor_mut().set_prefix(" ");
         if Some(old) == (setting.default)().as_ref() {
             changes.push(format!("Deleted {}, which set its default.", setting.qualified_old()));
             continue;
