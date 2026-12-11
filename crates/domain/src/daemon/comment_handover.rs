@@ -408,7 +408,7 @@ mod tests {
 
     fn config(slots: u8) -> DaemonConfig {
         DaemonConfig::parse(&format!(
-            "[[harnesses]]\nname = \"claude\"\ndaytime_slots = {slots}\nnighttime_slots = {slots}\n\
+            "[harnesses.claude]\ndaytime_slots = {slots}\nnighttime_slots = {slots}\n\
              default_model = \"sonnet\"\ndefault_effort = \"high\"\n"
         ))
         .expect("config")

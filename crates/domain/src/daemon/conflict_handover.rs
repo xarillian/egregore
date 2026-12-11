@@ -215,8 +215,7 @@ mod tests {
     ) -> Vec<Intent> {
         let config = DaemonConfig::parse(
             "max_ci_repair_attempts = 2
-[[harnesses]]
-name = \"claude\"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 \

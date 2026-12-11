@@ -128,8 +128,8 @@ impl Factory {
     fn pass(&self, reconcilers: &[&dyn Reconciler]) -> TestResult<(PassSummary, Vec<StageCall>)> {
         let before = self.server.requests().len();
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
-             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
+             [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
              default_model = \"sonnet\"\ndefault_effort = \"high\"\n",
             self.work.path.display()
         ))?;

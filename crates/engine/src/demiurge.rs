@@ -97,7 +97,7 @@ pub fn ensure_demiurge_running(
         return Ok(());
     }
 
-    let candidates = config.demiurge_candidates(current_hour)?;
+    let candidates = config.demiurge_candidates(current_hour);
     if candidates.is_empty() {
         return deps
             .log
@@ -445,8 +445,7 @@ mod tests {
     fn rendered_prompt() -> String {
         let cfg = DaemonConfig::parse(
             r#"
-[[projects]]
-repo = "acme/app"
+[projects."acme/app"]
 path = "/tmp/app"
 
 [demiurge]

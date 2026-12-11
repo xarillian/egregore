@@ -263,23 +263,19 @@ esac
         r#"
 default_cooldown_minutes = 30
 
-[[projects]]
-repo = "xarillian/green"
+[projects."xarillian/green"]
 path = "{}"
 
-[[projects]]
-repo = "xarillian/red"
+[projects."xarillian/red"]
 path = "{}"
 
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 2
 default_model = "claude-sonnet"
 default_effort = "high"
 
-[[harnesses]]
-name = "antigravity"
+[harnesses.antigravity]
 daytime_slots = 1
 nighttime_slots = 2
 default_model = "gemini-4-neon"
@@ -623,7 +619,7 @@ fn linear_pass(
     })?;
 
     let daemon_cfg = DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"acme/billing\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
+        "[projects.\"acme/billing\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
         work.path.display()
     ))?;
     let repo = RepoId::parse("acme/billing")?;
@@ -783,7 +779,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         .expect("fake hc");
     let github_server = MockServer::github(|_req| (500, r#"{"message":"Server Error"}"#.to_owned())).expect("mock");
     let daemon_cfg =
-        DaemonConfig::parse(&format!("[[projects]]\nrepo = \"xarillian/green\"\npath = \"{}\"\n", work.path.display()))
+        DaemonConfig::parse(&format!("[projects.\"xarillian/green\"]\npath = \"{}\"\n", work.path.display()))
             .expect("daemon cfg");
     let repo = RepoId::parse("xarillian/green").expect("repo");
     let forge = GitHubAdapter::with_urls(
@@ -898,8 +894,7 @@ fn active_terminal() -> TerminalInfo {
 fn wait_for_next_pass_wakes_on_slot_freed_cooldown_expiry_and_idle_interval() {
     let daemon_cfg = DaemonConfig::parse(
         r#"
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 2
 "#,

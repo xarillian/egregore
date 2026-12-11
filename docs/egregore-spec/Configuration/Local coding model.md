@@ -4,13 +4,12 @@ tags: [egregore/configuration]
 ---
 # Local coding model
 
-The `pi` harness sends its model requests to the server at `LLAMA_BASE_URL`, which on TECHNICOLOR is a Strata server on port 8080. Egregore starts pi with `--model <model>` and `--thinking <effort>` from the role pool entry's model and effort, and leaves either flag out when it is blank. When a `[[strata]]` entry names the model, Egregore checks the server before every pi launch on it and starts the server when nothing listens. The launch steps are in [[Strata launch check]], and the RAM and speed figures are in [[Local model resources]]. See also [[Harnesses]] and [[Harness slots]].
+The `pi` harness sends its model requests to the server at `LLAMA_BASE_URL`, which on TECHNICOLOR is a Strata server on port 8080. Egregore starts pi with `--model <model>` and `--thinking <effort>` from the role pool entry's model and effort, and leaves either flag out when it is blank. When a `[strata."<model>"]` table names the model, Egregore checks the server before every pi launch on it and starts the server when nothing listens. The launch steps are in [[Strata launch check]], and the RAM and speed figures are in [[Local model resources]]. See also [[Harnesses]] and [[Harness slots]].
 
 ## Machine config
 
 ```toml
-[[harnesses]]
-name = "pi"
+[harnesses.pi]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs"
@@ -28,8 +27,7 @@ The `implementation` entry takes the harness's `default_model`, so every impleme
 `llama.cpp/` is the name of pi's provider for any local OpenAI-compatible server. The part after the slash is the model id that the server reports at `/v1/models`.
 
 ```toml
-[[strata]]
-model = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs"
+[strata."llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs"]
 serve = ["strata", "launch", "--preset", "egregore-gsq-rco-iq3_xxs-256k", "--no-tui", "--yes"]
 base_url = "http://127.0.0.1:8080"
 ready_timeout_secs = 300
@@ -38,7 +36,7 @@ min_free_ram_gib = 12
 
 | Key | Default | Meaning |
 |---|---|---|
-| `model` | required | The full pi model id, `<provider>/<id>`. A pi launch on exactly this model goes through the launch check. |
+| The table's key | required | The full pi model id, `<provider>/<id>`. A pi launch on exactly this model goes through the launch check. |
 | `serve` | required | The argv that starts Strata and exits once the model is loaded. `strata launch --no-tui --yes` blocks for about 45 s and exits 0. |
 | `base_url` | `http://127.0.0.1:8080` | The server root. Egregore reads `<base_url>/v1/models`. |
 | `ready_timeout_secs` | `300` | How long `serve` and the server get to serve the model. |

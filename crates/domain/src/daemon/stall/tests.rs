@@ -185,10 +185,9 @@ impl Scene {
     }
 
     fn view_with<T>(&self, look: impl Fn(&WorldView<'_>) -> T) -> T {
-        let config = DaemonConfig::parse(
-            "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\nstall_minutes = 30\n",
-        )
-        .expect("config");
+        let config =
+            DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\nstall_minutes = 30\n")
+                .expect("config");
         let snapshot = WorldSnapshot {
             projects: vec![self.project.clone()],
             terminals: [vec![self.terminal.clone()], self.others.clone()].concat(),

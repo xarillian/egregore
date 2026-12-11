@@ -202,7 +202,7 @@ esac
     .expect("github mock");
 
     let config = DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"xarillian/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+        "[projects.\"xarillian/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n",
         work.path.display()
     ))
     .expect("daemon cfg");
@@ -318,7 +318,7 @@ esac
     .expect("gitlab mock");
 
     let config = DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n",
+        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n",
         work.path.display()
     ))
     .expect("daemon cfg");
@@ -477,7 +477,7 @@ esac
     .expect("github mock");
 
     let config = DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n",
         work.path.display()
     ))
     .expect("daemon cfg");
@@ -577,9 +577,8 @@ fn status_shows_issues_awaiting_decision() {
     })
     .expect("github mock");
 
-    let config =
-        DaemonConfig::parse(&format!("[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n", work.path.display()))
-            .expect("daemon cfg");
+    let config = DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))
+        .expect("daemon cfg");
     let repo = RepoId::parse("acme/app").expect("repo");
     let adapter =
         GitHubAdapter::with_urls(repo.clone(), &github.base_url, format!("{}/graphql", github.base_url), "tok");
@@ -650,8 +649,7 @@ fn status_with_pickup(pickup: &str, issues: Vec<FakeIssue>) -> Result<Vec<String
         }
         _ => (404, "{}".to_owned()),
     })?;
-    let config =
-        DaemonConfig::parse(&format!("[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n", work.path.display()))?;
+    let config = DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))?;
     let repo = RepoId::parse("acme/app")?;
     let manifest = ProjectConfig::load_from_repo(&work.path)?;
     let adapter =

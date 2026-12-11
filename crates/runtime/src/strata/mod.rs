@@ -21,7 +21,7 @@ pub use probe::probe_models;
 
 use crate::{encode_path_segment, xdg_path};
 
-/// Starts and checks the Strata servers behind `[[strata]]` entries, one entry at a time across egregore processes.
+/// Starts and checks the Strata servers behind `[strata."<model>"]` tables, one entry at a time across egregore processes.
 #[derive(Debug, Clone)]
 pub struct StrataServer {
     lock_dir: PathBuf,

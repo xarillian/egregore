@@ -130,8 +130,8 @@ impl Factory {
     fn pass(&self, ledger: &SqliteLedger, max_attempts: u32) -> TestResult<PassSummary> {
         let config = DaemonConfig::parse(&format!(
             "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = {max_attempts}\n\n\
-             [[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
-             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n\
+             [projects.\"acme/app\"]\npath = \"{}\"\n\n\
+             [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
              default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
             self.repo.path.display()
         ))?;

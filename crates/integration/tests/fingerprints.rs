@@ -70,7 +70,7 @@ esac
 
     fn pass(&self) -> TestResult<PassSummary> {
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\n\
              daytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
             self.work.path.display()
         ))?;

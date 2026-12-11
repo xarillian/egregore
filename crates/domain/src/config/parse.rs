@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
+use crate::migration::{ConfigFile, reject_removed};
 use crate::pickup::{PickupFilter, RawPickupConfig};
 use crate::ports::RepoId;
 
@@ -50,10 +51,6 @@ struct RawTrackerConfig {
     not_ready_state: Option<String>,
     closed_state: Option<String>,
     states: Option<RawLinearStates>,
-    /// Read only so that the removed key fails naming `[pickup] project`, its replacement.
-    project: Option<toml::Value>,
-    /// Read only so that the removed key fails naming `[pickup] assignee`, its replacement.
-    assignee: Option<toml::Value>,
     maintainer: Option<String>,
 }
 
@@ -164,6 +161,10 @@ impl ProjectConfig {
     ///
     /// Returns [`Error::Config`] when TOML syntax or any domain constraint fails.
     pub fn parse(toml_str: &str) -> Result<Self> {
+        // A file that does not parse as a plain table gets the typed parse's error below, which names the key.
+        if let Ok(table) = toml::from_str::<toml::Table>(toml_str) {
+            reject_removed(ConfigFile::Manifest, &table)?;
+        }
         let raw: RawProjectConfig =
             toml::from_str(toml_str).map_err(|err| Error::Config(format!("invalid egregore.toml: {err}")))?;
 
@@ -272,17 +273,6 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
     let team_key = t.team_key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     if kind == TrackerKind::Linear && team_key.is_none() {
         return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
-    }
-    if t.project.is_some() {
-        return Err(Error::Config(
-            "tracker.project was removed: set [pickup] project instead, or on GitLab [pickup] labels or raw".to_owned(),
-        ));
-    }
-    if t.assignee.is_some() {
-        return Err(Error::Config(
-            "tracker.assignee was removed: set [pickup] assignee (\"@daemon\", \"@none\", or a user) instead"
-                .to_owned(),
-        ));
     }
     let maintainer = trimmed_name(t.maintainer, "tracker.maintainer")?;
     let nested = t.states.unwrap_or_default();

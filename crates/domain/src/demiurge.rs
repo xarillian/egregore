@@ -1,7 +1,5 @@
 //! Configuration, model fallback chain, and terminal identification for the demiurge agent.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 
 use crate::daemon::effect::EffectKey;
@@ -33,37 +31,6 @@ pub const DEMIURGE_LAUNCH: &str = "demiurge-launch";
 /// Effect kind recording a watch prompt the daemon sent the demiurge.
 const DEMIURGE_WATCH: &str = "demiurge-watch";
 
-/// Single model entry in `[demiurge.models.<harness>]`, either a bare model name or `{ model, mode }`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-pub enum DemiurgeModelEntry {
-    Name(String),
-    Detailed {
-        model: String,
-        #[serde(default)]
-        mode: Option<String>,
-    },
-}
-
-impl DemiurgeModelEntry {
-    /// Returns the configured model identifier.
-    #[must_use]
-    pub fn model(&self) -> &str {
-        match self {
-            Self::Name(model) | Self::Detailed { model, .. } => model,
-        }
-    }
-
-    /// Returns the optional harness-specific agent mode.
-    #[must_use]
-    pub fn mode(&self) -> Option<&str> {
-        match self {
-            Self::Name(_) => None,
-            Self::Detailed { mode, .. } => mode.as_deref(),
-        }
-    }
-}
-
 /// Concrete `(harness, model, mode)` candidate considered when launching the demiurge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DemiurgeModelCandidate {
@@ -72,14 +39,13 @@ pub struct DemiurgeModelCandidate {
     pub mode: Option<String>,
 }
 
-/// Machine-level configuration for `[demiurge]` in `~/.config/egregore/config.toml`.
+/// Machine-level configuration for `[demiurge]` in `~/.config/egregore/config.toml`. The demiurge's harness and
+/// model come from `[[role_slots]]` entries with `role = "demiurge"`, or from [`DemiurgeConfig::default_chain`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DemiurgeConfig {
-    pub harness: Option<String>,
     #[serde(default)]
     pub effort: String,
-    #[serde(default)]
-    pub models: BTreeMap<String, Vec<DemiurgeModelEntry>>,
     #[serde(default = "default_review_passes")]
     pub review_passes: Vec<String>,
     #[serde(default = "default_thorough_priorities")]
@@ -93,9 +59,7 @@ pub struct DemiurgeConfig {
 impl Default for DemiurgeConfig {
     fn default() -> Self {
         Self {
-            harness: None,
             effort: String::new(),
-            models: BTreeMap::new(),
             review_passes: default_review_passes(),
             thorough_priorities: default_thorough_priorities(),
             spec_review_minutes: DEFAULT_SPEC_REVIEW_MINUTES,
@@ -105,14 +69,11 @@ impl Default for DemiurgeConfig {
 }
 
 impl DemiurgeConfig {
-    /// Validates numeric bounds and model entry syntax without failing missing per-harness defaults.
-    ///
-    /// Missing model lists for custom harnesses are reported by [`Self::candidates`] so `egregore diagnose` can emit
-    /// a dedicated `[FAIL] demiurge` check.
+    /// Validates that the demiurge's intervals are positive.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if `spec_review_minutes` or `watch_minutes` is zero, or any model entry is blank.
+    /// Returns [`Error::Config`] if `spec_review_minutes` or `watch_minutes` is zero.
     pub fn validate_bounds(&self) -> Result<()> {
         if self.spec_review_minutes == 0 {
             return Err(Error::Config("demiurge.spec_review_minutes must be greater than zero".to_owned()));
@@ -120,33 +81,21 @@ impl DemiurgeConfig {
         if self.watch_minutes == 0 {
             return Err(Error::Config("demiurge.watch_minutes must be greater than zero".to_owned()));
         }
-        for (harness, entries) in &self.models {
-            if harness.trim().is_empty() {
-                return Err(Error::Config("demiurge.models key must not be empty".to_owned()));
-            }
-            for entry in entries {
-                if entry.model().trim().is_empty() {
-                    return Err(Error::Config(format!("demiurge.models.{harness} contains an empty model entry")));
-                }
-            }
-        }
         Ok(())
     }
 
-    /// Resolves the ordered list of `(harness, model, mode)` candidates for launching the demiurge.
-    ///
-    /// When `harness` is omitted, defaults to `antigravity/gemini-pro-orchestrator-neon` followed by
-    /// `claude/fable` and `claude/opus`, respecting any overrides under `[demiurge.models]`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when `harness` is blank, selects a harness without defaults and has no
-    /// `[demiurge.models.<harness>]` list, or resolves to an empty candidate list.
-    pub fn candidates(&self) -> Result<Vec<DemiurgeModelCandidate>> {
-        match self.harness.as_deref() {
-            None => self.default_cross_harness_candidates(),
-            Some(raw) => self.explicit_harness_candidates(raw),
-        }
+    /// Returns the demiurge's model chain when no `[[role_slots]]` entry has `role = "demiurge"`:
+    /// `antigravity/gemini-pro-orchestrator-neon`, then `claude/fable`, then `claude/opus`.
+    #[must_use]
+    pub fn default_chain() -> Vec<DemiurgeModelCandidate> {
+        [("antigravity", "gemini-pro-orchestrator-neon"), ("claude", "fable"), ("claude", "opus")]
+            .into_iter()
+            .map(|(harness, model)| DemiurgeModelCandidate {
+                harness: harness.to_owned(),
+                model: model.to_owned(),
+                mode: None,
+            })
+            .collect()
     }
 
     /// Returns the review slash commands for an implementing prompt, swapping `/code-review` level to `xhigh` when
@@ -168,58 +117,6 @@ impl DemiurgeConfig {
                 && (prio_name.is_some_and(|p| p.eq_ignore_ascii_case(trimmed))
                     || labels.iter().any(|l| l.eq_ignore_ascii_case(trimmed)))
         })
-    }
-
-    fn default_cross_harness_candidates(&self) -> Result<Vec<DemiurgeModelCandidate>> {
-        let agy_defaults = [DemiurgeModelEntry::Name("gemini-pro-orchestrator-neon".to_owned())];
-        let claude_defaults =
-            [DemiurgeModelEntry::Name("fable".to_owned()), DemiurgeModelEntry::Name("opus".to_owned())];
-
-        let agy_entries = self.models.get("antigravity").map_or(&agy_defaults[..], Vec::as_slice);
-        let claude_entries = self.models.get("claude").map_or(&claude_defaults[..], Vec::as_slice);
-
-        let mut out = Vec::with_capacity(agy_entries.len() + claude_entries.len());
-        out.extend(agy_entries.iter().map(|entry| candidate("antigravity", entry)));
-        out.extend(claude_entries.iter().map(|entry| candidate("claude", entry)));
-        if out.is_empty() {
-            return Err(Error::Config("[demiurge] resolved to an empty model list".to_owned()));
-        }
-        Ok(out)
-    }
-
-    fn explicit_harness_candidates(&self, raw: &str) -> Result<Vec<DemiurgeModelCandidate>> {
-        let harness = raw.trim();
-        if harness.is_empty() {
-            return Err(Error::Config("[demiurge].harness must not be empty".to_owned()));
-        }
-        if let Some(entries) = self.models.get(harness) {
-            if entries.is_empty() {
-                return Err(Error::Config(format!("[demiurge.models.{harness}] must not be empty")));
-            }
-            return Ok(entries.iter().map(|entry| candidate(harness, entry)).collect());
-        }
-        let defaults: &[&str] = match harness {
-            "claude" => &["fable", "opus"],
-            "antigravity" => &["gemini-pro-orchestrator-neon"],
-            _ => {
-                return Err(Error::Config(format!(
-                    "[demiurge] selects harness `{harness}`, which has no default models; configure \
-                     `[demiurge.models]` with `{harness} = [...]`"
-                )));
-            }
-        };
-        Ok(defaults
-            .iter()
-            .map(|model| DemiurgeModelCandidate { harness: harness.to_owned(), model: (*model).to_owned(), mode: None })
-            .collect())
-    }
-}
-
-fn candidate(harness: &str, entry: &DemiurgeModelEntry) -> DemiurgeModelCandidate {
-    DemiurgeModelCandidate {
-        harness: harness.to_owned(),
-        model: entry.model().trim().to_owned(),
-        mode: entry.mode().map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
     }
 }
 
@@ -298,8 +195,8 @@ mod tests {
     use crate::ports::{TerminalActivity, TerminalInfo};
 
     use super::{
-        DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME, DemiurgeConfig, DemiurgeModelCandidate,
-        due_watch, is_demiurge_terminal, watch_key,
+        DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME, DemiurgeConfig, due_watch,
+        is_demiurge_terminal, watch_key,
     };
 
     #[test]
@@ -333,77 +230,23 @@ mod tests {
     }
 
     #[test]
-    fn omitted_harness_uses_cross_harness_default_chain() {
-        let cfg = parse("");
-        assert_eq!(
-            cfg.candidates().expect("defaults"),
-            vec![
-                DemiurgeModelCandidate {
-                    harness: "antigravity".to_owned(),
-                    model: "gemini-pro-orchestrator-neon".to_owned(),
-                    mode: None,
-                },
-                DemiurgeModelCandidate { harness: "claude".to_owned(), model: "fable".to_owned(), mode: None },
-                DemiurgeModelCandidate { harness: "claude".to_owned(), model: "opus".to_owned(), mode: None },
-            ]
-        );
+    fn the_default_chain_starts_on_antigravity_and_falls_back_to_claude() {
+        // Execute
+        let chain = DemiurgeConfig::default_chain();
+
+        // Assert
+        let labels: Vec<String> = chain.iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
+        assert_eq!(labels, ["antigravity/gemini-pro-orchestrator-neon", "claude/fable", "claude/opus"]);
+        assert!(chain.iter().all(|c| c.mode.is_none()));
     }
 
     #[test]
-    fn explicit_harnesses_use_defaults_or_require_models() {
-        let claude = parse(r#"harness = "claude""#);
-        assert_eq!(
-            claude.candidates().expect("claude"),
-            vec![
-                DemiurgeModelCandidate { harness: "claude".to_owned(), model: "fable".to_owned(), mode: None },
-                DemiurgeModelCandidate { harness: "claude".to_owned(), model: "opus".to_owned(), mode: None },
-            ]
-        );
+    fn the_removed_model_keys_do_not_load_as_demiurge_settings() {
+        // Execute
+        let refused = toml::from_str::<DemiurgeConfig>("harness = \"claude\"").expect_err("unknown field").to_string();
 
-        let agy = parse(r#"harness = "antigravity""#);
-        assert_eq!(
-            agy.candidates().expect("agy"),
-            vec![DemiurgeModelCandidate {
-                harness: "antigravity".to_owned(),
-                model: "gemini-pro-orchestrator-neon".to_owned(),
-                mode: None,
-            }]
-        );
-
-        let pi_missing = parse(r#"harness = "pi""#);
-        let err = pi_missing.candidates().expect_err("pi without models fails");
-        assert!(err.to_string().contains("has no default models"), "{err}");
-
-        let pi_configured = parse(
-            r#"
-harness = "pi"
-[models]
-pi = ["qwen-32b"]
-"#,
-        );
-        assert_eq!(
-            pi_configured.candidates().expect("pi configured"),
-            vec![DemiurgeModelCandidate { harness: "pi".to_owned(), model: "qwen-32b".to_owned(), mode: None }]
-        );
-    }
-
-    #[test]
-    fn detailed_model_entries_preserve_mode() {
-        let cfg = parse(
-            r#"
-harness = "antigravity"
-[models]
-antigravity = [{ model = "gemini-neon", mode = "orchestrator" }]
-"#,
-        );
-        assert_eq!(
-            cfg.candidates().expect("candidates"),
-            vec![DemiurgeModelCandidate {
-                harness: "antigravity".to_owned(),
-                model: "gemini-neon".to_owned(),
-                mode: Some("orchestrator".to_owned()),
-            }]
-        );
+        // Assert
+        assert!(refused.contains("unknown field `harness`"), "{refused}");
     }
 
     #[test]

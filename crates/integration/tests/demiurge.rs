@@ -117,8 +117,7 @@ fn launch_demiurge_with_agents(
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let daemon_cfg =
-        DaemonConfig::parse(&format!("[demiurge]\n[[projects]]\nrepo = \"acme/app\"\npath = \"{dir}\"\n"))?;
+    let daemon_cfg = DaemonConfig::parse(&format!("[demiurge]\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
     let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
 
     run_pass_with_context(&daemon_cfg, &projects, &deps, 14, 1_000, &ctx)?;
@@ -127,6 +126,9 @@ fn launch_demiurge_with_agents(
     let messages = logged_messages(&work.path)?;
     Ok((work, runs, messages))
 }
+
+/// A demiurge on Claude's fable alone.
+const CLAUDE_DEMIURGE: &str = "[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
 #[test]
 fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
@@ -215,19 +217,16 @@ fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone(
 
     // 1. Without [demiurge], nothing launches.
     let no_demiurge =
-        DaemonConfig::parse(&format!("[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n", work.path.display()))
-            .expect("cfg");
+        DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display())).expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
     run_pass_with_context(&no_demiurge, &projects, &deps, 14, 1_000, &ctx).expect("pass without demiurge");
     assert!(!runs_log.exists(), "no demiurge launched without [demiurge]");
 
     // 2. With [demiurge], pass 1 launches egregore-demiurge with default antigravity/gemini-pro-orchestrator-neon,
     //    without egregore.harness, and holds 0 active runs / sleep block.
-    let with_demiurge = DaemonConfig::parse(&format!(
-        "[demiurge]\n[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n",
-        work.path.display()
-    ))
-    .expect("cfg");
+    let with_demiurge =
+        DaemonConfig::parse(&format!("[demiurge]\n[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))
+            .expect("cfg");
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     let summary1 = run_once_with_context(&with_demiurge, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx)
         .expect("pass 1");
@@ -369,7 +368,7 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let claude_cfg = DaemonConfig::parse("[demiurge]\nharness = \"claude\"\n").expect("claude cfg");
+    let claude_cfg = DaemonConfig::parse(CLAUDE_DEMIURGE).expect("claude cfg");
     let err = run_pass_with_context(&claude_cfg, &[], &slow_deps, 14, 20_000, &ctx).expect_err("timeout fails pass");
     assert!(err.to_string().contains("did not start"), "{err}");
     assert!(!slow_ledger.is_model_in_cooldown("claude", "fable", 20_010).expect("not cooled on timeout"));
@@ -390,8 +389,8 @@ fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model(
     .expect("fake hc");
     let cfg = DaemonConfig::parse(
         "[demiurge]\neffort = \"high\"\n\n\
-         [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
-         [[harnesses]]\nname = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"qwen\"\n\n\
+         [harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+         [harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"qwen\"\n\n\
          [[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 0\nnighttime_slots = 1\n\n\
          [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )
@@ -519,8 +518,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
 
     let cfg = DaemonConfig::parse(&format!(
         "[demiurge]\nspec_review_minutes = 15\n\n\
-         [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n\n\
-         [[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n",
+         [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\n\
+         [projects.\"acme/app\"]\npath = \"{}\"\n",
         work.path.display()
     ))
     .expect("cfg");
@@ -862,7 +861,8 @@ fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let cfg = DaemonConfig::parse("[demiurge]\nharness = \"claude\"\nwatch_minutes = 15\n").expect("cfg");
+    let cfg =
+        DaemonConfig::parse(&CLAUDE_DEMIURGE.replace("[demiurge]\n", "[demiurge]\nwatch_minutes = 15\n")).expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
     let pass = |now| run_pass_with_context(&cfg, &[], &deps, 14, now, &ctx).expect("pass");
 

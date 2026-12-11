@@ -110,7 +110,7 @@ fn clean_up_merged_worktree(
     }
     })?;
     let config = DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"xarillian/green\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 2\n",
+        "[projects.\"xarillian/green\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 2\n",
         work.path.display()
     ))?;
     let repo = RepoId::parse("xarillian/green")?;

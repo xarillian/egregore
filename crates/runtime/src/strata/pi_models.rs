@@ -1,13 +1,12 @@
 //! Registers a Strata model in pi's `models.json`, the file pi reads its custom models from.
 
-use std::fs;
 use std::path::Path;
 
 use egregore_domain::error::{Error, Result};
 use egregore_domain::strata::StrataModel;
 use serde_json::{Value, json};
 
-use crate::{read_json, write_atomically};
+use crate::{read_json, write_through_links};
 
 /// What the server says about a model, in the terms pi's llama.cpp provider uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,13 +19,11 @@ pub(super) struct ServedModel {
 /// Adds `entry`'s model to the `models.json` at `path`, replacing any model with the same id under its provider and
 /// keeping everything else in the file.
 pub(super) fn register(path: &Path, entry: &StrataModel, served: ServedModel) -> Result<()> {
-    // Write through a symlink, so a models.json kept in a dotfiles repository stays linked.
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut config = read_json(&target)?;
-    let models = provider_models(&mut config, entry.provider()).ok_or_else(|| malformed(&target))?;
+    let mut config = read_json(path)?;
+    let models = provider_models(&mut config, entry.provider()).ok_or_else(|| malformed(path))?;
     models.retain(|model| model.get("id").and_then(Value::as_str) != Some(entry.served_id()));
     models.push(pi_model(entry, served));
-    write_atomically(&target, &serde_json::to_string_pretty(&config).map_err(|err| malformed_by(&target, &err))?)
+    write_through_links(path, &serde_json::to_string_pretty(&config).map_err(|err| malformed_by(path, &err))?)
 }
 
 /// Returns `providers.<provider>.models` in `config`, creating the missing levels, or `None` when one is not the

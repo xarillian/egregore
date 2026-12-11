@@ -365,7 +365,7 @@ fn spec_flow(spec_table: &str) -> Result<SpecFlow, Box<dyn Error>> {
     })?;
 
     let daemon_cfg = DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
+        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
         work.path.display()
     ))?;
     let repo = RepoId::parse("acme/app")?;

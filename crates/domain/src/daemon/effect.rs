@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn repair_ci_and_message_ci_repair_share_the_same_effect_key() {
         let c = candidate("https://ci.example/runs/9");
-        let entry = DaemonConfig::parse("[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n")
+        let entry = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n")
             .expect("config")
             .role_pool(Role::Implementation)
             .remove(0);

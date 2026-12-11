@@ -74,7 +74,7 @@ impl Factory {
 
     fn pass(&self, ledger: &SqliteLedger) -> TestResult<PassSummary> {
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\n\
              nighttime_slots = 1\ndefault_model = \"claude-opus\"\ndefault_effort = \"high\"\n",
             self.work.path.display()
         ))?;

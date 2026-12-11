@@ -41,15 +41,13 @@ fn base_config() -> DaemonConfig {
 ci_repair_delay_minutes = 10
 max_ci_repair_attempts = 2
 
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "sonnet"
 default_effort = "high"
 
-[[harnesses]]
-name = "antigravity"
+[harnesses.antigravity]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "gemini"
@@ -1099,7 +1097,7 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
 fn with_zero_slots_a_daemon_agents_ci_repair_is_held_and_a_hand_made_pull_request_gets_no_agent() {
     let green = repo("acme/green");
     let cfg = DaemonConfig::parse(
-        "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 0\nnighttime_slots = 0\n",
+        "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[harnesses.claude]\ndaytime_slots = 0\nnighttime_slots = 0\n",
     )
     .expect("cfg");
     let mut snapshot = WorldSnapshot {
@@ -1282,9 +1280,9 @@ fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launch
     let missing = repo("acme/missing");
     let cfg = DaemonConfig::parse(
         "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n\
-         [[projects]]\nrepo = \"acme/full\"\npath = \"/full\"\nmax_concurrent = 1\n\n\
-         [[projects]]\nrepo = \"acme/open\"\npath = \"/open\"\nmax_concurrent = 1\n\n\
-         [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+         [projects.\"acme/full\"]\npath = \"/full\"\nmax_concurrent = 1\n\n\
+         [projects.\"acme/open\"]\npath = \"/open\"\nmax_concurrent = 1\n\n\
+         [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
     )
     .expect("cfg");
 
@@ -1658,7 +1656,7 @@ const WAITING_PATH: &str = "/repo/.agents/worktrees/issue-5";
 
 fn claude_slots(slots: usize) -> DaemonConfig {
     DaemonConfig::parse(&format!(
-        "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\n\
+        "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[harnesses.claude]\n\
          daytime_slots = {slots}\nnighttime_slots = {slots}\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n"
     ))
     .expect("config")
@@ -1945,7 +1943,7 @@ fn a_spec_without_a_fingerprint_waits_before_the_demiurge_is_asked_to_review_it(
 
     let green = repo("acme/green");
     let cfg = DaemonConfig::parse(
-        "[demiurge]\nspec_review_minutes = 15\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+        "[demiurge]\nspec_review_minutes = 15\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )
     .expect("cfg");
     let demiurge = TerminalInfo {
@@ -1983,8 +1981,7 @@ fn spec_handover_gates_on_demiurge_review_and_bypasses_when_absent_or_timed_out(
 [demiurge]
 spec_review_minutes = 15
 
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "sonnet"
