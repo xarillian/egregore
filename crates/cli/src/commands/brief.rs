@@ -11,7 +11,10 @@ use egregore_engine::digest::{build_digest, send_digest};
 use egregore_engine::time::epoch_secs_to_iso;
 use egregore_runtime::email::ResendEmailAdapter;
 
-use crate::wiring::{digest_addresses, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_secret};
+use egregore_domain::secrets::Secret;
+
+use crate::credentials::require_secret;
+use crate::wiring::{digest_addresses, load_optional_daemon_config, now_epoch_secs, open_ledger};
 
 #[derive(Args)]
 pub(crate) struct BriefArgs {
@@ -42,12 +45,7 @@ pub(crate) fn handle_brief(args: BriefArgs) -> Result<ExitCode> {
         let recipient = recipient.filter(|addr| addr != "dry-run@localhost").ok_or_else(|| {
             Error::Config("--to, [digest].to, or EGREGORE_DIGEST_TO must be set with --send".to_owned())
         })?;
-        let api_key = resolve_secret("RESEND_API_KEY").ok_or_else(|| {
-            Error::Config(
-                "RESEND_API_KEY must be set in env or system keyring (`service egregore key RESEND_API_KEY`) with --send"
-                    .to_owned(),
-            )
-        })?;
+        let api_key = require_secret(Secret::ResendApiKey)?;
         let adapter = ResendEmailAdapter::new(api_key);
         let email = send_digest(&ledger_conn, &adapter, &recipient, &sender_addr, &now_iso)?;
         writeln!(io::stdout().lock(), "Sent digest `{}` to {recipient}.", email.subject)?;

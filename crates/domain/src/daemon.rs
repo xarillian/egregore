@@ -161,6 +161,18 @@ impl GitHubAppConfig {
     }
 }
 
+/// Who agents and the daemon act as on forges and trackers, set by `identity` in the machine configuration.
+///
+/// One machine may run agents as the operator (at work, say) while another runs them as Egregore's own accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Identity {
+    /// The operator's own logins: `gh`'s token or `GH_TOKEN`, a personal `LINEAR_API_KEY`, and `GITLAB_TOKEN`.
+    Operator,
+    /// Egregore's accounts: the `[github_app]` App, the Linear OAuth app, and a GitLab bot's `GITLAB_TOKEN`.
+    Servitor,
+}
+
 /// Daemon configuration parsed from `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DaemonConfig {
@@ -189,6 +201,9 @@ pub struct DaemonConfig {
     pub demiurge: Option<DemiurgeConfig>,
     pub notify: Option<NotifyConfig>,
     pub github_app: Option<GitHubAppConfig>,
+    /// Who agents and the daemon act as. Read it through [`DaemonConfig::identity`], which supplies the default.
+    #[serde(rename = "identity")]
+    pub identity_setting: Option<Identity>,
     /// Local Strata servers that egregore starts before a pi agent runs on their model.
     #[serde(default)]
     pub strata: Vec<StrataModel>,
@@ -271,6 +286,17 @@ impl DaemonConfig {
         validate_entries(&config.strata)?;
         validate_role_slots(&config)?;
         Ok(config)
+    }
+
+    /// Returns who agents act as: `identity` when set, otherwise the servitor when `[github_app]` is configured, as it
+    /// was before `identity` existed, and the operator when it is not.
+    #[must_use]
+    pub const fn identity(&self) -> Identity {
+        match (self.identity_setting, &self.github_app) {
+            (Some(identity), _) => identity,
+            (None, Some(_)) => Identity::Servitor,
+            (None, None) => Identity::Operator,
+        }
     }
 
     /// Returns the stall window of `harness` in minutes, or the default for a harness no longer configured.
@@ -633,7 +659,7 @@ mod tests {
     use crate::fingerprint::Fingerprint;
     use std::collections::BTreeSet;
 
-    use super::{DaemonConfig, QueuedIssue, Stage, select_next_dispatch};
+    use super::{DaemonConfig, Identity, QueuedIssue, Stage, select_next_dispatch};
     use crate::daemon::slots::Slots;
     use crate::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
     use crate::labels::Priority;
@@ -671,6 +697,31 @@ mod tests {
         );
         assert_eq!(marked_ready_by(Some("xarillian")).untrusted_ready_marker("xarillian"), None);
         assert_eq!(marked_ready_by(None).untrusted_ready_marker("xarillian"), None);
+    }
+
+    #[test]
+    fn identity_is_the_operator_unless_a_github_app_or_the_setting_says_servitor() {
+        // Setup
+        let app = "[github_app]\napp_id = 1\ninstallation_id = 2\nprivate_key_path = \"/k.pem\"\n";
+        let bare = DaemonConfig::parse("").expect("bare");
+        let with_app = DaemonConfig::parse(app).expect("app");
+        let app_as_operator = DaemonConfig::parse(&format!("identity = \"operator\"\n{app}")).expect("explicit");
+        let servitor = DaemonConfig::parse("identity = \"servitor\"").expect("servitor");
+
+        // Execute
+        let identities = [bare.identity(), with_app.identity(), app_as_operator.identity(), servitor.identity()];
+
+        // Assert
+        assert_eq!(identities, [Identity::Operator, Identity::Servitor, Identity::Operator, Identity::Servitor]);
+    }
+
+    #[test]
+    fn an_unknown_identity_is_refused() {
+        // Execute
+        let err = DaemonConfig::parse("identity = \"demiurge\"").expect_err("unknown identity").to_string();
+
+        // Assert
+        assert!(err.contains("unknown variant `demiurge`"), "{err}");
     }
 
     #[test]

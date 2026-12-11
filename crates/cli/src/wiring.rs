@@ -1,9 +1,9 @@
-//! Adapter construction, secret lookup, and configuration loading shared across CLI commands.
+//! Adapter construction and configuration loading shared across CLI commands.
 
 use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,23 +14,23 @@ use egregore_domain::config::{
     ClassifierBackendKind, ClassifierConfig, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, TrackerConfig,
     TrackerKind,
 };
-use egregore_domain::daemon::{DaemonConfig, ProjectEntry};
+use egregore_domain::daemon::{DaemonConfig, Identity, ProjectEntry};
 use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueTracker, RepoId};
+use egregore_domain::secrets::Secret;
 use egregore_engine::daemon::ProjectHandle;
-use egregore_engine::diagnose::LinearIdentityMode;
 use egregore_engine::digest::DigestDelivery;
 use egregore_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_forge::gitlab::GitLabAdapter;
-use egregore_forge::linear::{LinearAdapter, LinearAuth};
-use egregore_harnesses::identity::IdentityPreflight;
+use egregore_forge::linear::LinearAdapter;
+use egregore_harnesses::identity::{IdentityPreflight, ServitorLaunch, default_tool_dir};
 use egregore_ledger::SqliteLedger;
 use egregore_runtime::email::ResendEmailAdapter;
 use egregore_runtime::git::{LocalGit, egregore_credential_helper};
-use egregore_runtime::herdr::{AgentIdentityConfig, GitHubAppLaunchIdentity, HerdrAdapter, default_gh_config_dir};
+use egregore_runtime::herdr::{AgentIdentityConfig, HerdrAdapter, default_gh_config_dir};
 
-use crate::github_token::resolve_github_auth;
+use crate::credentials::{github_auth, gitlab_token, linear_auth, require_secret, secret};
 use crate::projects::{ProjectScope, chosen_projects};
 
 /// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
@@ -133,12 +133,15 @@ fn load_projects(entries: &[ProjectEntry]) -> Result<Vec<LoadedProject>> {
 }
 
 pub(crate) fn connect_projects(loaded: Vec<LoadedProject>, daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
-    let github_auth = daemon_cfg.github_app.as_ref().map(|cfg| resolve_github_auth(Some(cfg))).transpose()?;
+    let needs_github = loaded.iter().any(|project| {
+        project.config.forge.kind == ForgeKind::GitHub || project.config.tracker.kind == TrackerKind::GitHub
+    });
+    let github_auth = if needs_github { Some(github_auth(Some(daemon_cfg))?) } else { None };
     loaded
         .into_iter()
         .map(|LoadedProject { repo, path, config }| {
-            let forge = build_forge_with_auth(&repo, &config, github_auth.as_ref())?;
-            let tracker = build_tracker_with_auth(&repo, &config, github_auth.as_ref())?;
+            let forge = build_forge_with_auth(&repo, &config, github_auth.as_ref(), Some(daemon_cfg))?;
+            let tracker = build_tracker_with_auth(&repo, &config, github_auth.as_ref(), Some(daemon_cfg))?;
             Ok(OwnedProject { repo, path, config, forge, tracker })
         })
         .collect()
@@ -178,37 +181,43 @@ fn require_linear_maintainers(loaded: &[LoadedProject]) -> Result<()> {
     Ok(())
 }
 
+/// Returns the Herdr launcher, whose agent and demiurge terminals act as this machine's identity.
 pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
-    let github_app = match &daemon_cfg.github_app {
-        Some(app_cfg) => {
-            let provider = Arc::new(GitHubAppTokenProvider::from_config(app_cfg)?);
-            let preflight: IdentityPreflight = Arc::new(move || {
-                let _token = provider.token()?;
-                Ok(())
-            });
-            Some(GitHubAppLaunchIdentity {
-                gh_config_dir: default_gh_config_dir()?,
-                egregore_bin: env::current_exe()?,
-                config_path: config_path.map(Path::to_path_buf),
-                preflight: Some(preflight),
-            })
-        }
-        None => None,
-    };
-    let identity = AgentIdentityConfig {
-        github_app,
-        linear_oauth: linear_identity_mode() == LinearIdentityMode::OAuthClientCredentials,
+    let identity = match daemon_cfg.identity() {
+        Identity::Operator => AgentIdentityConfig::Operator,
+        Identity::Servitor => AgentIdentityConfig::Servitor(servitor_launch(daemon_cfg, config_path)?),
     };
     Ok(HerdrAdapter::default().with_agent_identity(identity))
 }
 
+fn servitor_launch(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<ServitorLaunch> {
+    let preflight: Option<IdentityPreflight> = match &daemon_cfg.github_app {
+        Some(app_cfg) => {
+            let provider = Arc::new(GitHubAppTokenProvider::from_config(app_cfg)?);
+            Some(Arc::new(move || provider.token().map(drop)))
+        }
+        None => None,
+    };
+    Ok(ServitorLaunch {
+        egregore_bin: env::current_exe()?,
+        config_path: config_path.map(Path::to_path_buf),
+        tool_dir: default_tool_dir()?,
+        gh_config_dir: default_gh_config_dir()?,
+        preflight,
+    })
+}
+
+/// Returns local git for a project, answering GitHub's credential prompts as the servitor's App when agents act as it.
 pub(crate) fn build_local_git(forge_kind: ForgeKind, config_path: Option<&Path>) -> LocalGit {
     let git = LocalGit::for_forge(forge_kind);
     if forge_kind != ForgeKind::GitHub {
         return git;
     }
-    let has_app = load_optional_daemon_config(config_path).ok().flatten().is_some_and(|cfg| cfg.github_app.is_some());
-    if has_app && let Ok(bin) = env::current_exe() {
+    let servitor = load_optional_daemon_config(config_path)
+        .ok()
+        .flatten()
+        .is_some_and(|cfg| cfg.identity() == Identity::Servitor && cfg.github_app.is_some());
+    if servitor && let Ok(bin) = env::current_exe() {
         return git.with_credential_helper(egregore_credential_helper(&bin, config_path));
     }
     git
@@ -226,58 +235,56 @@ pub(crate) fn build_forge_with_machine(
 ) -> Result<Box<dyn CodeForge>> {
     match config.forge.kind {
         ForgeKind::GitHub => Ok(Box::new(github_adapter(repo_id, machine)?)),
-        ForgeKind::GitLab => build_forge_with_auth(repo_id, config, None),
+        ForgeKind::GitLab => build_forge_with_auth(repo_id, config, None, machine),
     }
 }
 
 fn build_forge_with_auth(
     repo_id: &RepoId,
     config: &ProjectConfig,
-    github_auth: Option<&GitHubAuth>,
+    github: Option<&GitHubAuth>,
+    machine: Option<&DaemonConfig>,
 ) -> Result<Box<dyn CodeForge>> {
     match config.forge.kind {
         ForgeKind::GitHub => {
-            let auth = match github_auth {
+            let auth = match github {
                 Some(auth) => auth.clone(),
-                None => resolve_github_auth(None)?,
+                None => github_auth(machine)?,
             };
             Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth)))
         }
         ForgeKind::GitLab => {
-            Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?)))
+            Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)))
         }
     }
 }
 
 pub(crate) fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
-    match config.tracker.kind {
-        TrackerKind::GitHub => {
-            let machine = load_optional_daemon_config(None).ok().flatten();
-            let github = github_adapter(repo_id, machine.as_ref())?;
-            Ok(Box::new(github_tracker(github, repo_id, config)))
-        }
-        TrackerKind::GitLab | TrackerKind::Linear => build_tracker_with_auth(repo_id, config, None),
-    }
+    let machine = load_optional_daemon_config(None).ok().flatten();
+    build_tracker_with_auth(repo_id, config, None, machine.as_ref())
 }
 
 fn build_tracker_with_auth(
     repo_id: &RepoId,
     config: &ProjectConfig,
-    github_auth: Option<&GitHubAuth>,
+    github: Option<&GitHubAuth>,
+    machine: Option<&DaemonConfig>,
 ) -> Result<Box<dyn IssueTracker>> {
     match config.tracker.kind {
         TrackerKind::GitHub => {
-            let auth = match github_auth {
+            let auth = match github {
                 Some(auth) => auth.clone(),
-                None => resolve_github_auth(None)?,
+                None => github_auth(machine)?,
             };
             Ok(Box::new(github_tracker(GitHubAdapter::with_auth(repo_id.clone(), auth), repo_id, config)))
         }
         TrackerKind::GitLab => {
-            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), require_gitlab_token()?);
+            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?);
             Ok(Box::new(gitlab.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))))
         }
-        TrackerKind::Linear => build_linear_tracker(config),
+        TrackerKind::Linear => {
+            Ok(Box::new(linear_adapter(&config.tracker, machine)?.with_pickup(config.pickup_filter())))
+        }
     }
 }
 
@@ -285,18 +292,20 @@ fn github_tracker(github: GitHubAdapter, repo_id: &RepoId, config: &ProjectConfi
     github.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))
 }
 
+/// Builds the Linear tracker of `config`, acting as this machine's identity.
 pub(crate) fn build_linear_tracker(config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
-    Ok(Box::new(linear_adapter(&config.tracker)?.with_pickup(config.pickup_filter())))
+    let machine = load_optional_daemon_config(None).ok().flatten();
+    Ok(Box::new(linear_adapter(&config.tracker, machine.as_ref())?.with_pickup(config.pickup_filter())))
 }
 
-pub(crate) fn linear_adapter(tracker: &TrackerConfig) -> Result<LinearAdapter> {
-    Ok(LinearAdapter::new(require_linear_auth()?, tracker.states.clone()).with_tracker(tracker))
+/// Builds the Linear adapter for `tracker`, acting as `machine`'s identity.
+pub(crate) fn linear_adapter(tracker: &TrackerConfig, machine: Option<&DaemonConfig>) -> Result<LinearAdapter> {
+    Ok(LinearAdapter::new(linear_auth(machine)?, tracker.states.clone()).with_tracker(tracker))
 }
 
-/// Builds the GitHub adapter, authenticating as the machine's GitHub App when it configures one.
+/// Builds the GitHub adapter, acting as `machine`'s identity.
 pub(crate) fn github_adapter(repo_id: &RepoId, machine: Option<&DaemonConfig>) -> Result<GitHubAdapter> {
-    let auth = resolve_github_auth(machine.and_then(|m| m.github_app.as_ref()))?;
-    Ok(GitHubAdapter::with_auth(repo_id.clone(), auth))
+    Ok(GitHubAdapter::with_auth(repo_id.clone(), github_auth(machine)?))
 }
 
 /// Chooses the classifier for a triage run from the flag, the manifest, and the machine config's `[decision]` table.
@@ -321,7 +330,8 @@ pub(crate) fn build_classifier(choice: &DecisionChoice) -> Result<Option<Box<dyn
 fn build_manifest_classifier(classifier: &ClassifierConfig) -> Result<Option<Box<dyn ClassifierBackend>>> {
     match classifier.backend {
         ClassifierBackendKind::Jev => {
-            Ok(Some(Box::new(JevAdapter::new(require_typesafe_key()?).with_model(classifier.model.clone()))))
+            let key = require_secret(Secret::TypesafeApiKey)?;
+            Ok(Some(Box::new(JevAdapter::new(key).with_model(classifier.model.clone()))))
         }
         ClassifierBackendKind::Harness => {
             let adapter = HarnessClassifierAdapter::new(
@@ -362,67 +372,6 @@ pub(crate) fn lint_fallback<'a>(
     }
 }
 
-fn require_gitlab_token() -> Result<String> {
-    for var in ["GITLAB_TOKEN", "GL_TOKEN"] {
-        if let Ok(token) = env::var(var)
-            && !token.trim().is_empty()
-        {
-            return Ok(token);
-        }
-    }
-    Err(Error::Config("GITLAB_TOKEN or GL_TOKEN must be set".to_owned()))
-}
-
-fn require_typesafe_key() -> Result<String> {
-    resolve_secret("TYPESAFE_API_KEY").ok_or_else(|| {
-        Error::Config("TYPESAFE_API_KEY must be set in the environment or the keychain (service `egregore`)".to_owned())
-    })
-}
-
-pub(crate) fn linear_identity_mode() -> LinearIdentityMode {
-    if linear_oauth_pair().is_some() {
-        return LinearIdentityMode::OAuthClientCredentials;
-    }
-    if resolve_secret("LINEAR_API_KEY").is_some() {
-        return LinearIdentityMode::PersonalApiKey;
-    }
-    LinearIdentityMode::Unconfigured
-}
-
-fn linear_oauth_pair() -> Option<(String, String)> {
-    Some((resolve_secret("LINEAR_CLIENT_ID")?, resolve_secret("LINEAR_CLIENT_SECRET")?))
-}
-
-fn require_linear_auth() -> Result<LinearAuth> {
-    // Prefer client-credentials OAuth so Linear attributes agent actions to the app rather than a personal account.
-    if let Some((id, secret)) = linear_oauth_pair() {
-        return Ok(LinearAuth::oauth(id, secret));
-    }
-    if let Some(key) = resolve_secret("LINEAR_API_KEY") {
-        return Ok(LinearAuth::ApiKey(key));
-    }
-    Err(Error::Config("LINEAR_CLIENT_ID + LINEAR_CLIENT_SECRET (or LINEAR_API_KEY) must be set".to_owned()))
-}
-
-pub(crate) fn resolve_secret(key: &str) -> Option<String> {
-    if let Some(val) = env::var(key).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
-        return Some(val);
-    }
-
-    #[cfg(target_os = "macos")]
-    let output =
-        Command::new("security").args(["find-generic-password", "-s", "egregore", "-a", key, "-w"]).output().ok()?;
-
-    #[cfg(not(target_os = "macos"))]
-    let output = Command::new("secret-tool").args(["lookup", "service", "egregore", "key", key]).output().ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-    let val = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!val.is_empty()).then_some(val)
-}
-
 pub(crate) fn digest_addresses(
     daemon_cfg: Option<&DaemonConfig>,
     to: Option<String>,
@@ -440,8 +389,15 @@ pub(crate) fn digest_addresses(
     (recipient, sender)
 }
 
+/// Returns how the digest is sent, or `None` when no Resend key or recipient is set.
 pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDelivery> {
-    let api_key = resolve_secret("RESEND_API_KEY")?;
+    let api_key = match secret(Secret::ResendApiKey) {
+        Ok(key) => key?,
+        Err(err) => {
+            drop(writeln!(io::stderr().lock(), "warning: the digest cannot be sent: {err}"));
+            return None;
+        }
+    };
     let (Some(to), from) = digest_addresses(Some(daemon_cfg), None, None) else {
         return None;
     };

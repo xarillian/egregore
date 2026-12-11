@@ -1,7 +1,8 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 //! Process and host runtime adapters: Herdr terminals and panes, Strata local model servers, git, worktrees,
-//! daemon logging, notifications, email, sleep inhibition, and secret scanning.
+//! daemon logging, notifications, email, sleep inhibition, secret scanning, and the secrets file and credential
+//! socket.
 
 pub mod betterleaks;
 pub mod daemon_log;
@@ -9,6 +10,7 @@ pub mod email;
 pub mod git;
 pub mod herdr;
 pub mod notify;
+pub mod secrets;
 pub mod sleep;
 pub mod strata;
 pub mod worktree;

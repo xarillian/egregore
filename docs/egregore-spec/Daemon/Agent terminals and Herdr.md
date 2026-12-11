@@ -15,17 +15,23 @@ The second line is the Herdr space and the tab name, such as `egregore - hndvryc
 
 ## Agent identity
 
-`hc run` does not pass the daemon's environment to the terminal it starts, so egregore sets the agent identity inside the launched command. When `[github_app]` is set, egregore wraps every agent and demiurge command in `/bin/sh -c '...; exec "$@"'`. The wrapper runs these steps before it starts the harness:
-- It creates the isolated `GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/egregore/gh` or `~/.config/egregore/gh`, and exports it.
-- It unsets `GITHUB_TOKEN`.
-- It sets `GH_TOKEN` from `egregore token`, so the token never appears in `argv`, `ps`, or `hc get --json`.
-- It points git at `egregore token --git-credential` through `GIT_CONFIG_COUNT` and clears any credential helper set before it.
-- It unsets `LINEAR_API_KEY` when `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` are set.
+`hc run` does not pass the daemon's environment to the terminal it starts, so Egregore sets the agent identity inside the launched command. It wraps every agent and demiurge command in `/bin/sh -c '...; exec "$@"'`. The steps depend on the machine's `identity`. See [[Secrets]].
+
+As the operator, the wrapper unsets every variable that can hold a secret Egregore reads, such as `GH_TOKEN`, `GITHUB_TOKEN`, and `LINEAR_API_KEY`. Agents keep the operator's own logins, such as `gh`'s login and git's credential helper.
+
+As the servitor, Egregore first writes `gh` and `glab` wrappers into `$XDG_STATE_HOME/egregore/bin` (`~/.local/state/egregore/bin` when `XDG_STATE_HOME` is unset). Each wrapper sets `GH_TOKEN` or `GITLAB_TOKEN` from `egregore token` and runs the real program. Egregore rewrites a wrapper only when its content changes, and it removes the wrapper for a program the machine lacks. The terminal's wrapper then runs these steps before it starts the harness:
+1. It unsets every variable that can hold a secret.
+2. It puts the wrapper directory first on `PATH`.
+3. It creates the isolated `GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/egregore/gh` or `~/.config/egregore/gh`, and exports it, so `gh` never reads the operator's login.
+4. It points git at `egregore token --git-credential` through `GIT_CONFIG_COUNT` and clears any credential helper set before it.
+
+No token appears in the terminal's environment, `argv`, `ps`, or `hc get --json`. Each `gh` or `glab` call gets a token that the daemon minted for that call, so an agent that runs longer than the token's hour keeps working.
 
 `exec` replaces the shell with the harness, so Herdr tracks the harness's status as before. See [[token]].
 
 ## See also
 
+- [[Secrets]]
 - [[Herdr]]
 - [[Harnesses]]
 - [[Daemon pass]]

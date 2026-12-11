@@ -28,7 +28,7 @@ mod child;
 mod mods;
 
 pub use child::ChildSpec;
-pub use egregore_harnesses::identity::{AgentIdentityConfig, GitHubAppLaunchIdentity, default_gh_config_dir};
+pub use egregore_harnesses::identity::{AgentIdentityConfig, ServitorLaunch, default_gh_config_dir};
 pub use mods::{MOD_NAME, app_home, install_mod};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -127,6 +127,12 @@ impl HerdrAdapter {
         let rested_at = terminal.activity.status_since_epoch_secs?;
         let screen = self.read_screen(&terminal.address)?;
         usage_limit_on_screen(&screen, rested_at, &self.zone)
+    }
+
+    /// Returns what terminal `id` last showed, finished terminals included, or `None` when `hc` cannot read it.
+    #[must_use]
+    pub fn last_screen(&self, id: &str) -> Option<String> {
+        self.read_screen(id)
     }
 
     /// Returns the terminal's screen, or `None` when `hc read` fails or prints something unreadable.

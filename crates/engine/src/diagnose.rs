@@ -9,8 +9,8 @@ use egregore_domain::config::{
     ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
     TrackerConfig, TrackerKind,
 };
-use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::roles::Role;
+use egregore_domain::daemon::{DaemonConfig, Identity};
 use egregore_domain::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
 use egregore_domain::environment::{
     AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice, role_skills,
@@ -20,6 +20,7 @@ use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::pickup::MISSING_PICKUP;
 use egregore_domain::ports::{CodeForge, ScanFailure};
 use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
+use egregore_domain::secrets::SecretsFile;
 use egregore_domain::strata::{Readiness, ServerAnswer, StrataModel};
 use egregore_domain::triage::classifiers::{LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers};
 
@@ -437,6 +438,34 @@ fn describe_ram(
     }
 }
 
+/// Reports the secrets file and whether a daemon serves agents' credentials, without reading any secret.
+///
+/// `file` is the parsed secrets file, `None` when there is none, or why it could not be read. `daemon_serving` is whether
+/// a daemon answers on the credential socket, or why the socket cannot be located.
+#[must_use]
+pub fn check_secrets(
+    file: std::result::Result<Option<&SecretsFile>, &str>,
+    daemon_serving: std::result::Result<bool, &str>,
+) -> DoctorFinding {
+    let daemon = match daemon_serving {
+        Ok(true) => "the daemon serves agents' credentials".to_owned(),
+        Ok(false) => "no daemon is serving credentials, so agent commands read secrets themselves".to_owned(),
+        Err(reason) => format!("the credential socket cannot be located ({reason})"),
+    };
+    match file {
+        Err(reason) => DoctorFinding::fail("secrets", reason),
+        Ok(None) => DoctorFinding::pass(
+            "secrets",
+            format!("no ~/.config/egregore/secrets.env, so secrets come from the environment and keyring; {daemon}"),
+        ),
+        Ok(Some(file)) => {
+            let named: Vec<String> =
+                file.entries().map(|(secret, source)| format!("{secret} ({})", source.kind())).collect();
+            DoctorFinding::pass("secrets", format!("secrets.env names {}; {daemon}", named.join(", ")))
+        }
+    }
+}
+
 /// Whether a required credential is available in env or system keyring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialStatus {
@@ -458,6 +487,8 @@ pub enum LinearIdentityMode {
 /// Machine-level credential signals inspected by [`check_agent_identity`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentIdentityCheck {
+    /// Who the machine configuration says agents act as.
+    pub identity: Identity,
     /// Result of validating `[github_app]` from machine config:
     /// `Ok(Some(detail))` when valid, `Ok(None)` when absent, `Err(reason)` when misconfigured.
     pub github_app: std::result::Result<Option<String>, String>,
@@ -465,16 +496,21 @@ pub struct AgentIdentityCheck {
     pub linear_auth: LinearIdentityMode,
 }
 
-/// Checks that agents do not authenticate as the repository maintainer on GitHub, GitLab, or Linear.
+/// Checks that agents act as the identity the machine configuration names.
 ///
-/// Fails when a GitHub or GitLab token resolves to the maintainer account, when `[github_app]` is invalid, or when a
-/// Linear project authenticates with a personal `LINEAR_API_KEY`, naming the fix in each case.
+/// As the operator, agents use the operator's own logins, so only a Linear project's missing `LINEAR_API_KEY` is
+/// reported. As the servitor, fails when a GitHub or GitLab token resolves to the maintainer account, when
+/// `[github_app]` is invalid, or when a Linear project authenticates with a personal `LINEAR_API_KEY`, naming the fix
+/// in each case.
 #[must_use]
 pub fn check_agent_identity(
     config: &ProjectConfig,
     forge: std::result::Result<&dyn CodeForge, &str>,
     identity: &AgentIdentityCheck,
 ) -> DoctorFinding {
+    if identity.identity == Identity::Operator {
+        return check_operator_identity(config, identity.linear_auth);
+    }
     let mut results = vec![check_forge_identity(config, forge, identity)];
     if config.tracker.kind == TrackerKind::Linear {
         results.push(check_linear_identity(identity.linear_auth));
@@ -491,6 +527,17 @@ pub fn check_agent_identity(
     } else {
         DoctorFinding::pass("agent-identity", details.join("; "))
     }
+}
+
+fn check_operator_identity(config: &ProjectConfig, linear: LinearIdentityMode) -> DoctorFinding {
+    const OPERATOR: &str = "agents act as you (identity = \"operator\" in ~/.config/egregore/config.toml)";
+    if config.tracker.kind == TrackerKind::Linear && linear != LinearIdentityMode::PersonalApiKey {
+        return DoctorFinding::skip(
+            "agent-identity",
+            format!("{OPERATOR}, but LINEAR_API_KEY is not set, so Linear cannot be reached"),
+        );
+    }
+    DoctorFinding::pass("agent-identity", OPERATOR)
 }
 
 fn check_forge_identity(

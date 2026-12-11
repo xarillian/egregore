@@ -2,7 +2,7 @@
 
 mod support;
 
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueId, IssueTracker, SnagInput, SnagKind};
@@ -305,4 +305,30 @@ fn issues_filed_on_the_tracker_join_its_configured_project() {
     assert_eq!(creates.len(), 1);
     assert_eq!(creates[0]["projectId"], "proj-factory");
     assert_eq!(creates[0]["teamId"], "team-ops");
+}
+
+#[test]
+fn an_oauth_app_authenticates_with_the_token_linear_issues_it() {
+    // Setup
+    let oauth = MockServer::start(|req| match req.path.as_str() {
+        "/oauth/token" => (
+            200,
+            json!({ "access_token": "lin_oauth_app", "token_type": "Bearer", "expires_in": 2_591_999, "scope": "read write" })
+                .to_string(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("oauth mock");
+    let auth = LinearAuth::OAuthClientCredentials {
+        client_id: "client".to_owned(),
+        client_secret: "secret".to_owned(),
+        token_url: format!("{}/oauth/token", oauth.base_url),
+    };
+    let adapter = LinearAdapter::with_graphql_url(auth, format!("{}/graphql", oauth.base_url), LinearStates::default());
+
+    // Execute
+    let header = adapter.authorization_header().expect("authorizes");
+
+    // Assert
+    assert_eq!(header, "Bearer lin_oauth_app");
 }

@@ -5,6 +5,8 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
@@ -23,6 +25,7 @@ use egregore_runtime::herdr::{ChildSpec, HerdrAdapter, MOD_NAME, app_home, insta
 use egregore_runtime::strata::{StrataLauncher, StrataServer};
 use egregore_runtime::worktree::LocalWorktreeManager;
 
+use crate::credentials::{daemon_is_serving, daemon_warnings};
 use crate::projects::{ProjectScope, chosen_projects};
 use crate::wiring::{
     build_herdr_launcher, decision_model, load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger,
@@ -48,10 +51,27 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     load_runnable_projects(&daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?;
     let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
     warn_on_failure("install the Egregore mod into Herdr", app_home().and_then(|home| install_mod(&home)))?;
+    let demiurge_was_live = launcher.list_terminals()?.iter().any(is_demiurge_terminal);
     ensure_demiurge(&daemon_cfg, &launcher, &cwd, ledger_path)?;
     ensure_standby_daemon(&launcher, &cwd, config_path, ledger_path)?;
+    if let Err(err) = wait_for_daemon(&launcher) {
+        if !demiurge_was_live {
+            launcher.kill_and_remove(DEMIURGE_TERMINAL_NAME)?;
+        }
+        return Err(err);
+    }
     warn_on_failure("reopen the decision panes", restore_panes(&launcher, ledger_path))?;
+    warn_on_failure("read the daemon's startup warnings", show_daemon_warnings())?;
     show_demiurge(&launcher)
+}
+
+/// Prints what the daemon could not set up, such as a notifier with no token, here rather than only in its tab.
+fn show_daemon_warnings() -> Result<()> {
+    let mut stderr = io::stderr().lock();
+    for warning in daemon_warnings()? {
+        writeln!(stderr, "warning: {warning}")?;
+    }
+    Ok(())
 }
 
 /// Reopens whichever of the decisions, approvals, and spec review panes is missing beside the demiurge, so running
@@ -150,6 +170,48 @@ fn ensure_standby_daemon(
         argv.extend(["--ledger".to_owned(), ledger.display().to_string()]);
     }
     launcher.start_child(&ChildSpec { name: DAEMON_TERMINAL_NAME, parent: DEMIURGE_TERMINAL_NAME, cwd, argv: &argv })
+}
+
+/// How long `egregore` waits for the daemon to be ready, which may include a person unlocking a password manager.
+const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long before `egregore` says what it is waiting for.
+const DAEMON_READY_HINT_AFTER: Duration = Duration::from_secs(3);
+
+/// Waits until the daemon serves credentials, which it does only once it holds every secret and has connected every
+/// project, so a missing token stops `egregore` here instead of closing the daemon's tab.
+fn wait_for_daemon(launcher: &HerdrAdapter) -> Result<()> {
+    let started = Instant::now();
+    let mut hinted = false;
+    loop {
+        if daemon_is_serving()? {
+            return Ok(());
+        }
+        if !launcher.list_terminals()?.iter().any(is_daemon_terminal) {
+            return Err(daemon_stopped(launcher));
+        }
+        if !hinted && started.elapsed() >= DAEMON_READY_HINT_AFTER {
+            writeln!(
+                io::stderr().lock(),
+                "Waiting for {DAEMON_TERMINAL_NAME} to read its secrets. If a password manager asks, answer it in the \
+                 {DAEMON_TERMINAL_NAME} tab."
+            )?;
+            hinted = true;
+        }
+        if started.elapsed() >= DAEMON_READY_TIMEOUT {
+            return Err(Error::Config(format!(
+                "{DAEMON_TERMINAL_NAME} was not ready after {} seconds; see its tab",
+                DAEMON_READY_TIMEOUT.as_secs()
+            )));
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Returns the error a daemon that exited before it was ready printed, as its tab last showed it.
+fn daemon_stopped(launcher: &HerdrAdapter) -> Error {
+    let shown = launcher.last_screen(DAEMON_TERMINAL_NAME).unwrap_or_default();
+    let last_error = shown.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no output");
+    Error::Config(format!("{DAEMON_TERMINAL_NAME} stopped before it was ready: {last_error}"))
 }
 
 fn is_daemon_terminal(terminal: &TerminalInfo) -> bool {

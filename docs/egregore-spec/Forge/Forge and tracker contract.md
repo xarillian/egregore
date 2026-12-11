@@ -6,7 +6,7 @@ tags: [egregore/forge]
 
 Egregore reads forge and tracker state directly: GitHub or GitLab for code, and GitHub, GitLab, or Linear for issues.
 
-Every command that calls GitHub uses the `egregore-servitor` App token when the machine configuration has `[github_app]` (see [[token]]). Without it, a command takes its token from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token --hostname github.com`, and runs `gh` at most once per process. GitHub Actions workflows have no `[github_app]` and use the workflow's `GITHUB_TOKEN`.
+Every command that calls GitHub acts as the machine's `identity` (see [[Secrets]]). As the servitor, it uses the `egregore-servitor` App token from `[github_app]` (see [[token]]). As the operator, it takes the token from `GH_TOKEN`, then `GITHUB_TOKEN`, then the secrets file or keyring, then `gh auth token --hostname github.com`, and runs `gh` at most once per process. GitHub Actions workflows have no `[github_app]` and use the workflow's `GITHUB_TOKEN`.
 
 ## Agent identity
 
@@ -18,7 +18,7 @@ Agents, whether the daemon launched them or the maintainer started them, write t
 | GitLab | A project access token on Premium or self-managed GitLab, or a second user with the Developer role on GitLab.com Free | `GITLAB_TOKEN` |
 | Linear | An OAuth app through client credentials. Linear records the changes as made by the app | `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` |
 
-Linear client-credentials tokens last 30 days and come with no refresh token. The Linear adapter caches the token in `$XDG_CACHE_HOME/egregore/linear-app-token.json` and fetches a new one when Linear answers HTTP 401. `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` take precedence over `LINEAR_API_KEY`. The `agent-identity` check in `egregore diagnose` fails when a Linear project still uses `LINEAR_API_KEY`.
+Linear client-credentials tokens last 30 days and come with no refresh token. The Linear adapter caches the token in `$XDG_CACHE_HOME/egregore/linear-app-token.json` and fetches a new one when Linear answers HTTP 401. As the servitor, Egregore uses `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET`. As the operator, it uses `LINEAR_API_KEY`. On a servitor machine, the `agent-identity` check in `egregore diagnose` fails when a Linear project still uses `LINEAR_API_KEY`.
 
 ## Workflow runs
 

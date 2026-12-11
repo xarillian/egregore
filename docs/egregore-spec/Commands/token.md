@@ -1,12 +1,28 @@
 ---
-summary: Prints a GitHub App installation token for the agent identity, or answers git as a credential helper.
+summary: Prints the GitHub, Linear, or GitLab credential for this machine's agent identity, or answers git as a credential helper.
 tags: [egregore/commands]
 ---
 # token
 
-Usage: `egregore token [--config <path>]` and `egregore token --git-credential [get|store|erase] [--config <path>]`
+Usage:
+- `egregore token [github|linear|gitlab] [--mcp-headers] [--config <path>]`
+- `egregore token --git-credential [get|store|erase] [--config <path>]`
 
-Agents write to GitHub as the `egregore-servitor` GitHub App, not as the maintainer. The App's settings live in the `[github_app]` table of the machine configuration, `~/.config/egregore/config.toml`:
+`egregore token` prints the credential that agents on this machine act with. The credential belongs to the identity that `identity` names in `~/.config/egregore/config.toml`. See [[Secrets]]. The credential defaults to `github`.
+
+When a daemon is running, `egregore token` asks it over the credential socket, so the command reads no secret itself. Without a daemon, the command reads the secrets it needs from the environment, the secrets file, or the keyring.
+
+| Credential | As the operator | As the servitor |
+|---|---|---|
+| `github` | `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` | An installation token for the GitHub App in `[github_app]` |
+| `linear` | `LINEAR_API_KEY` | `Bearer` and an OAuth app token from `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` |
+| `gitlab` | `GITLAB_TOKEN` | `GITLAB_TOKEN` |
+
+The `linear` credential is a complete `Authorization` header value. `--mcp-headers` prints the credential as the JSON object that an MCP client's `headersHelper` reads, such as `{"Authorization": "Bearer ..."}`. For `github` and `gitlab`, the value is `Bearer` and the token.
+
+## GitHub App tokens
+
+The App's settings live in the `[github_app]` table of the machine configuration:
 
 ```toml
 [github_app]
@@ -15,23 +31,23 @@ installation_id = 190686069
 private_key_path = "~/.config/egregore/egregore-servitor.2026-12-08.private-key.pem"
 ```
 
-`egregore token` prints an installation token for the App. It signs an RS256 JWT with the private key, which may be a PKCS#1 or a PKCS#8 PEM file, and exchanges the JWT at `POST /app/installations/<installation_id>/access_tokens`. Installation tokens last one hour. Egregore caches the token in memory and in `$XDG_CACHE_HOME/egregore/github-app-token.json` (`~/.cache/egregore/github-app-token.json` when `XDG_CACHE_HOME` is unset), written with mode 600. It reuses the cached token until five minutes before the token expires, then mints a new one. When GitHub answers a call with HTTP 401, egregore drops the cached token, mints a new one, and retries the call once.
+Egregore signs an RS256 JWT with the private key, which may be a PKCS#1 or a PKCS#8 PEM file. It exchanges the JWT at `POST /app/installations/<installation_id>/access_tokens`. Installation tokens last one hour. Egregore caches the token in memory and in `$XDG_CACHE_HOME/egregore/github-app-token.json` (`~/.cache/egregore/github-app-token.json` when `XDG_CACHE_HOME` is unset), written with mode 600. It reuses the cached token until five minutes before the token expires, then mints a new one. When GitHub answers a call with HTTP 401, Egregore drops the cached token, mints a new one, and retries the call once.
 
-`egregore token --git-credential` speaks the git credential-helper protocol. On `get` for `host=github.com`, it prints `username=x-access-token` and the installation token as the password. It prints nothing for other hosts, and `store` and `erase` do nothing. An agent that runs longer than an hour can still push, because git asks the helper for a fresh token on each push.
+## Git credential helper
 
-Inside an agent Egregore launched, the [[Secret guard]] refuses `egregore token` unless it is the whole value of a variable assignment prefixing a command, such as `GH_TOKEN="$(egregore token)" gh pr edit 12 --body-file body.md`. The token then reaches that command's environment and never the agent's view or text it sends. Git runs `--git-credential` itself, outside the agent's tool calls, so the guard does not see it.
+`egregore token --git-credential` speaks the git credential-helper protocol. On `get` for `host=github.com`, it prints `username=x-access-token` and the GitHub credential as the password. It prints nothing for other hosts, and `store` and `erase` do nothing. Git asks the helper on each push, so an agent that runs longer than an hour still pushes with a fresh token.
 
-## Interactive sessions
+## In agent terminals
 
-An interactive agent session moves onto the App identity the same way a launched agent does. The maintainer installs a `gh` wrapper that sets three things before it runs the real `gh`:
-- `GH_CONFIG_DIR=~/.config/egregore/gh`, an empty directory, so `gh` never reads the maintainer's `~/.config/gh` or the OS keyring. Without `GH_TOKEN`, `gh` then fails instead of falling back to the maintainer's login.
-- `GH_TOKEN=$(egregore token)`.
-- The git credential helper `!egregore token --git-credential`.
+Agents act as the servitor through wrappers, not through a token in their environment. A servitor terminal finds `gh` and `glab` wrappers first on its `PATH`. Each wrapper runs `egregore token` on every call and passes the token to the real program in its environment. See [[Agent terminals and Herdr]].
 
-The maintainer signs off pull requests only in the GitHub web UI or the mobile app. See [[Forge and tracker contract]] for the identity on each tracker.
+Inside an agent that Egregore launched, the [[Secret guard]] refuses `egregore token` unless it is the whole value of a variable assignment that prefixes a command, such as `GH_TOKEN="$(egregore token)" gh pr edit 12 --body-file body.md`. The token then reaches that command's environment and never the agent's view or the text it sends. Git runs `--git-credential` itself, outside the agent's tool calls, so the guard does not see it.
+
+The operator signs off pull requests only in the GitHub web UI or the mobile app. See [[Forge and tracker contract]] for the identity on each tracker.
 
 ## See also
 
+- [[Secrets]]
 - [[Forge and tracker contract]]
 - [[Agent terminals and Herdr]]
 - [[Secret guard]]

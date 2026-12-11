@@ -150,7 +150,8 @@ fn linear_filing(team_key: &str, project: Option<&str>) -> SnagFiling {
     let destination = linear_destination(team_key, project);
     let tracker =
         TrackerConfig { kind: TrackerKind::Linear, team_key: Some(team_key.to_owned()), ..TrackerConfig::default() };
-    let adapter = linear_adapter(&tracker)
+    let machine = load_optional_daemon_config(None).ok().flatten();
+    let adapter = linear_adapter(&tracker, machine.as_ref())
         .map(|adapter| -> Box<dyn IssueTracker> { Box::new(adapter.with_project(project.map(str::to_owned))) });
     SnagFiling::reach(destination, adapter)
 }

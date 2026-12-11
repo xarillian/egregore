@@ -24,6 +24,11 @@ fn credential_command(command: &Command) -> Option<&'static str> {
             Some("gh auth status --show-token")
         }
         ("git", [_, "credential", "fill", ..]) => Some("git credential fill"),
+        ("secret-tool", [_, "lookup", ..]) => Some("secret-tool lookup"),
+        ("op", [_, "read", ..]) => Some("op read"),
+        ("op", [_, "inject", ..]) => Some("op inject"),
+        ("bw", [_, "get", ..]) => Some("bw get"),
+        ("bw", [_, "unlock", ..]) => Some("bw unlock"),
         ("security", [_, "find-internet-password", rest @ ..])
             if rest.iter().any(|arg| is_short_cluster_with(arg, 'w')) =>
         {
@@ -113,29 +118,93 @@ mod tests {
 
     #[test]
     fn a_credential_command_is_allowed_as_the_whole_value_of_a_prefix_assignment() {
-        assert_eq!(exposed("GH_TOKEN=\"$(egregore token)\" gh pr edit 3 --body-file b.md"), None);
-        assert_eq!(exposed("GH_TOKEN=$(egregore token) gh pr edit 3 --body-file b.md"), None);
-        assert_eq!(exposed("GH_TOKEN=`gh auth token` gh pr view 3"), None);
+        // Setup
+        let commands = [
+            "GH_TOKEN=\"$(egregore token)\" gh pr edit 3 --body-file b.md",
+            "GH_TOKEN=$(egregore token) gh pr edit 3 --body-file b.md",
+            "GH_TOKEN=`gh auth token` gh pr view 3",
+        ];
+
+        // Execute
+        let found = commands.map(exposed);
+
+        // Assert
+        assert_eq!(found, [None, None, None]);
     }
 
     #[test]
     fn a_credential_command_anywhere_else_is_exposed() {
-        assert_eq!(exposed("egregore token"), Some("egregore token"));
-        assert_eq!(exposed("/usr/local/bin/egregore token"), Some("egregore token"));
-        assert_eq!(exposed("echo \"$(gh auth token)\""), Some("gh auth token"));
-        assert_eq!(exposed("TOKEN=$(egregore token); gh pr view 3"), Some("egregore token"));
-        assert_eq!(exposed("GH_TOKEN=\"x$(egregore token)\" gh pr view 3"), Some("egregore token"));
-        assert_eq!(exposed("GH_TOKEN=\"$(egregore token)\""), Some("egregore token"));
-        assert_eq!(exposed("security find-generic-password -s svc -w"), Some("security find-generic-password -w"));
-        assert_eq!(exposed("sh -c 'egregore token'"), Some("egregore token"));
-        assert_eq!(exposed("cat <<EOF\n$(egregore token)\nEOF\n"), Some("egregore token"));
+        // Setup
+        let commands = [
+            "egregore token",
+            "/usr/local/bin/egregore token",
+            "echo \"$(gh auth token)\"",
+            "TOKEN=$(egregore token); gh pr view 3",
+            "GH_TOKEN=\"x$(egregore token)\" gh pr view 3",
+            "GH_TOKEN=\"$(egregore token)\"",
+            "security find-generic-password -s svc -w",
+            "sh -c 'egregore token'",
+            "cat <<EOF\n$(egregore token)\nEOF\n",
+        ];
+
+        // Execute
+        let found = commands.map(exposed);
+
+        // Assert
+        assert_eq!(
+            found,
+            [
+                Some("egregore token"),
+                Some("egregore token"),
+                Some("gh auth token"),
+                Some("egregore token"),
+                Some("egregore token"),
+                Some("egregore token"),
+                Some("security find-generic-password -w"),
+                Some("egregore token"),
+                Some("egregore token"),
+            ]
+        );
+    }
+
+    #[test]
+    fn reading_the_keyring_or_a_password_manager_is_a_credential_command() {
+        // Setup
+        let commands = [
+            "secret-tool lookup service egregore key GH_TOKEN",
+            "op read op://Private/Linear/credential",
+            "op inject -i template.env",
+            "bw get password github",
+            "bw unlock --raw",
+            "GH_TOKEN=\"$(secret-tool lookup service egregore key GH_TOKEN)\" gh pr view 3",
+        ];
+
+        // Execute
+        let found = commands.map(exposed);
+
+        // Assert
+        assert_eq!(
+            found,
+            [Some("secret-tool lookup"), Some("op read"), Some("op inject"), Some("bw get"), Some("bw unlock"), None]
+        );
     }
 
     #[test]
     fn a_command_that_prints_no_credential_is_not_exposed() {
-        assert_eq!(exposed("security find-generic-password -s svc"), None);
-        assert_eq!(exposed("egregore status"), None);
-        assert_eq!(exposed("gh auth status"), None);
-        assert_eq!(exposed("echo 'egregore token'"), None);
+        // Setup
+        let commands = [
+            "security find-generic-password -s svc",
+            "egregore status",
+            "gh auth status",
+            "echo 'egregore token'",
+            "op whoami",
+            "bw status",
+        ];
+
+        // Execute
+        let found = commands.map(exposed);
+
+        // Assert
+        assert_eq!(found, [None, None, None, None, None, None]);
     }
 }

@@ -9,9 +9,13 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 
+use egregore_domain::config::ClassifierBackendKind;
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::decision::{DecisionChoice, choose_decision_model};
 use egregore_domain::demiurge::DAEMON_TERMINAL_NAME;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{DaemonPollingState, DecisionReplyReader, HarnessLauncher as _, LedgerStore as _};
+use egregore_domain::secrets::Secret;
 use egregore_engine::daemon::{
     DaemonDeps, LoopOptions, PassContext, ProjectHandle, run_loop_with_context, run_once_with_context,
 };
@@ -22,10 +26,11 @@ use egregore_runtime::sleep::SystemSleepInhibitor;
 use egregore_runtime::strata::{StrataLauncher, StrataServer};
 use egregore_runtime::worktree::LocalWorktreeManager;
 
+use crate::credentials::{hold_secrets, missing_secret, secret, serve_credentials};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::wiring::{
-    OwnedProject, build_herdr_launcher, connect_projects, decision_model, digest_delivery, load_daemon_config,
-    load_runnable_projects, now_epoch_secs, open_ledger, resolve_secret,
+    LoadedProject, OwnedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses,
+    digest_delivery, load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger,
 };
 
 #[derive(Subcommand)]
@@ -152,7 +157,21 @@ fn run_foreground(
     ledger_path: Option<&Path>,
 ) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
-    let owned = connect_projects(load_runnable_projects(&daemon_cfg, scope)?, &daemon_cfg)?;
+    let mut warnings = hold_secrets()?;
+    let loaded = load_runnable_projects(&daemon_cfg, scope)?;
+    warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
+    let owned = connect_projects(loaded, &daemon_cfg)?;
+    for warning in &warnings {
+        writeln!(io::stderr().lock(), "warning: {warning}")?;
+    }
+    // Serve only once every project has connected, so `egregore` reads a live socket as a daemon that is ready.
+    let _serving = match serve_credentials(Some(&daemon_cfg), &warnings) {
+        Ok(serving) => Some(serving),
+        Err(err) => {
+            writeln!(io::stderr().lock(), "warning: agents cannot ask this daemon for credentials: {err}")?;
+            None
+        }
+    };
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
@@ -160,11 +179,13 @@ fn run_foreground(
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
-    let discord_reader = daemon_cfg
-        .notify
-        .as_ref()
-        .and_then(|n| n.discord.as_ref())
-        .and_then(|d| resolve_secret("DISCORD_BOT_TOKEN").map(|tok| DiscordNotifier::new(tok, d.user_id.clone())));
+    let discord_reader = match daemon_cfg.notify.as_ref().and_then(|n| n.discord.as_ref()) {
+        // A failed lookup is already among the startup warnings.
+        Some(discord) => {
+            secret(Secret::DiscordBotToken).ok().flatten().map(|tok| DiscordNotifier::new(tok, discord.user_id.clone()))
+        }
+        None => None,
+    };
     let reply_reader: Option<&dyn DecisionReplyReader> = match &discord_reader {
         Some(d) => Some(d),
         None => None,
@@ -211,4 +232,128 @@ fn run_foreground(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns a warning for each secret a configured feature needs but cannot get, naming what goes without it. These
+/// secrets are optional. The daemon runs without them, so the operator sets only the ones their machine uses.
+fn unset_optional_secrets(
+    daemon_cfg: &DaemonConfig,
+    projects: &[LoadedProject],
+    look_up: impl Fn(Secret) -> Result<Option<String>>,
+) -> Vec<String> {
+    let mut wanted: Vec<(Secret, String)> = Vec::new();
+    if daemon_cfg.notify.as_ref().is_some_and(|notify| notify.discord.is_some()) {
+        wanted.push((Secret::DiscordBotToken, "[notify.discord] is set, but no decision reaches Discord".to_owned()));
+    }
+    if daemon_cfg.digest.enabled && digest_addresses(Some(daemon_cfg), None, None).0.is_some() {
+        wanted.push((Secret::ResendApiKey, "[digest] has a recipient, but no digest is emailed".to_owned()));
+    }
+    for project in projects.iter().filter(|project| triages_with_jev(daemon_cfg, project)) {
+        wanted.push((Secret::TypesafeApiKey, format!("{} triages with Jev, which will fail", project.repo)));
+    }
+    wanted
+        .into_iter()
+        .filter_map(|(wanted, without)| match look_up(wanted) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(format!("{without}: {}", missing_secret(wanted))),
+            Err(err) => Some(format!("{without}: {err}")),
+        })
+        .collect()
+}
+
+fn triages_with_jev(daemon_cfg: &DaemonConfig, project: &LoadedProject) -> bool {
+    let choice = choose_decision_model(None, &project.config.classifier, daemon_cfg.decision.as_ref());
+    matches!(choice, Ok(DecisionChoice::Classifier(classifier)) if classifier.backend == ClassifierBackendKind::Jev)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_domain::config::ProjectConfig;
+    use egregore_domain::daemon::DaemonConfig;
+    use egregore_domain::error::{Error, Result};
+    use egregore_domain::ports::RepoId;
+    use egregore_domain::secrets::Secret;
+
+    use super::unset_optional_secrets;
+    use crate::wiring::LoadedProject;
+
+    fn machine(toml: &str) -> DaemonConfig {
+        DaemonConfig::parse(toml).expect("machine config parses")
+    }
+
+    fn project(manifest: &str) -> LoadedProject {
+        LoadedProject {
+            repo: RepoId::parse("acme/widgets").expect("repo"),
+            path: PathBuf::from("/tmp/widgets"),
+            config: ProjectConfig::parse(&format!("default_branch = \"main\"\n{manifest}")).expect("manifest parses"),
+        }
+    }
+
+    fn only(held: &'static [Secret]) -> impl Fn(Secret) -> Result<Option<String>> {
+        move |secret| Ok(held.contains(&secret).then(|| "value".to_owned()))
+    }
+
+    #[test]
+    fn a_feature_the_machine_does_not_use_needs_no_secret() {
+        // Setup
+        let cfg = machine("");
+        let projects = [project("\n[classifier]\nbackend = \"harness\"\n")];
+
+        // Execute
+        let warnings = unset_optional_secrets(&cfg, &projects, only(&[]));
+
+        // Assert
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn each_configured_feature_without_its_secret_is_named_in_one_warning() {
+        // Setup
+        let cfg = machine("[notify.discord]\nuser_id = \"1\"\n\n[digest]\nto = \"me@example.com\"\n");
+        let projects = [project("")];
+
+        // Execute
+        let warnings = unset_optional_secrets(&cfg, &projects, only(&[Secret::ResendApiKey]));
+
+        // Assert
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0]
+                .starts_with("[notify.discord] is set, but no decision reaches Discord: DISCORD_BOT_TOKEN is not set"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1].starts_with("acme/widgets triages with Jev, which will fail: TYPESAFE_API_KEY is not set"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_digest_that_is_turned_off_needs_no_resend_key() {
+        // Setup
+        let cfg = machine("[digest]\nenabled = false\nto = \"me@example.com\"\n");
+
+        // Execute
+        let warnings = unset_optional_secrets(&cfg, &[], only(&[]));
+
+        // Assert
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_secret_that_cannot_be_read_is_a_warning_too() {
+        // Setup
+        let cfg = machine("[notify.discord]\nuser_id = \"1\"\n");
+
+        // Execute
+        let warnings = unset_optional_secrets(&cfg, &[], |_| Err(Error::Config("the keyring is locked".to_owned())));
+
+        // Assert
+        assert_eq!(
+            warnings,
+            ["[notify.discord] is set, but no decision reaches Discord: Configuration error: the keyring is locked"]
+        );
+    }
 }

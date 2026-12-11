@@ -31,7 +31,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub enum LinearAuth {
     ApiKey(String),
-    OAuthClientCredentials { client_id: String, client_secret: String, token_url: String },
+    /// A ready `Authorization` header value, such as the one the egregore daemon hands agents.
+    Header(String),
+    OAuthClientCredentials {
+        client_id: String,
+        client_secret: String,
+        token_url: String,
+    },
 }
 
 impl LinearAuth {
@@ -50,6 +56,7 @@ impl fmt::Debug for LinearAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ApiKey(_) => f.write_str("ApiKey([REDACTED])"),
+            Self::Header(_) => f.write_str("Header([REDACTED])"),
             Self::OAuthClientCredentials { client_id, token_url, .. } => f
                 .debug_struct("OAuthClientCredentials")
                 .field("client_id", client_id)
@@ -194,9 +201,15 @@ impl LinearAdapter {
         }
     }
 
-    fn authorization_header(&self) -> Result<String> {
+    /// Returns the `Authorization` header value this adapter sends, minting an app token first when it authenticates as
+    /// an OAuth app and holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when minting the app token fails.
+    pub fn authorization_header(&self) -> Result<String> {
         match &self.auth {
-            LinearAuth::ApiKey(key) => Ok(key.clone()),
+            LinearAuth::ApiKey(key) | LinearAuth::Header(key) => Ok(key.clone()),
             LinearAuth::OAuthClientCredentials { client_id, client_secret, token_url } => {
                 let mut guard = self
                     .cached_oauth_token

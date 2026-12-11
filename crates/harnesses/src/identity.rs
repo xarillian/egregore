@@ -1,76 +1,92 @@
-//! Credential isolation and GitHub App token helper configuration for spawned agent terminals.
+//! What a spawned agent or demiurge terminal starts with: no secret in its environment, and, when agents act as the
+//! servitor, a `gh`, `glab`, and `git` that ask egregore for a token on every call and never reach the operator's
+//! own logins.
 
+use std::env;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egregore_domain::error::Result;
+use egregore_domain::secrets::Secret;
 
+use crate::tool_wrappers;
 use crate::{shell_quote, xdg_path};
 
-/// Preflight check run before spawning an agent with GitHub App identity, so broken keys fail fast in the daemon.
+/// Check run before spawning a servitor terminal, so a broken App key fails in the daemon and not in the agent.
 pub type IdentityPreflight = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 
-/// Credentials and environment isolation applied to spawned agent and demiurge terminals.
+/// Who a spawned terminal's tools act as.
 #[derive(Debug, Clone, Default)]
-pub struct AgentIdentityConfig {
-    /// GitHub App token and isolated `gh` directory used when `[github_app]` is configured.
-    pub github_app: Option<GitHubAppLaunchIdentity>,
-    /// Unsets `LINEAR_API_KEY` inside spawned terminals so Linear commands authenticate with OAuth client credentials.
-    pub linear_oauth: bool,
+pub enum AgentIdentityConfig {
+    /// Starts the harness exactly as given, for tests.
+    #[default]
+    Untouched,
+    /// The operator's own `gh`, `glab`, and `git` logins, with every secret variable removed from the terminal.
+    Operator,
+    /// Egregore's accounts, reached through the tool wrappers and the git credential helper.
+    Servitor(ServitorLaunch),
 }
 
 impl AgentIdentityConfig {
-    /// Returns whether any environment wrapper is required before launching a harness.
-    #[must_use]
-    pub const fn needs_wrapper(&self) -> bool {
-        self.github_app.is_some() || self.linear_oauth
-    }
-
-    /// Runs any configured preflight check (such as minting a GitHub App token) before spawning a terminal.
+    /// Runs the servitor's preflight check, if any, before a terminal is spawned.
     ///
     /// # Errors
     ///
-    /// Returns the preflight error if token minting fails.
+    /// Returns the preflight's error, such as a GitHub App key that cannot mint a token.
     pub fn preflight(&self) -> Result<()> {
-        if let Some(gh) = &self.github_app
-            && let Some(check) = &gh.preflight
-        {
+        if let Self::Servitor(ServitorLaunch { preflight: Some(check), .. }) = self {
             check()?;
         }
         Ok(())
     }
 }
 
-/// GitHub App launch isolation injected into spawned agent terminals.
-pub struct GitHubAppLaunchIdentity {
-    /// Isolated `GH_CONFIG_DIR` directory, such as `~/.config/egregore/gh`.
-    pub gh_config_dir: PathBuf,
-    /// Path to the `egregore` executable invoked for `token` and `token --git-credential`.
+/// How a servitor terminal reaches its credentials.
+pub struct ServitorLaunch {
+    /// The `egregore` executable the tools ask for tokens.
     pub egregore_bin: PathBuf,
-    /// Optional explicit config path forwarded to `egregore token --config <path>`.
+    /// The machine configuration passed on to `egregore token --config`, when not the default.
     pub config_path: Option<PathBuf>,
-    /// Optional preflight check verified before spawning so broken keys fail fast in the daemon.
+    /// Where the `gh` and `glab` wrappers are written, put first on the terminal's `PATH`.
+    pub tool_dir: PathBuf,
+    /// An empty `GH_CONFIG_DIR`, so `gh` never falls back to the operator's login.
+    pub gh_config_dir: PathBuf,
+    /// Check run before each spawn.
     pub preflight: Option<IdentityPreflight>,
 }
 
-impl Clone for GitHubAppLaunchIdentity {
+impl ServitorLaunch {
+    /// Returns the shell command that prints `credential`'s token, as the tool wrappers run it.
+    #[must_use]
+    pub fn token_command(&self, credential: &str) -> String {
+        let bin = shell_quote(&self.egregore_bin.display().to_string());
+        match &self.config_path {
+            Some(cfg) => format!("{bin} token --config {} {credential}", shell_quote(&cfg.display().to_string())),
+            None => format!("{bin} token {credential}"),
+        }
+    }
+}
+
+impl Clone for ServitorLaunch {
     fn clone(&self) -> Self {
         Self {
-            gh_config_dir: self.gh_config_dir.clone(),
             egregore_bin: self.egregore_bin.clone(),
             config_path: self.config_path.clone(),
+            tool_dir: self.tool_dir.clone(),
+            gh_config_dir: self.gh_config_dir.clone(),
             preflight: self.preflight.as_ref().map(Arc::clone),
         }
     }
 }
 
-impl fmt::Debug for GitHubAppLaunchIdentity {
+impl fmt::Debug for ServitorLaunch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GitHubAppLaunchIdentity")
-            .field("gh_config_dir", &self.gh_config_dir)
+        f.debug_struct("ServitorLaunch")
             .field("egregore_bin", &self.egregore_bin)
             .field("config_path", &self.config_path)
+            .field("tool_dir", &self.tool_dir)
+            .field("gh_config_dir", &self.gh_config_dir)
             .field("has_preflight", &self.preflight.is_some())
             .finish()
     }
@@ -85,6 +101,15 @@ pub fn default_gh_config_dir() -> Result<PathBuf> {
     xdg_path("XDG_CONFIG_HOME", &[".config"], "gh", "the isolated gh config directory")
 }
 
+/// Returns the default tool wrapper directory (`$XDG_STATE_HOME/egregore/bin`, fallback `~/.local/state/egregore/bin`).
+///
+/// # Errors
+///
+/// Returns [`egregore_domain::error::Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
+pub fn default_tool_dir() -> Result<PathBuf> {
+    xdg_path("XDG_STATE_HOME", &[".local", "state"], "bin", "agent tool wrappers")
+}
+
 /// Returns the `credential.helper` value pointing git at `<egregore_bin> token --git-credential`.
 #[must_use]
 pub fn egregore_credential_helper(egregore_bin: &Path, config_path: Option<&Path>) -> String {
@@ -95,48 +120,44 @@ pub fn egregore_credential_helper(egregore_bin: &Path, config_path: Option<&Path
     }
 }
 
-/// Wraps `inner` in `/bin/sh -c '... exec "$@"'` so credentials and isolation survive `hc run`'s daemon spawn without
-/// placing secret tokens into process `argv`.
-#[must_use]
-pub fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityConfig) -> Vec<String> {
-    if !identity.needs_wrapper() {
-        return inner;
-    }
-    let mut lines: Vec<String> = Vec::new();
-    if let Some(gh) = &identity.github_app {
-        let gh_dir = shell_quote(&gh.gh_config_dir.display().to_string());
-        let token_cmd = match &gh.config_path {
-            Some(cfg) => {
-                format!(
-                    "{} token --config {}",
-                    shell_quote(&gh.egregore_bin.display().to_string()),
-                    shell_quote(&cfg.display().to_string())
-                )
-            }
-            None => format!("{} token", shell_quote(&gh.egregore_bin.display().to_string())),
-        };
-        let helper = shell_quote(&egregore_credential_helper(&gh.egregore_bin, gh.config_path.as_deref()));
-        lines.push(format!("mkdir -p {gh_dir} || exit 1"));
-        lines.push(format!("export GH_CONFIG_DIR={gh_dir}"));
-        lines.push("unset GITHUB_TOKEN".to_owned());
-        lines.push(format!("GH_TOKEN=\"$({token_cmd})\" || exit 1"));
-        lines.push("export GH_TOKEN".to_owned());
-        lines.push("export GIT_CONFIG_COUNT=2".to_owned());
-        lines.push("export GIT_CONFIG_KEY_0=credential.helper".to_owned());
-        lines.push("export GIT_CONFIG_VALUE_0=".to_owned());
-        lines.push("export GIT_CONFIG_KEY_1=credential.helper".to_owned());
-        lines.push(format!("export GIT_CONFIG_VALUE_1={helper}"));
-    }
-    if identity.linear_oauth {
-        lines.push("unset LINEAR_API_KEY".to_owned());
-    }
-    lines.push("exec \"$@\"".to_owned());
-    let script = lines.join("; ");
+/// Wraps `inner` in `/bin/sh -c '... exec "$@"'` that sets up the terminal for `identity`, never putting a token in
+/// `argv`, where `hc get` would show it to every terminal.
+///
+/// # Errors
+///
+/// Returns an error when the servitor's tool wrappers cannot be written.
+pub fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityConfig) -> Result<Vec<String>> {
+    let lines = match identity {
+        AgentIdentityConfig::Untouched => return Ok(inner),
+        AgentIdentityConfig::Operator => vec![unset_secret_variables()],
+        AgentIdentityConfig::Servitor(servitor) => servitor_lines(servitor)?,
+    };
+    let script = lines.into_iter().chain(["exec \"$@\"".to_owned()]).collect::<Vec<_>>().join("; ");
     let mut wrapped = Vec::with_capacity(inner.len() + 4);
-    wrapped.push("/bin/sh".to_owned());
-    wrapped.push("-c".to_owned());
-    wrapped.push(script);
-    wrapped.push("_".to_owned());
+    wrapped.extend(["/bin/sh".to_owned(), "-c".to_owned(), script, "_".to_owned()]);
     wrapped.extend(inner);
-    wrapped
+    Ok(wrapped)
+}
+
+fn unset_secret_variables() -> String {
+    let names: Vec<&str> = Secret::variable_names().collect();
+    format!("unset {}", names.join(" "))
+}
+
+fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
+    tool_wrappers::install(servitor, env::var_os("PATH").as_deref())?;
+    let gh_dir = shell_quote(&servitor.gh_config_dir.display().to_string());
+    let tool_dir = shell_quote(&servitor.tool_dir.display().to_string());
+    let helper = shell_quote(&egregore_credential_helper(&servitor.egregore_bin, servitor.config_path.as_deref()));
+    Ok(vec![
+        unset_secret_variables(),
+        format!("export PATH={tool_dir}:\"$PATH\""),
+        format!("mkdir -p {gh_dir} || exit 1"),
+        format!("export GH_CONFIG_DIR={gh_dir}"),
+        "export GIT_CONFIG_COUNT=2".to_owned(),
+        "export GIT_CONFIG_KEY_0=credential.helper".to_owned(),
+        "export GIT_CONFIG_VALUE_0=".to_owned(),
+        "export GIT_CONFIG_KEY_1=credential.helper".to_owned(),
+        format!("export GIT_CONFIG_VALUE_1={helper}"),
+    ])
 }

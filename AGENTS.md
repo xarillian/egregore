@@ -9,8 +9,8 @@ Read [the specification](docs/egregore-spec/Egregore.md), an Obsidian vault with
 - `crates/forge` implements `IssueTracker` and `CodeForge` for GitHub, GitLab, and Linear.
 - `crates/ledger` implements `LedgerStore` on SQLite, including daemon polling state, runs, triage, decisions, and snags.
 - `crates/classify` implements `ClassifierBackend` and `DecisionModel` for Jev, `chorus-decide`, and CLI harness voting.
-- `crates/harnesses` manages agent environment preparation, hook templates, usage-limit parsing, and launch command construction for Claude Code, Antigravity, and Pi.
-- `crates/runtime` implements local system adapters: Herdr (`hc`) terminal launching and decision panes, Strata server integration, git and worktree management, daemon logging, notifications, sleep inhibition, and secret scanning.
+- `crates/harnesses` manages agent environment preparation, agent identity and the servitor's `gh` and `glab` wrappers, hook templates, usage-limit parsing, and launch command construction for Claude Code, Antigravity, and Pi.
+- `crates/runtime` implements local system adapters: Herdr (`hc`) terminal launching and decision panes, Strata server integration, git and worktree management, daemon logging, notifications, sleep inhibition, secret scanning, the secrets file and password-manager reads, and the daemon's credential socket.
 - `crates/cli` parses arguments and wires concrete adapters.
 - `crates/integration` houses walking-skeleton integration tests.
 

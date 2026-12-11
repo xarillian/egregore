@@ -165,8 +165,7 @@ fn publishing_without_forge_credentials_fails() {
 
     assert_eq!(output.status.code(), Some(1), "{}", report(&output));
     assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`"),
+        String::from_utf8_lossy(&output.stderr).contains("no GitHub token: set GH_TOKEN or GITHUB_TOKEN"),
         "{}",
         report(&output)
     );
