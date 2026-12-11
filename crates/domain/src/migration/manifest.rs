@@ -2,23 +2,21 @@
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
-use super::{ConfigFile, Removal, has_nested};
+use super::{ConfigFile, Removal, Rewrite, has_nested};
 use crate::error::{Error, Result};
 
 pub(super) const TRACKER_PROJECT: Removal = Removal {
     file: ConfigFile::Manifest,
-    old: "tracker.project",
+    found: |table| has_tracker_project(table).then(|| "tracker.project".to_owned()),
     replacement: "set [pickup] project instead, or on GitLab [pickup] labels or raw",
-    present: has_tracker_project,
-    rewrite: move_tracker_project,
+    rewrite: Rewrite::InPlace(move_tracker_project),
 };
 
 pub(super) const TRACKER_ASSIGNEE: Removal = Removal {
     file: ConfigFile::Manifest,
-    old: "tracker.assignee",
+    found: |table| has_tracker_assignee(table).then(|| "tracker.assignee".to_owned()),
     replacement: "set [pickup] assignee (\"@daemon\", \"@none\", or a user) instead",
-    present: has_tracker_assignee,
-    rewrite: move_tracker_assignee,
+    rewrite: Rewrite::InPlace(move_tracker_assignee),
 };
 
 fn has_tracker_project(table: &toml::Table) -> bool {

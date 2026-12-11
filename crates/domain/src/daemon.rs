@@ -13,6 +13,7 @@ use crate::daemon::roles::{PoolEntry, Role, RoleSlotEntry, validate_role_slots};
 use crate::daemon::slots::{HoldReason, SkippedEntry, Slots};
 use crate::decision::DecisionConfig;
 use crate::demiurge::DemiurgeConfig;
+use crate::environment::{AgentsConfig, require_machine_paths};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
@@ -254,6 +255,9 @@ pub struct DaemonConfig {
     /// Local Strata servers that egregore starts before a pi agent runs on their model.
     #[serde(default, deserialize_with = "keyed")]
     pub strata: Vec<StrataModel>,
+    /// Paths and servers on this machine that each role receives in every project, under the manifest's tables.
+    #[serde(default)]
+    pub agents: AgentsConfig,
 }
 
 impl DaemonConfig {
@@ -285,6 +289,7 @@ impl DaemonConfig {
         reject_removed(ConfigFile::Machine, &table)?;
         // Deserialize from the text, not the table, so errors keep their line and column.
         let config: Self = toml::from_str(toml_str).map_err(invalid)?;
+        require_machine_paths(&config.agents)?;
         for project in &config.projects {
             let _repo = RepoId::parse(&project.repo)?;
         }

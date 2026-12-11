@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::migration::{ConfigFile, Migration, migrate};
+use egregore_domain::migration::{ConfigFile, ConfigText, Migration, migrate};
 use egregore_runtime::git::checkout_root;
 use egregore_runtime::write_through_links;
 
@@ -39,29 +39,37 @@ pub(crate) fn handle_config(action: ConfigAction) -> Result<ExitCode> {
     }
 }
 
-/// Migrates each file in turn, so a file that cannot migrate does not keep the others from it.
+/// Migrates the files together, since manifest entries may move into the machine config, so a file that cannot migrate
+/// keeps every file from it.
 fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
-    let mut failed = false;
-    for (file, path) in files_to_migrate(args)? {
-        match migrate_file(file, &path) {
-            Ok(migration) => {
-                report(&mut stdout, &path, &migration)?;
-                if args.write && !migration.changes.is_empty() {
-                    write_through_links(&path, &migration.text)?;
-                    writeln!(stdout, "  Wrote {}.", path.display())?;
-                }
-            }
-            Err(err) => {
-                failed = true;
-                writeln!(stdout, "{}\n  Cannot migrate: {err}", path.display())?;
-            }
+    let files = files_to_migrate(args)?;
+    let texts = files.iter().map(|(_, path)| read(path)).collect::<Result<Vec<String>>>()?;
+    let names: Vec<String> = files.iter().map(|(_, path)| path.display().to_string()).collect();
+    let configs: Vec<ConfigText<'_>> = files
+        .iter()
+        .zip(&texts)
+        .zip(&names)
+        .map(|(((file, _), text), name)| ConfigText { file: *file, name, text })
+        .collect();
+    let migrations = match migrate(&configs) {
+        Ok(migrations) => migrations,
+        Err(err) => {
+            writeln!(stdout, "Cannot migrate: {err}\nNothing was written.")?;
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    for ((_, path), migration) in files.iter().zip(&migrations) {
+        report(&mut stdout, path, migration)?;
+        if args.write && !migration.changes.is_empty() {
+            write_through_links(path, &migration.text)?;
+            writeln!(stdout, "  Wrote {}.", path.display())?;
         }
     }
     if !args.write {
         writeln!(stdout, "Nothing was written. Run `egregore config migrate --write` to apply these changes.")?;
     }
-    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Returns the machine config and the project manifest that exist, each named on the command line or found where it
@@ -95,10 +103,8 @@ fn checkout_manifest() -> Result<Option<PathBuf>> {
     Ok(Some(root.join(".agents").join("egregore.toml")).filter(|path| path.is_file()))
 }
 
-fn migrate_file(file: ConfigFile, path: &Path) -> Result<Migration> {
-    let text =
-        fs::read_to_string(path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))?;
-    migrate(file, &text)
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|err| Error::Config(format!("cannot read {}: {err}", path.display())))
 }
 
 fn report(out: &mut impl Write, path: &Path, migration: &Migration) -> Result<()> {

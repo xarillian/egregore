@@ -386,8 +386,9 @@ default_effort = "high"
         messages[4],
         "Paused dispatch, merges, and branch updates in xarillian/red because its default branch CI failed in https://github.com/xarillian/red/actions/runs/7."
     );
-    let baseline_only = "implementation agents in xarillian/green get only the baseline: .agents/egregore.toml has \
-                         no [agents.implementation]. Set no_context = true there to silence this.";
+    let baseline_only = "implementation agents in xarillian/green get only the baseline: neither the machine config \
+                         nor .agents/egregore.toml has [agents.implementation]. Set no_context = true in either to \
+                         silence this.";
     assert_eq!(messages[5], baseline_only);
     let (until, reason) = messages[6]
         .strip_prefix("Rate-limited claude until ")

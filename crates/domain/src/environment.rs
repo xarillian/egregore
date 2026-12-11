@@ -1,7 +1,9 @@
-//! What each agent role receives on top of the baseline, read from `[agents.<role>]` in `.agents/egregore.toml`.
+//! What each agent role receives on top of the baseline, read from `[agents.<role>]` in the machine config and in
+//! `.agents/egregore.toml`.
 //!
 //! Egregore builds every agent's skills, commands, context files, and MCP servers from this allowlist instead of
-//! letting the harness discover what the machine has installed.
+//! letting the harness discover what the machine has installed. The machine config names paths on the machine, and
+//! the manifest names paths in the repository.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use crate::daemon::roles::Role;
 use crate::error::{Error, Result};
 use crate::ports::RepoId;
 
-/// The `[agents.<role>]` tables of a project manifest, keyed by role.
+/// The `[agents.<role>]` tables of a machine config or a project manifest, keyed by role.
 pub type AgentsConfig = BTreeMap<Role, RoleEnvironment>;
 
 /// What one role receives on top of the baseline.
@@ -43,6 +45,35 @@ pub struct RoleEnvironment {
 }
 
 impl RoleEnvironment {
+    /// Returns the role's environment with the machine config's `machine` table under the manifest's `manifest`
+    /// table. Path lists concatenate, machine entries first and each entry once. MCP servers merge by name and
+    /// harness settings by key, and the manifest wins both. An exclusion in either table removes from both.
+    #[must_use]
+    pub fn layered(machine: &Self, manifest: &Self) -> Self {
+        Self {
+            skills: joined(&machine.skills, &manifest.skills),
+            exclude_skills: joined(&machine.exclude_skills, &manifest.exclude_skills),
+            commands: joined(&machine.commands, &manifest.commands),
+            context_files: joined(&machine.context_files, &manifest.context_files),
+            mcp_servers: machine.mcp_servers.clone().into_iter().chain(manifest.mcp_servers.clone()).collect(),
+            no_context: machine.no_context || manifest.no_context,
+            claude: layered_option(machine.claude.as_ref(), manifest.claude.as_ref(), |machine, manifest| {
+                ClaudeEnvironment { settings: overlaid(&machine.settings, &manifest.settings) }
+            }),
+            antigravity: layered_option(
+                machine.antigravity.as_ref(),
+                manifest.antigravity.as_ref(),
+                |machine, manifest| AntigravityEnvironment {
+                    settings: overlaid(&machine.settings, &manifest.settings),
+                    hooks: manifest.hooks.clone().or_else(|| machine.hooks.clone()),
+                },
+            ),
+            pi: layered_option(machine.pi.as_ref(), manifest.pi.as_ref(), |machine, manifest| PiEnvironment {
+                extensions: joined(&machine.extensions, &manifest.extensions),
+            }),
+        }
+    }
+
     /// Returns whether the role names nothing beyond the baseline and has not said that is intended.
     #[must_use]
     pub fn is_unconfigured(&self) -> bool {
@@ -63,6 +94,51 @@ impl RoleEnvironment {
             .chain(hooks.map(|raw| DeclaredPath { key: ANTIGRAVITY_HOOKS, raw, kind: PathKind::File }))
             .chain(extensions)
     }
+}
+
+/// Returns `first` followed by each entry of `second` that `first` lacks.
+fn joined(first: &[String], second: &[String]) -> Vec<String> {
+    let mut all = first.to_vec();
+    all.extend(second.iter().filter(|entry| !first.contains(entry)).cloned());
+    all
+}
+
+/// Returns `base` with each key of `over` set over it.
+fn overlaid(base: &Map<String, Value>, over: &Map<String, Value>) -> Map<String, Value> {
+    base.clone().into_iter().chain(over.clone()).collect()
+}
+
+fn layered_option<T: Clone>(machine: Option<&T>, manifest: Option<&T>, both: impl Fn(&T, &T) -> T) -> Option<T> {
+    match (machine, manifest) {
+        (Some(machine), Some(manifest)) => Some(both(machine, manifest)),
+        (one, other) => one.or(other).cloned(),
+    }
+}
+
+/// Returns whether `raw` names a path on the machine, under the home directory or from the root, rather than a path
+/// in the repository.
+#[must_use]
+pub fn is_machine_path(raw: &str) -> bool {
+    raw.starts_with("~/") || raw.starts_with('/')
+}
+
+/// Refuses a machine config `[agents.<role>]` path that is relative, since the machine config serves every
+/// repository and has none to resolve it against.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] naming the role, the key, and the path.
+pub fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
+    for (role, declared) in agents {
+        if let Some(path) = declared.declared_paths().find(|path| !is_machine_path(path.raw)) {
+            return Err(Error::Config(format!(
+                "[agents.{role}] {} in the machine config lists {}, a path relative to no repository: write it from \
+                 ~/ or /, or move it to [agents.{role}] in the project's .agents/egregore.toml",
+                path.key, path.raw
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Manifest keys of the paths a role table names.
@@ -162,7 +238,10 @@ pub fn role_skills(
 /// Returns the sentence telling the maintainer a role has no table and how to silence the warning.
 #[must_use]
 pub fn missing_table_notice(role: Role) -> String {
-    format!(".agents/egregore.toml has no [agents.{role}]. Set no_context = true there to silence this.")
+    format!(
+        "neither the machine config nor .agents/egregore.toml has [agents.{role}]. Set no_context = true in either to \
+         silence this."
+    )
 }
 
 /// Resolves `declared` with [`resolve_manifest_path`] and checks it is the kind its key needs.
@@ -262,38 +341,52 @@ pub struct AgentEnvironment {
 }
 
 impl AgentEnvironment {
-    /// Returns the environment `role` gets in the project `repo` checked out at `repo_root`.
+    /// Returns the environment `role` gets in the project `repo` checked out at `repo_root`: the machine config's
+    /// `machine` tables under the manifest's `manifest` tables.
     #[must_use]
-    pub fn for_project(role: Role, repo: &RepoId, repo_root: &Path, agents: &AgentsConfig) -> Self {
+    pub fn for_project(
+        role: Role,
+        repo: &RepoId,
+        repo_root: &Path,
+        machine: &AgentsConfig,
+        manifest: &AgentsConfig,
+    ) -> Self {
         Self {
             role,
             repo: Some(repo.clone()),
             repo_root: Some(repo_root.to_path_buf()),
-            declared: agents.get(&role).cloned().unwrap_or_default(),
+            declared: RoleEnvironment::layered(&table(machine, role), &table(manifest, role)),
         }
     }
 
-    /// Returns the demiurge's environment: `[agents.demiurge]` of the project whose checkout holds `daemon_cwd`, or
-    /// the baseline alone when no project holds it.
+    /// Returns the demiurge's environment in the project whose checkout holds `daemon_cwd`, or the machine config's
+    /// `[agents.demiurge]` alone when no project holds it.
     #[must_use]
     pub fn for_demiurge<'a>(
         daemon_cwd: &Path,
+        machine: &AgentsConfig,
         projects: impl IntoIterator<Item = (&'a RepoId, &'a Path, &'a AgentsConfig)>,
     ) -> Self {
         projects
             .into_iter()
             .filter(|(_, root, _)| daemon_cwd.starts_with(root))
             .max_by_key(|(_, root, _)| root.components().count())
-            .map_or_else(Self::demiurge_outside_projects, |(repo, root, agents)| {
-                Self::for_project(Role::Demiurge, repo, root, agents)
-            })
+            .map_or_else(
+                || Self::demiurge_outside_projects(machine),
+                |(repo, root, manifest)| Self::for_project(Role::Demiurge, repo, root, machine, manifest),
+            )
     }
 
-    /// Returns the baseline-only environment of a demiurge whose directory lies in no project.
+    /// Returns the environment of a demiurge whose directory lies in no project: the machine config's
+    /// `[agents.demiurge]` alone.
     #[must_use]
-    pub fn demiurge_outside_projects() -> Self {
-        Self { role: Role::Demiurge, repo: None, repo_root: None, declared: RoleEnvironment::default() }
+    pub fn demiurge_outside_projects(machine: &AgentsConfig) -> Self {
+        Self { role: Role::Demiurge, repo: None, repo_root: None, declared: table(machine, Role::Demiurge) }
     }
+}
+
+fn table(agents: &AgentsConfig, role: Role) -> RoleEnvironment {
+    agents.get(&role).cloned().unwrap_or_default()
 }
 
 /// Resolves a manifest path: `~/` against `home`, an absolute path as written, anything else against `repo_root`.
@@ -427,13 +520,15 @@ mod tests {
         let empty = AgentsConfig::new();
         let projects = [(&red, Path::new("/src/red"), &empty), (&green, Path::new("/src/green"), &configured)];
 
-        let inside = AgentEnvironment::for_demiurge(Path::new("/src/green/sub"), projects);
-        let outside = AgentEnvironment::for_demiurge(Path::new("/elsewhere"), projects);
+        let machine = AgentsConfig::new();
+
+        let inside = AgentEnvironment::for_demiurge(Path::new("/src/green/sub"), &machine, projects);
+        let outside = AgentEnvironment::for_demiurge(Path::new("/elsewhere"), &machine, projects);
 
         assert_eq!(inside.repo.as_ref(), Some(&green));
         assert_eq!(inside.repo_root.as_deref(), Some(Path::new("/src/green")));
         assert_eq!(inside.declared.context_files, ["notes.md"]);
-        assert_eq!(outside, AgentEnvironment::demiurge_outside_projects());
+        assert_eq!(outside, AgentEnvironment::demiurge_outside_projects(&machine));
         assert_eq!(outside.role, Role::Demiurge);
     }
 
@@ -446,7 +541,7 @@ mod tests {
         let agents = AgentsConfig::new();
         let projects = [(&outer, Path::new("/src"), &agents), (&inner, Path::new("/src/inner"), &agents)];
 
-        let environment = AgentEnvironment::for_demiurge(Path::new("/src/inner/sub"), projects);
+        let environment = AgentEnvironment::for_demiurge(Path::new("/src/inner/sub"), &agents, projects);
 
         assert_eq!(environment.repo.as_ref(), Some(&inner));
     }
@@ -459,6 +554,145 @@ mod tests {
 
         assert_eq!(config.agents[&Role::Spec].skills, ["skills/truesight"]);
         assert!(bare.agents.is_empty());
+    }
+
+    fn role(toml_text: &str) -> RoleEnvironment {
+        agents(&format!("[agents.spec]\n{toml_text}")).expect("parses").remove(&Role::Spec).unwrap_or_default()
+    }
+
+    #[test]
+    fn layered_path_lists_put_machine_entries_first_and_list_each_entry_once() {
+        // Setup
+        let machine = role("skills = [\"~/skills/a\", \"~/skills/shared\"]\ncontext_files = [\"~/AGENTS.md\"]\n");
+        let manifest = role("skills = [\"~/skills/shared\", \"skills/b\"]\ncommands = [\"commands/x.md\"]\n");
+
+        // Execute
+        let layered = RoleEnvironment::layered(&machine, &manifest);
+
+        // Assert
+        assert_eq!(layered.skills, ["~/skills/a", "~/skills/shared", "skills/b"]);
+        assert_eq!(layered.context_files, ["~/AGENTS.md"]);
+        assert_eq!(layered.commands, ["commands/x.md"]);
+    }
+
+    #[test]
+    fn an_exclusion_in_either_layer_reaches_skills_from_both() {
+        // Setup
+        let machine = role("skills = [\"~/skills\"]\n");
+        let manifest = role("skills = [\"skills\"]\nexclude_skills = [\"~/skills/noisy\"]\n");
+
+        // Execute
+        let layered = RoleEnvironment::layered(&machine, &manifest);
+
+        // Assert
+        assert_eq!(layered.skills, ["~/skills", "skills"]);
+        assert_eq!(layered.exclude_skills, ["~/skills/noisy"]);
+    }
+
+    #[test]
+    fn a_manifest_mcp_server_replaces_the_machine_server_of_the_same_name() {
+        // Setup
+        let machine = role(
+            "[agents.spec.mcp_servers.linear]\nurl = \"https://machine\"\n\
+             [agents.spec.mcp_servers.memory]\ncommand = [\"memory\"]\n",
+        );
+        let manifest = role("[agents.spec.mcp_servers.linear]\nurl = \"https://manifest\"\n");
+
+        // Execute
+        let layered = RoleEnvironment::layered(&machine, &manifest);
+
+        // Assert
+        assert!(matches!(&layered.mcp_servers["linear"], McpServer::Http { url, .. } if url == "https://manifest"));
+        assert!(matches!(&layered.mcp_servers["memory"], McpServer::Stdio { .. }));
+    }
+
+    #[test]
+    fn harness_settings_merge_key_by_key_and_the_manifest_wins() {
+        // Setup
+        let machine = role(
+            "[agents.spec.claude]\nsettings = { model = \"opus\", theme = \"dark\" }\n\
+             [agents.spec.antigravity]\nhooks = \"~/hooks.json\"\n\
+             [agents.spec.pi]\nextensions = [\"~/pi/memory\"]\n",
+        );
+        let manifest = role(
+            "[agents.spec.claude]\nsettings = { model = \"fable\" }\n\
+             [agents.spec.pi]\nextensions = [\"pi/local\"]\n",
+        );
+
+        // Execute
+        let layered = RoleEnvironment::layered(&machine, &manifest);
+
+        // Assert
+        let claude = layered.claude.expect("claude");
+        assert_eq!(claude.settings["model"], "fable");
+        assert_eq!(claude.settings["theme"], "dark");
+        assert_eq!(layered.antigravity.expect("antigravity").hooks.as_deref(), Some("~/hooks.json"));
+        assert_eq!(layered.pi.expect("pi").extensions, ["~/pi/memory", "pi/local"]);
+    }
+
+    #[test]
+    fn a_role_is_unconfigured_only_when_both_layers_name_nothing() {
+        // Setup
+        let empty = RoleEnvironment::default();
+        let silenced = role("no_context = true\n");
+        let machine_only = role("context_files = [\"~/AGENTS.md\"]\n");
+
+        // Execute
+        let neither = RoleEnvironment::layered(&empty, &empty);
+        let silenced_by_machine = RoleEnvironment::layered(&silenced, &empty);
+        let named_by_machine = RoleEnvironment::layered(&machine_only, &empty);
+
+        // Assert
+        assert!(neither.is_unconfigured());
+        assert!(!silenced_by_machine.is_unconfigured());
+        assert!(!named_by_machine.is_unconfigured());
+    }
+
+    #[test]
+    fn a_project_agent_gets_the_machine_table_under_the_manifest_table() {
+        // Setup
+        let repo = crate::ports::RepoId::parse("acme/green").expect("repo");
+        let machine = agents("[agents.implementation]\ncontext_files = [\"~/AGENTS.md\"]\n").expect("machine");
+        let manifest = agents("[agents.implementation]\nskills = [\"skills/truesight\"]\n").expect("manifest");
+
+        // Execute
+        let environment =
+            AgentEnvironment::for_project(Role::Implementation, &repo, Path::new("/src/green"), &machine, &manifest);
+        let outside = AgentEnvironment::demiurge_outside_projects(&machine);
+
+        // Assert
+        assert_eq!(environment.declared.context_files, ["~/AGENTS.md"]);
+        assert_eq!(environment.declared.skills, ["skills/truesight"]);
+        assert!(outside.declared.is_unconfigured(), "the machine names nothing for the demiurge");
+    }
+
+    #[test]
+    fn the_manifest_refuses_a_path_on_the_machine_and_names_the_key() {
+        // Execute
+        let refused = crate::config::ProjectConfig::parse("[agents.spec]\ncontext_files = [\"~/AGENTS.md\"]\n")
+            .expect_err("home path")
+            .to_string();
+        let absolute = crate::config::ProjectConfig::parse("[agents.spec.pi]\nextensions = [\"/opt/pi\"]\n")
+            .expect_err("absolute path")
+            .to_string();
+
+        // Assert
+        assert!(refused.contains("~/AGENTS.md in [agents.spec] context_files"), "{refused}");
+        assert!(refused.contains("machine config") && refused.contains("egregore config migrate"), "{refused}");
+        assert!(absolute.contains("/opt/pi in [agents.spec] pi.extensions"), "{absolute}");
+    }
+
+    #[test]
+    fn the_machine_config_refuses_a_path_relative_to_no_repository() {
+        // Execute
+        let refused = crate::daemon::DaemonConfig::parse("[agents.spec]\nskills = [\"skills/truesight\"]\n")
+            .expect_err("relative path")
+            .to_string();
+        let accepted = crate::daemon::DaemonConfig::parse("[agents.spec]\nskills = [\"~/skills\", \"/opt/skills\"]\n");
+
+        // Assert
+        assert!(refused.contains("[agents.spec] skills") && refused.contains("skills/truesight"), "{refused}");
+        assert_eq!(accepted.expect("machine paths").agents[&Role::Spec].skills, ["~/skills", "/opt/skills"]);
     }
 
     #[test]

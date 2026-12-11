@@ -9,6 +9,7 @@ use clap::Args;
 
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::{DaemonConfig, Identity};
+use egregore_domain::environment::AgentsConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{CodeForge, RepoId};
 use egregore_domain::secrets::Secret;
@@ -47,7 +48,9 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         Ok(forge) => Ok(forge.as_ref()),
         Err(reason) => Err(reason.as_str()),
     };
-    let mut findings = run_doctor(&args.repo_path, forge_ref);
+    let no_machine_agents = AgentsConfig::new();
+    let machine_agents = machine_cfg.map_or(&no_machine_agents, |cfg| &cfg.agents);
+    let mut findings = run_doctor(&args.repo_path, forge_ref, machine_agents);
     let identity = machine_cfg.map_or(Identity::Operator, DaemonConfig::identity);
     let file = secrets_file().map_err(|err| err.to_string());
     let serving = daemon_is_serving().map_err(|err| err.to_string());

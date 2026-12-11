@@ -215,7 +215,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         branch: "egregore/issue-200".to_owned(),
         prompt: "Implement #200".to_owned(),
         cargo_target_dir: None,
-        environment: AgentEnvironment::demiurge_outside_projects(),
+        environment: AgentEnvironment::demiurge_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
         fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
     })
 }

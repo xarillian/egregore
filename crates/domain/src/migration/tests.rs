@@ -1,7 +1,14 @@
-use super::{ConfigFile, migrate};
+use super::{ConfigFile, ConfigText, Migration};
 use crate::config::ProjectConfig;
 use crate::daemon::DaemonConfig;
 use crate::daemon::roles::Role;
+use crate::error::Result;
+
+/// Migrates `text` alone.
+fn migrate(file: ConfigFile, text: &str) -> Result<Migration> {
+    let mut migrations = super::migrate(&[ConfigText { file, name: "the file", text }])?;
+    Ok(migrations.remove(0))
+}
 
 /// The TECHNICOLOR machine config of 2026-12-11, with private values replaced.
 const TECHNICOLOR: &str = r#"# Multi-project configuration for `egregore run`.
@@ -266,4 +273,85 @@ fn a_file_that_is_not_toml_is_refused() {
 
     // Assert
     assert!(refused.contains("not TOML"), "{refused}");
+}
+
+const MANIFEST_WITH_HOME_PATHS: &str = r#"default_branch = "main"
+
+[agents.spec]
+skills = ["skills/truesight"]
+context_files = ["~/.agents/build/AGENTS.md"]
+
+[agents.demiurge]
+context_files = ["~/.agents/build/AGENTS.md"]
+
+[agents.implementation.antigravity]
+hooks = "/etc/agy/hooks.json"
+"#;
+
+#[test]
+fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
+    // Setup
+    let machine = "[agents.spec]\ncontext_files = [\"~/.agents/build/AGENTS.md\"]\n";
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: machine },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS },
+    ];
+
+    // Execute
+    let migrations = super::migrate(&files).expect("migration");
+
+    // Assert
+    let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
+    let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
+    assert_eq!(machine.agents[&Role::Spec].context_files, ["~/.agents/build/AGENTS.md"]);
+    assert_eq!(machine.agents[&Role::Demiurge].context_files, ["~/.agents/build/AGENTS.md"]);
+    let hooks = machine.agents[&Role::Implementation].antigravity.as_ref().and_then(|agy| agy.hooks.as_deref());
+    assert_eq!(hooks, Some("/etc/agy/hooks.json"));
+    assert_eq!(manifest.agents[&Role::Spec].skills, ["skills/truesight"]);
+    assert!(manifest.agents[&Role::Spec].context_files.is_empty());
+    assert!(!manifest.agents.contains_key(&Role::Demiurge), "an emptied role table goes");
+    assert!(!manifest.agents.contains_key(&Role::Implementation), "an emptied harness table goes too");
+    assert_eq!(
+        migrations[0].changes,
+        [
+            "Added ~/.agents/build/AGENTS.md to [agents.demiurge] context_files, from egregore.toml.",
+            "Added /etc/agy/hooks.json to [agents.implementation] antigravity.hooks, from egregore.toml.",
+        ]
+    );
+    assert!(
+        migrations[1].changes.contains(
+            &"Moved ~/.agents/build/AGENTS.md from [agents.spec] context_files to the machine config, where it \
+              applies to every project."
+                .to_owned()
+        ),
+        "{:?}",
+        migrations[1].changes
+    );
+}
+
+#[test]
+fn manifest_paths_on_the_machine_without_a_machine_config_migrate_nothing() {
+    // Setup
+    let files = [ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: MANIFEST_WITH_HOME_PATHS }];
+
+    // Execute
+    let refused = super::migrate(&files).expect_err("nowhere to go").to_string();
+
+    // Assert
+    assert!(refused.contains("no machine config"), "{refused}");
+}
+
+#[test]
+fn a_file_that_cannot_migrate_names_itself() {
+    // Setup
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "digest_hour = 6\n" },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: "[tracker\n" },
+    ];
+
+    // Execute
+    let refused = super::migrate(&files).expect_err("broken manifest").to_string();
+
+    // Assert
+    assert!(refused.starts_with("Configuration error: egregore.toml: cannot migrate"), "{refused}");
 }

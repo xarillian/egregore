@@ -261,7 +261,7 @@ mod tests {
             branch: "egregore/issue-86".to_owned(),
             prompt: "Implement #86".to_owned(),
             cargo_target_dir: None,
-            environment: AgentEnvironment::demiurge_outside_projects(),
+            environment: AgentEnvironment::demiurge_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
             fingerprint: Fingerprint::parse("hndvrycm-abc123").expect("fingerprint"),
         }
     }
@@ -417,7 +417,7 @@ mod tests {
             effort: effort.to_owned(),
             cwd: PathBuf::from("/workspace"),
             prompt: "Run the factory".to_owned(),
-            environment: AgentEnvironment::demiurge_outside_projects(),
+            environment: AgentEnvironment::demiurge_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
         }
     }
 

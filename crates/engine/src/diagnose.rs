@@ -67,9 +67,13 @@ impl DoctorFinding {
 /// secrets, and the merge rule.
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
-/// unavailable.
+/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's.
 #[must_use]
-pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &str>) -> Vec<DoctorFinding> {
+pub fn run_doctor(
+    repo_path: &Path,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    machine_agents: &AgentsConfig,
+) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
     let config = ProjectConfig::load_from_repo(repo_path);
 
@@ -86,7 +90,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
             findings.push(check_spec(&cfg.spec));
             findings.extend(check_tracker_maintainer(&cfg.tracker));
-            findings.extend(check_agent_environments(repo_path, &cfg.agents));
+            findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -104,28 +108,27 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
 
 /// Reports, for each role, whether its `[agents.<role>]` table exists and every path it names is there.
 ///
-/// A missing path only warns: `~/` paths name the factory machine's files, which another machine running diagnose,
-/// such as CI, does not have.
-fn check_agent_environments(repo_path: &Path, agents: &AgentsConfig) -> Vec<DoctorFinding> {
+/// A missing path only warns: the machine config's paths name the factory machine's files, which another machine
+/// running diagnose, such as CI, does not have.
+fn check_agent_environments(repo_path: &Path, machine: &AgentsConfig, manifest: &AgentsConfig) -> Vec<DoctorFinding> {
     let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
         return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
     };
-    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, agents.get(&role))).collect()
+    let layered = |role: Role| {
+        let table = |agents: &AgentsConfig| agents.get(&role).cloned().unwrap_or_default();
+        RoleEnvironment::layered(&table(machine), &table(manifest))
+    };
+    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, &layered(role))).collect()
 }
 
-fn check_agent_environment(
-    repo_path: &Path,
-    home: &Path,
-    role: Role,
-    declared: Option<&RoleEnvironment>,
-) -> DoctorFinding {
+fn check_agent_environment(repo_path: &Path, home: &Path, role: Role, declared: &RoleEnvironment) -> DoctorFinding {
     let check = format!("agents.{role}");
-    let Some(declared) = declared.filter(|declared| !declared.is_unconfigured()) else {
+    if declared.is_unconfigured() {
         return DoctorFinding::warn(
             check,
             format!("{role} agents get only the baseline: {}", missing_table_notice(role)),
         );
-    };
+    }
     let mut problems: Vec<String> = declared
         .declared_paths()
         .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())

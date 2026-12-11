@@ -17,7 +17,7 @@ use egregore_domain::daemon::world::{
 };
 use egregore_domain::daemon::{DaemonConfig, DispatchPlan, QueuedIssue, Stage, WaitingIssue};
 use egregore_domain::daemon_log::{DaemonEvent, PassTally};
-use egregore_domain::environment::AgentEnvironment;
+use egregore_domain::environment::{AgentEnvironment, AgentsConfig};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassifierBackend, CodeForge, DaemonLog, DaemonPollingState, DecisionReplyReader, HarnessLauncher, HeldMessage,
@@ -242,7 +242,7 @@ pub fn run_pass_with_context(
             &fallback_cwd
         }
     };
-    let demiurge_environment = demiurge_environment(daemon_cwd, projects);
+    let demiurge_environment = demiurge_environment(daemon_cwd, &config.agents, projects);
     ensure_demiurge_running(
         config,
         deps,
@@ -354,13 +354,14 @@ pub fn run_pass_with_context(
 
 /// Replaces each polled project's held messages in the ledger, an empty list included, so `egregore status` stops
 /// showing a message once it goes out.
-/// Returns the environment the manifest of the project holding `daemon_cwd` gives the demiurge, comparing resolved
-/// paths so a project listed through a symlink still holds it.
-fn demiurge_environment(daemon_cwd: &Path, projects: &[ProjectHandle<'_>]) -> AgentEnvironment {
+/// Returns the environment the machine config and the manifest of the project holding `daemon_cwd` give the demiurge,
+/// comparing resolved paths so a project listed through a symlink still holds it.
+fn demiurge_environment(daemon_cwd: &Path, machine: &AgentsConfig, projects: &[ProjectHandle<'_>]) -> AgentEnvironment {
     let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let roots: Vec<PathBuf> = projects.iter().map(|project| resolved(&project.path)).collect();
     AgentEnvironment::for_demiurge(
         &resolved(daemon_cwd),
+        machine,
         projects.iter().zip(&roots).map(|(project, root)| (&project.repo, root.as_path(), &project.config.agents)),
     )
 }

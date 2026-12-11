@@ -135,7 +135,8 @@ fn ensure_demiurge(
     Err(Error::Config("no demiurge could start; see the log lines above".to_owned()))
 }
 
-/// Returns what the demiurge receives: `[agents.demiurge]` of the project holding `cwd`, or the baseline alone.
+/// Returns what the demiurge receives: `[agents.demiurge]` of the machine config under that of the project holding
+/// `cwd`, or the machine config's alone outside every project.
 fn demiurge_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEnvironment> {
     let cwd = fs::canonicalize(cwd)?;
     let holding = chosen_projects(daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?.into_iter().find_map(|entry| {
@@ -143,11 +144,11 @@ fn demiurge_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEn
         Some((entry, root))
     });
     let Some((entry, root)) = holding else {
-        return Ok(AgentEnvironment::demiurge_outside_projects());
+        return Ok(AgentEnvironment::demiurge_outside_projects(&daemon_cfg.agents));
     };
     let repo = RepoId::parse(&entry.repo)?;
     let agents = ProjectConfig::load_or_default(&root)?.agents;
-    Ok(AgentEnvironment::for_project(Role::Demiurge, &repo, &root, &agents))
+    Ok(AgentEnvironment::for_project(Role::Demiurge, &repo, &root, &daemon_cfg.agents, &agents))
 }
 
 fn ensure_standby_daemon(
