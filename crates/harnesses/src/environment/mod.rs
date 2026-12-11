@@ -128,7 +128,7 @@ pub(crate) fn prepare(
     machine: &Machine,
 ) -> Result<LaunchEnvironment> {
     let contents = Contents::read(environment, machine)?;
-    let hooks = EgregoreHooks::installed()?;
+    let hooks = EgregoreHooks::installed(environment.role)?;
     let root = environment_root(machine, environment, harness);
     let staging = root.join(format!(".staging-{}", unique_suffix()));
     fs::create_dir_all(&staging)?;

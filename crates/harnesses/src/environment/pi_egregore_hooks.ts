@@ -1,6 +1,6 @@
 // Runs egregore's hooks in a pi agent egregore launched: `start` when the session starts, `guard` before each edit or
-// write, `secrets` before each tool call, and `stop` when the agent finishes. Each payload goes on stdin, so a secret
-// in a tool call never shows in `ps`.
+// write, `secrets` before each tool call, and `stop` when the agent finishes. `--egregore-hooks` names the hooks the
+// agent's role runs. Each payload goes on stdin, so a secret in a tool call never shows in `ps`.
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -40,6 +40,14 @@ export default function (pi: ExtensionAPI) {
 		description: "Path to the egregore binary that runs egregore's hooks",
 		type: "string",
 	});
+	pi.registerFlag("egregore-hooks", {
+		description: "Comma-separated egregore hooks this agent runs, or every hook when absent",
+		type: "string",
+	});
+	const runs = (hook: string): boolean => {
+		const hooks = pi.getFlag("egregore-hooks");
+		return typeof hooks !== "string" || hooks.split(",").includes(hook);
+	};
 	const egregore = (): string | undefined => {
 		const bin = pi.getFlag("egregore-bin");
 		return typeof bin === "string" && bin !== "" ? bin : undefined;
@@ -49,7 +57,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		const bin = egregore();
-		if (bin === undefined) {
+		if (bin === undefined || !runs("start")) {
 			return;
 		}
 		const start = await runHook(bin, "start", JSON.stringify({ cwd: ctx.cwd }));
@@ -64,12 +72,15 @@ export default function (pi: ExtensionAPI) {
 			return { block: true, reason: "Refused by the secret guard: no --egregore-bin was given, so this call cannot be checked." };
 		}
 		// Await the guard before the secret guard, so an edit to a guarded path is refused for that reason first.
-		if (EDIT_TOOLS.has(event.toolName)) {
+		if (EDIT_TOOLS.has(event.toolName) && runs("guard")) {
 			const path = (event.input as { path?: string }).path;
 			const guard = await runHook(bin, "guard", JSON.stringify({ path, cwd: ctx.cwd }));
 			if (guard.status !== 0) {
 				return { block: true, reason: failure("guard", guard) };
 			}
+		}
+		if (!runs("secrets")) {
+			return undefined;
 		}
 		const payload = JSON.stringify({ tool_name: event.toolName, tool_input: event.input, cwd: ctx.cwd });
 		const secrets = await runHook(bin, "secrets", payload);
@@ -89,7 +100,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_end", async (_event, ctx) => {
 		const bin = egregore();
-		if (bin === undefined || sentBack) {
+		if (bin === undefined || sentBack || !runs("stop")) {
 			sentBack = false;
 			return;
 		}
