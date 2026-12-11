@@ -32,6 +32,8 @@ serve = ["strata", "launch", "--preset", "egregore-gsq-rco-iq3_xxs-256k", "--no-
 base_url = "http://127.0.0.1:8080"
 ready_timeout_secs = 300
 min_free_ram_gib = 12
+stop = ["strata", "launch", "--stop", "--preset", "egregore-gsq-rco-iq3_xxs-256k"]
+idle_stop_minutes = 30
 ```
 
 | Key | Default | Meaning |
@@ -41,8 +43,10 @@ min_free_ram_gib = 12
 | `base_url` | `http://127.0.0.1:8080` | The server root. Egregore reads `<base_url>/v1/models`. |
 | `ready_timeout_secs` | `300` | How long `serve` and the server get to serve the model. |
 | `min_free_ram_gib` | `12` | The host `MemAvailable` (from `/proc/meminfo`), in GiB, that must be free before Egregore runs `serve`. |
+| `stop` | none | The argv that stops a server that `serve` started. Without it, Egregore leaves every server running. See [[Strata launch check]]. |
+| `idle_stop_minutes` | `30` | The minutes a server that Egregore started may go unused before a daemon stops it. `0` keeps the server until a looping daemon exits. |
 
-Egregore refuses a config in which `model` has no provider or no id, `serve` is empty, `base_url` is blank, `ready_timeout_secs` or `min_free_ram_gib` is 0, or two entries name the same model. Models that no entry names, and harnesses other than `pi`, skip the launch check.
+Egregore refuses a config in which `model` has no provider or no id, `serve` is empty, `base_url` is blank, `ready_timeout_secs` or `min_free_ram_gib` is 0, `stop` is set but names no program, or two entries name the same model. Models that no entry names, and harnesses other than `pi`, skip the launch check.
 
 ## Diagnose
 

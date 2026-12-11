@@ -1,6 +1,7 @@
 //! Strata servers that serve a pi agent's local model: started on demand, checked before every pi launch on them.
 
 mod catalog;
+mod keeper;
 mod launcher;
 mod meminfo;
 mod pi_models;
@@ -8,18 +9,49 @@ mod probe;
 mod process;
 
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::TerminalInfo;
 use egregore_domain::strata::{Readiness, StrataModel};
 
+pub use keeper::{Occasion, StrataKeeper};
 pub use launcher::StrataLauncher;
 pub use meminfo::mem_available_gib;
 pub use probe::probe_models;
 
 use crate::{encode_path_segment, xdg_path};
+
+/// How long a `stop` command gets to finish.
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The text of the marker file that records that egregore started a server.
+const MARKER_TEXT: &str =
+    "egregore started this Strata server. The file's modification time is when an agent last used it.\n";
+
+/// When [`StrataServer::tend`] stops a server that egregore started and no agent uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tending {
+    /// Once the server has gone unused for its entry's `idle_stop_minutes`.
+    WhenIdle,
+    /// At once, as a looping daemon stops.
+    Now,
+}
+
+/// What [`StrataServer::tend`] did with a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tended {
+    /// Egregore did not start the server, it already stopped, or it has not gone unused for long enough.
+    LeftAlone,
+    /// The terminals at these addresses run on its model.
+    InUse(Vec<String>),
+    /// Its table sets no `stop` command.
+    NoStopCommand,
+    Stopped,
+}
 
 /// Starts and checks the Strata servers behind `[strata."<model>"]` tables, one entry at a time across egregore processes.
 #[derive(Debug, Clone)]
@@ -65,15 +97,74 @@ impl StrataServer {
     pub fn ensure_ready(&self, entry: &StrataModel) -> Result<()> {
         let _held = self.lock(entry)?;
         self.ensure_serving(entry)?;
+        let marker = self.marker_path(entry);
+        if last_used(&marker)?.is_some() {
+            mark_used(&marker)?;
+        }
         catalog::ensure_listed(&self.pi_bin, &self.pi_agent_dir, entry)
     }
 
-    /// Holds `entry`'s lock file until the returned file drops, so concurrent launches wait for one `serve`.
+    /// Returns whether egregore started `entry`'s server and has not stopped it since.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the marker file cannot be read.
+    pub fn started_by_egregore(&self, entry: &StrataModel) -> Result<bool> {
+        Ok(last_used(&self.marker_path(entry))?.is_some())
+    }
+
+    /// Stops `entry`'s server with its `stop` command when egregore started it and none of `terminals` runs on its
+    /// model, at once or after it has gone unused for long enough, as `when` says. A server in use counts as used
+    /// now. Waits while a launch readies the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the lock or marker file cannot be read or written, and [`Error::Config`] when the
+    /// `stop` command fails.
+    pub fn tend(&self, entry: &StrataModel, terminals: &[TerminalInfo], when: Tending) -> Result<Tended> {
+        let _held = self.lock(entry)?;
+        let marker = self.marker_path(entry);
+        let Some(last_used) = last_used(&marker)? else {
+            return Ok(Tended::LeftAlone);
+        };
+        if matches!(entry.judge(&probe_models(entry)), Readiness::Stopped | Readiness::ServesOther(_)) {
+            fs::remove_file(&marker)?;
+            return Ok(Tended::LeftAlone);
+        }
+        let users = entry.users(terminals);
+        if !users.is_empty() {
+            mark_used(&marker)?;
+            return Ok(Tended::InUse(users));
+        }
+        let idle = last_used.elapsed().unwrap_or(Duration::ZERO);
+        if when == Tending::WhenIdle && !entry.idle_long_enough(idle) {
+            return Ok(Tended::LeftAlone);
+        }
+        let Some(stop) = &entry.stop else {
+            return Ok(Tended::NoStopCommand);
+        };
+        let log = self.lock_dir.join(format!("{}.stop.log", encode_path_segment(&entry.model)));
+        match process::run_logged(stop, &log, Instant::now() + STOP_TIMEOUT, self.poll_interval)? {
+            process::Exit::Success => {
+                fs::remove_file(&marker)?;
+                Ok(Tended::Stopped)
+            }
+            process::Exit::Failed(reason) => Err(Error::Config(format!("strata {}: stop {reason}", entry.model))),
+        }
+    }
+
+    /// Holds `entry`'s lock file until the returned file drops, so concurrent launches wait for one `serve` and a
+    /// server is not stopped while a launch readies it.
     fn lock(&self, entry: &StrataModel) -> Result<File> {
         fs::create_dir_all(&self.lock_dir)?;
         let file = File::create(self.lock_dir.join(format!("{}.lock", encode_path_segment(&entry.model))))?;
         file.lock()?;
         Ok(file)
+    }
+
+    /// Returns the path of the file whose presence records that egregore started `entry`'s server.
+    fn marker_path(&self, entry: &StrataModel) -> PathBuf {
+        self.lock_dir.join(format!("{}.started", encode_path_segment(&entry.model)))
     }
 
     fn ensure_serving(&self, entry: &StrataModel) -> Result<()> {
@@ -85,6 +176,7 @@ impl StrataServer {
             Readiness::Stopped => {
                 entry.check_ram_headroom((self.mem_available_gib)()?)?;
                 self.serve(entry, deadline)?;
+                mark_used(&self.marker_path(entry))?;
             }
         }
         self.wait_until_serving(entry, deadline)
@@ -121,6 +213,20 @@ impl StrataServer {
     fn log_path(&self, entry: &StrataModel) -> PathBuf {
         self.lock_dir.join(format!("{}.serve.log", encode_path_segment(&entry.model)))
     }
+}
+
+/// Returns when an agent last used the server whose marker is `marker`, or `None` when egregore did not start it.
+fn last_used(marker: &Path) -> Result<Option<SystemTime>> {
+    match fs::metadata(marker) {
+        Ok(metadata) => Ok(Some(metadata.modified()?)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Records that egregore started the server whose marker is `marker`, and that an agent uses it now.
+fn mark_used(marker: &Path) -> Result<()> {
+    Ok(fs::write(marker, MARKER_TEXT)?)
 }
 
 /// Returns pi's agent directory as pi resolves it.

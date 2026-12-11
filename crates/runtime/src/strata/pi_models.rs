@@ -86,6 +86,8 @@ mod tests {
             base_url: "http://127.0.0.1:8080/".to_owned(),
             ready_timeout_secs: 1,
             min_free_ram_gib: 1,
+            stop: None,
+            idle_stop_minutes: 30,
         }
     }
 

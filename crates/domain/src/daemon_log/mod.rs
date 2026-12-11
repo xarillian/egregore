@@ -317,6 +317,20 @@ pub enum DaemonEvent<'a> {
     DemiurgeUnavailable {
         reason: &'a str,
     },
+    /// The daemon stopped a Strata server that egregore started.
+    StrataServerStopped {
+        model: &'a str,
+        reason: &'a str,
+    },
+    /// The daemon is stopping and leaves a Strata server that egregore started running.
+    StrataServerLeftRunning {
+        model: &'a str,
+        reason: &'a str,
+    },
+    StrataServerStopFailed {
+        model: &'a str,
+        error: &'a str,
+    },
     /// An agent is about to launch with the baseline alone because its role has no `[agents.<role>]` configuration.
     RoleWithoutContext {
         /// The project whose manifest lacks the table, or `None` for a demiurge outside every project.

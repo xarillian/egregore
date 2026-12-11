@@ -11,6 +11,7 @@ pub mod git;
 pub mod herdr;
 pub mod notify;
 pub mod secrets;
+pub mod shutdown;
 pub mod sleep;
 pub mod strata;
 pub mod worktree;
