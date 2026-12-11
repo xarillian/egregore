@@ -259,6 +259,21 @@ fn a_demiurge_on_a_harness_without_default_models_cannot_migrate() {
 }
 
 #[test]
+fn a_demiurge_chain_without_a_listed_harness_cannot_migrate() {
+    // Setup
+    let old = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+               [demiurge]\nharness = \"antigravity\"\n\
+               [demiurge.models]\nantigravity = [\"gemini-neon\", \"gemini-flash\"]\n";
+
+    // Execute
+    let refused = migrate(ConfigFile::Machine, old).expect_err("no chain survives").to_string();
+
+    // Assert
+    assert!(refused.contains("(antigravity/gemini-neon, antigravity/gemini-flash)"), "{refused}");
+    assert!(refused.contains("[[role_slots]] entries with role = \"demiurge\""), "{refused}");
+}
+
+#[test]
 fn demiurge_entries_already_in_role_slots_win_over_the_removed_keys() {
     // Setup
     let old = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
