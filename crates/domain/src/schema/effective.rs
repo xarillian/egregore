@@ -113,16 +113,37 @@ fn or_none(effort: &str) -> &str {
     if effort.is_empty() { "unset" } else { effort }
 }
 
-/// Returns the line of the `index`th `[[role_slots]]` entry for `role`.
+/// Returns the line of the `index`th `role_slots` entry for `role`, or of the `role_slots` key when no entry matches.
 fn role_slot_line(document: &Document<&str>, role: Role, index: usize) -> Source {
-    let entry = document
-        .get("role_slots")
-        .and_then(Item::as_array_of_tables)
-        .and_then(|entries| {
-            entries.iter().filter(|entry| entry.get("role").and_then(Item::as_str) == Some(role.as_str())).nth(index)
-        })
-        .and_then(|entry| entry.span());
-    line_of(document.raw(), entry)
+    let entry = entries(document.get("role_slots"))
+        .into_iter()
+        .filter(|entry| entry.table.get("role").and_then(Item::as_str) == Some(role.as_str()))
+        .nth(index)
+        .and_then(|entry| entry.span);
+    let list = document.as_table().key("role_slots").and_then(toml_edit::Key::span);
+    line_of(document.raw(), entry.or(list))
+}
+
+/// One table of a list of tables, and where the file writes it.
+struct Entry<'a> {
+    table: &'a dyn TableLike,
+    span: Option<Range<usize>>,
+}
+
+/// Returns the tables `item` lists, whether the file writes them as `[[name]]` sections or as an inline array of
+/// inline tables.
+fn entries(item: Option<&Item>) -> Vec<Entry<'_>> {
+    match item {
+        Some(Item::ArrayOfTables(tables)) => tables.iter().map(|table| Entry { table, span: table.span() }).collect(),
+        Some(Item::Value(value)) => value
+            .as_array()
+            .into_iter()
+            .flat_map(toml_edit::Array::iter)
+            .filter_map(toml_edit::Value::as_inline_table)
+            .map(|table| Entry { table, span: table.span() })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn harness_line(document: &Document<&str>, name: &str) -> Source {
@@ -168,10 +189,9 @@ impl Walk<'_> {
             return;
         }
         if let Some(list) = segment.strip_suffix("[]") {
-            let entries = table.and_then(|table| table.get(list)).and_then(Item::as_array_of_tables);
-            for (index, entry) in entries.into_iter().flat_map(toml_edit::ArrayOfTables::iter).enumerate() {
-                let entry: &dyn TableLike = entry;
-                self.expand(Some(entry), rest, &join(path, &format!("{list}[{index}]")), Presence::Present, found);
+            for (index, entry) in entries(table.and_then(|table| table.get(list))).into_iter().enumerate() {
+                let path = join(path, &format!("{list}[{index}]"));
+                self.expand(Some(entry.table), rest, &path, Presence::Present, found);
             }
             return;
         }

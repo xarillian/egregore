@@ -100,3 +100,33 @@ fn a_machine_without_a_demiurge_table_runs_no_demiurge() {
     let demiurge = setting(&pools, "roles.demiurge").expect("demiurge line");
     assert!(demiurge.value.starts_with("off"), "{}", demiurge.value);
 }
+
+const INLINE: &str = r#"role_slots = [
+    { role = "implementation", harness = "claude", model = "opus", daytime_slots = 1, nighttime_slots = 1 },
+]
+
+[harnesses.claude]
+daytime_slots = 1
+nighttime_slots = 1
+"#;
+
+#[test]
+fn an_inline_role_slots_entry_names_its_line_in_the_key_walk() {
+    // Execute
+    let settings = effective(ConfigFile::Machine, INLINE).expect("settings");
+
+    // Assert
+    let model = setting(&settings, "role_slots[0].model").expect("inline entry model");
+    assert_eq!((model.value.as_str(), model.source), ("\"opus\"", Source::Line(2)));
+}
+
+#[test]
+fn an_inline_role_slots_entry_names_its_line_in_the_pool() {
+    // Execute
+    let pools = pools(INLINE).expect("pools");
+
+    // Assert
+    let implementation = setting(&pools, "roles.implementation[0]").expect("inline pool entry");
+    assert_eq!(implementation.value, "claude/opus, effort unset, 1 day, 1 night");
+    assert_eq!(implementation.source, Source::Line(2));
+}
