@@ -1,0 +1,223 @@
+//! Where every egregore command gets its secrets and the credentials it acts with.
+//!
+//! The daemon reads the secrets file once, when it starts, and keeps what it read. It answers other egregore processes
+//! over the credential socket, so an agent's `gh`, `git`, and `egregore` commands never read a secret themselves. A
+//! process with no daemon to ask, such as a command the operator runs before one starts, reads what it needs itself.
+
+use std::sync::{Arc, OnceLock};
+
+use egregore_domain::config::LinearStates;
+use egregore_domain::daemon::{DaemonConfig, Identity};
+use egregore_domain::error::{Error, Result};
+use egregore_domain::secrets::{Credential, Secret, SecretsFile};
+use egregore_forge::github::{GitHubAppTokenProvider, GitHubAuth};
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_runtime::secrets::broker::{self, Issuer};
+use egregore_runtime::secrets::{
+    Resolved, SecretTools, SecretValues, look_up, read_secrets_file, resolve_file, secrets_file_path,
+};
+
+use crate::github_token::require_github_token;
+
+/// The secrets the daemon read at startup. Only the daemon sets it.
+static HELD: OnceLock<SecretValues> = OnceLock::new();
+
+/// Resolves every secret the secrets file names, once, and holds them for the rest of this process, the daemon.
+///
+/// A password manager that fails leaves only its own secrets unset, and the returned warnings say which.
+///
+/// # Errors
+///
+/// Returns an error when the secrets file is unreadable or this process already holds its secrets.
+pub(crate) fn hold_secrets() -> Result<Vec<String>> {
+    let resolved = match secrets_file()? {
+        Some(file) => resolve_file(file, &SecretTools::default()),
+        None => Resolved { values: SecretValues::default(), unread: Vec::new() },
+    };
+    HELD.set(resolved.values).map_err(|_held| Error::Config("this process already holds its secrets".to_owned()))?;
+    Ok(resolved.unread)
+}
+
+/// Returns `secret`: the environment first, then what the daemon holds or the secrets file, then the keyring.
+///
+/// # Errors
+///
+/// Returns an error when the secrets file is unreadable or a password manager it names fails.
+pub(crate) fn secret(secret: Secret) -> Result<Option<String>> {
+    let tools = SecretTools::default();
+    let Some(held) = HELD.get() else {
+        return Ok(look_up(secret, secrets_file()?, &tools)?.map(|(value, _)| value));
+    };
+    let from_environment = egregore_runtime::secrets::from_environment(secret);
+    if from_environment.is_none()
+        && let Some(value) = held.get(secret)
+    {
+        return Ok(Some(value.to_owned()));
+    }
+    Ok(look_up(secret, None, &tools)?.map(|(value, _)| value))
+}
+
+/// Returns `secret`, or an error telling the operator where to put it.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] when no source holds the secret.
+pub(crate) fn require_secret(secret: Secret) -> Result<String> {
+    self::secret(secret)?.ok_or_else(|| Error::Config(missing_secret(secret)))
+}
+
+/// Explains where egregore looks for `secret`.
+pub(crate) fn missing_secret(secret: Secret) -> String {
+    format!(
+        "{secret} is not set: add it to ~/.config/egregore/secrets.env, export it, or store it in the keyring (service \
+         `egregore`, key `{secret}`)"
+    )
+}
+
+/// Returns the parsed secrets file, read once per process, or `None` when there is none.
+pub(crate) fn secrets_file() -> Result<Option<&'static SecretsFile>> {
+    static FILE: OnceLock<std::result::Result<Option<SecretsFile>, String>> = OnceLock::new();
+    FILE.get_or_init(|| secrets_file_path().and_then(|path| read_secrets_file(&path)).map_err(|err| err.to_string()))
+        .as_ref()
+        .map(Option::as_ref)
+        .map_err(|reason| Error::Config(reason.clone()))
+}
+
+/// Returns how this process authenticates to GitHub: the daemon's credential when one is serving, otherwise this
+/// machine's own secrets for its identity.
+///
+/// # Errors
+///
+/// Returns an error when the daemon cannot make the credential, or this machine has no credential for its identity.
+pub(crate) fn github_auth(machine: Option<&DaemonConfig>) -> Result<GitHubAuth> {
+    if let Some(token) = from_daemon(Credential::GitHub)? {
+        return Ok(GitHubAuth::Static(token));
+    }
+    LocalCredentials::for_machine(machine)?.github_auth()
+}
+
+/// Returns how this process authenticates to Linear, as [`github_auth`] does for GitHub.
+///
+/// # Errors
+///
+/// Returns an error when the daemon cannot make the credential, or this machine has no credential for its identity.
+pub(crate) fn linear_auth(machine: Option<&DaemonConfig>) -> Result<LinearAuth> {
+    if let Some(header) = from_daemon(Credential::Linear)? {
+        return Ok(LinearAuth::Header(header));
+    }
+    LocalCredentials::for_machine(machine)?.linear_auth()
+}
+
+/// Returns the GitLab token this process uses, as [`github_auth`] does for GitHub.
+///
+/// # Errors
+///
+/// Returns an error when the daemon cannot make the credential, or no GitLab token is set.
+pub(crate) fn gitlab_token() -> Result<String> {
+    match from_daemon(Credential::GitLab)? {
+        Some(token) => Ok(token),
+        None => require_secret(Secret::GitLabToken),
+    }
+}
+
+/// Returns `credential` as an agent's tool receives it: from the daemon when one is serving, otherwise made here.
+///
+/// # Errors
+///
+/// Returns an error when the credential cannot be made.
+pub(crate) fn credential(credential: Credential, machine: Option<&DaemonConfig>) -> Result<String> {
+    match from_daemon(credential)? {
+        Some(value) => Ok(value),
+        None => LocalCredentials::for_machine(machine)?.issue(credential),
+    }
+}
+
+/// Serves agents' credentials from this daemon until the returned value drops.
+///
+/// # Errors
+///
+/// Returns an error when another daemon already serves, or the socket cannot be made private.
+pub(crate) fn serve_credentials(machine: Option<&DaemonConfig>, warnings: &[String]) -> Result<broker::Serving> {
+    let local = LocalCredentials::for_machine(machine)?;
+    let issuer: Issuer = Box::new(move |credential| local.issue(credential));
+    broker::serve(&broker::socket_path()?, issuer, warnings)
+}
+
+/// Returns what the daemon serving on this machine could not set up at startup.
+pub(crate) fn daemon_warnings() -> Result<Vec<String>> {
+    broker::startup_warnings(&broker::socket_path()?)
+}
+
+/// Returns whether a daemon is serving credentials on this machine.
+pub(crate) fn daemon_is_serving() -> Result<bool> {
+    Ok(broker::is_serving(&broker::socket_path()?))
+}
+
+/// Asks the daemon for `credential`, unless this process is the daemon or no daemon is serving.
+fn from_daemon(credential: Credential) -> Result<Option<String>> {
+    if HELD.get().is_some() {
+        return Ok(None);
+    }
+    broker::request(&broker::socket_path()?, credential)
+}
+
+/// Credentials made from this machine's secrets for the identity it acts as.
+pub(crate) struct LocalCredentials {
+    identity: Identity,
+    github_app: Option<Arc<GitHubAppTokenProvider>>,
+}
+
+impl LocalCredentials {
+    /// Reads the identity and `[github_app]` of `machine`. A machine with no config acts as the operator.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the servitor's GitHub App key cannot be read.
+    pub(crate) fn for_machine(machine: Option<&DaemonConfig>) -> Result<Self> {
+        let identity = machine.map_or(Identity::Operator, DaemonConfig::identity);
+        let github_app = match (identity, machine.and_then(|cfg| cfg.github_app.as_ref())) {
+            (Identity::Servitor, Some(app)) => Some(Arc::new(GitHubAppTokenProvider::from_config(app)?)),
+            _ => None,
+        };
+        Ok(Self { identity, github_app })
+    }
+
+    /// Returns how to authenticate to GitHub: the servitor's App, or the operator's own token.
+    pub(crate) fn github_auth(&self) -> Result<GitHubAuth> {
+        match (self.identity, &self.github_app) {
+            (Identity::Servitor, Some(provider)) => Ok(GitHubAuth::App(Arc::clone(provider))),
+            (Identity::Servitor, None) => Err(Error::Config(
+                "identity = \"servitor\" acts on GitHub as a GitHub App; add [github_app] to \
+                 ~/.config/egregore/config.toml"
+                    .to_owned(),
+            )),
+            (Identity::Operator, _) => Ok(GitHubAuth::Static(require_github_token()?)),
+        }
+    }
+
+    /// Returns how to authenticate to Linear: the servitor's OAuth app, or the operator's personal API key.
+    pub(crate) fn linear_auth(&self) -> Result<LinearAuth> {
+        match self.identity {
+            Identity::Servitor => Ok(LinearAuth::oauth(
+                require_secret(Secret::LinearClientId)?,
+                require_secret(Secret::LinearClientSecret)?,
+            )),
+            Identity::Operator => Ok(LinearAuth::ApiKey(require_secret(Secret::LinearApiKey)?)),
+        }
+    }
+
+    /// Makes `credential` as the daemon hands it to agents: a GitHub token, Linear's `Authorization` header value, or
+    /// the GitLab token.
+    pub(crate) fn issue(&self, credential: Credential) -> Result<String> {
+        match credential {
+            Credential::GitHub => match self.github_auth()? {
+                GitHubAuth::App(provider) => provider.token(),
+                GitHubAuth::Static(token) => Ok(token),
+            },
+            Credential::Linear => {
+                LinearAdapter::new(self.linear_auth()?, LinearStates::default()).authorization_header()
+            }
+            Credential::GitLab => require_secret(Secret::GitLabToken),
+        }
+    }
+}

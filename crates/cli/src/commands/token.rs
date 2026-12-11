@@ -1,58 +1,77 @@
-//! `egregore token`: prints a cached GitHub App installation token or speaks the git credential-helper protocol.
+//! `egregore token`: prints the credential an agent's tool acts with, or speaks the git credential-helper protocol.
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 use egregore_domain::error::{Error, Result};
-use egregore_forge::github::GitHubAppTokenProvider;
+use egregore_domain::secrets::Credential;
 
-use crate::wiring::load_daemon_config;
+use crate::credentials::credential;
+use crate::wiring::load_optional_daemon_config;
 
 #[derive(Args)]
 pub(crate) struct TokenArgs {
-    /// Speak the git credential-helper protocol (`get`, `store`, `erase`) on stdin and stdout.
-    #[arg(long)]
-    git_credential: bool,
+    /// The credential to print.
+    #[arg(value_enum, default_value = "github")]
+    credential: CredentialArg,
+    /// Speak the git credential-helper protocol for GitHub: `get` (the default), `store`, or `erase`.
+    #[arg(long, value_name = "ACTION", num_args = 0..=1, default_missing_value = "get")]
+    git_credential: Option<String>,
+    /// Print the credential as the JSON headers an MCP client's `headersHelper` reads.
+    #[arg(long, conflicts_with = "git_credential")]
+    mcp_headers: bool,
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Git credential-helper operation (`get`, `store`, or `erase`) when `--git-credential` is set.
-    action: Option<String>,
 }
 
-/// Mints or reuses the configured GitHub App installation token.
+#[derive(Clone, Copy, ValueEnum)]
+enum CredentialArg {
+    Github,
+    Linear,
+    Gitlab,
+}
+
+impl From<CredentialArg> for Credential {
+    fn from(arg: CredentialArg) -> Self {
+        match arg {
+            CredentialArg::Github => Self::GitHub,
+            CredentialArg::Linear => Self::Linear,
+            CredentialArg::Gitlab => Self::GitLab,
+        }
+    }
+}
+
+/// Prints the credential, made by the daemon when one is serving and from this machine's secrets otherwise.
 pub(crate) fn handle_token(args: &TokenArgs) -> Result<ExitCode> {
-    if args.git_credential {
-        let action = args.action.as_deref().unwrap_or("get");
+    let machine = load_optional_daemon_config(args.config.as_deref())?;
+    let fetch = |wanted: Credential| credential(wanted, machine.as_ref());
+    if let Some(action) = &args.git_credential {
         let mut stdin = io::stdin().lock();
         let mut stdout = io::stdout().lock();
-        run_git_credential(action, &mut stdin, &mut stdout, || mint_app_token(args.config.as_deref()))?;
+        run_git_credential(action, &mut stdin, &mut stdout, || fetch(Credential::GitHub))?;
         return Ok(ExitCode::SUCCESS);
     }
-
-    if let Some(extra) = &args.action {
-        return Err(Error::Validation(format!(
-            "unexpected argument `{extra}`; pass `--git-credential` to run as a git credential helper"
-        )));
+    let wanted = Credential::from(args.credential);
+    let value = fetch(wanted)?;
+    let mut stdout = io::stdout().lock();
+    if args.mcp_headers {
+        writeln!(stdout, "{}", serde_json::json!({ "Authorization": authorization(wanted, value) }))?;
+    } else {
+        writeln!(stdout, "{value}")?;
     }
-    let token = mint_app_token(args.config.as_deref())?;
-    writeln!(io::stdout().lock(), "{token}")?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn mint_app_token(config_path: Option<&std::path::Path>) -> Result<String> {
-    let daemon_cfg = load_daemon_config(config_path)?;
-    let app_cfg = daemon_cfg.github_app.as_ref().ok_or_else(|| {
-        Error::Config(
-            "no [github_app] table configured in ~/.config/egregore/config.toml; add app_id, installation_id, and \
-             private_key_path"
-                .to_owned(),
-        )
-    })?;
-    GitHubAppTokenProvider::from_config(app_cfg)?.token()
+/// Returns the `Authorization` header value for `value`. Linear's credential already is one.
+fn authorization(credential: Credential, value: String) -> String {
+    match credential {
+        Credential::Linear => value,
+        Credential::GitHub | Credential::GitLab => format!("Bearer {value}"),
+    }
 }
 
 /// Implements git's credential-helper protocol, returning `x-access-token` credentials for `github.com` only.
@@ -125,7 +144,47 @@ mod tests {
     use std::cell::Cell;
     use std::io::Cursor;
 
-    use super::run_git_credential;
+    use clap::Parser;
+
+    use super::{TokenArgs, authorization, run_git_credential};
+    use egregore_domain::secrets::Credential;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        token: TokenArgs,
+    }
+
+    #[test]
+    fn git_runs_the_helper_with_its_action_after_the_flag() {
+        // Execute
+        let cli = Cli::try_parse_from(["token", "--config", "/c.toml", "--git-credential", "get"]).expect("parses");
+
+        // Assert
+        assert_eq!(cli.token.git_credential.as_deref(), Some("get"));
+        assert_eq!(Credential::from(cli.token.credential), Credential::GitHub);
+    }
+
+    #[test]
+    fn a_credential_is_named_by_its_word() {
+        // Execute
+        let cli = Cli::try_parse_from(["token", "linear", "--mcp-headers"]).expect("parses");
+
+        // Assert
+        assert_eq!(Credential::from(cli.token.credential), Credential::Linear);
+        assert!(cli.token.mcp_headers);
+    }
+
+    #[test]
+    fn mcp_headers_carry_a_bearer_token_except_linear_which_is_already_a_header() {
+        // Execute
+        let github = authorization(Credential::GitHub, "ghs_x".to_owned());
+        let linear = authorization(Credential::Linear, "Bearer lin_oauth_y".to_owned());
+
+        // Assert
+        assert_eq!(github, "Bearer ghs_x");
+        assert_eq!(linear, "Bearer lin_oauth_y");
+    }
 
     #[test]
     fn git_credential_get_returns_app_token_for_github_com() {

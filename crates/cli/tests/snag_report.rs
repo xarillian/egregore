@@ -234,7 +234,7 @@ fn report_to_a_github_target_without_a_token_says_no_issue_was_filed() {
     let stdout = stdout(&output);
     assert!(stdout.contains("Recorded snag"), "{stdout}");
     assert!(stdout.contains("No issue filed on acme/factory: "), "{stdout}");
-    assert!(stdout.contains("set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`"), "{stdout}");
+    assert!(stdout.contains("no GitHub token: set GH_TOKEN or GITHUB_TOKEN"), "{stdout}");
 }
 
 #[test]

@@ -8,21 +8,22 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_domain::config::{ProjectConfig, TrackerKind};
-use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::{DaemonConfig, Identity};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{CodeForge, RepoId};
+use egregore_domain::secrets::Secret;
 use egregore_engine::diagnose::{
-    AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, check_agent_identity, check_decision_models,
-    check_demiurge_config, check_github_token, check_issue_statuses, check_secret_scanner, check_strata, run_doctor,
+    AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_agent_identity,
+    check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses, check_secret_scanner,
+    check_secrets, check_strata, run_doctor,
 };
 use egregore_forge::github::GitHubAppTokenProvider;
 use egregore_runtime::betterleaks::BetterleaksScanner;
 use egregore_runtime::strata::{mem_available_gib, probe_models};
 
+use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
-use crate::wiring::{
-    build_forge_with_machine, github_adapter, linear_identity_mode, load_optional_daemon_config, resolve_secret,
-};
+use crate::wiring::{build_forge_with_machine, github_adapter, load_optional_daemon_config};
 
 #[derive(Args)]
 pub(crate) struct DiagnoseArgs {
@@ -47,16 +48,28 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
         Err(reason) => Err(reason.as_str()),
     };
     let mut findings = run_doctor(&args.repo_path, forge_ref);
-    let github_app_check = validate_github_app_for_diagnose(machine_cfg);
+    let identity = machine_cfg.map_or(Identity::Operator, DaemonConfig::identity);
+    let file = secrets_file().map_err(|err| err.to_string());
+    let serving = daemon_is_serving().map_err(|err| err.to_string());
+    findings.push(check_secrets(
+        file.as_ref().map(|file| *file).map_err(String::as_str),
+        serving.as_ref().copied().map_err(String::as_str),
+    ));
+    let github_app_check = validate_github_app_for_diagnose(machine_cfg, identity);
     let token_source = match &github_app_check {
-        Ok(Some(detail)) => Some(format!("[github_app] ({detail})")),
-        Ok(None) | Err(_) => github_token_source().map(|source| source.to_string()),
+        Ok(Some(detail)) => Ok(format!("[github_app] ({detail})")),
+        Ok(None) | Err(_) => match github_token_source() {
+            Ok(Some(source)) => Ok(source.to_string()),
+            Ok(None) => Err(NO_GITHUB_TOKEN.to_owned()),
+            Err(err) => Err(err.to_string()),
+        },
     };
-    findings.push(check_github_token(token_source.as_deref().ok_or(NO_GITHUB_TOKEN)));
+    findings.push(check_github_token(token_source.as_deref().map_err(String::as_str)));
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
     if let Some(cfg) = project_config.as_ref() {
-        let identity = AgentIdentityCheck { github_app: github_app_check, linear_auth: linear_identity_mode() };
-        findings.push(check_agent_identity(cfg, forge_ref, &identity));
+        let check =
+            AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };
+        findings.push(check_agent_identity(cfg, forge_ref, &check));
     }
     findings.extend(diagnose_decision_models(&machine_cfg_res, project_config.as_ref()));
     if project_config.as_ref().is_some_and(|cfg| cfg.tracker.kind == TrackerKind::GitHub) {
@@ -83,8 +96,26 @@ pub(crate) fn diagnose_passes(findings: &[DoctorFinding]) -> bool {
     findings.iter().all(|finding| finding.status != CheckStatus::Fail)
 }
 
-fn validate_github_app_for_diagnose(machine: Option<&DaemonConfig>) -> std::result::Result<Option<String>, String> {
-    let Some(app_cfg) = machine.and_then(|cfg| cfg.github_app.as_ref()) else {
+/// Returns which Linear credential `identity` would act with, looked up without minting anything.
+fn linear_identity_mode(identity: Identity) -> Result<LinearIdentityMode> {
+    let present = |wanted: Secret| secret(wanted).map(|value| value.is_some());
+    let app =
+        identity == Identity::Servitor && present(Secret::LinearClientId)? && present(Secret::LinearClientSecret)?;
+    if app {
+        return Ok(LinearIdentityMode::OAuthClientCredentials);
+    }
+    if present(Secret::LinearApiKey)? {
+        return Ok(LinearIdentityMode::PersonalApiKey);
+    }
+    Ok(LinearIdentityMode::Unconfigured)
+}
+
+fn validate_github_app_for_diagnose(
+    machine: Option<&DaemonConfig>,
+    identity: Identity,
+) -> std::result::Result<Option<String>, String> {
+    let Some(app_cfg) = machine.and_then(|cfg| cfg.github_app.as_ref()).filter(|_| identity == Identity::Servitor)
+    else {
         return Ok(None);
     };
     GitHubAppTokenProvider::from_config(app_cfg)
@@ -107,7 +138,7 @@ fn diagnose_decision_models(
             );
             let discord_status =
                 if machine.as_ref().and_then(|m| m.notify.as_ref()).and_then(|n| n.discord.as_ref()).is_some()
-                    && resolve_secret("DISCORD_BOT_TOKEN").is_some()
+                    && secret(Secret::DiscordBotToken).is_ok_and(|token| token.is_some())
                 {
                     CredentialStatus::Present
                 } else {

@@ -10,6 +10,7 @@ use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use egregore_domain::error::Result;
 
 mod commands;
+mod credentials;
 mod github_token;
 mod issue_command;
 mod projects;

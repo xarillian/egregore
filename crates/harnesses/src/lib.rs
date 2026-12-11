@@ -1,12 +1,13 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 //! Coding-agent harness adapters (`claude`, `antigravity`, `pi`): environment assembly, launch commands,
-//! credential isolation, hook payload parsing/replying, and usage-limit detection.
+//! credential isolation and tool wrappers, hook payload parsing/replying, and usage-limit detection.
 
 pub mod environment;
 pub mod hooks;
 pub mod identity;
 pub mod launch;
+mod tool_wrappers;
 pub mod usage_limit;
 
 use std::path::PathBuf;

@@ -3,14 +3,17 @@
 mod isolated;
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
-/// Fake `hc`: remembers each terminal `run` names, lists them as live and working, and records `run` and `attach`.
+/// Fake `hc`: remembers each terminal `run` names, lists them as live and working (except those named in `gone`), shows
+/// the text in `screen` as every terminal's screen, and records `run` and `attach`.
 const FAKE_HC: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 cmd=$1
@@ -20,6 +23,7 @@ case "$cmd" in
     printf '{"terminals":['
     sep=
     for name in $(cat "$dir/names" 2>/dev/null); do
+      grep -qx "$name" "$dir/gone" 2>/dev/null && continue
       printf '%s{"address":"t-%s","name":"%s","cwd":"/tmp","state":"live","status":"working"}' "$sep" "$name" "$name"
       sep=,
     done
@@ -31,6 +35,7 @@ case "$cmd" in
       [ "$1" = --name ] && echo "$2" >> "$dir/names"
       shift
     done ;;
+  read) printf '{"text":"%s"}' "$(cat "$dir/screen" 2>/dev/null)" ;;
   attach) echo "$*" >> "$dir/hc_attach" ;;
 esac
 "#;
@@ -38,7 +43,14 @@ esac
 struct Setup(PathBuf);
 
 impl Setup {
+    /// Returns a setup whose daemon, once `egregore` starts it, is ready with no warnings.
     fn new() -> io::Result<Self> {
+        let setup = Self::without_daemon()?;
+        setup.serve_as_daemon(&[])?;
+        Ok(setup)
+    }
+
+    fn without_daemon() -> io::Result<Self> {
         let path = std::env::temp_dir().join(format!(
             "egregore-cli-start-{}-{}",
             std::process::id(),
@@ -89,6 +101,23 @@ impl Setup {
     fn attached_to(&self) -> io::Result<String> {
         fs::read_to_string(self.0.join("bin/hc_attach"))
     }
+
+    /// Answers on the credential socket as a daemon that is ready would, reporting `warnings` from its startup.
+    fn serve_as_daemon(&self, warnings: &[&str]) -> io::Result<()> {
+        let dir = self.0.join(".run/egregore");
+        fs::create_dir_all(&dir)?;
+        let listener = UnixListener::bind(dir.join("broker.sock"))?;
+        let warnings = format!("ok {}", serde_json::to_string(warnings)?);
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut word = String::new();
+                drop(BufReader::new(&stream).read_line(&mut word));
+                let reply = if word.trim() == "warnings" { warnings.as_str() } else { "ok ready" };
+                drop(writeln!(stream, "{reply}"));
+            }
+        });
+        Ok(())
+    }
 }
 
 impl Drop for Setup {
@@ -131,6 +160,42 @@ fn starting_puts_the_daemon_under_the_demiurge_and_shows_the_demiurge() -> io::R
     assert!(status_out.status.success(), "{}", String::from_utf8_lossy(&status_out.stderr));
     let status_text = String::from_utf8_lossy(&status_out.stdout);
     assert!(status_text.contains("Daemon: paused"), "{status_text}");
+    Ok(())
+}
+
+#[test]
+fn starting_shows_what_the_daemon_could_not_set_up() -> io::Result<()> {
+    // Setup
+    let setup = Setup::without_daemon()?;
+    setup
+        .serve_as_daemon(&["[notify.discord] is set, but no decision reaches Discord: DISCORD_BOT_TOKEN is not set"])?;
+
+    // Execute
+    let output = setup.start()?;
+
+    // Assert
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("warning: [notify.discord] is set, but no decision reaches Discord"), "{stderr}");
+    assert_eq!(setup.attached_to()?.trim(), "egregore-demiurge", "a warning does not stop the workspace");
+    Ok(())
+}
+
+#[test]
+fn a_daemon_that_stops_before_it_is_ready_fails_the_start_with_its_last_words() -> io::Result<()> {
+    // Setup
+    let setup = Setup::without_daemon()?;
+    fs::write(setup.0.join("bin/gone"), "egregore\n")?;
+    fs::write(setup.0.join("bin/screen"), "Error: LINEAR_API_KEY is not set")?;
+
+    // Execute
+    let output = setup.start()?;
+
+    // Assert
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("egregore stopped before it was ready: Error: LINEAR_API_KEY is not set"), "{stderr}");
+    assert!(setup.attached_to()?.is_empty(), "nothing is shown for a workspace that did not start");
     Ok(())
 }
 

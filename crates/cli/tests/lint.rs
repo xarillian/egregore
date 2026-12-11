@@ -319,7 +319,7 @@ fn jev_project_falls_back_to_the_machine_default_when_jev_cannot_be_built() {
     assert!(
         stdout(&output).contains(
             "1 of 1 lints pass, judged by chorus:fake as the [lint] fallback, because the project's decision model \
-             failed: Configuration error: TYPESAFE_API_KEY must be set"
+             failed: Configuration error: TYPESAFE_API_KEY is not set"
         ),
         "{}",
         stdout(&output)
@@ -357,7 +357,7 @@ fn project_without_a_lint_fallback_exits_two_when_its_model_cannot_be_built() {
     let output = checkout.lint(&[]).expect("run egregore lint");
 
     assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
-    assert!(stderr(&output).contains("TYPESAFE_API_KEY must be set"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("TYPESAFE_API_KEY is not set"), "{}", stderr(&output));
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
 }
 
@@ -369,7 +369,7 @@ fn machine_without_a_default_model_leaves_nothing_to_fall_back_to() {
     let output = checkout.lint(&[]).expect("run egregore lint");
 
     assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
-    assert!(stderr(&output).contains("TYPESAFE_API_KEY must be set"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("TYPESAFE_API_KEY is not set"), "{}", stderr(&output));
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn explicit_decision_model_never_falls_back() {
     let output = checkout.lint(&["--decision-model", "jev"]).expect("run egregore lint");
 
     assert_eq!(output.status.code(), Some(2), "{}{}", stdout(&output), stderr(&output));
-    assert!(stderr(&output).contains("TYPESAFE_API_KEY must be set"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("TYPESAFE_API_KEY is not set"), "{}", stderr(&output));
 }
 
 #[test]

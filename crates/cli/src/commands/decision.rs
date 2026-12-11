@@ -17,6 +17,7 @@ use egregore_domain::ports::{
     DecisionFilter, DecisionLinks, DecisionRecord, DeliveryStatus, IssueId, LedgerStore, Notifier, RepoId,
     RequestedFile,
 };
+use egregore_domain::secrets::Secret;
 use egregore_domain::web_links::{issue_url, pull_request_url, repo_web_url};
 use egregore_engine::decisions::{
     AskRequest, RecordDecisionRequest, Reply, answer_decision, ask_decision_and_notify, decision_history,
@@ -30,9 +31,9 @@ use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::notify::{discord::DiscordNotifier, herdr::HerdrNotifier};
 
 use crate::OutputFormat;
+use crate::credentials::{missing_secret, secret};
 use crate::wiring::{
     build_tracker, linear_adapter, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path,
-    resolve_secret,
 };
 
 #[derive(Subcommand)]
@@ -206,13 +207,14 @@ fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
     let mut herdr_notifier = None;
     if let Some(notify) = daemon_cfg.as_ref().and_then(|cfg| cfg.notify.as_ref()) {
         if let Some(discord) = &notify.discord {
-            if let Some(token) = resolve_secret("DISCORD_BOT_TOKEN") {
-                discord_notifier = Some(DiscordNotifier::new(token, discord.user_id.clone()));
-            } else {
-                drop(writeln!(
+            match secret(Secret::DiscordBotToken) {
+                Ok(Some(token)) => discord_notifier = Some(DiscordNotifier::new(token, discord.user_id.clone())),
+                Ok(None) => drop(writeln!(
                     io::stderr().lock(),
-                    "Warning: [notify.discord] configured, but DISCORD_BOT_TOKEN is missing."
-                ));
+                    "Warning: [notify.discord] configured, but {}",
+                    missing_secret(Secret::DiscordBotToken)
+                )),
+                Err(err) => drop(writeln!(io::stderr().lock(), "Warning: cannot read DISCORD_BOT_TOKEN: {err}")),
             }
         }
         if let Some(herdr) = &notify.herdr {
@@ -303,13 +305,17 @@ fn decision_links(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &I
 
 pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &IssueId) -> Option<String> {
     match config.tracker.kind {
-        TrackerKind::Linear => match linear_adapter(&config.tracker).and_then(|linear| linear.issue_url(issue)) {
-            Ok(url) => Some(url),
-            Err(err) => {
-                drop(writeln!(io::stderr().lock(), "Warning: no link to {issue}: {err}"));
-                None
+        TrackerKind::Linear => {
+            match linear_adapter(&config.tracker, load_optional_daemon_config(None).ok().flatten().as_ref())
+                .and_then(|linear| linear.issue_url(issue))
+            {
+                Ok(url) => Some(url),
+                Err(err) => {
+                    drop(writeln!(io::stderr().lock(), "Warning: no link to {issue}: {err}"));
+                    None
+                }
             }
-        },
+        }
         tracker @ (TrackerKind::GitHub | TrackerKind::GitLab) => {
             repo_web_url(&config.forge, origin, repo).and_then(|base| issue_url(tracker, &base, issue))
         }

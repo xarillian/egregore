@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
-use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::{DaemonConfig, Identity};
 use egregore_domain::decision::DecisionConfig;
 use egregore_domain::ports::CodeForge;
 use egregore_domain::ports::RepoId;
@@ -648,7 +648,49 @@ fn manifest(body: &str) -> Result<ProjectConfig, Box<dyn std::error::Error>> {
 }
 
 fn identity(github_app: Result<Option<String>, String>, linear_auth: LinearIdentityMode) -> AgentIdentityCheck {
-    AgentIdentityCheck { github_app, linear_auth }
+    AgentIdentityCheck { identity: Identity::Servitor, github_app, linear_auth }
+}
+
+fn operator(linear_auth: LinearIdentityMode) -> AgentIdentityCheck {
+    AgentIdentityCheck { identity: Identity::Operator, github_app: Ok(None), linear_auth }
+}
+
+#[test]
+fn an_operator_machine_passes_agent_identity_on_the_operators_own_github_token() -> TestResult {
+    // Setup
+    let config = manifest("default_branch = \"main\"\n")?;
+    let server = forge_user_mock(serde_json::json!({ "login": "xarillian", "type": "User" }))?;
+    let forge = GitHubAdapter::with_urls(
+        RepoId::parse("xarillian/egregore")?,
+        &server.base_url,
+        format!("{}/graphql", server.base_url),
+        "personal",
+    );
+
+    // Execute
+    let finding =
+        check_agent_identity(&config, Ok::<&dyn CodeForge, &str>(&forge), &operator(LinearIdentityMode::Unconfigured));
+
+    // Assert
+    assert_eq!(finding.status, CheckStatus::Pass, "{}", finding.detail);
+    assert!(finding.detail.contains("identity = \"operator\""), "{}", finding.detail);
+    Ok(())
+}
+
+#[test]
+fn an_operator_linear_project_needs_the_personal_api_key() -> TestResult {
+    // Setup
+    let config = manifest("default_branch = \"main\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n")?;
+
+    // Execute
+    let with_key = check_agent_identity(&config, Err("no repo"), &operator(LinearIdentityMode::PersonalApiKey));
+    let without = check_agent_identity(&config, Err("no repo"), &operator(LinearIdentityMode::Unconfigured));
+
+    // Assert
+    assert_eq!(with_key.status, CheckStatus::Pass, "{}", with_key.detail);
+    assert_eq!(without.status, CheckStatus::Skip, "{}", without.detail);
+    assert!(without.detail.contains("LINEAR_API_KEY is not set"), "{}", without.detail);
+    Ok(())
 }
 
 #[test]

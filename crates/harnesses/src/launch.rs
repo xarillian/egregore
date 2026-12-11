@@ -26,7 +26,7 @@ pub fn build_agent_command(
     machine: &Machine,
 ) -> Result<Vec<String>> {
     let inner = agent_command(spec, machine)?;
-    Ok(wrap_with_identity(inner, identity))
+    wrap_with_identity(inner, identity)
 }
 
 /// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`, wrapped with `identity` when configured.
@@ -39,7 +39,7 @@ pub fn build_demiurge_command(
     machine: &Machine,
 ) -> Result<Vec<String>> {
     let inner = demiurge_command(spec, machine)?;
-    Ok(wrap_with_identity(inner, identity))
+    wrap_with_identity(inner, identity)
 }
 
 /// Returns the argv that starts `spec.harness` on `spec.prompt` in the role's environment, its terminal titled with
@@ -240,7 +240,7 @@ mod tests {
         build_agent_command, claude_command, claude_demiurge_command, pi_command, pi_demiurge_command,
         write_if_changed,
     };
-    use crate::identity::{AgentIdentityConfig, GitHubAppLaunchIdentity};
+    use crate::identity::{AgentIdentityConfig, ServitorLaunch};
     use crate::shell_quote;
 
     fn bare() -> LaunchEnvironment {
@@ -492,61 +492,85 @@ mod tests {
     }
 
     #[test]
-    fn build_agent_command_wraps_github_app_and_linear_oauth_isolation_without_embedding_tokens() {
+    fn a_servitor_terminal_gets_wrapped_tools_and_no_token_in_argv_or_environment() {
+        // Setup
         let dir = std::env::temp_dir().join(format!("egregore-herdr-wrap-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
         let gh_dir = dir.join("gh");
         let fake_bin = dir.join("fake-egregore");
         fs::create_dir_all(&dir).expect("temp dir");
         fs::write(&fake_bin, "#!/bin/sh\nif [ \"$1\" = \"token\" ]; then printf 'ghs_test_app_token\\n'; fi\n")
             .expect("fake bin");
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-
-        let identity = AgentIdentityConfig {
-            github_app: Some(GitHubAppLaunchIdentity {
-                gh_config_dir: gh_dir.clone(),
-                egregore_bin: fake_bin.clone(),
-                config_path: None,
-                preflight: None,
-            }),
-            linear_oauth: true,
-        };
+        let identity = AgentIdentityConfig::Servitor(ServitorLaunch {
+            egregore_bin: fake_bin.clone(),
+            config_path: None,
+            tool_dir: dir.join("wrappers"),
+            gh_config_dir: gh_dir.clone(),
+            preflight: None,
+        });
         let machine = Machine::new(&dir.join("home"), &dir.join("state"));
+
+        // Execute
         let cmd = build_agent_command(&spec("claude", "opus"), &identity, &machine).expect("wrapped cmd");
-
-        assert_eq!(cmd[0], "/bin/sh");
-        assert_eq!(cmd[1], "-c");
-        assert!(cmd[2].contains("export GH_CONFIG_DIR="), "{}", cmd[2]);
-        assert!(cmd[2].contains("unset GITHUB_TOKEN"), "{}", cmd[2]);
-        assert!(cmd[2].contains("unset LINEAR_API_KEY"), "{}", cmd[2]);
-        assert!(cmd[2].contains("GIT_CONFIG_COUNT=2"), "{}", cmd[2]);
-        assert!(cmd[2].contains("token --git-credential"), "{}", cmd[2]);
-        assert!(cmd[2].ends_with("exec \"$@\""), "{}", cmd[2]);
-        assert!(!cmd[2].contains("ghs_test_app_token"), "token must never appear in argv");
-        assert_eq!(cmd[3], "_");
-        assert_eq!(cmd[4], "claude");
-
-        // Execute the wrapper with a probe command to verify the exported environment inside the child process.
         let mut probe = cmd[0..4].to_vec();
         probe.extend([
             "/bin/sh".to_owned(),
             "-c".to_owned(),
-            "printf '%s|%s|%s|%s|%s|%s' \"$GH_CONFIG_DIR\" \"$GH_TOKEN\" \"${GITHUB_TOKEN:-unset}\" \"${LINEAR_API_KEY:-unset}\" \"$GIT_CONFIG_COUNT\" \"$GIT_CONFIG_VALUE_1\"".to_owned(),
+            "printf '%s|%s|%s|%s|%s|%s' \"$GH_CONFIG_DIR\" \"${GH_TOKEN:-unset}\" \"${GITHUB_TOKEN:-unset}\" \"${LINEAR_API_KEY:-unset}\" \"$GIT_CONFIG_COUNT\" \"$GIT_CONFIG_VALUE_1\"".to_owned(),
         ]);
         let output = Command::new(&probe[0])
             .args(&probe[1..])
+            .env("GH_TOKEN", "ghs_stale_should_be_unset")
             .env("GITHUB_TOKEN", "ghp_personal_should_be_unset")
             .env("LINEAR_API_KEY", "lin_api_should_be_unset")
             .output()
             .expect("run wrapper");
+
+        // Assert
+        assert_eq!(&cmd[..2], ["/bin/sh", "-c"]);
+        assert_eq!(cmd[3], "_");
+        assert_eq!(cmd[4], "claude");
+        assert!(cmd[2].contains("export PATH="), "{}", cmd[2]);
+        assert!(!cmd[2].contains("ghs_test_app_token"), "token must never appear in argv");
         assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
-        let printed = String::from_utf8_lossy(&output.stdout);
         let expected_helper = format!("!'{}' token --git-credential", fake_bin.display());
-        assert_eq!(printed, format!("{}|ghs_test_app_token|unset|unset|2|{expected_helper}", gh_dir.display()));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{}|unset|unset|unset|2|{expected_helper}", gh_dir.display())
+        );
         assert!(gh_dir.is_dir(), "GH_CONFIG_DIR must be created");
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn an_operator_terminal_keeps_its_own_logins_but_no_secret_variables() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-herdr-operator-{}", std::process::id()));
+        let machine = Machine::new(&dir.join("home"), &dir.join("state"));
+
+        // Execute
+        let cmd = build_agent_command(&spec("claude", "opus"), &AgentIdentityConfig::Operator, &machine).expect("cmd");
+        let mut probe = cmd[0..4].to_vec();
+        probe.extend([
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "printf '%s|%s' \"${TYPESAFE_API_KEY:-unset}\" \"$HOME\"".to_owned(),
+        ]);
+        let output = Command::new(&probe[0])
+            .args(&probe[1..])
+            .env("TYPESAFE_API_KEY", "sk_should_be_unset")
+            .env("HOME", "/home/operator")
+            .output()
+            .expect("run wrapper");
+
+        // Assert
+        assert!(!cmd[2].contains("GH_CONFIG_DIR"), "{}", cmd[2]);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "unset|/home/operator");
 
         drop(fs::remove_dir_all(&dir));
     }

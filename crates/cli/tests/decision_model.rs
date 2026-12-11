@@ -12,8 +12,8 @@ use std::io;
 use std::path::PathBuf;
 use std::process::Output;
 
-const NEEDS_JEV_KEY: &str = "TYPESAFE_API_KEY must be set";
-const NEEDS_GITHUB_TOKEN: &str = "set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`";
+const NEEDS_JEV_KEY: &str = "TYPESAFE_API_KEY is not set";
+const NEEDS_GITHUB_TOKEN: &str = "no GitHub token: set GH_TOKEN or GITHUB_TOKEN";
 
 /// Holds a project checkout and machine config unique to one test, removed on drop even when the test fails.
 struct ScratchDir {

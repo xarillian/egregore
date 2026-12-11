@@ -1,0 +1,344 @@
+//! The secrets Egregore reads, the secrets file that says where each one comes from, and the credentials agents may
+//! ask the daemon for.
+//!
+//! The secrets file, `~/.config/egregore/secrets.env`, holds one `NAME=source` line per secret. A source is the value
+//! itself, a 1Password reference (`op://vault/item/field`), or a Bitwarden item (`bw://item`, its password).
+
+use std::fmt;
+
+use crate::error::{Error, Result};
+
+/// A secret Egregore reads, known by the environment variable that can also hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Secret {
+    GitHubToken,
+    LinearApiKey,
+    LinearClientId,
+    LinearClientSecret,
+    GitLabToken,
+    TypesafeApiKey,
+    ResendApiKey,
+    DiscordBotToken,
+}
+
+impl Secret {
+    /// Every secret, in the order `egregore diagnose` lists them.
+    pub const ALL: [Self; 8] = [
+        Self::GitHubToken,
+        Self::LinearApiKey,
+        Self::LinearClientId,
+        Self::LinearClientSecret,
+        Self::GitLabToken,
+        Self::TypesafeApiKey,
+        Self::ResendApiKey,
+        Self::DiscordBotToken,
+    ];
+
+    /// Returns the name the secret goes by in the secrets file, the environment, and the keyring.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GitHubToken => "GH_TOKEN",
+            Self::LinearApiKey => "LINEAR_API_KEY",
+            Self::LinearClientId => "LINEAR_CLIENT_ID",
+            Self::LinearClientSecret => "LINEAR_CLIENT_SECRET",
+            Self::GitLabToken => "GITLAB_TOKEN",
+            Self::TypesafeApiKey => "TYPESAFE_API_KEY",
+            Self::ResendApiKey => "RESEND_API_KEY",
+            Self::DiscordBotToken => "DISCORD_BOT_TOKEN",
+        }
+    }
+
+    /// Returns the other environment variables the secret's own tools read it from.
+    #[must_use]
+    pub const fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::GitHubToken => &["GITHUB_TOKEN"],
+            Self::GitLabToken => &["GL_TOKEN"],
+            Self::LinearApiKey
+            | Self::LinearClientId
+            | Self::LinearClientSecret
+            | Self::TypesafeApiKey
+            | Self::ResendApiKey
+            | Self::DiscordBotToken => &[],
+        }
+    }
+
+    /// Returns the secret `name` names, matching aliases too.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|secret| secret.name() == name || secret.aliases().contains(&name))
+    }
+
+    /// Returns every environment variable name that can hold a secret, which agent terminals unset.
+    pub fn variable_names() -> impl Iterator<Item = &'static str> {
+        Self::ALL.into_iter().flat_map(|secret| std::iter::once(secret.name()).chain(secret.aliases().iter().copied()))
+    }
+}
+
+impl fmt::Display for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Where the secrets file says a secret comes from.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SecretSource {
+    /// The value, written in the file.
+    Literal(String),
+    /// A 1Password secret reference, `op://vault/item/field`, kept whole.
+    OnePassword(String),
+    /// The name or id of a Bitwarden item whose password is the value.
+    Bitwarden(String),
+}
+
+impl SecretSource {
+    /// Reads a value from the secrets file as the source it names.
+    fn parse(value: &str) -> Self {
+        if value.starts_with("op://") {
+            return Self::OnePassword(value.to_owned());
+        }
+        match value.strip_prefix("bw://") {
+            Some(item) => Self::Bitwarden(item.to_owned()),
+            None => Self::Literal(value.to_owned()),
+        }
+    }
+
+    /// Returns what kind of source this is, safe to print.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Literal(_) => "the secrets file",
+            Self::OnePassword(_) => "1Password",
+            Self::Bitwarden(_) => "Bitwarden",
+        }
+    }
+}
+
+impl fmt::Debug for SecretSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Literal(_) => f.write_str("Literal([REDACTED])"),
+            Self::OnePassword(reference) => f.debug_tuple("OnePassword").field(reference).finish(),
+            Self::Bitwarden(item) => f.debug_tuple("Bitwarden").field(item).finish(),
+        }
+    }
+}
+
+/// The parsed secrets file: each secret it names and where that secret comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretsFile {
+    entries: Vec<(Secret, SecretSource)>,
+}
+
+impl SecretsFile {
+    /// Parses the secrets file's text.
+    ///
+    /// Lines are `NAME=source`, optionally prefixed with `export`, with blank lines and `#` comments skipped. A value
+    /// may be wrapped in one pair of matching quotes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] naming the line when a line has no `=`, names a secret Egregore does not read,
+    /// repeats a secret, or gives it no value. The message never holds a value.
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut entries: Vec<(Secret, SecretSource)> = Vec::new();
+        for (index, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let number = index + 1;
+            let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+            let (name, value) = line.split_once('=').ok_or_else(|| invalid_line(number, "it is not NAME=value"))?;
+            let name = name.trim();
+            let secret = Secret::named(name).ok_or_else(|| invalid_line(number, &unknown_secret(name)))?;
+            if entries.iter().any(|(seen, _)| *seen == secret) {
+                return Err(invalid_line(number, &format!("{secret} is already set above")));
+            }
+            let value = unquote(value.trim());
+            if value.is_empty() {
+                return Err(invalid_line(number, &format!("{secret} has no value")));
+            }
+            entries.push((secret, SecretSource::parse(value)));
+        }
+        Ok(Self { entries })
+    }
+
+    /// Returns where the file says `secret` comes from.
+    #[must_use]
+    pub fn source(&self, secret: Secret) -> Option<&SecretSource> {
+        self.entries.iter().find(|(named, _)| *named == secret).map(|(_, source)| source)
+    }
+
+    /// Returns each secret the file names, in file order.
+    pub fn entries(&self) -> impl Iterator<Item = (Secret, &SecretSource)> {
+        self.entries.iter().map(|(secret, source)| (*secret, source))
+    }
+}
+
+fn invalid_line(number: usize, reason: &str) -> Error {
+    Error::Config(format!("secrets file line {number}: {reason}"))
+}
+
+fn unknown_secret(name: &str) -> String {
+    let known: Vec<&str> = Secret::ALL.iter().map(|secret| secret.name()).collect();
+    format!("`{name}` is not a secret Egregore reads; it reads {}", known.join(", "))
+}
+
+fn unquote(value: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = value.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote)) {
+            return inner;
+        }
+    }
+    value
+}
+
+/// A credential an agent's tools ask the daemon for, made from the secrets the daemon holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credential {
+    /// A GitHub token for `gh`, `git`, and `egregore` commands.
+    GitHub,
+    /// The `Authorization` header value for Linear's API and MCP server.
+    Linear,
+    /// A GitLab token for `glab` and `egregore` commands.
+    GitLab,
+}
+
+impl Credential {
+    /// Every credential the daemon serves.
+    pub const ALL: [Self; 3] = [Self::GitHub, Self::Linear, Self::GitLab];
+
+    /// Returns the word that names the credential on the command line and on the daemon's socket.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::Linear => "linear",
+            Self::GitLab => "gitlab",
+        }
+    }
+
+    /// Returns the credential `word` names.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|credential| credential.as_str() == word)
+    }
+}
+
+impl fmt::Display for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_line_names_a_secret_and_its_source() {
+        // Setup
+        let text = "# egregore\n\nexport TYPESAFE_API_KEY=op://Private/Typesafe/credential\nGITLAB_TOKEN = \"glpat-x\"\n\
+                    LINEAR_CLIENT_SECRET=bw://linear-app\n";
+
+        // Execute
+        let file = SecretsFile::parse(text).expect("parses");
+
+        // Assert
+        assert_eq!(
+            file.source(Secret::TypesafeApiKey),
+            Some(&SecretSource::OnePassword("op://Private/Typesafe/credential".to_owned()))
+        );
+        assert_eq!(file.source(Secret::GitLabToken), Some(&SecretSource::Literal("glpat-x".to_owned())));
+        assert_eq!(file.source(Secret::LinearClientSecret), Some(&SecretSource::Bitwarden("linear-app".to_owned())));
+        assert_eq!(file.source(Secret::DiscordBotToken), None);
+    }
+
+    #[test]
+    fn an_alias_names_the_secret_it_stands_for() {
+        // Setup
+        let text = "GITHUB_TOKEN=ghp_x\nGL_TOKEN=glpat-y";
+
+        // Execute
+        let file = SecretsFile::parse(text).expect("parses");
+
+        // Assert
+        assert_eq!(file.source(Secret::GitHubToken), Some(&SecretSource::Literal("ghp_x".to_owned())));
+        assert_eq!(file.source(Secret::GitLabToken), Some(&SecretSource::Literal("glpat-y".to_owned())));
+    }
+
+    #[test]
+    fn a_misspelled_name_is_refused_with_the_names_egregore_reads() {
+        // Setup
+        let text = "TYPESAFE_KEY=sk-secret-value";
+
+        // Execute
+        let err = SecretsFile::parse(text).expect_err("unknown name").to_string();
+
+        // Assert
+        assert!(err.contains("line 1: `TYPESAFE_KEY` is not a secret Egregore reads"), "{err}");
+        assert!(err.contains("TYPESAFE_API_KEY"), "{err}");
+        assert!(!err.contains("sk-secret-value"), "{err}");
+    }
+
+    #[test]
+    fn a_repeated_or_empty_secret_is_refused_by_line() {
+        // Setup
+        let repeated = "GH_TOKEN=a\nGITHUB_TOKEN=b";
+        let empty = "\nRESEND_API_KEY=\"\"";
+
+        // Execute
+        let repeated_err = SecretsFile::parse(repeated).expect_err("repeated").to_string();
+        let empty_err = SecretsFile::parse(empty).expect_err("empty").to_string();
+
+        // Assert
+        assert!(repeated_err.contains("line 2: GH_TOKEN is already set above"), "{repeated_err}");
+        assert!(empty_err.contains("line 2: RESEND_API_KEY has no value"), "{empty_err}");
+    }
+
+    #[test]
+    fn a_line_without_an_equals_sign_is_refused_without_echoing_it() {
+        // Setup
+        let text = "lin_api_pasted_by_mistake";
+
+        // Execute
+        let err = SecretsFile::parse(text).expect_err("no equals").to_string();
+
+        // Assert
+        assert_eq!(err, "Configuration error: secrets file line 1: it is not NAME=value");
+    }
+
+    #[test]
+    fn a_literal_value_never_shows_in_debug_output() {
+        // Setup
+        let source = SecretSource::parse("ghp_live_token");
+
+        // Execute
+        let shown = format!("{source:?}");
+
+        // Assert
+        assert_eq!(shown, "Literal([REDACTED])");
+    }
+
+    #[test]
+    fn agent_terminals_unset_every_name_a_secret_goes_by() {
+        // Execute
+        let names: Vec<&str> = Secret::variable_names().collect();
+
+        // Assert
+        assert!(names.contains(&"GH_TOKEN") && names.contains(&"GITHUB_TOKEN"), "{names:?}");
+        assert!(names.contains(&"GL_TOKEN") && names.contains(&"LINEAR_CLIENT_SECRET"), "{names:?}");
+        assert_eq!(names.len(), Secret::ALL.len() + 2);
+    }
+
+    #[test]
+    fn a_credential_round_trips_through_its_word() {
+        for credential in Credential::ALL {
+            assert_eq!(Credential::named(credential.as_str()), Some(credential));
+        }
+        assert_eq!(Credential::named("typesafe"), None);
+    }
+}
