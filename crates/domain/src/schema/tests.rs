@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use super::{REFERENCE_END, REFERENCE_START, explain, file_stem, pretty, reference, undocumented_keys};
 use crate::migration::ConfigFile;
@@ -30,11 +31,18 @@ fn with_reference(note: &str, generated: &str) -> Option<String> {
 }
 
 /// Rewrites the committed schemas and the generated reference sections when `EGREGORE_BLESS` is set, so a change to
-/// a config type regenerates its documentation in one run.
+/// a config type regenerates its documentation in one run. Runs once per test binary, since tests run in parallel and
+/// one test's write would truncate a file another test is reading.
 fn bless() {
-    if std::env::var_os("EGREGORE_BLESS").is_none() {
-        return;
-    }
+    static BLESSED: Once = Once::new();
+    BLESSED.call_once(|| {
+        if std::env::var_os("EGREGORE_BLESS").is_some() {
+            write_blessed();
+        }
+    });
+}
+
+fn write_blessed() {
     for file in FILES {
         fs::write(committed_schema(file), pretty(file).expect("schema")).expect("write schema");
         let note = fs::read_to_string(reference_note(file)).expect("note");
