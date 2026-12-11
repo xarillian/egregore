@@ -29,11 +29,6 @@ assignee = ["@daemon", "@maintainer", "@none"]
 
 [agents.spec]
 skills = ["skills/truesight"]
-context_files = ["~/.agents/build/AGENTS.md"]
 
 [agents.implementation]
 skills = ["skills/truesight"]
-context_files = ["~/.agents/build/AGENTS.md"]
-
-[agents.demiurge]
-context_files = ["~/.agents/build/AGENTS.md"]
