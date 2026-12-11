@@ -140,6 +140,40 @@ fn every_removed_machine_key_migrates_to_a_config_that_loads() {
 }
 
 #[test]
+fn an_inline_list_of_each_kind_becomes_keyed_tables() {
+    // Setup
+    let inline = [
+        "projects = [{ repo = \"a/b\", path = \"/r\" }, { repo = \"c/d\", path = \"/s\" }]\n",
+        "harnesses = [{ name = \"claude\", daytime_slots = 1, nighttime_slots = 1 }, \
+         { name = \"pi\", daytime_slots = 0, nighttime_slots = 1 }]\n",
+        "strata = [{ model = \"llama.cpp/q\", serve = [\"s\"] }, { model = \"llama.cpp/r\", serve = [\"t\"] }]\n",
+    ];
+
+    // Execute
+    let migrated: Vec<DaemonConfig> = inline
+        .iter()
+        .map(|text| DaemonConfig::parse(&migrate(ConfigFile::Machine, text).expect(text).text).expect(text))
+        .collect();
+
+    // Assert
+    let projects: Vec<&str> = migrated[0].projects.iter().map(|project| project.repo.as_str()).collect();
+    assert_eq!(projects, ["a/b", "c/d"]);
+    let harnesses: Vec<&str> = migrated[1].harnesses.iter().map(|harness| harness.name.as_str()).collect();
+    assert_eq!(harnesses, ["claude", "pi"]);
+    let strata: Vec<&str> = migrated[2].strata.iter().map(|model| model.model.as_str()).collect();
+    assert_eq!(strata, ["llama.cpp/q", "llama.cpp/r"]);
+}
+
+#[test]
+fn an_inline_list_element_that_is_not_a_table_is_refused() {
+    // Execute
+    let refused = migrate(ConfigFile::Machine, "projects = [\"a/b\"]\n").expect_err("not a table").to_string();
+
+    // Assert
+    assert!(refused.contains("projects holds an element that is not an inline table"), "{refused}");
+}
+
+#[test]
 fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
     // Execute
     let migration = migrate(ConfigFile::Machine, "digest_hour = 6\n").expect("migration");

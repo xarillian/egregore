@@ -1,7 +1,7 @@
 //! Machine config removals: list tables that became keyed tables, `[[routing]]`, and keys that had a second source
 //! or no reader.
 
-use toml_edit::{DocumentMut, Item, Key, Table};
+use toml_edit::{DocumentMut, Item, Key, Table, Value};
 
 use super::{ConfigFile, Removal, is_array};
 use crate::error::{Error, Result};
@@ -91,21 +91,21 @@ fn key_strata(document: &mut DocumentMut) -> Result<Vec<String>> {
     key_tables(document, "strata", "model")
 }
 
-/// Turns each `[[list]]` entry into a `[list.<key>]` table named by its `key_field`, keeping the entry's place in the
-/// file and the comments above it.
+/// Turns each entry of `list`, written as `[[list]]` tables or as an inline array of inline tables, into a
+/// `[list.<key>]` table named by its `key_field`, keeping the comments above it. A `[[list]]` entry keeps its place in
+/// the file. Inline entries go to the end of the file, since tables cannot sit among the top-level keys.
 fn key_tables(document: &mut DocumentMut, list: &str, key_field: &str) -> Result<Vec<String>> {
-    let Some(Item::ArrayOfTables(entries)) = document.remove(list) else {
+    let Some(entries) = document.get(list).map(|item| list_entries(item, list)).transpose()?.flatten() else {
         return Ok(Vec::new());
     };
+    document.remove(list);
     let mut keyed = Table::new();
     keyed.set_implicit(true);
     let mut changes = Vec::new();
     for mut entry in entries {
-        let key = entry.remove(key_field).as_ref().and_then(Item::as_str).map(str::to_owned).ok_or_else(|| {
-            Error::Config(format!("a [[{list}]] entry has no {key_field} string, so it cannot become a keyed table"))
-        })?;
+        let key = take_key(&mut entry, list, key_field)?;
         if keyed.contains_key(&key) {
-            return Err(Error::Config(format!("[[{list}]] lists {key_field} = \"{key}\" twice")));
+            return Err(Error::Config(format!("{list} lists {key_field} = \"{key}\" twice")));
         }
         changes.push(format!(
             "Moved the [[{list}]] entry for {key} to [{list}.{}].",
@@ -115,6 +115,29 @@ fn key_tables(document: &mut DocumentMut, list: &str, key_field: &str) -> Result
     }
     document.insert(list, Item::Table(keyed));
     Ok(changes)
+}
+
+/// Returns the entries of `item` as tables, or `None` when `item` is not a list.
+fn list_entries(item: &Item, list: &str) -> Result<Option<Vec<Table>>> {
+    match item {
+        Item::ArrayOfTables(entries) => Ok(Some(entries.iter().cloned().collect())),
+        Item::Value(Value::Array(entries)) => {
+            entries.iter().map(|entry| inline_entry(entry, list)).collect::<Result<Vec<_>>>().map(Some)
+        }
+        Item::None | Item::Value(_) | Item::Table(_) => Ok(None),
+    }
+}
+
+fn inline_entry(entry: &Value, list: &str) -> Result<Table> {
+    entry.as_inline_table().map(|table| table.clone().into_table()).ok_or_else(|| {
+        Error::Config(format!("{list} holds an element that is not an inline table, so it cannot become a keyed table"))
+    })
+}
+
+fn take_key(entry: &mut Table, list: &str, key_field: &str) -> Result<String> {
+    entry.remove(key_field).as_ref().and_then(Item::as_str).map(str::to_owned).ok_or_else(|| {
+        Error::Config(format!("a {list} entry has no {key_field} string, so it cannot become a keyed table"))
+    })
 }
 
 /// Comments out `[[routing]]` at the end of the file. Routing matched issue type, label, and repository, and role
