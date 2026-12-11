@@ -96,20 +96,54 @@ fn the_generated_reference_sections_match_the_config_types() {
     }
 }
 
+fn explained_keys(file: ConfigFile, dotted: &str) -> Vec<String> {
+    explain(file, dotted).into_iter().map(|doc| doc.key).collect()
+}
+
 #[test]
 fn explain_finds_a_key_under_a_name_the_file_chooses() {
     // Execute
-    let path = explain(ConfigFile::Machine, "projects.\"acme/app\".path").expect("projects path");
-    let passes = explain(ConfigFile::Manifest, "review.passes").expect("review passes");
-    let auto_merge = explain(ConfigFile::Manifest, "review.auto_merge").expect("auto merge");
+    let path = explain(ConfigFile::Machine, "projects.\"acme/app\".path");
+    let passes = explain(ConfigFile::Manifest, "review.passes");
+    let auto_merge = explain(ConfigFile::Manifest, "review.auto_merge");
     let unknown = explain(ConfigFile::Machine, "review.passes");
 
     // Assert
+    let [path] = path.as_slice() else { panic!("one projects path, got {path:?}") };
     assert_eq!(path.key, "projects.<name>.path");
     assert_eq!(path.kind, "string");
+    let [passes] = passes.as_slice() else { panic!("one review passes, got {passes:?}") };
     assert_eq!(passes.default.as_deref(), Some("[\"/simplify\",\"/code-review medium\"]"));
     assert_eq!(passes.kind, "list of strings");
+    let [auto_merge] = auto_merge.as_slice() else { panic!("one auto merge, got {auto_merge:?}") };
     let allowed: Vec<&str> = auto_merge.allowed.iter().map(|(value, _)| value.as_str()).collect();
     assert_eq!(allowed, ["off", "merge", "squash", "rebase"]);
-    assert!(unknown.is_none(), "the machine config has no review table");
+    assert!(unknown.is_empty(), "the machine config has no review table");
+}
+
+#[test]
+fn explain_finds_a_list_entry_key_without_its_list_marker() {
+    // Execute
+    let without_marker = explained_keys(ConfigFile::Machine, "role_slots.role");
+    let with_marker = explained_keys(ConfigFile::Machine, "role_slots[].role");
+
+    // Assert
+    assert_eq!(without_marker, ["role_slots[].role"]);
+    assert_eq!(with_marker, ["role_slots[].role"]);
+}
+
+#[test]
+fn explain_lists_every_key_under_a_table() {
+    // Execute
+    let project = explained_keys(ConfigFile::Machine, "projects.\"acme/app\"");
+    let review = explained_keys(ConfigFile::Manifest, "review");
+    let partial_segment = explained_keys(ConfigFile::Manifest, "rev");
+
+    // Assert
+    assert!(project.contains(&"projects.<name>.path".to_owned()), "{project:?}");
+    assert!(project.iter().all(|key| key.starts_with("projects.<name>.")), "{project:?}");
+    assert_eq!(review.first().map(String::as_str), Some("review"));
+    assert!(review.contains(&"review.passes".to_owned()), "{review:?}");
+    assert!(review.iter().skip(1).all(|key| key.starts_with("review.")), "{review:?}");
+    assert!(partial_segment.is_empty(), "a prefix matches whole segments only: {partial_segment:?}");
 }

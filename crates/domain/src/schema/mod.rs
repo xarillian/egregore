@@ -46,16 +46,25 @@ pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
     found
 }
 
-/// Returns the key of `file` that `dotted` names, such as `demiurge.watch_minutes` or `projects."acme/app".path`.
-/// A segment matches `<name>` when the file chooses that key.
+/// Returns the key of `file` that `dotted` names, such as `demiurge.watch_minutes` or `projects."acme/app".path`,
+/// followed by every key under it, so a table such as `review` or `projects."acme/app"` lists its keys. A segment
+/// matches `<name>` when the file chooses that key, and a list such as `role_slots[]` matches with or without its
+/// `[]`. Returns nothing when no key starts with `dotted`.
 #[must_use]
-pub fn explain(file: ConfigFile, dotted: &str) -> Option<KeyDoc> {
+pub fn explain(file: ConfigFile, dotted: &str) -> Vec<KeyDoc> {
     let wanted = segments(dotted);
-    keys(file).into_iter().find(|doc| {
-        let listed = segments(&doc.key);
-        listed.len() == wanted.len()
-            && listed.iter().zip(&wanted).all(|(listed, wanted)| listed == wanted || listed == NAME)
-    })
+    keys(file)
+        .into_iter()
+        .filter(|doc| {
+            let listed = segments(&doc.key);
+            listed.len() >= wanted.len() && listed.iter().zip(&wanted).all(|(listed, wanted)| matches(listed, wanted))
+        })
+        .collect()
+}
+
+fn matches(listed: &str, wanted: &str) -> bool {
+    let without_list = |segment: &str| segment.strip_suffix("[]").unwrap_or(segment).to_owned();
+    listed == NAME || without_list(listed) == without_list(wanted)
 }
 
 /// Returns the keys of `file` whose schema carries no description.
