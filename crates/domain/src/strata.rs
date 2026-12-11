@@ -1,9 +1,13 @@
 //! Local Strata servers that serve a `pi` agent's model, configured as `[strata."<model>"]` in the machine config.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 
 use crate::daemon::keyed::Keyed;
+use crate::daemon::world::MODEL_LABEL;
 use crate::error::{Error, Result};
+use crate::ports::TerminalInfo;
 
 /// The only harness whose models a Strata server serves.
 pub const PI_HARNESS: &str = "pi";
@@ -22,6 +26,11 @@ pub struct StrataModel {
     pub ready_timeout_secs: u64,
     /// Host `MemAvailable`, in GiB, below which egregore refuses to start the server.
     pub min_free_ram_gib: u64,
+    /// Argv that stops a server `serve` started. Without it, egregore leaves every server running.
+    pub stop: Option<Vec<String>>,
+    /// Minutes a server egregore started may go unused before the running daemon stops it. Zero never stops it
+    /// while the daemon runs.
+    pub idle_stop_minutes: u64,
 }
 
 /// Fields under a `[strata."<model>"]` table.
@@ -35,6 +44,9 @@ pub(crate) struct StrataFields {
     ready_timeout_secs: u64,
     #[serde(default = "default_min_free_ram_gib")]
     min_free_ram_gib: u64,
+    stop: Option<Vec<String>>,
+    #[serde(default = "default_idle_stop_minutes")]
+    idle_stop_minutes: u64,
 }
 
 impl Keyed for StrataModel {
@@ -47,6 +59,8 @@ impl Keyed for StrataModel {
             base_url: fields.base_url,
             ready_timeout_secs: fields.ready_timeout_secs,
             min_free_ram_gib: fields.min_free_ram_gib,
+            stop: fields.stop,
+            idle_stop_minutes: fields.idle_stop_minutes,
         }
     }
 }
@@ -102,6 +116,22 @@ impl StrataModel {
         }
     }
 
+    /// Returns the addresses of the terminals whose agent runs on this entry's model.
+    #[must_use]
+    pub fn users(&self, terminals: &[TerminalInfo]) -> Vec<String> {
+        terminals
+            .iter()
+            .filter(|terminal| terminal.labels.get(MODEL_LABEL).is_some_and(|model| model.trim() == self.model))
+            .map(|terminal| terminal.address.clone())
+            .collect()
+    }
+
+    /// Returns whether a server unused for `idle` has gone unused long enough for the running daemon to stop it.
+    #[must_use]
+    pub fn idle_long_enough(&self, idle: Duration) -> bool {
+        self.idle_stop_minutes > 0 && idle >= Duration::from_secs(self.idle_stop_minutes.saturating_mul(60))
+    }
+
     /// Checks that `available_gib` of host RAM meets this entry's floor for starting the server.
     ///
     /// # Errors
@@ -123,6 +153,8 @@ impl StrataModel {
             Some("model must be <provider>/<id>")
         } else if self.serve.first().is_none_or(|program| program.trim().is_empty()) {
             Some("serve must name a program")
+        } else if self.stop.as_ref().is_some_and(|stop| stop.first().is_none_or(|program| program.trim().is_empty())) {
+            Some("stop must name a program")
         } else if self.base_url.trim().is_empty() {
             Some("base_url must not be empty")
         } else if self.ready_timeout_secs == 0 {
@@ -166,9 +198,18 @@ const fn default_min_free_ram_gib() -> u64 {
     12
 }
 
+const fn default_idle_stop_minutes() -> u64 {
+    30
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
     use crate::daemon::DaemonConfig;
+    use crate::daemon::world::MODEL_LABEL;
+    use crate::ports::{TerminalActivity, TerminalInfo};
 
     use super::{Readiness, ServerAnswer, StrataModel, strata_model_for, validate_entries};
 
@@ -191,6 +232,56 @@ mod tests {
         assert_eq!(entry.ready_timeout_secs, 300);
         assert_eq!(entry.min_free_ram_gib, 12);
         assert_eq!(entry.models_url(), "http://127.0.0.1:8080/v1/models");
+    }
+
+    #[test]
+    fn an_entry_has_no_stop_command_and_waits_thirty_idle_minutes_by_default() {
+        // Execute
+        let entry = entry();
+
+        // Assert
+        assert_eq!(entry.stop, None);
+        assert_eq!(entry.idle_stop_minutes, 30);
+    }
+
+    fn terminal(address: &str, model: Option<&str>) -> TerminalInfo {
+        TerminalInfo {
+            address: address.to_owned(),
+            name: None,
+            cwd: PathBuf::from("/"),
+            status_state: "working".to_owned(),
+            labels: model.into_iter().map(|model| (MODEL_LABEL.to_owned(), model.to_owned())).collect(),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    #[test]
+    fn the_users_of_a_server_are_the_terminals_labelled_with_its_model() {
+        // Setup
+        let terminals = [terminal("t-pi", Some(MODEL)), terminal("t-claude", Some("opus")), terminal("t-shell", None)];
+
+        // Execute
+        let users = entry().users(&terminals);
+
+        // Assert
+        assert_eq!(users, ["t-pi"]);
+    }
+
+    #[test]
+    fn a_server_is_idle_long_enough_after_its_minutes_and_never_at_zero() {
+        // Setup
+        let thirty = entry();
+        let never = StrataModel { idle_stop_minutes: 0, ..entry() };
+
+        // Execute
+        let early = thirty.idle_long_enough(Duration::from_secs(29 * 60 + 59));
+        let due = thirty.idle_long_enough(Duration::from_secs(30 * 60));
+        let at_zero = never.idle_long_enough(Duration::from_secs(u64::MAX));
+
+        // Assert
+        assert!(!early);
+        assert!(due);
+        assert!(!at_zero);
     }
 
     #[test]
@@ -253,6 +344,8 @@ mod tests {
         assert!(refuse(&[StrataModel { base_url: String::new(), ..entry() }]).contains("base_url"));
         assert!(refuse(&[StrataModel { ready_timeout_secs: 0, ..entry() }]).contains("ready_timeout_secs"));
         assert!(refuse(&[StrataModel { min_free_ram_gib: 0, ..entry() }]).contains("min_free_ram_gib"));
+        assert!(refuse(&[StrataModel { stop: Some(Vec::new()), ..entry() }]).contains("stop"));
+        assert!(refuse(&[StrataModel { stop: Some(ids(&[""])), ..entry() }]).contains("stop"));
     }
 
     #[test]

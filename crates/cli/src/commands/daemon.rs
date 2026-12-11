@@ -13,7 +13,7 @@ use egregore_domain::config::ClassifierBackendKind;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model};
 use egregore_domain::demiurge::DAEMON_TERMINAL_NAME;
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{DaemonPollingState, DecisionReplyReader, HarnessLauncher as _, LedgerStore as _};
 use egregore_domain::secrets::Secret;
 use egregore_engine::daemon::{
@@ -22,8 +22,9 @@ use egregore_engine::daemon::{
 use egregore_runtime::daemon_log::{self, DaemonLogWriter};
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::notify::discord::DiscordNotifier;
+use egregore_runtime::shutdown::ShutdownSignal;
 use egregore_runtime::sleep::SystemSleepInhibitor;
-use egregore_runtime::strata::{StrataLauncher, StrataServer};
+use egregore_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer};
 use egregore_runtime::worktree::LocalWorktreeManager;
 
 use crate::credentials::{hold_secrets, missing_secret, secret, serve_credentials};
@@ -144,6 +145,9 @@ fn live_daemon_terminal() -> bool {
         .is_ok_and(|terminals| terminals.iter().any(|t| t.name.as_deref() == Some(DAEMON_TERMINAL_NAME)))
 }
 
+/// How often the running daemon looks for Strata servers that have gone unused.
+const STRATA_TENDING_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Copy)]
 enum RunMode {
     Once,
@@ -156,6 +160,7 @@ fn run_foreground(
     mode: RunMode,
     ledger_path: Option<&Path>,
 ) -> Result<ExitCode> {
+    let shutdown = ShutdownSignal::install()?;
     let daemon_cfg = load_daemon_config(config_path)?;
     let mut warnings = hold_secrets()?;
     let loaded = load_runnable_projects(&daemon_cfg, scope)?;
@@ -175,7 +180,8 @@ fn run_foreground(
     let ledger = open_ledger(ledger_path)?;
     let worktrees = LocalWorktreeManager;
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
-    let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), StrataServer::for_machine()?);
+    let strata = StrataServer::for_machine()?;
+    let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
@@ -194,23 +200,25 @@ fn run_foreground(
         PassContext { daemon_cwd: Some(&start_dir), reply_reader, cli_help: Some(&cli_help), ..PassContext::default() };
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
+    let keeper = StrataKeeper::new(&strata, &daemon_cfg.strata, &herdr, &log);
+    keeper.tend(Occasion::Startup)?;
     let judge = decision_model(None, config_path);
     let deps =
         DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log, decision_model: &judge };
     let mut inhibitor = SystemSleepInhibitor::default();
-    match mode {
-        RunMode::Once => {
-            let _summary = run_once_with_context(
-                &daemon_cfg,
-                &handles,
-                &deps,
-                &mut inhibitor,
-                now_epoch_secs,
-                || digest_delivery(&daemon_cfg),
-                &context,
-            )?;
-        }
-        RunMode::Loop(interval_override) => {
+    let ran = match mode {
+        RunMode::Once => run_once_with_context(
+            &daemon_cfg,
+            &handles,
+            &deps,
+            &mut inhibitor,
+            now_epoch_secs,
+            || digest_delivery(&daemon_cfg),
+            &context,
+        )
+        .map(drop),
+        RunMode::Loop(interval_override) => thread::scope(|scope| {
+            let kept = scope.spawn(|| keeper.keep(&shutdown, STRATA_TENDING_INTERVAL));
             let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
             run_loop_with_context(
                 &daemon_cfg,
@@ -222,15 +230,21 @@ fn run_foreground(
                     poll_step: Duration::from_secs(30),
                     standby_step: Duration::from_secs(2),
                     now_epoch_secs,
-                    sleep_fn: thread::sleep,
+                    sleep_fn: |duration| shutdown.sleep(duration),
                     connect_digest: || digest_delivery(&daemon_cfg),
-                    keep_running: || true,
+                    keep_running: || !shutdown.requested(),
                     stderr: io::stderr(),
                 },
                 &context,
             );
-        }
-    }
+            kept.join()
+                .map_err(|_panic| Error::Config("the thread that stops idle Strata servers panicked".to_owned()))?
+        }),
+    };
+    // Stop the servers this daemon started even when the pass failed, then report the failure.
+    let tended = keeper.tend(Occasion::Shutdown);
+    ran?;
+    tended?;
     Ok(ExitCode::SUCCESS)
 }
 

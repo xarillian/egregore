@@ -1036,3 +1036,22 @@ fn a_conflict_hand_over_names_the_pull_request_the_tip_and_the_attempt() {
          egregore/issue-11 because acme/app pull request #7 conflicts with main at tip-sha (attempt 2)."
     );
 }
+
+#[test]
+fn strata_server_lines_name_the_model_and_why() {
+    // Setup
+    let model = "llama.cpp/qwen";
+
+    // Execute
+    let stopped = describe(&DaemonEvent::StrataServerStopped { model, reason: "the daemon is stopping" });
+    let left = describe(&DaemonEvent::StrataServerLeftRunning { model, reason: "terminal t-pi runs on its model" });
+    let failed = describe(&DaemonEvent::StrataServerStopFailed { model, error: "stop exited with 1" });
+
+    // Assert
+    assert_eq!(
+        stopped,
+        "Stopped the Strata server for llama.cpp/qwen, which egregore started, because the daemon is stopping."
+    );
+    assert_eq!(left, "Left the Strata server for llama.cpp/qwen running, because terminal t-pi runs on its model.");
+    assert_eq!(failed, "Could not stop the Strata server for llama.cpp/qwen: stop exited with 1");
+}

@@ -23,6 +23,20 @@ A refusal is a launch error, not a rate limit. The daemon logs it and tries agai
 
 `serve` writes its output to `$XDG_STATE_HOME/egregore/strata/<model>.serve.log`, which each run replaces. Egregore writes the output to a file because `strata launch` leaves its engine running with the inherited output descriptors, and a pipe would stay open.
 
+## Stopping servers
+
+When `serve` starts a server, Egregore writes a marker file next to the entry's lock file under `$XDG_STATE_HOME/egregore/strata`. The marker records that Egregore started the server, and its modification time records when an agent last used it. A server without a marker belongs to the maintainer, and Egregore never stops it.
+
+An agent uses a server when its terminal's `egregore.model` label names the entry's model. Every launch on the model and every check that finds such a terminal refreshes the marker.
+
+The daemon runs the entry's `stop` command for a marked server that no agent uses at these times:
+
+- At startup, for a server that a daemon left running when it died without cleaning up.
+- Every minute while it runs, once the server has gone unused for `idle_stop_minutes`.
+- When it exits after `--once`, after a failed pass, or on SIGINT, SIGTERM, or SIGHUP. Herdr sends SIGHUP when the daemon's terminal closes. A second signal ends the daemon at once.
+
+After `stop` succeeds, Egregore deletes the marker. Agent terminals outlive the daemon in Herdr, so at startup and exit the daemon leaves a server in use running and logs the terminals that use it. It also logs a server it leaves running because its table sets no `stop`, and a `stop` that fails. A marked server that no longer answers loses its marker without a `stop`. The `stop` command writes its output to `<model>.stop.log` beside the marker and gets 60 seconds to finish.
+
 ## Catalog refresh
 
 pi must list the model before it starts on it. Otherwise pi resolves `--model` against its stored catalog, does not find the model, and starts on its default model. pi keeps the `llama.cpp` catalog in `~/.pi/agent/models-store.json`, which can keep an old entry. For example, it listed `qwen4-35b-a3b-balanced` at 131K after the server had moved to the GSQ-RCO build. `pi update --models` does not refresh that catalog in pi 1.8.0, because it refreshes catalogs without loading extensions, and `llama.cpp` is a built-in extension.

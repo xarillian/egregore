@@ -4,26 +4,28 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::daemon::world::MODEL_LABEL;
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::Result;
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
-    RepoId, TabNaming, TerminalInfo,
+    RepoId, TabNaming, TerminalActivity, TerminalInfo,
 };
 use egregore_domain::strata::StrataModel;
 use egregore_engine::daemon::{DaemonDeps, PassContext, run_pass_with_context};
 use egregore_ledger::SqliteLedger;
 use egregore_runtime::herdr::HerdrAdapter;
-use egregore_runtime::strata::{StrataLauncher, StrataServer};
+use egregore_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer, Tended, Tending};
 use egregore_runtime::worktree::LocalWorktreeManager;
 use support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
@@ -56,6 +58,7 @@ impl Machine {
                  echo 'llama.cpp  {SERVED_ID}  262.1K'; fi\nexit 0\n"
             ),
         )?;
+        create_executable_script(&dir.path, "stop.sh", &format!("#!/bin/sh\necho run >> '{root}/stop.calls'\n"))?;
         create_executable_script(
             &dir.path,
             "pi-blind.sh",
@@ -84,6 +87,8 @@ impl Machine {
             base_url: base_url.to_owned(),
             ready_timeout_secs,
             min_free_ram_gib: 12,
+            stop: Some(vec![self.path("stop.sh").display().to_string()]),
+            idle_stop_minutes: 30,
         }
     }
 
@@ -423,4 +428,156 @@ fn write_fake_hc(dir: &Path) -> std::io::Result<()> {
              run) echo run >> '{root}/runs.log' ;;\nesac\n"
         ),
     )
+}
+
+/// Starts `entry`'s server through egregore, as a pi launch does, and returns the stand-in that now listens.
+fn start_through_egregore(machine: &Machine, server: &StrataServer) -> TestResult<(StrataModel, MockServer)> {
+    machine.list_in_catalog("catalog")?;
+    let (base_url, addr) = closed_port()?;
+    let listening = listen_after_serve(machine, addr);
+    let entry = machine.entry(&base_url, 10);
+    server.ensure_ready(&entry)?;
+    let strata = listening.join().map_err(|_panic| "listener panicked")?.ok_or("listener did not start")?;
+    Ok((entry, strata))
+}
+
+fn pi_terminal(address: &str) -> TerminalInfo {
+    TerminalInfo {
+        address: address.to_owned(),
+        name: None,
+        cwd: PathBuf::from("/wt/issue-200"),
+        status_state: "working".to_owned(),
+        labels: BTreeMap::from([(MODEL_LABEL.to_owned(), MODEL.to_owned())]),
+        activity: TerminalActivity::default(),
+    }
+}
+
+/// Moves the time an agent last used the server egregore started back by `minutes`.
+fn last_used_minutes_ago(machine: &Machine, minutes: u64) -> TestResult {
+    let marker = fs::read_dir(machine.path("state/strata"))?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "started"))
+        .ok_or("no marker")?;
+    let earlier = SystemTime::now() - Duration::from_secs(minutes * 60);
+    fs::File::options().write(true).open(marker)?.set_modified(earlier)?;
+    Ok(())
+}
+
+#[test]
+fn a_server_egregore_started_stops_when_the_daemon_stops_and_no_agent_runs_on_it() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-stop")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+
+    // Execute
+    let tended = server.tend(&entry, &[], Tending::Now)?;
+
+    // Assert
+    assert_eq!(tended, Tended::Stopped);
+    assert_eq!(machine.calls("stop.calls"), 1);
+    assert!(!server.started_by_egregore(&entry)?, "a stopped server is no longer egregore's to stop");
+    Ok(())
+}
+
+#[test]
+fn a_server_running_before_egregore_keeps_running_when_the_daemon_stops() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-theirs")?;
+    machine.list_in_catalog("catalog")?;
+    let strata = MockServer::start(serving(&[SERVED_ID]))?;
+    let server = machine.server(plenty_of_ram);
+    let entry = machine.entry(&strata.base_url, 10);
+    server.ensure_ready(&entry)?;
+
+    // Execute
+    let tended = server.tend(&entry, &[], Tending::Now)?;
+
+    // Assert
+    assert_eq!(tended, Tended::LeftAlone);
+    assert_eq!(machine.calls("stop.calls"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_server_a_live_agent_runs_on_keeps_running_and_names_the_agent() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-in-use")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+
+    // Execute
+    let tended = server.tend(&entry, &[pi_terminal("t-pi")], Tending::Now)?;
+
+    // Assert
+    assert_eq!(tended, Tended::InUse(vec!["t-pi".to_owned()]));
+    assert_eq!(machine.calls("stop.calls"), 0);
+    assert!(server.started_by_egregore(&entry)?, "the daemon can still stop it later");
+    Ok(())
+}
+
+#[test]
+fn a_running_daemon_stops_a_server_only_once_it_has_gone_unused_for_its_idle_minutes() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-idle")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+
+    // Execute
+    last_used_minutes_ago(&machine, 29)?;
+    let early = server.tend(&entry, &[], Tending::WhenIdle)?;
+    last_used_minutes_ago(&machine, 31)?;
+    let due = server.tend(&entry, &[], Tending::WhenIdle)?;
+
+    // Assert
+    assert_eq!(early, Tended::LeftAlone);
+    assert_eq!(due, Tended::Stopped);
+    assert_eq!(machine.calls("stop.calls"), 1);
+    Ok(())
+}
+
+#[test]
+fn the_keeper_logs_the_server_it_stops_as_the_daemon_stops() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-keeper")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let entries = [entry];
+    let log = daemon_log_in(&machine.dir.path)?;
+    let launcher = RecordingLauncher::default();
+
+    // Execute
+    StrataKeeper::new(&server, &entries, &launcher, &log).tend(Occasion::Shutdown)?;
+
+    // Assert
+    let messages = logged_messages(&machine.dir.path)?;
+    assert!(
+        messages.iter().any(|message| message
+            == &format!(
+                "Stopped the Strata server for {MODEL}, which egregore started, because the daemon is stopping."
+            )),
+        "{messages:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_keeper_logs_a_server_it_cannot_stop_without_a_stop_command() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-no-stop")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let entries = [StrataModel { stop: None, ..entry }];
+    let log = daemon_log_in(&machine.dir.path)?;
+    let launcher = RecordingLauncher::default();
+
+    // Execute
+    StrataKeeper::new(&server, &entries, &launcher, &log).tend(Occasion::Shutdown)?;
+
+    // Assert
+    let messages = logged_messages(&machine.dir.path)?;
+    assert!(messages.iter().any(|message| message.contains("sets no stop command")), "{messages:?}");
+    assert_eq!(machine.calls("stop.calls"), 0);
+    Ok(())
 }
