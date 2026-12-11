@@ -40,6 +40,9 @@ pub(super) fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let prefix = args.prefix.as_deref().unwrap_or("");
     let sections = sections(args, &mut stdout)?;
+    if sections.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
     let lines: Vec<(String, String, String)> = sections
         .iter()
         .flat_map(|section| {

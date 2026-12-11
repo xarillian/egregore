@@ -587,8 +587,7 @@
       "description": "Where the repository and its pull requests live.",
       "properties": {
         "host": {
-          "default": "https://gitlab.com",
-          "description": "GitLab host URL.",
+          "description": "GitLab host URL. For GitLab, defaults to `https://gitlab.com`.",
           "type": [
             "string",
             "null"
@@ -950,16 +949,14 @@
       "description": "Where the repository's issues live, and the Linear states.",
       "properties": {
         "claimed_state": {
-          "default": "In Progress",
-          "description": "Linear state of an issue an agent works on.",
+          "description": "Linear state of an issue an agent works on. For Linear, defaults to `In Progress`.",
           "type": [
             "string",
             "null"
           ]
         },
         "closed_state": {
-          "default": "Done",
-          "description": "Linear state of a completed or closed issue.",
+          "description": "Linear state of a completed or closed issue. For Linear, defaults to `Done`.",
           "type": [
             "string",
             "null"
@@ -987,16 +984,14 @@
           ]
         },
         "not_ready_state": {
-          "default": "Todo",
-          "description": "Linear state of an issue that failed triage.",
+          "description": "Linear state of an issue that failed triage. For Linear, defaults to `Todo`.",
           "type": [
             "string",
             "null"
           ]
         },
         "ready_state": {
-          "default": "Agent Queue",
-          "description": "Linear state of issues that passed triage, where the daemon picks issues up.",
+          "description": "Linear state of issues that passed triage, where the daemon picks issues up. For Linear, defaults to `Agent Queue`.",
           "type": [
             "string",
             "null"
@@ -1007,35 +1002,35 @@
           "description": "The five Linear states as one table, in place of the `*_state` keys.",
           "properties": {
             "claimed": {
-              "description": "Linear state of an issue an agent works on.",
+              "description": "Linear state of an issue an agent works on. For Linear, defaults to `In Progress`.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "closed": {
-              "description": "Linear state of a completed or closed issue.",
+              "description": "Linear state of a completed or closed issue. For Linear, defaults to `Done`.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "not_ready": {
-              "description": "Linear state of an issue that failed triage.",
+              "description": "Linear state of an issue that failed triage. For Linear, defaults to `Todo`.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "ready": {
-              "description": "Linear state of issues that passed triage.",
+              "description": "Linear state of issues that passed triage. For Linear, defaults to `Agent Queue`.",
               "type": [
                 "string",
                 "null"
               ]
             },
             "triage": {
-              "description": "Linear state offered for issue triage.",
+              "description": "Linear state offered for issue triage. For Linear, defaults to `Queued`.",
               "type": [
                 "string",
                 "null"
@@ -1055,8 +1050,7 @@
           ]
         },
         "triage_state": {
-          "default": "Queued",
-          "description": "Linear state offered for issue triage.",
+          "description": "Linear state offered for issue triage. For Linear, defaults to `Queued`.",
           "type": [
             "string",
             "null"

@@ -43,6 +43,7 @@ pub mod implementing_agent;
 
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleConfig {
     /// Local hour (0 to 23) when the daytime window opens and harnesses switch to their daytime slots.
     #[serde(default = "default_daytime_start")]
@@ -179,6 +180,7 @@ impl Default for DigestConfig {
 
 /// GitHub App authentication settings configured under `[github_app]` in `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitHubAppConfig {
     /// ID of the GitHub App that agents act as when the machine runs as the servitor.
     pub app_id: u64,
@@ -782,6 +784,32 @@ mod tests {
 
         // Assert
         assert!(err.contains("unknown variant `demiurge`"), "{err}");
+    }
+
+    #[test]
+    fn a_misspelled_key_under_schedule_github_app_or_notify_fails_to_load() {
+        // Setup
+        let misspelled = [
+            ("daytime_start", "[schedule]\ndaytime_start = 8\n"),
+            (
+                "private_key",
+                "[github_app]\napp_id = 1\ninstallation_id = 2\nprivate_key_path = \"/k.pem\"\nprivate_key = \"/k.pem\"\n",
+            ),
+            ("slack", "[notify.slack]\nchannel = \"ops\"\n"),
+            ("userid", "[notify.discord]\nuserid = \"149367034700890113\"\n"),
+            ("acton", "[notify.herdr]\nacton = \"peek\"\n"),
+        ];
+
+        // Execute
+        let errors: Vec<(&str, String)> = misspelled
+            .iter()
+            .map(|(key, text)| (*key, DaemonConfig::parse(text).expect_err(text).to_string()))
+            .collect();
+
+        // Assert
+        for (key, error) in &errors {
+            assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
+        }
     }
 
     #[test]

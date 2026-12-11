@@ -44,12 +44,13 @@ pub(super) fn handle_schema(args: &SchemaArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Explains the key from each file that has it, since a key such as `agents.spec.skills` lives in both.
+/// Explains the key, and the keys under it, from each file that has it, since a key such as `agents.spec.skills`
+/// lives in both.
 pub(super) fn handle_explain(args: &ExplainArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let found: Vec<(ConfigFile, KeyDoc)> = [ConfigFile::Machine, ConfigFile::Manifest]
         .into_iter()
-        .filter_map(|file| explain(file, &args.key).map(|doc| (file, doc)))
+        .flat_map(|file| explain(file, &args.key).into_iter().map(move |doc| (file, doc)))
         .collect();
     if found.is_empty() {
         writeln!(stdout, "Neither the machine config nor the project manifest has a key {}.", args.key)?;

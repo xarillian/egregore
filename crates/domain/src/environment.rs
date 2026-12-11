@@ -127,7 +127,7 @@ fn layered_option<T: Clone>(machine: Option<&T>, manifest: Option<&T>, both: imp
 /// Returns whether `raw` names a path on the machine, under the home directory or from the root, rather than a path
 /// in the repository.
 #[must_use]
-pub fn is_machine_path(raw: &str) -> bool {
+pub(crate) fn is_machine_path(raw: &str) -> bool {
     raw.starts_with("~/") || raw.starts_with('/')
 }
 
@@ -137,7 +137,7 @@ pub fn is_machine_path(raw: &str) -> bool {
 /// # Errors
 ///
 /// Returns [`Error::Config`] naming the role, the key, and the path.
-pub fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
+pub(crate) fn require_machine_paths(agents: &AgentsConfig) -> Result<()> {
     for (role, declared) in agents {
         if let Some(path) = declared.declared_paths().find(|path| !is_machine_path(path.raw)) {
             return Err(Error::Config(format!(
@@ -203,45 +203,32 @@ fn skills_in(path: &Path) -> Vec<PathBuf> {
 
 /// Returns the skill directories a role receives: every skill its `skills` entries give, minus every skill its
 /// `exclude_skills` entries give. Paths are compared once links are resolved, so an exclusion written through a
-/// link still matches.
+/// link still matches. An exclusion may name a skill that no `skills` entry gives, so a machine config exclusion
+/// aimed at one project's skill leaves the role's launches in other projects alone.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] when an entry is missing or holds no skill, or when an exclusion removes nothing, which
-/// is most likely a typo that would otherwise let the skill through.
+/// Returns [`Error::Config`] when an entry is missing or names no skill directory. For an exclusion, that is most
+/// likely a typo that would otherwise let the skill through.
 pub fn role_skills(
     declared: &RoleEnvironment,
     role: Role,
     repo_root: Option<&Path>,
     home: &Path,
 ) -> Result<Vec<PathBuf>> {
-    let expand = |key: &'static str, raws: &[String]| -> Result<Vec<(String, Vec<PathBuf>)>> {
-        raws.iter()
-            .map(|raw| {
-                let declared = DeclaredPath { key, raw, kind: PathKind::Skills };
-                Ok((raw.clone(), skills_in(&existing_manifest_path(declared, role, repo_root, home)?)))
-            })
-            .collect()
+    let expand = |key: &'static str, raws: &[String]| -> Result<Vec<PathBuf>> {
+        let mut skills = Vec::new();
+        for raw in raws {
+            let declared = DeclaredPath { key, raw, kind: PathKind::Skills };
+            skills.extend(skills_in(&existing_manifest_path(declared, role, repo_root, home)?));
+        }
+        Ok(skills)
     };
     let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let included: Vec<PathBuf> = expand(SKILLS, &declared.skills)?.into_iter().flat_map(|(_, skills)| skills).collect();
-    let included_resolved: Vec<PathBuf> = included.iter().map(|skill| resolved(skill)).collect();
-    let mut excluded = Vec::new();
-    for (raw, skills) in expand(EXCLUDE_SKILLS, &declared.exclude_skills)? {
-        let skills: Vec<PathBuf> = skills.iter().map(|skill| resolved(skill)).collect();
-        if !skills.iter().any(|skill| included_resolved.contains(skill)) {
-            return Err(Error::Config(format!(
-                "[agents.{role}] {EXCLUDE_SKILLS} lists {raw}, but no {SKILLS} entry gives that skill"
-            )));
-        }
-        excluded.extend(skills);
-    }
-    Ok(included
-        .into_iter()
-        .zip(included_resolved)
-        .filter(|(_, real)| !excluded.contains(real))
-        .map(|(skill, _)| skill)
-        .collect())
+    let included = expand(SKILLS, &declared.skills)?;
+    let excluded: Vec<PathBuf> =
+        expand(EXCLUDE_SKILLS, &declared.exclude_skills)?.iter().map(|skill| resolved(skill)).collect();
+    Ok(included.into_iter().filter(|skill| !excluded.contains(&resolved(skill))).collect())
 }
 
 /// Returns the sentence telling the maintainer a role has no table and how to silence the warning.
@@ -438,9 +425,12 @@ pub fn resolve_manifest_path(raw: &str, key: &str, repo_root: Option<&Path>, hom
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, resolve_manifest_path};
+    use super::{AgentEnvironment, AgentsConfig, McpServer, RoleEnvironment, resolve_manifest_path, role_skills};
     use crate::daemon::roles::Role;
 
     #[derive(serde::Deserialize)]
@@ -604,18 +594,93 @@ mod tests {
         assert_eq!(layered.commands, ["commands/x.md"]);
     }
 
+    /// Holds a scratch directory that is removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+            let path = std::env::temp_dir().join(format!("egregore-environment-{name}-{nanos}-{}", std::process::id()));
+            fs::create_dir_all(&path).expect("scratch directory");
+            Self(path)
+        }
+
+        /// Writes a skill directory at `relative` and returns its path.
+        fn skill(&self, relative: &str) -> PathBuf {
+            let dir = self.0.join(relative);
+            fs::create_dir_all(&dir).expect("skill directory");
+            fs::write(dir.join("SKILL.md"), "---\nname: skill\n---\n").expect("SKILL.md");
+            dir
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
+
     #[test]
-    fn an_exclusion_in_either_layer_reaches_skills_from_both() {
+    fn an_exclusion_in_either_table_removes_skills_that_either_table_gives() {
         // Setup
-        let machine = role("skills = [\"~/skills\"]\n");
-        let manifest = role("skills = [\"skills\"]\nexclude_skills = [\"~/skills/noisy\"]\n");
+        let scratch = Scratch::new("layered-exclusions");
+        let (home, repo) = (scratch.0.join("home"), scratch.0.join("repo"));
+        let kept_machine = scratch.skill("home/skills/kept-machine");
+        let noisy_machine = scratch.skill("home/skills/noisy-machine");
+        let kept_project = scratch.skill("repo/skills/kept-project");
+        let noisy_project = scratch.skill("repo/skills/noisy-project");
+        fs::create_dir_all(repo.join("links")).expect("links directory");
+        symlink(&noisy_machine, repo.join("links/noisy-machine")).expect("link to the machine skill");
+        let machine = crate::daemon::DaemonConfig::parse(&format!(
+            "[agents.spec]\nskills = [\"~/skills\"]\nexclude_skills = [\"{}\"]\n",
+            noisy_project.display()
+        ))
+        .expect("machine config")
+        .agents;
+        let manifest = crate::config::ProjectConfig::parse(
+            "[agents.spec]\nskills = [\"skills\"]\nexclude_skills = [\"links/noisy-machine\"]\n",
+        )
+        .expect("manifest")
+        .agents;
 
         // Execute
-        let layered = RoleEnvironment::layered(&machine, &manifest);
+        let layered = RoleEnvironment::layered(&machine[&Role::Spec], &manifest[&Role::Spec]);
+        let skills = role_skills(&layered, Role::Spec, Some(&repo), &home).expect("skills");
 
         // Assert
-        assert_eq!(layered.skills, ["~/skills", "skills"]);
-        assert_eq!(layered.exclude_skills, ["~/skills/noisy"]);
+        assert_eq!(skills, [kept_machine, kept_project]);
+    }
+
+    #[test]
+    fn an_exclusion_that_names_no_skill_directory_fails_the_launch() {
+        // Setup
+        let scratch = Scratch::new("typo-exclusion");
+        let home = scratch.0.join("home");
+        scratch.skill("home/skills/truesight");
+        let declared = role("skills = [\"~/skills\"]\nexclude_skills = [\"~/skills/truesigth\"]\n");
+
+        // Execute
+        let refused = role_skills(&declared, Role::Spec, None, &home).expect_err("typo").to_string();
+
+        // Assert
+        assert!(refused.contains("[agents.spec] exclude_skills lists ~/skills/truesigth"), "{refused}");
+        assert!(refused.contains("holds no SKILL.md"), "{refused}");
+    }
+
+    #[test]
+    fn an_exclusion_that_names_a_skill_the_role_is_not_given_removes_nothing() {
+        // Setup
+        let scratch = Scratch::new("foreign-exclusion");
+        let home = scratch.0.join("home");
+        let given = scratch.skill("home/skills/truesight");
+        scratch.skill("home/elsewhere/noisy");
+        let declared = role("skills = [\"~/skills\"]\nexclude_skills = [\"~/elsewhere/noisy\"]\n");
+
+        // Execute
+        let skills = role_skills(&declared, Role::Spec, None, &home).expect("skills");
+
+        // Assert
+        assert_eq!(skills, [given]);
     }
 
     #[test]

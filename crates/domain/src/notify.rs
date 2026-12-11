@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 
 /// Notification adapters configured under `[notify]` in `~/.config/egregore/config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NotifyConfig {
     /// Sends decisions to the maintainer as Discord direct messages.
     pub discord: Option<DiscordNotifyConfig>,
@@ -33,6 +34,7 @@ impl NotifyConfig {
 
 /// Discord Bot DM notification configuration (`[notify.discord]`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DiscordNotifyConfig {
     /// Numeric Discord user ID of the maintainer.
     pub user_id: String,
@@ -60,6 +62,7 @@ impl HerdrNotifyAction {
 
 /// Herdr notification configuration (`[notify.herdr]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HerdrNotifyConfig {
     /// What Herdr does with the demiurge terminal: `focus` switches to it and `peek` shows it without switching.
     #[serde(default)]

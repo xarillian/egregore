@@ -74,40 +74,62 @@ fn first_machine_path(table: &toml::Table) -> Option<String> {
     })
 }
 
-/// Takes every path on the machine out of the manifest's role tables, then drops the tables it left empty.
+/// Takes every path on the machine out of the manifest's role tables, then drops the tables that taking emptied.
+/// A table that was already empty, such as a bare `[agents.spec.pi]`, is configuration and stays.
 fn take_machine_paths(document: &mut DocumentMut, moved: &mut Vec<MovedPath>) -> Result<Vec<String>> {
     let Some(roles) = document.get_mut("agents").and_then(Item::as_table_like_mut) else {
         return Ok(Vec::new());
     };
     let mut changes = Vec::new();
+    let mut emptied = Vec::new();
     for (role, declared) in roles.iter_mut() {
         let Some(declared) = declared.as_table_like_mut() else {
             continue;
         };
-        for (harness, key) in PATH_KEYS {
-            let taken = match harness {
-                None => take_from(declared, key),
-                Some(harness) => declared
-                    .get_mut(harness)
-                    .and_then(Item::as_table_like_mut)
-                    .map(|holder| take_from(holder, key))
-                    .unwrap_or_default(),
-            };
-            for raw in taken {
-                let path = MovedPath { role: role.get().to_owned(), harness, key, raw, source: String::new() };
-                changes.push(format!(
-                    "Moved {} from [agents.{}] {} to the machine config, where it applies to every project.",
-                    path.raw,
-                    path.role,
-                    path.qualified_key()
-                ));
-                moved.push(path);
-            }
+        let taken = take_from_role(role.get(), declared, moved);
+        if !taken.is_empty() && declared.is_empty() {
+            emptied.push(role.get().to_owned());
         }
-        drop_empty_tables(declared);
+        changes.extend(taken);
     }
-    drop_empty_tables(roles);
+    for role in emptied {
+        roles.remove(&role);
+    }
     Ok(changes)
+}
+
+/// Takes the paths on the machine out of one role table and returns one sentence per path.
+fn take_from_role(role: &str, declared: &mut dyn TableLike, moved: &mut Vec<MovedPath>) -> Vec<String> {
+    let mut changes = Vec::new();
+    for (harness, key) in PATH_KEYS {
+        let taken = match harness {
+            None => take_from(declared, key),
+            Some(harness) => take_from_harness(declared, harness, key),
+        };
+        for raw in taken {
+            let path = MovedPath { role: role.to_owned(), harness, key, raw, source: String::new() };
+            changes.push(format!(
+                "Moved {} from [agents.{}] {} to the machine config, where it applies to every project.",
+                path.raw,
+                path.role,
+                path.qualified_key()
+            ));
+            moved.push(path);
+        }
+    }
+    changes
+}
+
+/// Takes the paths on the machine out of `declared[harness][key]`, removing the harness table once that empties it.
+fn take_from_harness(declared: &mut dyn TableLike, harness: &str, key: &str) -> Vec<String> {
+    let Some(holder) = declared.get_mut(harness).and_then(Item::as_table_like_mut) else {
+        return Vec::new();
+    };
+    let taken = take_from(holder, key);
+    if !taken.is_empty() && holder.is_empty() {
+        declared.remove(harness);
+    }
+    taken
 }
 
 /// Takes the paths on the machine out of `holder[key]`, removing the key once nothing is left in it.
@@ -129,17 +151,6 @@ fn take_from(holder: &mut dyn TableLike, key: &str) -> Vec<String> {
         holder.remove(key);
     }
     taken
-}
-
-fn drop_empty_tables(table: &mut dyn TableLike) {
-    let empty: Vec<String> = table
-        .iter()
-        .filter(|(_, item)| item.as_table_like().is_some_and(TableLike::is_empty))
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    for key in empty {
-        table.remove(&key);
-    }
 }
 
 /// Adds each moved path to the machine config's role table, once.
