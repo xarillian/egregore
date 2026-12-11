@@ -18,7 +18,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::MODEL_LABEL;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::environment::AgentEnvironment;
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentWork, DaemonLog, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
@@ -160,10 +160,19 @@ fn listen_after_serve(machine: &Machine, addr: String) -> thread::JoinHandle<Opt
     })
 }
 
+/// What `hc ls` answers a [`RecordingLauncher`].
+#[derive(Default)]
+enum Listing {
+    #[default]
+    NoTerminals,
+    Fails,
+}
+
 /// Launcher that records each launch it is handed.
 #[derive(Default)]
 struct RecordingLauncher {
     launched: Mutex<Vec<String>>,
+    listing: Listing,
 }
 
 impl RecordingLauncher {
@@ -181,7 +190,10 @@ impl RecordingLauncher {
 
 impl HarnessLauncher for RecordingLauncher {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
-        Ok(Vec::new())
+        match self.listing {
+            Listing::NoTerminals => Ok(Vec::new()),
+            Listing::Fails => Err(Error::Config("hc ls: herdr is not running".to_owned())),
+        }
     }
 
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
@@ -468,6 +480,10 @@ fn last_used_minutes_ago(machine: &Machine, minutes: u64) -> TestResult {
     Ok(())
 }
 
+fn last_used(machine: &Machine) -> TestResult<SystemTime> {
+    Ok(fs::metadata(marker(machine))?.modified()?)
+}
+
 /// Writes a `stop` script named `name` that records each run in `$calls`, the file `stop.calls`, and then runs
 /// `then`.
 fn stop_script(machine: &Machine, name: &str, then: &str) -> TestResult<Vec<String>> {
@@ -553,6 +569,8 @@ fn a_server_a_live_agent_runs_on_keeps_running_and_names_the_agent() -> TestResu
     let machine = Machine::new("strata-in-use")?;
     let server = machine.server(plenty_of_ram);
     let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    last_used_minutes_ago(&machine, 60)?;
+    let before = last_used(&machine)?;
 
     // Execute
     let tended = server.tend(&entry, &[pi_terminal("t-pi")], Tending::Now)?;
@@ -560,7 +578,7 @@ fn a_server_a_live_agent_runs_on_keeps_running_and_names_the_agent() -> TestResu
     // Assert
     assert_eq!(tended, Tended::InUse(vec!["t-pi".to_owned()]));
     assert_eq!(machine.calls("stop.calls"), 0);
-    assert!(server.started_by_egregore(&entry)?, "the daemon can still stop it later");
+    assert!(last_used(&machine)? > before, "a server in use counts as used now");
     Ok(())
 }
 
@@ -625,6 +643,26 @@ fn the_keeper_logs_a_server_it_cannot_stop_without_a_stop_command() -> TestResul
     // Assert
     let messages = logged_messages(&machine.dir.path)?;
     assert!(messages.iter().any(|message| message.contains("sets no stop command")), "{messages:?}");
+    assert_eq!(machine.calls("stop.calls"), 0);
+    Ok(())
+}
+
+#[test]
+fn a_launch_on_a_server_egregore_started_counts_as_a_use() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-launch-use")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    last_used_minutes_ago(&machine, 60)?;
+    let before = last_used(&machine)?;
+
+    // Execute
+    server.ensure_ready(&entry)?;
+    let tended = server.tend(&entry, &[], Tending::WhenIdle)?;
+
+    // Assert
+    assert!(last_used(&machine)? > before);
+    assert_eq!(tended, Tended::LeftAlone, "the launch restarted the idle minutes");
     assert_eq!(machine.calls("stop.calls"), 0);
     Ok(())
 }
@@ -729,6 +767,49 @@ fn a_once_exit_stops_a_server_unused_for_its_idle_minutes() -> TestResult {
     // Assert
     assert_eq!(machine.calls("stop.calls"), 1);
     assert!(!server.started_by_egregore(&entries[0])?);
+    Ok(())
+}
+
+#[test]
+fn a_stop_command_that_fails_is_logged_and_the_server_stays_marked() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-stop-fails")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let entries = [StrataModel { stop: Some(stop_script(&machine, "stop-fails.sh", "exit 3")?), ..entry }];
+    let log = daemon_log_in(&machine.dir.path)?;
+    let launcher = RecordingLauncher::default();
+
+    // Execute
+    StrataKeeper::new(&server, &entries, &launcher, &log).tend(Occasion::Shutdown)?;
+
+    // Assert
+    assert_eq!(machine.calls("stop.calls"), 1);
+    let messages = logged_messages(&machine.dir.path)?;
+    let failed = format!("Could not stop the Strata server for {MODEL}:");
+    assert!(messages.iter().any(|message| message.starts_with(&failed)), "{messages:?}");
+    assert!(server.started_by_egregore(&entries[0])?, "a later round can try again");
+    Ok(())
+}
+
+#[test]
+fn a_keeper_that_cannot_list_agent_terminals_leaves_the_server_running() -> TestResult {
+    // Setup
+    let machine = Machine::new("strata-no-hc")?;
+    let server = machine.server(plenty_of_ram);
+    let (entry, _strata) = start_through_egregore(&machine, &server)?;
+    let entries = [entry];
+    let log = daemon_log_in(&machine.dir.path)?;
+    let launcher = RecordingLauncher { listing: Listing::Fails, ..RecordingLauncher::default() };
+
+    // Execute
+    StrataKeeper::new(&server, &entries, &launcher, &log).tend(Occasion::Shutdown)?;
+
+    // Assert
+    assert_eq!(machine.calls("stop.calls"), 0);
+    let messages = logged_messages(&machine.dir.path)?;
+    let left = format!("Left the Strata server for {MODEL} running, because listing agent terminals failed:");
+    assert!(messages.iter().any(|message| message.starts_with(&left)), "{messages:?}");
     Ok(())
 }
 
