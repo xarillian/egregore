@@ -95,3 +95,19 @@ fn show_prints_only_the_headers_when_it_reads_no_file() {
     assert!(out.lines().all(|line| line.starts_with('#')), "{out}");
 }
 
+#[test]
+fn show_prints_machine_keys_without_pools_when_the_machine_config_does_not_load() {
+    // Setup
+    let home = ScratchHome::new("config-show-removed").expect("scratch home");
+    fs::write(home.0.join(".config/egregore/config.toml"), "digest_hour = 7\n").expect("machine config");
+
+    // Execute
+    let show = home.show(&[]).expect("show");
+
+    // Assert
+    let out = String::from_utf8_lossy(&show.stdout);
+    assert!(show.status.success(), "{out}");
+    assert!(out.contains("\nmachine."), "{out}");
+    assert!(out.contains("# resolved pools: none, because the machine config does not load"), "{out}");
+    assert!(!out.contains("resolved."), "{out}");
+}
