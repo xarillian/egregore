@@ -2,12 +2,16 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use super::{
-    AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_SIZE_EXCLUDE, ForgeKind, LintFallback, MergeMethod,
-    ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, SpecDestination, TrackerKind,
+    AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
+    DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
+    ForgeKind, LintFallback, MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, SpecDestination,
+    TrackerKind,
 };
 use crate::error::Error;
+use crate::migration::ConfigFile;
 use crate::pickup::PickupFilter;
 use crate::ports::{RepoId, Stage};
+use crate::schema::explain;
 
 #[test]
 fn github_holds_a_review_stage_but_no_ready_stage_so_it_triages_at_pickup() {
@@ -341,6 +345,31 @@ fn linear_states_default_to_separate_triage_ready_claimed_and_not_ready_steps() 
         [states.triage.as_str(), states.ready.as_str(), states.claimed.as_str(), states.not_ready.as_str()],
         ["Queued", "Agent Queue", "In Progress", "Todo"]
     );
+}
+
+#[test]
+fn the_schema_describes_each_linear_state_default_the_parser_applies() {
+    // Setup
+    let defaults = [
+        ("triage", DEFAULT_LINEAR_TRIAGE_STATE),
+        ("ready", DEFAULT_LINEAR_READY_STATE),
+        ("claimed", DEFAULT_LINEAR_CLAIMED_STATE),
+        ("not_ready", DEFAULT_LINEAR_NOT_READY_STATE),
+        ("closed", DEFAULT_LINEAR_CLOSED_STATE),
+    ];
+
+    for (state, default) in defaults {
+        // Execute
+        let flat = explain(ConfigFile::Manifest, &format!("tracker.{state}_state"));
+        let nested = explain(ConfigFile::Manifest, &format!("tracker.states.{state}"));
+
+        // Assert
+        for doc in flat.iter().chain(&nested) {
+            let description = doc.description.as_deref().unwrap_or_default();
+            assert!(description.contains(&format!("defaults to `{default}`")), "{}: {description}", doc.key);
+        }
+        assert_eq!((flat.len(), nested.len()), (1, 1), "{state} is documented once per spelling");
+    }
 }
 
 #[test]
