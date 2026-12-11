@@ -1,3 +1,4 @@
+#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json
 default_branch = "main"
 verify_cmd = ["cargo", "test", "--workspace", "--all-targets"]
 
@@ -6,6 +7,7 @@ kind = "github"
 
 [spec]
 enabled = true
+review_minutes = 10
 
 [classifier]
 backend = "jev"
