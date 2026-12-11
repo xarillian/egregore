@@ -77,8 +77,8 @@ pub fn format_hook_reply(harness: HarnessKind, event: HookEvent, verdict: &HookV
     match harness {
         HarnessKind::Antigravity => {
             let json = match (verdict, event) {
-                // agy reads an explicit allow as permission to skip its own checks, which the guard must not grant.
-                (HookVerdict::Allow, HookEvent::Start | HookEvent::Secrets) => serde_json::json!({}),
+                // agy reads an explicit allow as permission to skip its own checks, which no egregore hook may grant.
+                (HookVerdict::Allow, HookEvent::Start | HookEvent::Guard | HookEvent::Secrets) => serde_json::json!({}),
                 (HookVerdict::Refuse(reason), HookEvent::Start) => {
                     serde_json::json!({ "injectSteps": [{ "errorMessage": reason }] })
                 }
@@ -102,5 +102,53 @@ pub fn format_hook_reply(harness: HarnessKind, event: HookEvent, verdict: &HookV
             }
             HookVerdict::Refuse(reason) => HookReply { exit_code: 2, stdout: None, stderr: Some(reason.clone()) },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
+
+    use super::format_hook_reply;
+
+    fn antigravity_reply(event: HookEvent, verdict: &HookVerdict) -> String {
+        format_hook_reply(HarnessKind::Antigravity, event, verdict).stdout.expect("agy always gets a reply")
+    }
+
+    #[test]
+    fn antigravity_gets_no_decision_when_start_guard_or_secrets_allow() {
+        // Setup
+        let events = [HookEvent::Start, HookEvent::Guard, HookEvent::Secrets];
+
+        // Execute
+        let replies: Vec<String> =
+            events.into_iter().map(|event| antigravity_reply(event, &HookVerdict::Allow)).collect();
+
+        // Assert
+        assert_eq!(replies, ["{}", "{}", "{}"]);
+    }
+
+    #[test]
+    fn antigravity_is_denied_an_edit_the_guard_refuses() {
+        // Setup
+        let refusal = HookVerdict::Refuse("AGENTS.md is a guardrail file".to_owned());
+
+        // Execute
+        let reply = antigravity_reply(HookEvent::Guard, &refusal);
+
+        // Assert
+        assert_eq!(reply, r#"{"decision":"deny","reason":"AGENTS.md is a guardrail file"}"#);
+    }
+
+    #[test]
+    fn antigravity_is_allowed_to_stop_explicitly() {
+        // Setup
+        let verdict = HookVerdict::Allow;
+
+        // Execute
+        let reply = antigravity_reply(HookEvent::Stop, &verdict);
+
+        // Assert
+        assert_eq!(reply, r#"{"decision":"allow"}"#);
     }
 }
