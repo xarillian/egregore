@@ -74,7 +74,8 @@ pub(crate) fn reject_removed(file: ConfigFile, table: &toml::Table) -> Result<()
     }
 }
 
-/// Rewrites every removed key or shape in `text`, keeping comments and layout, then checks that the result loads.
+/// Rewrites every removed key or shape in `text`, keeping the layout and the comments away from the rewritten keys,
+/// then checks that the result loads.
 ///
 /// # Errors
 ///
