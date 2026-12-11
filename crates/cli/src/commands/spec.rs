@@ -1,4 +1,4 @@
-//! `egregore spec submit` hands a spec agent's spec, or the reason it cannot write one, back to the factory.
+//! `egregore spec`: `submit`, `review`, and `pending`.
 
 use std::fs;
 use std::io::{self, Write as _};
@@ -6,26 +6,27 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-
 use serde::Serialize;
 
-use egregore_adapters::git::{commit_of, main_checkout_root, origin_url};
-use egregore_adapters::herdr::HerdrAdapter;
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::stall::{LabelledAgent, Work};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome};
-use egregore_engine::digest::epoch_secs_to_iso;
 use egregore_engine::spec::{PendingSpecReview, SpecDesk, pending_spec_reviews};
 use egregore_engine::spec_folder::SpecFolder;
+use egregore_engine::time::epoch_secs_to_iso;
+use egregore_runtime::git::{commit_of, main_checkout_root, origin_url};
+use egregore_runtime::herdr::HerdrAdapter;
 
-use crate::decisions::issue_link;
+use crate::OutputFormat;
+use crate::commands::decision::issue_link;
 use crate::issue_command::IssueCommand;
-use crate::{OutputFormat, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
+use crate::wiring::{load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
-    /// Write the spec where the project's `[spec]` destination says (the issue description, a file, or both), or send the issue back.
+    /// Write the spec where the project's `[spec]` destination says (the issue description, a file, or both), or send
+    /// the issue back.
     Submit(SubmitArgs),
     /// Approve or revise a submitted spec before hand-over to an implementing agent.
     Review(ReviewArgs),
@@ -41,7 +42,7 @@ pub(crate) struct PendingArgs {
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
@@ -60,7 +61,7 @@ pub(crate) struct SubmitArgs {
     /// Checkout of the project the issue belongs to.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
@@ -79,7 +80,7 @@ pub(crate) struct ReviewArgs {
     /// Checkout of the project the issue belongs to.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
@@ -92,8 +93,6 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
     }
 }
 
-/// Lists specs waiting for review. Each card's links come from its project's checkout, as its `[spec]` destination
-/// allows, and its agent from the live spec agent labelled with the issue.
 fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
     let config = load_optional_daemon_config(args.config.as_deref())?;
@@ -129,8 +128,6 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
     print_pending(args.format, &ledger_path, &views)
 }
 
-/// Reads a configured project's links, or warns that its spec reviews cannot be listed, so a moved checkout or a broken
-/// manifest never hides a running review window without a word.
 fn readable_project(path: &Path) -> Option<ProjectLinks> {
     match ProjectLinks::read(path) {
         Ok(project) => Some(project),
@@ -141,8 +138,6 @@ fn readable_project(path: &Path) -> Option<ProjectLinks> {
     }
 }
 
-/// Lists the labelled agents Herdr runs. With Herdr unreachable it warns and lists none, so the spec reviews still
-/// show, only without their agent links.
 fn live_agents() -> Result<Vec<LabelledAgent>> {
     match HerdrAdapter::default().list_terminals() {
         Ok(terminals) => Ok(terminals.iter().filter_map(LabelledAgent::read).collect()),
@@ -185,7 +180,6 @@ fn print_pending(format: OutputFormat, ledger: &Path, views: &[SpecReviewView]) 
     Ok(ExitCode::SUCCESS)
 }
 
-/// A configured project's slug, manifest, and remote, read from its checkout to link its specs.
 struct ProjectLinks {
     path: PathBuf,
     repo: RepoId,
@@ -204,7 +198,6 @@ impl ProjectLinks {
         })
     }
 
-    /// Links the issue unless the `[spec]` destination keeps the spec out of it.
     fn issue_url(&self, issue: &IssueId) -> Option<String> {
         if self.config.spec.destination.writes_issue() {
             issue_link(&self.config, &self.origin, &self.repo, issue)
@@ -213,9 +206,6 @@ impl ProjectLinks {
         }
     }
 
-    /// Returns the path of the issue's spec file when the `[spec]` destination writes one and it exists. The file
-    /// sits in the main checkout, on no remote branch, so a path is the only link that resolves while the review
-    /// is pending. An unreadable folder warns and leaves the card without this link only.
     fn spec_file(&self, issue: &IssueId) -> Option<String> {
         let dir = self.config.spec.destination.dir()?;
         match self.find_spec_file(dir, issue) {
@@ -233,16 +223,13 @@ impl ProjectLinks {
     }
 }
 
-/// One spec waiting for review as the spec review pane reads it.
 #[derive(Serialize)]
 struct SpecReviewView {
     repo: String,
     issue: String,
     issue_url: Option<String>,
-    /// Path of the spec file, for a `[spec]` destination of `file` or `both`.
     spec_file: Option<String>,
     episode: u64,
-    /// Live spec agent terminal working on the issue, if any.
     agent: Option<String>,
     requested_at: String,
     closes_at: String,

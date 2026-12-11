@@ -1,0 +1,171 @@
+//! `egregore diagnose`: checks configuration, credentials, secret scanner, merge rule, and local models.
+
+use std::env;
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Args;
+
+use egregore_domain::config::{ProjectConfig, TrackerKind};
+use egregore_domain::daemon::DaemonConfig;
+use egregore_domain::error::Result;
+use egregore_domain::ports::{CodeForge, RepoId};
+use egregore_engine::diagnose::{
+    AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, check_agent_identity, check_decision_models,
+    check_demiurge_config, check_github_token, check_issue_statuses, check_secret_scanner, check_strata, run_doctor,
+};
+use egregore_forge::github::GitHubAppTokenProvider;
+use egregore_runtime::betterleaks::BetterleaksScanner;
+use egregore_runtime::strata::{mem_available_gib, probe_models};
+
+use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
+use crate::wiring::{
+    build_forge_with_machine, github_adapter, linear_identity_mode, load_optional_daemon_config, resolve_secret,
+};
+
+#[derive(Args)]
+pub(crate) struct DiagnoseArgs {
+    /// Repository slug (`owner/repo`) whose triage environment and merge rule to check. Skips those checks when unset.
+    #[arg(long)]
+    repo: Option<String>,
+    /// Target repository checkout path.
+    #[arg(long, default_value = ".")]
+    repo_path: PathBuf,
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) whose local decision models to check.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
+    let project_config = ProjectConfig::load_from_repo(&args.repo_path).ok();
+    let machine_cfg_res = load_optional_daemon_config(args.config.as_deref());
+    let machine_cfg = machine_cfg_res.as_ref().ok().and_then(Option::as_ref);
+    let forge = diagnose_forge(args.repo.as_deref(), project_config.as_ref(), machine_cfg);
+    let forge_ref = match &forge {
+        Ok(forge) => Ok(forge.as_ref()),
+        Err(reason) => Err(reason.as_str()),
+    };
+    let mut findings = run_doctor(&args.repo_path, forge_ref);
+    let github_app_check = validate_github_app_for_diagnose(machine_cfg);
+    let token_source = match &github_app_check {
+        Ok(Some(detail)) => Some(format!("[github_app] ({detail})")),
+        Ok(None) | Err(_) => github_token_source().map(|source| source.to_string()),
+    };
+    findings.push(check_github_token(token_source.as_deref().ok_or(NO_GITHUB_TOKEN)));
+    findings.push(check_secret_scanner(BetterleaksScanner.probe()));
+    if let Some(cfg) = project_config.as_ref() {
+        let identity = AgentIdentityCheck { github_app: github_app_check, linear_auth: linear_identity_mode() };
+        findings.push(check_agent_identity(cfg, forge_ref, &identity));
+    }
+    findings.extend(diagnose_decision_models(&machine_cfg_res, project_config.as_ref()));
+    if project_config.as_ref().is_some_and(|cfg| cfg.tracker.kind == TrackerKind::GitHub) {
+        let statuses = diagnose_issue_statuses(args.repo.as_deref(), machine_cfg);
+        findings.push(check_issue_statuses(statuses.as_deref().map_err(String::as_str)));
+    }
+    let mut out = io::stdout().lock();
+    for finding in &findings {
+        writeln!(out, "[{}] {:<20} {}", badge(finding.status), finding.check, finding.detail)?;
+    }
+    Ok(if diagnose_passes(&findings) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+const fn badge(status: CheckStatus) -> &'static str {
+    match status {
+        CheckStatus::Pass => "PASS",
+        CheckStatus::Warn => "WARN",
+        CheckStatus::Skip => "SKIP",
+        CheckStatus::Fail => "FAIL",
+    }
+}
+
+pub(crate) fn diagnose_passes(findings: &[DoctorFinding]) -> bool {
+    findings.iter().all(|finding| finding.status != CheckStatus::Fail)
+}
+
+fn validate_github_app_for_diagnose(machine: Option<&DaemonConfig>) -> std::result::Result<Option<String>, String> {
+    let Some(app_cfg) = machine.and_then(|cfg| cfg.github_app.as_ref()) else {
+        return Ok(None);
+    };
+    GitHubAppTokenProvider::from_config(app_cfg)
+        .map(|_| Some(format!("app {}, installation {}", app_cfg.app_id, app_cfg.installation_id)))
+        .map_err(|err| err.to_string())
+}
+
+fn diagnose_decision_models(
+    machine_res: &Result<Option<DaemonConfig>>,
+    project: Option<&ProjectConfig>,
+) -> Vec<DoctorFinding> {
+    let search_path = env::var_os("PATH");
+    let backend = project.map(|cfg| cfg.classifier.backend);
+    match machine_res {
+        Ok(machine) => {
+            let mut findings = check_decision_models(
+                Ok(machine.as_ref().and_then(|m| m.decision.as_ref())),
+                backend,
+                search_path.as_deref(),
+            );
+            let discord_status =
+                if machine.as_ref().and_then(|m| m.notify.as_ref()).and_then(|n| n.discord.as_ref()).is_some()
+                    && resolve_secret("DISCORD_BOT_TOKEN").is_some()
+                {
+                    CredentialStatus::Present
+                } else {
+                    CredentialStatus::Missing
+                };
+            findings.extend(check_demiurge_config(Ok(machine.as_ref()), discord_status));
+            findings.extend(diagnose_strata(machine.as_ref(), search_path.as_deref()));
+            findings
+        }
+        Err(err) => check_decision_models(Err(&err.to_string()), backend, search_path.as_deref()),
+    }
+}
+
+fn diagnose_strata(machine: Option<&DaemonConfig>, search_path: Option<&std::ffi::OsStr>) -> Vec<DoctorFinding> {
+    let entries = machine.map_or(&[][..], |cfg| cfg.strata.as_slice());
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let available = mem_available_gib().map_err(|err| err.to_string());
+    check_strata(entries, search_path, available.as_ref().copied().map_err(String::as_str), probe_models)
+}
+
+fn diagnose_forge(
+    repo: Option<&str>,
+    config: Option<&ProjectConfig>,
+    machine: Option<&DaemonConfig>,
+) -> std::result::Result<Box<dyn CodeForge>, String> {
+    let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to read the repository on the forge".to_owned())?;
+    let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;
+    let config = config.ok_or_else(|| "project manifest failed to load".to_owned())?;
+    build_forge_with_machine(&repo_id, config, machine).map_err(|err| err.to_string())
+}
+
+fn diagnose_issue_statuses(
+    repo: Option<&str>,
+    machine: Option<&DaemonConfig>,
+) -> std::result::Result<Vec<String>, String> {
+    let slug = repo.ok_or_else(|| "pass --repo <owner/repo> to read the repository's issue statuses".to_owned())?;
+    let repo_id = RepoId::parse(slug).map_err(|err| err.to_string())?;
+    github_adapter(&repo_id, machine).and_then(|github| github.issue_statuses()).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_engine::diagnose::{CheckStatus, DoctorFinding};
+
+    use super::diagnose_passes;
+
+    fn finding(status: CheckStatus) -> DoctorFinding {
+        DoctorFinding { check: "pickup".to_owned(), status, detail: String::new() }
+    }
+
+    #[test]
+    fn diagnose_passes_with_a_warning_but_not_with_a_failure() {
+        let warned = [finding(CheckStatus::Pass), finding(CheckStatus::Warn)];
+        let failed = [finding(CheckStatus::Warn), finding(CheckStatus::Fail)];
+
+        assert!(diagnose_passes(&warned));
+        assert!(!diagnose_passes(&failed));
+    }
+}

@@ -3,14 +3,14 @@
 use std::io::Stdout;
 use std::path::{Path, PathBuf};
 
-use egregore_adapters::daemon_log::{self, DaemonLogWriter};
-use egregore_adapters::git::{checkout_root, main_checkout_root, origin_url};
-use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueId, IssueTracker, RepoId};
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::daemon_log::{self, DaemonLogWriter};
+use egregore_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
-use crate::{build_tracker, open_ledger};
+use crate::wiring::{build_tracker, open_ledger};
 
 /// The checkout, project, issue, and ports an agent's issue command runs against. `root` is the checkout the agent
 /// works in, which may be a worktree; `config` comes from the main checkout, which holds the untracked `.agents/`.

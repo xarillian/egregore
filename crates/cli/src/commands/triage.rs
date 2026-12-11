@@ -1,4 +1,4 @@
-//! `egregore triage review` publishes review triage on a pull request or prints the verdict it would give.
+//! `egregore triage`: `issue` and `review`.
 
 use std::env;
 use std::fs;
@@ -7,23 +7,52 @@ use std::iter;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Args;
+use clap::{Args, Subcommand};
 
-use egregore_adapters::git::{LocalGit, LocalRuleRunner, current_branch};
 use egregore_domain::config::{ProjectConfig, ReviewConfig};
 use egregore_domain::decision::DecisionChoice;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueId, IssueTracker, LedgerStore, RepoId};
 use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_domain::triage::summary::SIZE_LIMIT_OFF;
+use egregore_engine::triage::issue::{IssueTriageOutcome, run_logged_issue_triage};
 use egregore_engine::triage::review::{
     CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, WorkingTreeDeps,
     WorkingTreeReview, decide_review, review_working_tree, run_review_triage,
 };
+use egregore_runtime::daemon_log::{self, DaemonLogWriter};
+use egregore_runtime::git::{LocalGit, LocalRuleRunner, current_branch};
 
-use crate::{
+use crate::wiring::{
     build_classifier, build_forge, build_local_git, build_tracker, could_not_run, open_optional_ledger, triage_decision,
 };
+
+#[derive(Subcommand)]
+pub(crate) enum TriageTarget {
+    /// Evaluate an issue (`42` on GitHub or GitLab, `ENG-42` on Linear) against fixed rules and classifiers.
+    Issue {
+        /// Repository slug (`owner/repo`).
+        repo: String,
+        /// Issue number (`42`) or Linear identifier (`ENG-42`).
+        issue_id: String,
+        /// Target repository checkout path.
+        #[arg(long, default_value = ".")]
+        repo_path: PathBuf,
+        /// Path to the SQLite ledger (triage records no verdict without it).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+        /// Decision model to classify with (`jev` or a name under `[decision.models]` in the machine config).
+        #[arg(long)]
+        decision_model: Option<String>,
+        /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) that declares local decision
+        /// models.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Evaluate a pull request (a merge request on GitLab) against maintainer sign-off, fixed rules, and review
+    /// classifiers.
+    Review(ReviewArgs),
+}
 
 #[derive(Args)]
 pub(crate) struct ReviewArgs {
@@ -72,13 +101,53 @@ pub(crate) struct ReviewArgs {
 }
 
 impl ReviewArgs {
-    /// Checks whether the dry run reviews the working tree, since it names no pull request or head commit.
     const fn reviews_working_tree(&self) -> bool {
         self.pr.is_none() && self.head_sha.is_none()
     }
 }
 
-pub(crate) fn handle_review(args: &ReviewArgs) -> Result<ExitCode> {
+pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
+    match target {
+        TriageTarget::Issue { repo, issue_id, repo_path, ledger, decision_model, config: machine_config } => {
+            let repo_id = RepoId::parse(&repo)?;
+            let config = ProjectConfig::load_from_repo(&repo_path)?;
+            let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
+            let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
+            let classifier = build_classifier(&choice)?;
+            let tracker = build_tracker(&repo_id, &config)?;
+            let ledger_conn = open_optional_ledger(ledger.as_deref())?;
+            let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
+
+            let log = DaemonLogWriter::new(io::stderr(), daemon_log::default_path()?)?;
+            let outcome = run_logged_issue_triage(
+                &log,
+                tracker.as_ref(),
+                classifier.as_deref(),
+                &repo_id,
+                &parsed_id,
+                &repo_path,
+                ledger_ref,
+            )?;
+            let mut out = io::stdout().lock();
+            match outcome {
+                IssueTriageOutcome::Ready => {
+                    writeln!(out, "{repo_id} {parsed_id} is ready for implementation.")?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                IssueTriageOutcome::NotReady(reasons) => {
+                    writeln!(out, "{repo_id} {parsed_id} is not ready:")?;
+                    for reason in reasons {
+                        writeln!(out, "- {reason}")?;
+                    }
+                    Ok(ExitCode::from(3))
+                }
+            }
+        }
+        TriageTarget::Review(args) => handle_review(&args),
+    }
+}
+
+fn handle_review(args: &ReviewArgs) -> Result<ExitCode> {
     if !args.dry_run {
         return publish_review(args);
     }
@@ -117,8 +186,6 @@ fn dry_run(args: &ReviewArgs) -> Result<ExitCode> {
     }
 }
 
-/// Reports a run for a commit that a merge, a close, or a newer push left behind. A stale run is not a failure, so it
-/// exits 0.
 fn skip_stale(head_sha: &str) -> Result<ExitCode> {
     writeln!(
         io::stdout().lock(),
@@ -174,18 +241,15 @@ fn print_verdict(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig)
     })
 }
 
-/// Lists the dry run's report: the preamble, a note when the size limit is off, then the verdict.
 fn report_lines(preamble: &str, verdict: &ReviewVerdict, review: &ReviewConfig) -> Vec<String> {
     let size_note = review.max_diff_lines.is_none().then(|| SIZE_LIMIT_OFF.to_owned());
     iter::once(preamble.to_owned()).chain(size_note).chain(verdict.lines()).collect()
 }
 
-/// The adapters review triage reads a pull request through.
 struct ReviewPorts {
     repo_id: RepoId,
     forge: Box<dyn CodeForge>,
     tracker: Box<dyn IssueTracker>,
-    /// Keeps the error from building the backend, so triage can publish it on the commit status.
     classifier: Result<Option<Box<dyn ClassifierBackend>>>,
     git: LocalGit,
 }

@@ -6,10 +6,10 @@ use std::process::ExitCode;
 
 use clap::Args;
 
-use egregore_adapters::github::GitHubAppTokenProvider;
 use egregore_domain::error::{Error, Result};
+use egregore_forge::github::GitHubAppTokenProvider;
 
-use crate::load_daemon_config;
+use crate::wiring::load_daemon_config;
 
 #[derive(Args)]
 pub(crate) struct TokenArgs {

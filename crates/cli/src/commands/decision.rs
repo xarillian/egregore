@@ -1,4 +1,4 @@
-//! CLI subcommands for agent-to-maintainer decisions: `ask`, `decisions`, and `answer`.
+//! `egregore decision`: `ask`, `list`, `show`, `answer`, `record`, and `history`.
 
 use std::env;
 use std::io::{self, Write as _};
@@ -8,11 +8,6 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use egregore_adapters::daemon_log::{self, DaemonLogWriter, parse_time};
-use egregore_adapters::git::{checkout_root, main_checkout_root, origin_url};
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::notify::{discord::DiscordNotifier, herdr::HerdrNotifier};
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::comment_handover::issue_branch;
 use egregore_domain::decision_scheme::PartBody;
@@ -27,12 +22,40 @@ use egregore_engine::decisions::{
     AskRequest, RecordDecisionRequest, Reply, answer_decision, ask_decision_and_notify, decision_history,
     decisions_since, ensure_pending, format_decision_detail, format_decision_list, record_answered_decision, scheme_of,
 };
-use egregore_engine::digest::epoch_secs_to_iso;
+use egregore_engine::time::epoch_secs_to_iso;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::daemon_log::{self, DaemonLogWriter, parse_time};
+use egregore_runtime::git::{checkout_root, main_checkout_root, origin_url};
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::notify::{discord::DiscordNotifier, herdr::HerdrNotifier};
 
-use crate::{
-    OutputFormat, build_tracker, linear_adapter, load_optional_daemon_config, now_epoch_secs, open_ledger,
-    resolve_ledger_path, resolve_secret,
+use crate::OutputFormat;
+use crate::wiring::{
+    build_tracker, linear_adapter, load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path,
+    resolve_secret,
 };
+
+#[derive(Subcommand)]
+pub(crate) enum DecisionAction {
+    /// Record a pending decision for the maintainer from inside an `hc` terminal.
+    Ask(AskArgs),
+    /// List pending or recorded decisions.
+    List(ListArgs),
+    /// Print one recorded decision in full.
+    Show {
+        /// Decision ID.
+        id: u64,
+        /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+    },
+    /// Answer a pending decision and send the answer to the asking agent's terminal.
+    Answer(AnswerArgs),
+    /// Record an already-answered decision made in conversation outside `egregore decision ask`.
+    Record(RecordArgs),
+    /// List answered decisions, newest answer first.
+    History(HistoryArgs),
+}
 
 #[derive(Args)]
 pub(crate) struct AskArgs {
@@ -67,13 +90,13 @@ pub(crate) struct AskArgs {
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`) for `[notify]`.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
 
 #[derive(Args)]
-pub(crate) struct DecisionsArgs {
+pub(crate) struct ListArgs {
     /// Include answered decisions with their answers.
     #[arg(long)]
     all: bool,
@@ -83,35 +106,26 @@ pub(crate) struct DecisionsArgs {
     /// Print the listing as text, or as JSON with links for the Herdr panes.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
-    #[arg(long, global = true)]
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    #[arg(long)]
     ledger: Option<PathBuf>,
-    #[command(subcommand)]
-    action: Option<DecisionsAction>,
-}
-
-#[derive(Subcommand)]
-enum DecisionsAction {
-    /// Print one recorded decision in full.
-    Show {
-        /// Decision ID.
-        id: u64,
-    },
-    /// Record an already-answered decision made in conversation outside `egregore ask`.
-    Record(RecordArgs),
-    /// List answered decisions, newest answer first.
-    History {
-        /// Keep the decision with this number, or those whose question or answer holds every word.
-        #[arg(long)]
-        find: Option<String>,
-        /// Print the history as text, or as JSON with links for the Herdr panes.
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-        format: OutputFormat,
-    },
 }
 
 #[derive(Args)]
-struct RecordArgs {
+pub(crate) struct HistoryArgs {
+    /// Keep the decision with this number, or those whose question or answer holds every word.
+    #[arg(long)]
+    find: Option<String>,
+    /// Print the history as text, or as JSON with links for the Herdr panes.
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct RecordArgs {
     /// Issue number, or a Linear identifier like `ENG-123`.
     issue: String,
     /// Question that was decided.
@@ -126,7 +140,7 @@ struct RecordArgs {
     /// Checkout of the project the issue belongs to.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
@@ -140,16 +154,39 @@ pub(crate) struct AnswerArgs {
     /// Approve or refuse an approval request.
     #[arg(long, value_enum)]
     verdict: Option<Verdict>,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
 
-pub(crate) fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
+#[derive(Clone, Copy, ValueEnum)]
+enum Verdict {
+    Approve,
+    Refuse,
+}
+
+pub(crate) fn handle_decision(action: DecisionAction) -> Result<ExitCode> {
+    match action {
+        DecisionAction::Ask(args) => handle_ask(&args),
+        DecisionAction::List(args) => handle_list(&args),
+        DecisionAction::Show { id, ledger } => {
+            let ledger = open_ledger(ledger.as_deref())?;
+            show_decision(&ledger, id, now_epoch_secs())
+        }
+        DecisionAction::Answer(args) => handle_answer(&args),
+        DecisionAction::Record(args) => {
+            let ledger = open_ledger(args.ledger.as_deref())?;
+            record_decision(&ledger, &args, now_epoch_secs())
+        }
+        DecisionAction::History(args) => handle_history(&args),
+    }
+}
+
+fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
     let terminal = env::var("HC_TERMINAL_ID").ok();
     if terminal.as_deref().map(str::trim).is_none_or(str::is_empty) {
         return Err(Error::Validation(
-            "egregore ask must run inside an hc terminal (HC_TERMINAL_ID is not set)".to_owned(),
+            "egregore decision ask must run inside an hc terminal (HC_TERMINAL_ID is not set)".to_owned(),
         ));
     }
 
@@ -220,7 +257,27 @@ pub(crate) fn handle_ask(args: &AskArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Pairs `--file PATH REASON` values, refusing any path that does not name one file in the checkout at `root`.
+fn handle_list(args: &ListArgs) -> Result<ExitCode> {
+    let ledger = open_ledger(args.ledger.as_deref())?;
+    let now = now_epoch_secs();
+    let (decisions, none) = listed_decisions(&ledger, args)?;
+    match args.format {
+        OutputFormat::Json => print_json(args.ledger.as_deref(), &ledger, &decisions),
+        OutputFormat::Text => print_list(&decisions, none, now),
+    }
+}
+
+fn handle_history(args: &HistoryArgs) -> Result<ExitCode> {
+    let ledger = open_ledger(args.ledger.as_deref())?;
+    let now = now_epoch_secs();
+    let answered = decision_history(ledger.list_decisions(DecisionFilter::All)?, args.find.as_deref());
+    let none = if args.find.is_some() { "No answered decision matches." } else { "No decisions answered." };
+    match args.format {
+        OutputFormat::Json => print_json(args.ledger.as_deref(), &ledger, &answered),
+        OutputFormat::Text => print_list(&answered, none, now),
+    }
+}
+
 fn requested_files(values: &[String], root: &Path) -> Result<Vec<RequestedFile>> {
     values
         .chunks(2)
@@ -235,7 +292,6 @@ fn requested_files(values: &[String], root: &Path) -> Result<Vec<RequestedFile>>
         .collect()
 }
 
-/// Works out the repository and issue links for a new decision.
 fn decision_links(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &IssueId) -> DecisionLinks {
     DecisionLinks {
         forge: Some(config.forge.kind),
@@ -245,8 +301,6 @@ fn decision_links(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &I
     }
 }
 
-/// Returns the issue's web link. A Linear link takes an API call, and a failed one warns and leaves the card without
-/// the link, as a failed notification does.
 pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, issue: &IssueId) -> Option<String> {
     match config.tracker.kind {
         TrackerKind::Linear => match linear_adapter(&config.tracker).and_then(|linear| linear.issue_url(issue)) {
@@ -262,8 +316,6 @@ pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, is
     }
 }
 
-/// Reads the issue's title from its tracker. A tracker that cannot be reached costs the card its title, not the
-/// question, so it warns and goes on.
 fn issue_title(config: &ProjectConfig, repo: &RepoId, issue: &IssueId) -> Option<String> {
     match build_tracker(repo, config).and_then(|tracker| tracker.get_issue(issue)) {
         Ok(found) => Some(found.title),
@@ -274,31 +326,7 @@ fn issue_title(config: &ProjectConfig, repo: &RepoId, issue: &IssueId) -> Option
     }
 }
 
-pub(crate) fn handle_decisions(args: &DecisionsArgs) -> Result<ExitCode> {
-    let ledger = open_ledger(args.ledger.as_deref())?;
-    let now = now_epoch_secs();
-    let (decisions, none, format) = match &args.action {
-        Some(DecisionsAction::Show { id }) => return show_decision(&ledger, *id, now),
-        Some(DecisionsAction::Record(record)) => return record_decision(&ledger, record, now),
-        Some(DecisionsAction::History { find, format }) => {
-            let answered = decision_history(ledger.list_decisions(DecisionFilter::All)?, find.as_deref());
-            let none = if find.is_some() { "No answered decision matches." } else { "No decisions answered." };
-            (answered, none, *format)
-        }
-        None => {
-            let (listed, none) = listed_decisions(&ledger, args)?;
-            (listed, none, args.format)
-        }
-    };
-    match format {
-        OutputFormat::Json => print_json(args, &ledger, &decisions),
-        OutputFormat::Text => print_list(&decisions, none, now),
-    }
-}
-
-/// Returns the pending decisions, or every decision with `--all` or `--since`, with the line to print when none is
-/// listed.
-fn listed_decisions(ledger: &SqliteLedger, args: &DecisionsArgs) -> Result<(Vec<DecisionRecord>, &'static str)> {
+fn listed_decisions(ledger: &SqliteLedger, args: &ListArgs) -> Result<(Vec<DecisionRecord>, &'static str)> {
     if !args.all && args.since.is_none() {
         return Ok((ledger.list_decisions(DecisionFilter::PendingOnly)?, "No pending decisions."));
     }
@@ -336,8 +364,8 @@ fn record_decision(ledger: &SqliteLedger, args: &RecordArgs, now: u64) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_json(args: &DecisionsArgs, ledger: &SqliteLedger, decisions: &[DecisionRecord]) -> Result<ExitCode> {
-    let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
+fn print_json(ledger_opt: Option<&Path>, ledger: &SqliteLedger, decisions: &[DecisionRecord]) -> Result<ExitCode> {
+    let ledger_path = resolve_ledger_path(ledger_opt)?;
     let views = decisions.iter().map(|d| DecisionView::of(d, ledger)).collect::<Result<Vec<_>>>()?;
     let listing = Listing { ledger: ledger_path.display().to_string(), decisions: views };
     let json = serde_json::to_string(&listing).map_err(|err| Error::Validation(err.to_string()))?;
@@ -356,13 +384,7 @@ fn print_list(decisions: &[DecisionRecord], none: &str, now: u64) -> Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum Verdict {
-    Approve,
-    Refuse,
-}
-
-pub(crate) fn handle_answer(args: &AnswerArgs) -> Result<ExitCode> {
+fn handle_answer(args: &AnswerArgs) -> Result<ExitCode> {
     let ledger = open_ledger(args.ledger.as_deref())?;
     let decision = ledger
         .get_decision(args.id)?
@@ -393,15 +415,12 @@ pub(crate) fn handle_answer(args: &AnswerArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `egregore decisions --format json` output.
 #[derive(Serialize)]
 struct Listing {
-    /// Absolute path of the ledger, whose folder the panes watch for changes.
     ledger: String,
     decisions: Vec<DecisionView>,
 }
 
-/// One decision or approval request as the Herdr panes read it.
 #[derive(Serialize)]
 struct DecisionView {
     id: u64,
@@ -418,7 +437,6 @@ struct DecisionView {
     options: Vec<String>,
     recommendation: String,
     files: Vec<RequestedFile>,
-    /// The decision scheme's parts in order, so every display shows the same labels in the same order.
     parts: Vec<PartView>,
     answer: Option<AnswerView>,
 }
@@ -476,8 +494,6 @@ impl DecisionView {
     }
 }
 
-/// Returns the link to the open pull or merge request on the decision's issue branch, looked up now since one may
-/// open after the question was asked. An answered decision's card shows none, so it skips the lookup.
 fn open_pull_request_url(decision: &DecisionRecord, ledger: &dyn LedgerStore) -> Result<Option<String>> {
     if decision.answer.is_some() {
         return Ok(None);

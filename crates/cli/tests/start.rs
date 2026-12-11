@@ -55,8 +55,20 @@ impl Setup {
 
     fn start(&self) -> io::Result<Output> {
         isolated::egregore(&self.0)
-            .args(["start", "--config"])
+            .args(["--config"])
             .arg(self.0.join("config.toml"))
+            .args(["--ledger"])
+            .arg(self.0.join("egregore.db"))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
+            .env_remove("HC_TERMINAL_ID")
+            .current_dir(&self.0)
+            .stdin(Stdio::null())
+            .output()
+    }
+
+    fn run_cli(&self, args: &[&str]) -> io::Result<Output> {
+        isolated::egregore(&self.0)
+            .args(args)
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("bin").display()))
             .env_remove("HC_TERMINAL_ID")
             .current_dir(&self.0)
@@ -106,11 +118,61 @@ fn starting_puts_the_daemon_under_the_demiurge_and_shows_the_demiurge() -> io::R
     assert!(has_pair(&runs[0], "--name", "egregore-demiurge"), "{runs:?}");
     let raw_runs = fs::read_to_string(setup.0.join("bin/hc_runs"))?;
     assert!(raw_runs.contains("Egregore is a software factory"), "{raw_runs}");
-    assert!(raw_runs.contains("Usage: egregore <COMMAND>"), "{raw_runs}");
+    assert!(raw_runs.contains("Usage: egregore"), "{raw_runs}");
     assert!(has_pair(&runs[1], "--name", "egregore"), "{runs:?}");
     assert!(has_pair(&runs[1], "--parent", "egregore-demiurge"), "{runs:?}");
-    assert!(has_pair(&runs[1], "run", "--config"), "{runs:?}");
+    assert!(runs[1].windows(3).any(|w| w == ["daemon", "run", "--paused"]), "{runs:?}");
+    assert!(has_pair(&runs[1], "--config", &setup.0.join("config.toml").display().to_string()), "{runs:?}");
     assert_eq!(setup.attached_to()?.trim(), "egregore-demiurge");
+
+    let cfg = setup.0.join("config.toml").display().to_string();
+    let ledger = setup.0.join("egregore.db").display().to_string();
+    let status_out = setup.run_cli(&["status", "--config", &cfg, "--ledger", &ledger])?;
+    assert!(status_out.status.success(), "{}", String::from_utf8_lossy(&status_out.stderr));
+    let status_text = String::from_utf8_lossy(&status_out.stdout);
+    assert!(status_text.contains("Daemon: paused"), "{status_text}");
+    Ok(())
+}
+
+#[test]
+fn bare_egregore_refuses_when_demiurge_is_unconfigured() -> io::Result<()> {
+    let setup = Setup::new()?;
+    fs::write(setup.0.join("config.toml"), "")?;
+
+    let output = setup.start()?;
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("[demiurge]") && stderr.contains("egregore daemon run"), "{stderr}");
+    assert!(setup.hc_runs()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn daemon_run_resumes_standby_daemon_and_daemon_pause_pauses_it() -> io::Result<()> {
+    let setup = Setup::new()?;
+    let cfg = setup.0.join("config.toml").display().to_string();
+    let ledger = setup.0.join("egregore.db").display().to_string();
+    assert!(setup.start()?.status.success());
+
+    let run_out = setup.run_cli(&["daemon", "run", "--ledger", &ledger])?;
+    assert!(run_out.status.success(), "{}", String::from_utf8_lossy(&run_out.stderr));
+    assert_eq!(setup.hc_runs()?.len(), 2, "does not spawn another daemon");
+    let status_polling = setup.run_cli(&["status", "--config", &cfg, "--ledger", &ledger])?;
+    assert!(
+        String::from_utf8_lossy(&status_polling.stdout).contains("Daemon: polling"),
+        "{}",
+        String::from_utf8_lossy(&status_polling.stdout)
+    );
+
+    let pause_out = setup.run_cli(&["daemon", "pause", "--ledger", &ledger])?;
+    assert!(pause_out.status.success(), "{}", String::from_utf8_lossy(&pause_out.stderr));
+    let status_paused = setup.run_cli(&["status", "--config", &cfg, "--ledger", &ledger])?;
+    assert!(
+        String::from_utf8_lossy(&status_paused.stdout).contains("Daemon: paused"),
+        "{}",
+        String::from_utf8_lossy(&status_paused.stdout)
+    );
     Ok(())
 }
 

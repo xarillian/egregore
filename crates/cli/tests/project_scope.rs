@@ -106,7 +106,7 @@ fn run_inside_an_unlisted_project_polls_only_that_project() {
     let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
     let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
 
-    let _output = scratch.egregore(&widgets, &["run", "--once"], &config).expect("run egregore");
+    let _output = scratch.egregore(&widgets, &["daemon", "run", "--once"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
     assert!(log.contains("Pass started, polling acme/widgets."), "{log}");
@@ -120,7 +120,7 @@ fn run_with_all_inside_a_project_polls_the_machine_config_projects() {
     let widgets = scratch.project("widgets", "https://gitlab.example.com/acme/widgets.git").expect("widgets");
     let config = scratch.machine_config(&[("acme/listed", &listed)]).expect("config");
 
-    let _output = scratch.egregore(&widgets, &["run", "--once", "--all"], &config).expect("run egregore");
+    let _output = scratch.egregore(&widgets, &["daemon", "run", "--once", "--all"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
     assert!(log.contains("Pass started, polling acme/listed."), "{log}");
@@ -134,7 +134,7 @@ fn run_outside_any_project_polls_the_machine_config_projects() {
     fs::create_dir_all(&plain).expect("plain dir");
     let config = scratch.machine_config(&[]).expect("config");
 
-    let _output = scratch.egregore(&plain, &["run", "--once"], &config).expect("run egregore");
+    let _output = scratch.egregore(&plain, &["daemon", "run", "--once"], &config).expect("run egregore");
 
     let log = scratch.daemon_log().expect("daemon.log");
     assert!(log.contains("Pass started with no projects to poll."), "{log}");

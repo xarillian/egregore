@@ -1,4 +1,4 @@
-//! `egregore report` records a snag in the ledger and files it where the reporting project sends snags.
+//! `egregore snag` records a snag in the ledger and files it where the reporting project sends snags.
 
 use std::fs;
 use std::io::{self, Write as _};
@@ -7,22 +7,24 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 
-use egregore_adapters::git::{checkout_root, main_checkout_root, origin_url};
 use egregore_domain::config::{ProjectConfig, SnagTarget, TrackerConfig, TrackerKind};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueTracker, RepoId, SnagInput, SnagKind};
 use egregore_engine::snags::{SnagReportOutcome, report_snag};
+use egregore_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
-use crate::github_adapter;
-use crate::{build_linear_tracker, build_tracker, linear_adapter, load_optional_daemon_config, open_ledger};
+use crate::wiring::{
+    build_linear_tracker, build_tracker, github_adapter, linear_adapter, load_optional_daemon_config, open_ledger,
+};
 
 #[derive(Args)]
-pub(crate) struct ReportArgs {
+pub(crate) struct SnagArgs {
     #[arg(long, value_enum)]
     kind: CliSnagKind,
     #[arg(long, default_value = "unknown")]
     model: String,
-    /// Your suspected cause, which the issue prints as the reporter's unverified inference. A fix is the maintainer's choice, so the hypothesis proposes none.
+    /// Your suspected cause, which the issue prints as the reporter's unverified inference. A fix is the maintainer's
+    /// choice, so the hypothesis proposes none.
     #[arg(long)]
     hypothesis: Option<String>,
     /// Source repository recorded with the snag (defaults to the project's `origin` repository).
@@ -30,11 +32,11 @@ pub(crate) struct ReportArgs {
     repo: Option<String>,
     /// Checkout whose `.agents/egregore.toml` decides where the issue is filed.
     #[arg(long, default_value = ".")]
-    project: PathBuf,
+    repo_path: PathBuf,
     /// Record locally without filing an issue.
     #[arg(long)]
     no_issue: bool,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db` or `~/.local/share/egregore/egregore.db`).
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
     /// What you observed: the command, its output, or the stale doc line. Holds facts, not causes or fixes.
@@ -56,9 +58,9 @@ impl From<CliSnagKind> for SnagKind {
     }
 }
 
-pub(crate) fn handle_report(args: ReportArgs) -> Result<ExitCode> {
-    let ReportArgs { kind, model, hypothesis, repo, project, no_issue, ledger, summary } = args;
-    let project = SnagProject::locate(&project);
+pub(crate) fn handle_snag(args: SnagArgs) -> Result<ExitCode> {
+    let SnagArgs { kind, model, hypothesis, repo, repo_path, no_issue, ledger, summary } = args;
+    let project = SnagProject::locate(&repo_path);
     let filing = if no_issue { SnagFiling::NotRequested } else { project.filing()? };
     let ledger = open_ledger(ledger.as_deref())?;
     let input =
@@ -160,20 +162,14 @@ fn linear_destination(team_key: &str, project: Option<&str>) -> String {
     }
 }
 
-/// Where a snag's issue goes, or why it goes nowhere.
 enum SnagFiling {
-    /// The reporter passed `--no-issue`.
     NotRequested,
-    /// The project keeps snags in the local ledger, for the stated reason.
     LedgerOnly(String),
-    /// The project names a destination this machine cannot reach, for the stated reason.
     Unavailable { destination: String, reason: String },
-    /// The project names a destination and this machine holds what it takes to file there.
     File { destination: String, tracker: Box<dyn IssueTracker> },
 }
 
 impl SnagFiling {
-    /// Treats a tracker that cannot be built, such as one missing credentials, as unreachable so the snag is still recorded.
     fn reach(destination: String, tracker: Result<Box<dyn IssueTracker>>) -> Self {
         match tracker {
             Ok(tracker) => Self::File { destination, tracker },
@@ -195,7 +191,7 @@ impl SnagFiling {
             }
             Self::Unavailable { destination, reason } => Some(format!(
                 "No issue filed on {destination}: {reason}. \
-                 Fix that and report the snag again to file it, or pass --no-issue to record it locally only."
+                 Fix that and run `egregore snag` again to file it, or pass --no-issue to record it locally only."
             )),
             Self::NotRequested | Self::File { .. } => None,
         }

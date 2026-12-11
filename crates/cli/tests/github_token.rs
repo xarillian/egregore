@@ -137,7 +137,7 @@ fn filing_an_issue_fails_naming_every_source_when_gh_is_logged_out() {
         .egregore(
             LOGGED_OUT,
             &[],
-            &["file", "acme/widgets", "--title", "t", "--body-file", &body, "--repo-path", &repo],
+            &["issue", "create", "acme/widgets", "--title", "t", "--body-file", &body, "--repo-path", &repo],
         )
         .expect("run egregore");
 
@@ -153,8 +153,9 @@ fn the_daemon_asks_gh_for_the_token_at_startup() {
     fs::write(scratch.path.join("daemon.toml"), config).expect("daemon config");
     let (config, ledger) = (scratch.arg("daemon.toml"), scratch.arg("ledger.db"));
 
-    let output =
-        scratch.egregore(LOGGED_OUT, &[], &["run", "--once", "--config", &config, "--ledger", &ledger]).expect("run");
+    let output = scratch
+        .egregore(LOGGED_OUT, &[], &["daemon", "run", "--once", "--config", &config, "--ledger", &ledger])
+        .expect("run");
 
     assert!(!output.status.success());
     assert_names_every_source(&text(&output.stderr));

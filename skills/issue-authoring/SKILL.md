@@ -28,6 +28,6 @@ Mark an inference explicitly, such as "Suspected, not verified: ...".
 
 ## Filing
 
-Draft in the repository's issue template (such as `.github/ISSUE_TEMPLATE/implementation-issue-template.md` when present) and file it with `egregore file`. Omit `--triage` unless the maintainer asks for triage.
+Draft in the repository's issue template (such as `.github/ISSUE_TEMPLATE/implementation-issue-template.md` when present) and file it with `egregore issue create`. Omit `--triage` unless the maintainer asks for triage.
 
-`egregore report` files friction as an issue (see `mending`). Its summary is what you observed, and its hypothesis is your inference.
+`egregore snag` files friction as an issue (see `mending`). Its summary is what you observed, and its hypothesis is your inference.

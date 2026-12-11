@@ -32,7 +32,6 @@ pub(crate) fn handle_update() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns the `cargo install --root` that writes over `binary`, because cargo installs into `<root>/bin`.
 fn install_root(binary: &Path) -> Result<&Path> {
     binary.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "bin")).and_then(Path::parent).ok_or_else(
         || {
@@ -44,7 +43,6 @@ fn install_root(binary: &Path) -> Result<&Path> {
     )
 }
 
-/// Asks the remote for the commit at the head of `main` without cloning.
 fn head_of_main() -> Result<String> {
     let output = Command::new("git").args(["ls-remote", REPOSITORY, MAIN]).output()?;
     if !output.status.success() {
@@ -58,11 +56,6 @@ fn head_of_main() -> Result<String> {
         .ok_or_else(|| Error::Git(format!("{REPOSITORY} has no `main` branch")))
 }
 
-/// Runs `cargo install` for `commit` with its output on this terminal.
-///
-/// Pinning `--rev` installs the commit already announced even if `main` moves during the build. `--force` lets the
-/// install replace a binary cargo recorded from another source, such as a `--path` install. Cargo copies the binary into
-/// place only after the build succeeds, so a failed build leaves the installed one untouched.
 fn install(root: &Path, commit: &str) -> Result<ExitStatus> {
     let status = Command::new("cargo")
         .args(["install", "--locked", "--force", "--git", REPOSITORY, "--rev", commit, "--root"])
