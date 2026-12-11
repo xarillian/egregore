@@ -1,5 +1,6 @@
 //! pi reads its environment from `--agent-dir`, a copy of its agent directory whose instructions, skills, prompt
-//! templates, and MCP servers Egregore writes. Everything else, the user's packages and extensions included, links back
+//! templates, and MCP servers Egregore writes. The MCP servers are the machine's own with the role's added, less the
+//! ones the role excludes. Everything else, the user's packages and extensions included, links back
 //! to the machine's: pi's hooks are extensions, and the baseline keeps every hook.
 
 use std::path::Path;
@@ -9,8 +10,8 @@ use serde_json::Value;
 use egregore_domain::environment::{PI_EXTENSIONS, PathKind};
 use egregore_domain::error::Result;
 
-use super::secret_guard::{PI_EXTENSION, PI_EXTENSION_ENTRY, SecretGuard};
-use super::{Contents, LaunchPlan, Machine, Word, link_entries_except, mcp_servers_json, write_file, write_json};
+use super::egregore_hooks::{EgregoreHooks, PI_EXTENSION, PI_EXTENSION_ENTRY};
+use super::{Contents, LaunchPlan, Machine, Word, link_entries_except, write_file, write_owner_only_json};
 
 /// Entries of pi's agent directory Egregore writes itself instead of linking.
 const CONTEXT_BEARING: [&str; 8] =
@@ -20,7 +21,7 @@ pub(super) fn write(
     staging: &Path,
     contents: &Contents<'_>,
     machine: &Machine,
-    guard: &SecretGuard,
+    hooks: &EgregoreHooks,
 ) -> Result<LaunchPlan> {
     link_entries_except(&machine.pi_agent_dir, staging, &CONTEXT_BEARING)?;
     let skills = contents.write_skills(&staging.join("skills"))?;
@@ -28,7 +29,9 @@ pub(super) fn write(
     // pi's hooks are code, so there is no user hook to find the Herdr instructions in.
     let context = contents.context(&Value::Null, "pi", &contents.repo_files());
     write_file(&staging.join("context.md"), &context)?;
-    write_json(&staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", None))?;
+    let mcp = contents.mcp_config(&machine.pi_agent_dir.join("mcp.json"), "url", None)?;
+    let no_mcp = mcp["mcpServers"].as_object().is_none_or(serde_json::Map::is_empty);
+    write_owner_only_json(&staging.join("mcp.json"), &mcp)?;
     write_file(&staging.join(PI_EXTENSION_ENTRY), PI_EXTENSION)?;
 
     let mut flags = vec![Word::plain("--agent-dir"), Word::dir(""), Word::plain("--no-skills")];
@@ -44,13 +47,13 @@ pub(super) fn write(
     if !contents.commands.is_empty() {
         flags.extend([Word::plain("--prompt-template"), Word::entry("prompts")]);
     }
-    if contents.mcp_servers().is_empty() {
+    if no_mcp {
         flags.push(Word::plain("--no-mcp"));
     }
     let declared = contents.environment.declared.pi.as_ref().map(|pi| pi.extensions.as_slice()).unwrap_or_default();
     for extension in contents.manifest.existing_all(declared, PI_EXTENSIONS, PathKind::Any)? {
         flags.extend([Word::plain("-e"), Word::Plain(extension.display().to_string())]);
     }
-    flags.extend(guard.pi_flags());
+    flags.extend(hooks.pi_flags());
     Ok(LaunchPlan { prefix: Vec::new(), flags })
 }

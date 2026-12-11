@@ -1,0 +1,115 @@
+// Runs egregore's hooks in a pi agent egregore launched: `start` when the session starts, `guard` before each edit or
+// write, `secrets` before each tool call, and `stop` when the agent finishes. `--egregore-hooks` names the hooks the
+// agent's role runs. Each payload goes on stdin, so a secret in a tool call never shows in `ps`.
+import { spawn } from "node:child_process";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+type HookResult = { status: number | null; stderr: string; error?: Error };
+
+/** The exit status `egregore hook` uses to refuse. */
+const REFUSED = 2;
+
+/** pi tools that write a file, whose path the guard checks against `.agents/guardrails`. */
+const EDIT_TOOLS = new Set(["edit", "write"]);
+
+/** Milliseconds to wait for `stop`, which runs the project's `verify_cmd`, such as a whole test suite. */
+const STOP_TIMEOUT_MS = 1_800_000;
+
+// Runs a hook without blocking pi's event loop, so the session stays responsive while it runs.
+function runHook(bin: string, event: string, payload: string, timeout = 30_000): Promise<HookResult> {
+	return new Promise((resolve) => {
+		const child = spawn(bin, ["hook", "pi", event], { timeout });
+		let stderr = "";
+		child.stderr.on("data", (chunk) => {
+			stderr += chunk;
+		});
+		child.on("error", (error) => resolve({ status: null, stderr, error }));
+		child.on("close", (status) => resolve({ status, stderr }));
+		child.stdin.on("error", () => {});
+		child.stdin.end(payload);
+	});
+}
+
+function failure(hook: string, result: HookResult): string {
+	const why = result.error?.message ?? `exit ${result.status}`;
+	return result.stderr.trim() || `Refused by egregore's ${hook} hook: it could not run (${why}).`;
+}
+
+export default function (pi: ExtensionAPI) {
+	pi.registerFlag("egregore-bin", {
+		description: "Path to the egregore binary that runs egregore's hooks",
+		type: "string",
+	});
+	pi.registerFlag("egregore-hooks", {
+		description: "Comma-separated egregore hooks this agent runs, or every hook when absent",
+		type: "string",
+	});
+	const runs = (hook: string): boolean => {
+		const hooks = pi.getFlag("egregore-hooks");
+		return typeof hooks !== "string" || hooks.split(",").includes(hook);
+	};
+	const egregore = (): string | undefined => {
+		const bin = pi.getFlag("egregore-bin");
+		return typeof bin === "string" && bin !== "" ? bin : undefined;
+	};
+	// Set once `stop` sends the agent back, so the next stop lets it finish, as Claude Code's `stop_hook_active` does.
+	let sentBack = false;
+
+	pi.on("session_start", async (_event, ctx) => {
+		const bin = egregore();
+		if (bin === undefined || !runs("start")) {
+			return;
+		}
+		const start = await runHook(bin, "start", JSON.stringify({ cwd: ctx.cwd }));
+		if (start.status !== 0) {
+			ctx.ui.notify(failure("start", start), "error");
+		}
+	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		const bin = egregore();
+		if (bin === undefined) {
+			return { block: true, reason: "Refused by the secret guard: no --egregore-bin was given, so this call cannot be checked." };
+		}
+		// Await the guard before the secret guard, so an edit to a guarded path is refused for that reason first.
+		if (EDIT_TOOLS.has(event.toolName) && runs("guard")) {
+			const path = (event.input as { path?: string }).path;
+			const guard = await runHook(bin, "guard", JSON.stringify({ path, cwd: ctx.cwd }));
+			if (guard.status !== 0) {
+				return { block: true, reason: failure("guard", guard) };
+			}
+		}
+		if (!runs("secrets")) {
+			return undefined;
+		}
+		const payload = JSON.stringify({ tool_name: event.toolName, tool_input: event.input, cwd: ctx.cwd });
+		const secrets = await runHook(bin, "secrets", payload);
+		if (secrets.error !== undefined || secrets.status !== 0) {
+			const why = secrets.error?.message ?? `exit ${secrets.status}`;
+			return { block: true, reason: secrets.stderr.trim() || `Refused by the secret guard: it could not run (${why}).` };
+		}
+		return undefined;
+	});
+
+	// A message this extension sends back arrives as input too, and must not reset the flag it set.
+	pi.on("input", async (event) => {
+		if (event.source !== "extension") {
+			sentBack = false;
+		}
+	});
+
+	pi.on("agent_end", async (_event, ctx) => {
+		const bin = egregore();
+		if (bin === undefined || sentBack || !runs("stop")) {
+			sentBack = false;
+			return;
+		}
+		const stop = await runHook(bin, "stop", JSON.stringify({ cwd: ctx.cwd }), STOP_TIMEOUT_MS);
+		if (stop.status === REFUSED) {
+			sentBack = true;
+			pi.sendUserMessage(stop.stderr.trim());
+		} else if (stop.status !== 0) {
+			ctx.ui.notify(failure("stop", stop), "error");
+		}
+	});
+}

@@ -35,9 +35,12 @@ pub struct RoleEnvironment {
     /// Instruction files added to the agent's context.
     #[serde(default)]
     pub context_files: Vec<String>,
-    /// MCP servers by name, each a `command` or a `url`.
+    /// MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
+    /// Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.
+    #[serde(default)]
+    pub exclude_mcp_servers: Vec<String>,
     /// Silences the warning the daemon logs when a role gets the baseline alone.
     #[serde(default)]
     pub no_context: bool,
@@ -61,6 +64,7 @@ impl RoleEnvironment {
             commands: joined(&machine.commands, &manifest.commands),
             context_files: joined(&machine.context_files, &manifest.context_files),
             mcp_servers: machine.mcp_servers.clone().into_iter().chain(manifest.mcp_servers.clone()).collect(),
+            exclude_mcp_servers: joined(&machine.exclude_mcp_servers, &manifest.exclude_mcp_servers),
             no_context: machine.no_context || manifest.no_context,
             claude: layered_option(machine.claude.as_ref(), manifest.claude.as_ref(), |machine, manifest| {
                 ClaudeEnvironment { settings: overlaid(&machine.settings, &manifest.settings) }
@@ -677,6 +681,19 @@ mod tests {
 
         // Assert
         assert_eq!(skills, [given]);
+    }
+
+    #[test]
+    fn mcp_server_exclusions_from_both_layers_add_up() {
+        // Setup
+        let machine = role("exclude_mcp_servers = [\"playwright\"]\n");
+        let manifest = role("exclude_mcp_servers = [\"linear\", \"playwright\"]\n");
+
+        // Execute
+        let layered = RoleEnvironment::layered(&machine, &manifest);
+
+        // Assert
+        assert_eq!(layered.exclude_mcp_servers, ["playwright", "linear"]);
     }
 
     #[test]
