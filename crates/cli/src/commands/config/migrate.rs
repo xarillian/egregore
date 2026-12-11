@@ -1,24 +1,17 @@
-//! `egregore config`: rewrites configuration files that still use removed or reshaped keys.
+//! `egregore config migrate`: rewrites configuration files that still use removed or reshaped keys.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Subcommand};
+use clap::Args;
 
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::migration::{ConfigFile, ConfigText, Migration, listed_project_paths, migrate};
 use egregore_runtime::git::checkout_root;
 use egregore_runtime::write_through_links;
-
-#[derive(Subcommand)]
-pub(crate) enum ConfigAction {
-    /// Rewrite removed or reshaped keys in the machine config, this checkout's project manifest, and the manifest of
-    /// each project the machine config lists. Prints the changes, and writes them only with `--write`.
-    Migrate(MigrateArgs),
-}
 
 #[derive(Args)]
 pub(crate) struct MigrateArgs {
@@ -33,15 +26,9 @@ pub(crate) struct MigrateArgs {
     manifest: Option<PathBuf>,
 }
 
-pub(crate) fn handle_config(action: ConfigAction) -> Result<ExitCode> {
-    match action {
-        ConfigAction::Migrate(args) => handle_migrate(&args),
-    }
-}
-
 /// Migrates the files together, since manifest entries may move into the machine config, so a file that cannot migrate
 /// keeps every file from it.
-fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
+pub(super) fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
     let files = files_to_migrate(args)?;
     let texts = files.iter().map(|(_, path)| read(path)).collect::<Result<Vec<String>>>()?;

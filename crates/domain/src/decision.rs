@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::config::{ClassifierBackendKind, ClassifierConfig, LintFallback};
@@ -19,21 +20,23 @@ const CONTEXT_SIZE_FLAG: &str = "--context-size";
 const DEFAULT_CONTEXT_SIZE: usize = 4096;
 
 /// Local decision models configured under `[decision]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionConfig {
     /// Names the model triage uses when neither the command line nor the project chooses one.
     pub default: Option<String>,
+    /// Local decision models by name, each a model file and the command that serves it.
     #[serde(default)]
     pub models: BTreeMap<String, LocalDecisionModel>,
 }
 
 /// Decision model served on this machine by a `chorus-decide`-compatible command.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LocalDecisionModel {
     /// Absolute path to the model file, passed to `command` as its last argument.
     pub path: PathBuf,
+    /// Command that runs the model, with the model path appended as its last argument.
     #[serde(default = "default_decide_command")]
     pub command: Vec<String>,
 }

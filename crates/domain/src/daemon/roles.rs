@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::daemon::world::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
@@ -13,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::ports::{AgentStage, TerminalInfo};
 
 /// Kind of work an agent launches for. Each role draws its slots from its own pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Spec,
@@ -68,16 +69,22 @@ impl fmt::Display for Role {
 }
 
 /// One `[[role_slots]]` entry as written in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoleSlotEntry {
+    /// Role the entry serves.
     pub role: Role,
+    /// Harness the role runs on. It needs a `[harnesses.<name>]` table.
     pub harness: String,
+    /// Model the role runs. Without it, the harness's `default_model`.
     pub model: Option<String>,
+    /// Reasoning effort the role runs at. Without it, the harness's `default_effort`.
     pub effort: Option<String>,
-    /// Harness-specific agent mode; only `demiurge` entries take one.
+    /// Harness-specific agent mode. Only `demiurge` entries take one.
     pub mode: Option<String>,
+    /// Agents of the role this entry may run at once during the daytime window.
     pub daytime_slots: usize,
+    /// Agents of the role this entry may run at once outside the daytime window.
     pub nighttime_slots: usize,
 }
 

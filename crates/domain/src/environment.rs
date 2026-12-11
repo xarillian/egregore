@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -19,7 +20,7 @@ use crate::ports::RepoId;
 pub type AgentsConfig = BTreeMap<Role, RoleEnvironment>;
 
 /// What one role receives on top of the baseline.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoleEnvironment {
     /// Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.
@@ -34,13 +35,17 @@ pub struct RoleEnvironment {
     /// Instruction files added to the agent's context.
     #[serde(default)]
     pub context_files: Vec<String>,
+    /// MCP servers by name, each a `command` or a `url`.
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
     /// Silences the warning the daemon logs when a role gets the baseline alone.
     #[serde(default)]
     pub no_context: bool,
+    /// Settings only Claude Code reads.
     pub claude: Option<ClaudeEnvironment>,
+    /// Settings and hooks only Antigravity reads.
     pub antigravity: Option<AntigravityEnvironment>,
+    /// Extensions only pi loads.
     pub pi: Option<PiEnvironment>,
 }
 
@@ -272,12 +277,28 @@ pub enum McpServer {
     Http { url: String, headers: BTreeMap<String, String> },
 }
 
-#[derive(Deserialize)]
+/// Describes an MCP server in the schema, since [`McpServer`] reads it through `RawMcpServer`.
+impl JsonSchema for McpServer {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        RawMcpServer::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        RawMcpServer::json_schema(generator)
+    }
+}
+
+/// An MCP server: a `command` with optional `env`, or a `url` with optional `headers`.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawMcpServer {
+    /// Command that starts a stdio server.
     command: Option<Vec<String>>,
+    /// Environment variables for the `command`.
     env: Option<BTreeMap<String, String>>,
+    /// URL of an HTTP server.
     url: Option<String>,
+    /// HTTP headers sent to the `url`.
     headers: Option<BTreeMap<String, String>>,
 }
 
@@ -305,26 +326,30 @@ impl TryFrom<RawMcpServer> for McpServer {
 }
 
 /// Settings only Claude Code understands, such as `enabledPlugins`, merged over the baseline settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeEnvironment {
+    /// Claude Code settings, such as `enabledPlugins`, merged over the baseline settings.
     #[serde(default)]
     pub settings: Map<String, Value>,
 }
 
 /// Antigravity's plugins (through `config.json` settings) and an extra hooks file.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AntigravityEnvironment {
+    /// Antigravity `config.json` settings, such as `plugins`, merged over the user's.
     #[serde(default)]
     pub settings: Map<String, Value>,
+    /// Hooks file merged into the user's Antigravity hooks.
     pub hooks: Option<String>,
 }
 
 /// pi extensions loaded on top of the user's own packages.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PiEnvironment {
+    /// pi extensions loaded on top of the user's own packages.
     #[serde(default)]
     pub extensions: Vec<String>,
 }

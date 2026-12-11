@@ -1,13 +1,16 @@
 //! Configuration for maintainer decision notifications under `[notify]`.
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
 
 /// Notification adapters configured under `[notify]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct NotifyConfig {
+    /// Sends decisions to the maintainer as Discord direct messages.
     pub discord: Option<DiscordNotifyConfig>,
+    /// Points Herdr at the demiurge terminal when a decision waits.
     pub herdr: Option<HerdrNotifyConfig>,
 }
 
@@ -29,13 +32,14 @@ impl NotifyConfig {
 }
 
 /// Discord Bot DM notification configuration (`[notify.discord]`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct DiscordNotifyConfig {
+    /// Numeric Discord user ID of the maintainer.
     pub user_id: String,
 }
 
 /// Action the Herdr notifier performs on the demiurge terminal (`focus` or `peek`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum HerdrNotifyAction {
     #[default]
@@ -55,8 +59,9 @@ impl HerdrNotifyAction {
 }
 
 /// Herdr notification configuration (`[notify.herdr]`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct HerdrNotifyConfig {
+    /// What Herdr does with the demiurge terminal: `focus` switches to it and `peek` shows it without switching.
     #[serde(default)]
     pub action: HerdrNotifyAction,
 }

@@ -23,6 +23,7 @@ clap = { version = "4", features = ["derive"] }
 jiff = "1"
 proptest = "1"
 ring = "0.17"
+schemars = "1"
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -70,6 +70,9 @@ const REMOVALS: [Removal; 11] = [
     agents::MACHINE_PATHS,
 ];
 
+/// Starts the first line that Taplo and Tombi read the file's schema URL from.
+const SCHEMA_LINE_PREFIX: &str = "#:schema";
+
 /// One file for `egregore config migrate` to rewrite.
 #[derive(Debug, Clone, Copy)]
 pub struct ConfigText<'a> {
@@ -158,8 +161,12 @@ pub fn migrate(files: &[ConfigText<'_>]) -> Result<Vec<Migration>> {
     files
         .iter()
         .zip(migrations)
-        .map(|(config, (document, changes))| {
-            let text = document.to_string();
+        .map(|(config, (document, mut changes))| {
+            let mut text = document.to_string();
+            if !text.starts_with(SCHEMA_LINE_PREFIX) {
+                text = format!("{SCHEMA_LINE_PREFIX} {}\n{text}", crate::schema::url(config.file));
+                changes.push("Added a #:schema line that points editors at the file's schema.".to_owned());
+            }
             still_loads(config.file, &text).map_err(|err| named(config, err))?;
             Ok(Migration { text, changes })
         })

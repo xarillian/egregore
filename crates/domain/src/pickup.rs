@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::config::TrackerKind;
@@ -76,17 +77,27 @@ pub struct PickupFilter {
 const DEFAULT_ASSIGNEES: &[Assignee] = &[Assignee::Daemon, Assignee::Maintainer, Assignee::Nobody];
 
 /// `[pickup]` as written in the manifest, before validation.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawPickupConfig {
+    /// Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login.
+    #[schemars(extend("default" = ["@daemon", "@maintainer", "@none"]))]
     assignee: Option<Vec<String>>,
+    /// Labels an issue must all carry.
     labels: Option<Vec<String>>,
+    /// Labels that keep an issue out.
     exclude_labels: Option<Vec<String>>,
+    /// Tracker statuses an issue may be in.
     status: Option<Vec<String>>,
+    /// A Linear project name, or a GitHub Projects board as `OWNER/NUMBER`.
     project: Option<String>,
+    /// Priorities an issue may have, such as `p0`.
     priority: Option<Vec<String>>,
+    /// Login of the issue's author.
     creator: Option<String>,
+    /// GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON.
     raw: Option<String>,
+    /// Admits every issue the tracker lists, apart from `assignee`.
     unfiltered: Option<bool>,
 }
 

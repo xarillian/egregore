@@ -129,7 +129,146 @@ skills = ["skills/truesight"]
 
 A path under `[agents.<role>]` that starts with `~/` or `/` fails to load. The error names the path and its key. `egregore config migrate` moves the path to `[agents.<role>]` in the machine config.
 
+## Keys
+
+The first line of the manifest names its JSON Schema, which editors with Taplo or Tombi read for completion and validation:
+
+```toml
+#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/manifest.schema.json
+```
+
+`egregore config migrate --write` adds the line when it is missing. `egregore config explain <key>` prints one key's row below, and `egregore config schema manifest` prints the schema.
+
+<!-- Generated from the schema by `EGREGORE_BLESS=1 cargo test -p egregore-domain schema`. -->
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `agents` | table |  | What each agent role receives on top of the baseline. Paths are relative to the repository root. |
+| `agents.demiurge` | table |  | What one role receives on top of the baseline. |
+| `agents.demiurge.antigravity` | table |  | Settings and hooks only Antigravity reads. |
+| `agents.demiurge.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
+| `agents.demiurge.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
+| `agents.demiurge.claude` | table |  | Settings only Claude Code reads. |
+| `agents.demiurge.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
+| `agents.demiurge.commands` | list of strings | `[]` | Slash command or prompt template files. |
+| `agents.demiurge.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
+| `agents.demiurge.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
+| `agents.demiurge.mcp_servers` | table of tables |  | MCP servers by name, each a `command` or a `url`. |
+| `agents.demiurge.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
+| `agents.demiurge.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
+| `agents.demiurge.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
+| `agents.demiurge.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.demiurge.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
+| `agents.demiurge.pi` | table |  | Extensions only pi loads. |
+| `agents.demiurge.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
+| `agents.demiurge.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.implementation` | table |  | What one role receives on top of the baseline. |
+| `agents.implementation.antigravity` | table |  | Settings and hooks only Antigravity reads. |
+| `agents.implementation.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
+| `agents.implementation.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
+| `agents.implementation.claude` | table |  | Settings only Claude Code reads. |
+| `agents.implementation.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
+| `agents.implementation.commands` | list of strings | `[]` | Slash command or prompt template files. |
+| `agents.implementation.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
+| `agents.implementation.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
+| `agents.implementation.mcp_servers` | table of tables |  | MCP servers by name, each a `command` or a `url`. |
+| `agents.implementation.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
+| `agents.implementation.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
+| `agents.implementation.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
+| `agents.implementation.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.implementation.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
+| `agents.implementation.pi` | table |  | Extensions only pi loads. |
+| `agents.implementation.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
+| `agents.implementation.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.spec` | table |  | What one role receives on top of the baseline. |
+| `agents.spec.antigravity` | table |  | Settings and hooks only Antigravity reads. |
+| `agents.spec.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
+| `agents.spec.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
+| `agents.spec.claude` | table |  | Settings only Claude Code reads. |
+| `agents.spec.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
+| `agents.spec.commands` | list of strings | `[]` | Slash command or prompt template files. |
+| `agents.spec.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
+| `agents.spec.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
+| `agents.spec.mcp_servers` | table of tables |  | MCP servers by name, each a `command` or a `url`. |
+| `agents.spec.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
+| `agents.spec.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
+| `agents.spec.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
+| `agents.spec.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.spec.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
+| `agents.spec.pi` | table |  | Extensions only pi loads. |
+| `agents.spec.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
+| `agents.spec.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `ci` | table |  | When and how often the daemon repairs failed CI. |
+| `ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
+| `ci.repair_delay_minutes` | integer | `10` | Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair. |
+| `classifier` | table |  | The classifier that triages issues and pull requests. |
+| `classifier.backend` | string |  | Which classifier runs. Naming one beats the machine's `[decision] default`. Allowed: `jev`, `harness`, `none`, `local`. |
+| `classifier.command` | list of strings |  | Harness command the `harness` backend runs. |
+| `classifier.model` | string |  | Model the backend runs, such as a Jev version. |
+| `classifier.samples` | integer | `3` | Votes the `harness` backend takes per question. |
+| `default_branch` | string | `"main"` | Branch that pull requests target and agents branch from. |
+| `forge` | table |  | Where the repository and its pull requests live. |
+| `forge.host` | string | `"https://gitlab.com"` | GitLab host URL. |
+| `forge.kind` | string | `"github"` | The forge. Allowed: `github`, `gitlab`. |
+| `guard_cmd` | list of strings |  | Fast check the `guard` hook runs before each agent edit. |
+| `lint` | table |  | How the decision model judges `.agents/lints/`. |
+| `lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |
+| `lint.min_probability` | float | `0.8` | Lowest decision model probability a lint verdict needs. |
+| `pickup` | table |  | Which issues the daemon may pick up. `egregore daemon run` refuses a project without it. |
+| `pickup.assignee` | list of strings | `["@daemon","@maintainer","@none"]` | Assignees an issue may have: `@daemon` (the credentials' user), `@maintainer`, `@none`, or a login. |
+| `pickup.creator` | string |  | Login of the issue's author. |
+| `pickup.exclude_labels` | list of strings |  | Labels that keep an issue out. |
+| `pickup.labels` | list of strings |  | Labels an issue must all carry. |
+| `pickup.priority` | list of strings |  | Priorities an issue may have, such as `p0`. |
+| `pickup.project` | string |  | A Linear project name, or a GitHub Projects board as `OWNER/NUMBER`. |
+| `pickup.raw` | string |  | GitHub search qualifiers, GitLab query parameters, or a Linear IssueFilter as JSON. |
+| `pickup.status` | list of strings |  | Tracker statuses an issue may be in. |
+| `pickup.unfiltered` | boolean |  | Admits every issue the tracker lists, apart from `assignee`. |
+| `review` | table |  | Review triage, merging, and the review passes agents run. |
+| `review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
+| `review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
+| `review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
+| `review.passes` | list of strings | `["/simplify","/code-review medium"]` | Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs a demiurge. |
+| `review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
+| `review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names. |
+| `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
+| `snags` | table |  | Where `egregore snag` files issues met in this repository. |
+| `snags.project` | string |  | Linear project, by name, that snags go to when `target` is `linear`. |
+| `snags.repo` | string |  | GitHub repository, as `owner/repo`, that snags go to when `target` is `github`. |
+| `snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
+| `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
+| `spec` | table |  | The spec stage that runs before an implementing agent starts. |
+| `spec.destination` | string | `"issue"` | Where the spec goes: `issue`, `file`, or `both`. |
+| `spec.dir` | string |  | Directory in the main checkout that holds spec files when `destination` is `file` or `both`. |
+| `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
+| `spec.review_minutes` | integer | `15` | Minutes the spec hand-over waits for the demiurge's review before it proceeds without one. |
+| `tracker` | table |  | Where the repository's issues live, and the Linear states. |
+| `tracker.claimed_state` | string | `"In Progress"` | Linear state of an issue an agent works on. |
+| `tracker.closed_state` | string | `"Done"` | Linear state of a completed or closed issue. |
+| `tracker.kind` | string | `"github"` | The tracker. Allowed: `github`, `gitlab`, `linear`. |
+| `tracker.maintainer` | string |  | The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner. |
+| `tracker.not_ready_state` | string | `"Todo"` | Linear state of an issue that failed triage. |
+| `tracker.ready_state` | string | `"Agent Queue"` | Linear state of issues that passed triage, where the daemon picks issues up. |
+| `tracker.states` | table |  | The five Linear states as one table, in place of the `*_state` keys. |
+| `tracker.states.claimed` | string |  | Linear state of an issue an agent works on. |
+| `tracker.states.closed` | string |  | Linear state of a completed or closed issue. |
+| `tracker.states.not_ready` | string |  | Linear state of an issue that failed triage. |
+| `tracker.states.ready` | string |  | Linear state of issues that passed triage. |
+| `tracker.states.triage` | string |  | Linear state offered for issue triage. |
+| `tracker.team_key` | string |  | Linear team key, such as `ENG`. |
+| `tracker.triage_state` | string | `"Queued"` | Linear state offered for issue triage. |
+| `triage` | table |  | The triage workflow and what a failed issue verdict does. |
+| `triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
+| `triage.on_fail` | string | `"move_and_comment"` | What a failing issue verdict does to the issue. Allowed: `move_and_comment`, `move`, `comment`, `none`. |
+| `verify_cmd` | list of strings | `[]` | Command an agent runs to verify its change before it stops. |
+| `worktree` | table |  | How agent worktrees share build output. |
+| `worktree.shared_target_dir` | boolean | `true` | Shares one Cargo target directory between agent worktrees. |
+
+<!-- End of the generated reference. -->
+
 ## See also
+
+- [[Machine config]]
 
 - [[Agent environments]]
 - [[Pickup filter]]

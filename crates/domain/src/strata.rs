@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::daemon::keyed::Keyed;
@@ -34,17 +35,23 @@ pub struct StrataModel {
 }
 
 /// Fields under a `[strata."<model>"]` table.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StrataFields {
+    /// Command that starts the server when no server answers. It must exit once the server is ready.
     serve: Vec<String>,
+    /// URL where the server answers OpenAI-compatible requests.
     #[serde(default = "default_base_url")]
     base_url: String,
+    /// Seconds egregore waits for the server to answer after `serve` exits.
     #[serde(default = "default_ready_timeout_secs")]
     ready_timeout_secs: u64,
+    /// GiB of free memory the machine must have before egregore runs `serve`.
     #[serde(default = "default_min_free_ram_gib")]
     min_free_ram_gib: u64,
+    /// Command that stops a server that egregore started. Without it, egregore leaves every server running.
     stop: Option<Vec<String>>,
+    /// Minutes a server that egregore started may go unused before the running daemon stops it. Zero keeps it running until the daemon stops.
     #[serde(default = "default_idle_stop_minutes")]
     idle_stop_minutes: u64,
 }

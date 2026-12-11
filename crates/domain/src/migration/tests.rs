@@ -81,13 +81,29 @@ fn the_technicolor_config_of_2026_12_11_migrates_to_a_config_that_loads() {
     assert!(migration.text.contains("# Claude by day and night.\n[harnesses.claude]"), "{}", migration.text);
     assert!(migration.text.contains("[projects.\"xarillian/egregore\"]"), "{}", migration.text);
     assert!(migration.text.contains("# [[routing]]\n# issue_type = \"Docs\""), "{}", migration.text);
-    assert_eq!(migration.changes.len(), 8, "{:?}", migration.changes);
+    assert!(migration.text.starts_with("#:schema https://"), "{}", migration.text);
+    assert_eq!(migration.changes.len(), 9, "{:?}", migration.changes);
 }
 
 #[test]
-fn a_config_with_nothing_removed_comes_back_unchanged() {
+fn a_current_config_without_a_schema_line_gains_only_the_line() {
     // Setup
     let current = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Machine, current).expect("migration");
+
+    // Assert
+    let schema_line =
+        "#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/machine.schema.json\n";
+    assert_eq!(migration.text, format!("{schema_line}{current}"));
+    assert_eq!(migration.changes, ["Added a #:schema line that points editors at the file's schema."]);
+}
+
+#[test]
+fn a_current_config_with_a_schema_line_comes_back_unchanged() {
+    // Setup
+    let current = "#:schema ./machine.schema.json\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
     // Execute
     let migration = migrate(ConfigFile::Machine, current).expect("migration");
@@ -160,7 +176,10 @@ fn digest_hour_moves_into_the_digest_table_when_it_sets_no_hour() {
 
     // Assert
     assert_eq!(DaemonConfig::parse(&migration.text).expect("config").digest.hour, Some(6));
-    assert_eq!(migration.changes, ["Moved digest_hour to [digest].hour."]);
+    assert_eq!(
+        migration.changes,
+        ["Moved digest_hour to [digest].hour.", "Added a #:schema line that points editors at the file's schema."]
+    );
 }
 
 #[test]
@@ -323,6 +342,7 @@ fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
         [
             "Added ~/.agents/build/AGENTS.md to [agents.demiurge] context_files, from egregore.toml.",
             "Added /etc/agy/hooks.json to [agents.implementation] antigravity.hooks, from egregore.toml.",
+            "Added a #:schema line that points editors at the file's schema.",
         ]
     );
     assert!(
@@ -422,7 +442,13 @@ fn a_machine_config_setting_only_defaults_migrates_alone() {
     let migration = migrate(ConfigFile::Machine, "[demiurge]\nthorough_priorities = [\"p0\"]\n").expect("migration");
 
     // Assert
-    assert_eq!(migration.changes, ["Deleted demiurge.thorough_priorities, which set its default."]);
+    assert_eq!(
+        migration.changes,
+        [
+            "Deleted demiurge.thorough_priorities, which set its default.",
+            "Added a #:schema line that points editors at the file's schema."
+        ]
+    );
     assert!(DaemonConfig::parse(&migration.text).is_ok(), "{}", migration.text);
 }
 
