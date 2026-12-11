@@ -371,7 +371,8 @@ fn settle(staging: &Path, dir: &Path) -> Result<()> {
     }
 }
 
-/// Returns a hex digest of every entry under `dir`: names, file contents, executable bits, and link targets.
+/// Returns a hex digest of every entry under `dir`: names, file contents, executable and owner-only bits, and link
+/// targets. Owner-only counts so a directory written before a file became owner-only is not reused.
 fn tree_digest(dir: &Path) -> Result<String> {
     let mut context = digest::Context::new(&digest::SHA256);
     feed_tree(&mut context, dir, Path::new(""))?;
@@ -397,11 +398,21 @@ fn feed_tree(context: &mut digest::Context, root: &Path, relative: &Path) -> Res
             feed(context, b"dir")?;
             feed_tree(context, root, &entry)?;
         } else {
-            feed(context, if meta.permissions().mode() & 0o111 == 0 { b"file" } else { b"exec" })?;
+            feed(context, file_kind(meta.permissions().mode()))?;
             feed(context, &fs::read(&path)?)?;
         }
     }
     Ok(())
+}
+
+fn file_kind(mode: u32) -> &'static [u8] {
+    if mode & 0o111 != 0 {
+        b"exec"
+    } else if mode & 0o077 == 0 {
+        b"owner-only"
+    } else {
+        b"file"
+    }
 }
 
 /// Feeds `bytes` with its length first, so no two trees feed the same stream.
@@ -477,18 +488,35 @@ fn file_name(path: &Path) -> Result<String> {
 }
 
 fn write_file(path: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    // A link to the user's own file may sit at `path`; writing through it would overwrite their file.
-    remove_if_present(path)?;
+    clear_for_writing(path)?;
     Ok(fs::write(path, content)?)
 }
 
 fn write_json(path: &Path, value: &Value) -> Result<()> {
-    let text = serde_json::to_string_pretty(value)
-        .map_err(|err| Error::Config(format!("cannot write {}: {err}", path.display())))?;
-    write_file(path, &text)
+    write_file(path, &json_text(path, value)?)
+}
+
+/// Writes `value` to `path` readable by its owner alone, for a file that holds the user's credentials.
+fn write_owner_only_json(path: &Path, value: &Value) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let text = json_text(path, value)?;
+    clear_for_writing(path)?;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    Ok(file.write_all(text.as_bytes())?)
+}
+
+fn json_text(path: &Path, value: &Value) -> Result<String> {
+    serde_json::to_string_pretty(value).map_err(|err| Error::Config(format!("cannot write {}: {err}", path.display())))
+}
+
+fn clear_for_writing(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // A link to the user's own file may sit at `path`; writing through it would overwrite their file.
+    remove_if_present(path)
 }
 
 fn make_executable(path: &Path) -> Result<()> {

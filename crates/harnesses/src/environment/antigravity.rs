@@ -12,7 +12,7 @@ use egregore_domain::error::{Error, Result};
 use super::egregore_hooks::EgregoreHooks;
 use super::{
     Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, merge_into, read_json_object, write_file,
-    write_json,
+    write_json, write_owner_only_json,
 };
 
 /// Entries of `~/.gemini` Egregore writes itself instead of linking.
@@ -43,7 +43,7 @@ pub(super) fn write(
     write_json(&config.join("hooks.json"), &Value::Object(hooks))?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
     let mcp = contents.mcp_config(&machine.gemini_dir.join("config/mcp_config.json"), "serverUrl", None)?;
-    write_json(&config.join("mcp_config.json"), &mcp)?;
+    write_owner_only_json(&config.join("mcp_config.json"), &mcp)?;
 
     Ok(LaunchPlan { prefix: vec![Word::plain("env"), Word::dir("ANTIGRAVITY_CONFIG_REL_DIR=")], flags: Vec::new() })
 }

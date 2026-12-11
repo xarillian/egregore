@@ -11,7 +11,7 @@ use egregore_domain::environment::{PI_EXTENSIONS, PathKind};
 use egregore_domain::error::Result;
 
 use super::egregore_hooks::{EgregoreHooks, PI_EXTENSION, PI_EXTENSION_ENTRY};
-use super::{Contents, LaunchPlan, Machine, Word, link_entries_except, write_file, write_json};
+use super::{Contents, LaunchPlan, Machine, Word, link_entries_except, write_file, write_owner_only_json};
 
 /// Entries of pi's agent directory Egregore writes itself instead of linking.
 const CONTEXT_BEARING: [&str; 8] =
@@ -31,7 +31,7 @@ pub(super) fn write(
     write_file(&staging.join("context.md"), &context)?;
     let mcp = contents.mcp_config(&machine.pi_agent_dir.join("mcp.json"), "url", None)?;
     let no_mcp = mcp["mcpServers"].as_object().is_none_or(serde_json::Map::is_empty);
-    write_json(&staging.join("mcp.json"), &mcp)?;
+    write_owner_only_json(&staging.join("mcp.json"), &mcp)?;
     write_file(&staging.join(PI_EXTENSION_ENTRY), PI_EXTENSION)?;
 
     let mut flags = vec![Word::plain("--agent-dir"), Word::dir(""), Word::plain("--no-skills")];

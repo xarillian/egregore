@@ -85,6 +85,8 @@ The demiurge serves every project of a pass and runs in the daemon's directory. 
 
 `$XDG_STATE_HOME/egregore/environments/<owner>__<repo>/<role>/<harness>/<digest>/`, or `~/.local/state/...` when `XDG_STATE_HOME` is unset. Egregore builds it before every launch in a staging directory and names it by a digest of what it holds. Launches with the same manifest and user settings share one directory, and once a directory is written nothing changes it. When the manifest or the user's settings change, the next launch gets a new directory, and agents already running keep theirs. Egregore does not delete old directories, since a long-lived agent such as the demiurge may still be reading one. Skills, commands, and context files are copied, not linked, so a harness cannot follow a link back to the rest of a user directory.
 
+The MCP files (`mcp.json` on claude and pi, `config/mcp_config.json` on agy) are copies of the user's servers, including the credentials in their `env` and `headers`, so Egregore writes them owner-only, with mode 0600. Since old directories are never deleted, a copy of a token the user has since rotated stays in the directories written before the rotation until the user removes them.
+
 ## How each harness is given its environment
 
 | Harness | How it starts | What the environment directory holds |

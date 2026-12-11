@@ -476,6 +476,38 @@ fn an_excluded_mcp_server_reaches_no_harness_and_the_role_s_own_servers_join_the
 }
 
 #[test]
+fn every_harness_writes_the_users_mcp_servers_owner_only() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = fixture.restricted();
+
+    // Execute
+    let (_, claude) = fixture.build(&environment, Harness::Claude);
+    let (_, agy) = fixture.build(&environment, Harness::Antigravity);
+    let (_, pi) = fixture.build(&environment, Harness::Pi);
+
+    // Assert
+    let mode = |path: PathBuf| fs::metadata(&path).expect("mcp file").permissions().mode() & 0o777;
+    let modes = [mode(claude.join("mcp.json")), mode(agy.join("config/mcp_config.json")), mode(pi.join("mcp.json"))];
+    assert_eq!(modes, [0o600; 3]);
+}
+
+#[test]
+fn a_file_made_owner_only_changes_the_environment_digest() {
+    // Setup
+    let fixture = Fixture::new();
+    fixture.write("tree/mcp.json", "{}");
+    let tree = fixture.root.join("tree");
+    let readable = super::tree_digest(&tree).expect("digest");
+
+    // Execute
+    fs::set_permissions(tree.join("mcp.json"), fs::Permissions::from_mode(0o600)).expect("chmod");
+
+    // Assert
+    assert_ne!(super::tree_digest(&tree).expect("digest"), readable);
+}
+
+#[test]
 fn pi_runs_without_mcp_when_the_role_excludes_every_server_the_user_has() {
     // Setup
     let fixture = Fixture::new();

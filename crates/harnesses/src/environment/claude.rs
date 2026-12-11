@@ -10,7 +10,9 @@ use serde_json::Value;
 use egregore_domain::error::{Error, Result};
 
 use super::egregore_hooks::EgregoreHooks;
-use super::{Contents, LaunchPlan, Machine, Word, merge_into, read_json_object, write_file, write_json};
+use super::{
+    Contents, LaunchPlan, Machine, Word, merge_into, read_json_object, write_file, write_json, write_owner_only_json,
+};
 
 /// User settings keys that put plugins into context. Hooks stay: they are baseline.
 const CONTEXT_BEARING_SETTINGS: [&str; 3] = ["enabledPlugins", "extraKnownMarketplaces", "pluginConfigs"];
@@ -35,7 +37,7 @@ pub(super) fn write(
     deny_excluded_mcp_servers(contents, &mut settings)?;
     write_file(&staging.join("context.md"), &context)?;
     write_json(&staging.join("settings.json"), &Value::Object(settings))?;
-    write_json(&staging.join("mcp.json"), &contents.mcp_config(&machine.claude_json, "url", Some("http"))?)?;
+    write_owner_only_json(&staging.join("mcp.json"), &contents.mcp_config(&machine.claude_json, "url", Some("http"))?)?;
 
     Ok(LaunchPlan {
         prefix: Vec::new(),
