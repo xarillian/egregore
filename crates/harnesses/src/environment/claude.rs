@@ -1,16 +1,16 @@
 //! Claude Code reads its environment through flags: user and project setting sources off, Egregore's settings,
-//! a plugin holding the skills and commands, a strict MCP config, and an appended system prompt file.
+//! a plugin holding the skills and commands, an MCP config, and an appended system prompt file. With the user setting
+//! source off, Claude Code skips the user's MCP servers in `.claude.json`, so the MCP config carries them, and they keep
+//! the user's sign-in.
 
 use std::path::Path;
 
 use serde_json::Value;
 
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 
-use super::secret_guard::SecretGuard;
-use super::{
-    Contents, LaunchPlan, Machine, Word, mcp_servers_json, merge_into, read_json_object, write_file, write_json,
-};
+use super::egregore_hooks::EgregoreHooks;
+use super::{Contents, LaunchPlan, Machine, Word, merge_into, read_json_object, write_file, write_json};
 
 /// User settings keys that put plugins into context. Hooks stay: they are baseline.
 const CONTEXT_BEARING_SETTINGS: [&str; 3] = ["enabledPlugins", "extraKnownMarketplaces", "pluginConfigs"];
@@ -21,7 +21,7 @@ pub(super) fn write(
     staging: &Path,
     contents: &Contents<'_>,
     machine: &Machine,
-    guard: &SecretGuard,
+    hooks: &EgregoreHooks,
 ) -> Result<LaunchPlan> {
     let plugin = staging.join("plugin");
     write_file(&plugin.join(".claude-plugin/plugin.json"), PLUGIN_MANIFEST)?;
@@ -31,10 +31,11 @@ pub(super) fn write(
     let mut settings = settings(contents, machine)?;
     // With the user and project setting sources off, Claude reads neither CLAUDE.md nor AGENTS.md itself.
     let context = contents.context(settings.get("hooks").unwrap_or(&Value::Null), "claude", &contents.repo_files());
-    guard.join_claude_settings(&mut settings)?;
+    hooks.join_claude_settings(&mut settings)?;
+    deny_excluded_mcp_servers(contents, &mut settings)?;
     write_file(&staging.join("context.md"), &context)?;
     write_json(&staging.join("settings.json"), &Value::Object(settings))?;
-    write_json(&staging.join("mcp.json"), &mcp_servers_json(contents.mcp_servers(), "url", Some("http")))?;
+    write_json(&staging.join("mcp.json"), &contents.mcp_config(&machine.claude_json, "url", Some("http"))?)?;
 
     Ok(LaunchPlan {
         prefix: Vec::new(),
@@ -45,13 +46,31 @@ pub(super) fn write(
             Word::entry("settings.json"),
             Word::plain("--plugin-dir"),
             Word::entry("plugin"),
-            Word::plain("--strict-mcp-config"),
             Word::plain("--mcp-config"),
             Word::entry("mcp.json"),
             Word::plain("--append-system-prompt-file"),
             Word::entry("context.md"),
         ],
     })
+}
+
+/// Denies the tools of each MCP server the role excludes. The MCP config already leaves out the servers in
+/// `.claude.json`, and the rule also reaches servers the user's account connects, such as `claude.ai Linear`.
+fn deny_excluded_mcp_servers(contents: &Contents<'_>, settings: &mut serde_json::Map<String, Value>) -> Result<()> {
+    let excluded = &contents.environment.declared.exclude_mcp_servers;
+    if excluded.is_empty() {
+        return Ok(());
+    }
+    let permissions = settings.entry("permissions").or_insert_with(|| serde_json::json!({}));
+    let Value::Object(permissions) = permissions else {
+        return Err(Error::Config("Claude Code settings hold `permissions` that are not an object".to_owned()));
+    };
+    let deny = permissions.entry("deny").or_insert_with(|| serde_json::json!([]));
+    let Value::Array(deny) = deny else {
+        return Err(Error::Config("Claude Code settings hold `permissions.deny` that is not a list".to_owned()));
+    };
+    deny.extend(excluded.iter().map(|name| Value::String(format!("mcp__{name}"))));
+    Ok(())
 }
 
 /// Returns the user's settings and then the repository's, without plugins, with auto memory off and Claude's trailers suppressed, under the

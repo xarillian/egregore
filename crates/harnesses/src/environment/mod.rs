@@ -1,15 +1,15 @@
 //! Builds the directory each launched agent reads its skills, commands, context, and MCP servers from.
 //!
 //! Each harness starts with its own discovery turned off and pointed at that directory, so an agent receives the
-//! baseline plus what its role's `[agents.<role>]` table names, and nothing else the machine has installed.
+//! baseline plus what its role's `[agents.<role>]` tables name, and nothing else the machine has installed. MCP servers
+//! are the exception: the machine's own pass through, less the ones the role excludes.
 
 mod antigravity;
 mod baseline;
 mod claude;
+mod egregore_hooks;
 mod pi;
-mod secret_guard;
 
-use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use egregore_domain::error::{Error, Result};
 
 use crate::xdg_path;
 use baseline::BASELINE_SKILLS;
-use secret_guard::SecretGuard;
+use egregore_hooks::EgregoreHooks;
 
 /// The words a harness launch gains from its environment.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub struct Machine {
     pub(crate) home: PathBuf,
     pub(crate) environments: PathBuf,
     pub(crate) claude_dir: PathBuf,
+    /// Claude Code's own config, which holds the user's MCP servers.
+    pub(crate) claude_json: PathBuf,
     pub(crate) gemini_dir: PathBuf,
     pub(crate) pi_agent_dir: PathBuf,
 }
@@ -80,6 +82,7 @@ impl Machine {
             home: home.to_path_buf(),
             environments: state_home.join("egregore/environments"),
             claude_dir: home.join(".claude"),
+            claude_json: home.join(".claude.json"),
             gemini_dir: home.join(".gemini"),
             pi_agent_dir: home.join(".pi/agent"),
         }
@@ -98,7 +101,10 @@ impl Machine {
         let set = |var: &str| env::var_os(var).filter(|dir| !dir.is_empty()).map(PathBuf::from);
         let mut machine = Self::new(&home, Path::new(""));
         machine.environments = xdg_path("XDG_STATE_HOME", &[".local", "state"], "environments", "agent environments")?;
-        machine.claude_dir = set("CLAUDE_CONFIG_DIR").unwrap_or(machine.claude_dir);
+        if let Some(dir) = set("CLAUDE_CONFIG_DIR") {
+            machine.claude_json = dir.join(".claude.json");
+            machine.claude_dir = dir;
+        }
         // agy resolves a relative ANTIGRAVITY_CONFIG_REL_DIR against HOME, unlike the other two.
         machine.gemini_dir = set("ANTIGRAVITY_CONFIG_REL_DIR").map_or(machine.gemini_dir, |dir| home.join(dir));
         machine.pi_agent_dir = set("PI_CODING_AGENT_DIR").unwrap_or(machine.pi_agent_dir);
@@ -122,14 +128,14 @@ pub(crate) fn prepare(
     machine: &Machine,
 ) -> Result<LaunchEnvironment> {
     let contents = Contents::read(environment, machine)?;
-    let guard = SecretGuard::installed()?;
+    let hooks = EgregoreHooks::installed()?;
     let root = environment_root(machine, environment, harness);
     let staging = root.join(format!(".staging-{}", unique_suffix()));
     fs::create_dir_all(&staging)?;
     let written = match harness {
-        Harness::Claude => claude::write(&staging, &contents, machine, &guard),
-        Harness::Antigravity => antigravity::write(&staging, &contents, machine, &guard),
-        Harness::Pi => pi::write(&staging, &contents, machine, &guard),
+        Harness::Claude => claude::write(&staging, &contents, machine, &hooks),
+        Harness::Antigravity => antigravity::write(&staging, &contents, machine, &hooks),
+        Harness::Pi => pi::write(&staging, &contents, machine, &hooks),
     };
     let plan = match written {
         Ok(plan) => plan,
@@ -262,8 +268,30 @@ impl<'a> Contents<'a> {
         self.agents_md.iter().chain(self.claude_md.iter().filter(|claude| !repeats(claude))).collect()
     }
 
-    fn mcp_servers(&self) -> &BTreeMap<String, McpServer> {
-        &self.environment.declared.mcp_servers
+    /// Returns the role's own MCP servers less the ones it excludes, in the JSON shape every harness shares.
+    fn mcp_servers(&self, url_key: &str, http_type: Option<&str>) -> Map<String, Value> {
+        let declared = &self.environment.declared;
+        let kept = declared.mcp_servers.iter().filter(|(name, _)| !self.excludes_mcp_server(name));
+        kept.map(|(name, server)| (name.clone(), mcp_server_json(server, url_key, http_type))).collect()
+    }
+
+    /// Returns the MCP servers in the harness's own `config` file with the role's added over them by name, less the
+    /// ones the role excludes, as the `mcpServers` object every harness reads.
+    fn mcp_config(&self, config: &Path, url_key: &str, http_type: Option<&str>) -> Result<Value> {
+        let mut servers = match read_json_object(config)?.remove("mcpServers") {
+            Some(Value::Object(servers)) => servers,
+            Some(_) => {
+                return Err(Error::Config(format!("{} holds `mcpServers` that is not an object", config.display())));
+            }
+            None => Map::new(),
+        };
+        servers.retain(|name, _| !self.excludes_mcp_server(name));
+        servers.extend(self.mcp_servers(url_key, http_type));
+        Ok(serde_json::json!({ "mcpServers": servers }))
+    }
+
+    fn excludes_mcp_server(&self, name: &str) -> bool {
+        self.environment.declared.exclude_mcp_servers.iter().any(|excluded| excluded == name)
     }
 
     /// Copies the baseline skills and then the manifest's into `target`, returning each skill's name.
@@ -509,26 +537,22 @@ fn mentions_herdr(hooks: &Value) -> bool {
     }
 }
 
-/// Splits each MCP server into the stdio and HTTP shapes every harness's JSON shares, naming the URL key `url_key`.
-fn mcp_servers_json(servers: &BTreeMap<String, McpServer>, url_key: &str, http_type: Option<&str>) -> Value {
-    let entries = servers.iter().map(|(name, server)| {
-        let entry = match server {
-            McpServer::Stdio { command, env } => {
-                let (program, args) =
-                    command.split_first().map_or(("", &[][..]), |(program, args)| (program.as_str(), args));
-                serde_json::json!({ "command": program, "args": args, "env": env })
+/// Returns an MCP server in the stdio or HTTP shape every harness's JSON shares, naming the URL key `url_key`.
+fn mcp_server_json(server: &McpServer, url_key: &str, http_type: Option<&str>) -> Value {
+    match server {
+        McpServer::Stdio { command, env } => {
+            let (program, args) =
+                command.split_first().map_or(("", &[][..]), |(program, args)| (program.as_str(), args));
+            serde_json::json!({ "command": program, "args": args, "env": env })
+        }
+        McpServer::Http { url, headers } => {
+            let mut entry = serde_json::json!({ url_key: url, "headers": headers });
+            if let (Some(kind), Value::Object(object)) = (http_type, &mut entry) {
+                object.insert("type".to_owned(), Value::String(kind.to_owned()));
             }
-            McpServer::Http { url, headers } => {
-                let mut entry = serde_json::json!({ url_key: url, "headers": headers });
-                if let (Some(kind), Value::Object(object)) = (http_type, &mut entry) {
-                    object.insert("type".to_owned(), Value::String(kind.to_owned()));
-                }
-                entry
-            }
-        };
-        (name.clone(), entry)
-    });
-    serde_json::json!({ "mcpServers": entries.collect::<Map<String, Value>>() })
+            entry
+        }
+    }
 }
 
 #[cfg(test)]

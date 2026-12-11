@@ -66,6 +66,14 @@
               },
               "type": "array"
             },
+            "exclude_mcp_servers": {
+              "default": [],
+              "description": "Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "exclude_skills": {
               "default": [],
               "description": "Skills, or directories of them, taken back out of what `skills` gives.",
@@ -119,7 +127,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers by name, each a `command` or a `url`.",
+              "description": "MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.",
               "type": "object"
             },
             "no_context": {
@@ -215,6 +223,14 @@
               },
               "type": "array"
             },
+            "exclude_mcp_servers": {
+              "default": [],
+              "description": "Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "exclude_skills": {
               "default": [],
               "description": "Skills, or directories of them, taken back out of what `skills` gives.",
@@ -268,7 +284,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers by name, each a `command` or a `url`.",
+              "description": "MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.",
               "type": "object"
             },
             "no_context": {
@@ -364,6 +380,14 @@
               },
               "type": "array"
             },
+            "exclude_mcp_servers": {
+              "default": [],
+              "description": "Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "exclude_skills": {
               "default": [],
               "description": "Skills, or directories of them, taken back out of what `skills` gives.",
@@ -417,7 +441,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers by name, each a `command` or a `url`.",
+              "description": "MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.",
               "type": "object"
             },
             "no_context": {

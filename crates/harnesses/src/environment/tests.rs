@@ -41,6 +41,10 @@ impl Fixture {
             self.write(&format!("{skills}/truesight/SKILL.md"), "---\nname: truesight\n---\n");
         }
         self.write("home/.claude/CLAUDE.md", "Ganbatte!\n");
+        self.write(
+            "home/.claude.json",
+            r#"{"numStartups":3,"mcpServers":{"linear":{"type":"http","url":"https://x"}}}"#,
+        );
         self.write("home/.gemini/AGENTS.md", "Ganbatte!\n");
         self.write("home/.pi/agent/AGENTS.md", "Ganbatte!\n");
         self.write(
@@ -171,9 +175,14 @@ fn claude_gets_the_baseline_and_the_role_set_and_nothing_the_machine_installed()
         flag_value(&launch.flags, "--append-system-prompt-file"),
         Some(dir.join("context.md").to_str().expect("utf8"))
     );
-    assert!(launch.flags.iter().any(|flag| flag == "--strict-mcp-config"));
+    assert!(!launch.flags.iter().any(|flag| flag == "--strict-mcp-config"), "the user's MCP servers pass through");
     assert!(!launch.flags.iter().any(|flag| flag == "--safe-mode" || flag == "--bare"));
-    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }));
+    let servers = json(&dir.join("mcp.json"))["mcpServers"].clone();
+    assert_eq!(
+        servers,
+        serde_json::json!({ "linear": { "type": "http", "url": "https://x" } }),
+        "the user's servers pass through"
+    );
 }
 
 #[test]
@@ -250,10 +259,10 @@ fn a_role_hook_on_an_event_runs_beside_the_users_hook_on_it() {
 
     let (_, dir) = fixture.build(&fixture.environment(Role::Spec, declared), Harness::Claude);
 
-    assert_eq!(
-        json(&dir.join("settings.json"))["hooks"]["Stop"],
-        serde_json::json!([hook("user.sh"), hook("role.sh")])
-    );
+    let stop = json(&dir.join("settings.json"))["hooks"]["Stop"].clone();
+    assert_eq!(stop[0], hook("user.sh"));
+    assert_eq!(stop[1], hook("role.sh"));
+    assert!(stop[2]["hooks"][0]["command"].as_str().is_some_and(|command| command.ends_with(" hook claude stop")));
 }
 
 #[test]
@@ -337,7 +346,12 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
     assert!(!instructions.contains("Ganbatte"), "{instructions}");
     // agy reads the workspace's AGENTS.md itself.
     assert!(!instructions.contains("Crate boundaries"), "{instructions}");
-    assert_eq!(json(&dir.join("config/mcp_config.json")), serde_json::json!({ "mcpServers": {} }));
+    let servers = json(&dir.join("config/mcp_config.json"))["mcpServers"].clone();
+    assert_eq!(
+        servers,
+        serde_json::json!({ "linear": { "serverUrl": "https://x" } }),
+        "the user's servers pass through"
+    );
     assert!(fs::symlink_metadata(dir.join("antigravity-cli")).expect("state").file_type().is_symlink());
 }
 
@@ -379,7 +393,7 @@ fn pi_gets_the_baseline_and_the_role_set_through_its_agent_dir() {
     assert_eq!(skills.len(), BASELINE_SKILLS.len() + 1);
     assert!(skills.iter().all(|path| path.starts_with(dir.join("skills").to_str().expect("utf8"))));
     assert_eq!(names_in(&dir.join("skills")), expected_skills(&["prompting-models"]));
-    for flag in ["--no-skills", "--no-context-files", "--no-prompt-templates", "--no-mcp"] {
+    for flag in ["--no-skills", "--no-context-files", "--no-prompt-templates"] {
         assert!(flags.iter().any(|word| word == flag), "{flag} in {flags:?}");
     }
     assert!(!flags.iter().any(|word| word == "--prompt-template" || word == "--no-extensions"), "{flags:?}");
@@ -389,7 +403,12 @@ fn pi_gets_the_baseline_and_the_role_set_through_its_agent_dir() {
         "{context}"
     );
     assert!(!context.contains("Ganbatte"), "{context}");
-    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }));
+    assert_eq!(
+        json(&dir.join("mcp.json"))["mcpServers"]["linear"]["url"],
+        "https://x",
+        "the user's servers pass through"
+    );
+    assert!(!flags.iter().any(|word| word == "--no-mcp"), "{flags:?}");
     assert!(names_in(&dir.join("prompts")).is_empty());
 }
 
@@ -423,6 +442,51 @@ fn pi_connects_mcp_and_loads_extensions_only_when_the_role_names_them() {
     assert!(!launch.flags.iter().any(|word| word == "--no-mcp"), "{:?}", launch.flags);
     assert_eq!(flag_value(&launch.flags, "-e"), Some(fixture.repo().join("ext").to_str().expect("utf8")));
     assert_eq!(json(&dir.join("mcp.json"))["mcpServers"]["web"]["url"], "https://x");
+}
+
+#[test]
+fn an_excluded_mcp_server_reaches_no_harness_and_the_role_s_own_servers_join_the_users() {
+    // Setup
+    let fixture = Fixture::new();
+    let declared = RoleEnvironment {
+        mcp_servers: BTreeMap::from([(
+            "web".to_owned(),
+            McpServer::Http { url: "https://web".to_owned(), headers: BTreeMap::new() },
+        )]),
+        exclude_mcp_servers: vec!["linear".to_owned()],
+        ..RoleEnvironment::default()
+    };
+    let environment = fixture.environment(Role::Demiurge, declared);
+
+    // Execute
+    let (_, claude) = fixture.build(&environment, Harness::Claude);
+    let (_, agy) = fixture.build(&environment, Harness::Antigravity);
+    let (_, pi) = fixture.build(&environment, Harness::Pi);
+
+    // Assert
+    let settings = json(&claude.join("settings.json"));
+    assert_eq!(settings["permissions"]["deny"], serde_json::json!(["mcp__linear"]));
+    assert_eq!(settings["permissions"]["allow"], serde_json::json!(["Bash(ls)"]), "the user's rules stay");
+    let claude_servers = json(&claude.join("mcp.json"))["mcpServers"].clone();
+    assert_eq!(claude_servers, serde_json::json!({ "web": { "type": "http", "url": "https://web", "headers": {} } }));
+    let agy_servers = json(&agy.join("config/mcp_config.json"))["mcpServers"].clone();
+    assert_eq!(agy_servers, serde_json::json!({ "web": { "serverUrl": "https://web", "headers": {} } }));
+    let pi_servers = json(&pi.join("mcp.json"))["mcpServers"].clone();
+    assert_eq!(pi_servers, serde_json::json!({ "web": { "url": "https://web", "headers": {} } }));
+}
+
+#[test]
+fn pi_runs_without_mcp_when_the_role_excludes_every_server_the_user_has() {
+    // Setup
+    let fixture = Fixture::new();
+    let declared = RoleEnvironment { exclude_mcp_servers: vec!["linear".to_owned()], ..RoleEnvironment::default() };
+
+    // Execute
+    let (launch, dir) = fixture.build(&fixture.environment(Role::Spec, declared), Harness::Pi);
+
+    // Assert
+    assert!(launch.flags.iter().any(|word| word == "--no-mcp"), "{:?}", launch.flags);
+    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }));
 }
 
 #[test]
@@ -556,7 +620,7 @@ fn a_claude_md_linked_to_agents_md_enters_the_context_once() {
 }
 
 #[test]
-fn every_harness_environment_runs_the_secret_guard_and_a_repository_cannot_switch_it_off() {
+fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch_them_off() {
     let fixture = Fixture::new();
     fixture.write("repo/.claude/settings.json", r#"{"disableAllHooks":true}"#);
     let environment = fixture.restricted();
@@ -568,16 +632,27 @@ fn every_harness_environment_runs_the_secret_guard_and_a_repository_cannot_switc
     let settings: Value = serde_json::from_str(&fs::read_to_string(claude.join("settings.json")).expect("settings"))
         .expect("settings json");
     assert_eq!(settings["disableAllHooks"], false);
-    let claude_hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().expect("claude hook");
-    assert!(claude_hook.ends_with(" hook claude secrets"), "{claude_hook}");
-    assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "memory ingest");
+    let claude_hook =
+        |event: &str, at: usize| settings["hooks"][event][at]["hooks"][0]["command"].as_str().map(str::to_owned);
+    assert!(claude_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook claude start")));
+    assert!(claude_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook claude guard")));
+    assert!(claude_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook claude secrets")));
+    assert_eq!(claude_hook("Stop", 0).as_deref(), Some("memory ingest"));
+    assert!(claude_hook("Stop", 1).is_some_and(|hook| hook.ends_with(" hook claude stop")));
     let hooks: Value =
         serde_json::from_str(&fs::read_to_string(agy.join("config/hooks.json")).expect("hooks")).expect("hooks json");
-    let agy_hook = hooks["egregore-secret-guard"]["PreToolUse"][0]["hooks"][0]["command"].as_str().expect("agy hook");
-    assert!(agy_hook.ends_with(" hook antigravity secrets"), "{agy_hook}");
+    let agy_hook =
+        |event: &str, at: usize| hooks["egregore"][event][at]["hooks"][0]["command"].as_str().map(str::to_owned);
+    assert!(agy_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook antigravity start")));
+    assert!(agy_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity guard")));
+    assert!(agy_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook antigravity secrets")));
+    assert!(agy_hook("Stop", 0).is_some_and(|hook| hook.ends_with(" hook antigravity stop")));
     assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
-    let extension = pi.join("secret-guard.ts");
-    assert!(fs::read_to_string(&extension).expect("extension").contains("\"hook\", \"pi\", \"secrets\""));
+    let extension = pi.join("egregore-hooks.ts");
+    let source = fs::read_to_string(&extension).expect("extension");
+    for event in ["\"start\"", "\"guard\"", "\"secrets\"", "\"stop\""] {
+        assert!(source.contains(&format!("runHook(bin, {event}")), "{event} in the pi extension");
+    }
     assert_eq!(flag_value(&pi_launch.flags, "--egregore-bin").map(Path::new), std::env::current_exe().ok().as_deref());
     assert!(pi_launch.flags.windows(2).any(|pair| pair[0] == "-e" && Path::new(&pair[1]) == extension));
 }

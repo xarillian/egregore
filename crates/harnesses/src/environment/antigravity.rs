@@ -1,5 +1,6 @@
 //! Antigravity reads its environment from `ANTIGRAVITY_CONFIG_REL_DIR`, a copy of `~/.gemini` whose instructions,
-//! skills, MCP servers, and plugins Egregore writes and whose sign-in and history link back to the machine's.
+//! skills, MCP servers, and plugins Egregore writes and whose sign-in and history link back to the machine's. The MCP
+//! servers are the machine's own with the role's added, less the ones the role excludes.
 
 use std::path::Path;
 
@@ -8,10 +9,10 @@ use serde_json::Value;
 use egregore_domain::environment::{ANTIGRAVITY_HOOKS, PathKind};
 use egregore_domain::error::{Error, Result};
 
-use super::secret_guard::SecretGuard;
+use super::egregore_hooks::EgregoreHooks;
 use super::{
-    Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, mcp_servers_json, merge_into,
-    read_json_object, write_file, write_json,
+    Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, merge_into, read_json_object, write_file,
+    write_json,
 };
 
 /// Entries of `~/.gemini` Egregore writes itself instead of linking.
@@ -23,7 +24,7 @@ pub(super) fn write(
     staging: &Path,
     contents: &Contents<'_>,
     machine: &Machine,
-    guard: &SecretGuard,
+    egregore_hooks: &EgregoreHooks,
 ) -> Result<LaunchPlan> {
     let config = staging.join("config");
     link_entries_except(&machine.gemini_dir, staging, &CONTEXT_BEARING_ROOT)?;
@@ -38,10 +39,11 @@ pub(super) fn write(
     let repo_files: Vec<_> =
         if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
     write_file(&staging.join("AGENTS.md"), &contents.context(&Value::Object(hooks.clone()), "agy -i", &repo_files))?;
-    guard.join_antigravity_hooks(&mut hooks);
+    egregore_hooks.join_antigravity_hooks(&mut hooks);
     write_json(&config.join("hooks.json"), &Value::Object(hooks))?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
-    write_json(&config.join("mcp_config.json"), &mcp_servers_json(contents.mcp_servers(), "serverUrl", None))?;
+    let mcp = contents.mcp_config(&machine.gemini_dir.join("config/mcp_config.json"), "serverUrl", None)?;
+    write_json(&config.join("mcp_config.json"), &mcp)?;
 
     Ok(LaunchPlan { prefix: vec![Word::plain("env"), Word::dir("ANTIGRAVITY_CONFIG_REL_DIR=")], flags: Vec::new() })
 }
