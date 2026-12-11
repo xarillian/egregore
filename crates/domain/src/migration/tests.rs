@@ -342,6 +342,27 @@ fn manifest_paths_on_the_machine_without_a_machine_config_migrate_nothing() {
 }
 
 #[test]
+fn moving_paths_out_of_a_role_keeps_its_tables_that_were_already_empty() {
+    // Setup
+    let manifest = "[agents.spec]\ncontext_files = [\"~/AGENTS.md\"]\n\n[agents.spec.pi]\n";
+    let files = [
+        ConfigText { file: ConfigFile::Machine, name: "config.toml", text: "" },
+        ConfigText { file: ConfigFile::Manifest, name: "egregore.toml", text: manifest },
+    ];
+
+    // Execute
+    let migrations = super::migrate(&files).expect("migration");
+
+    // Assert
+    let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
+    let spec = &manifest.agents[&Role::Spec];
+    assert!(spec.context_files.is_empty(), "{}", migrations[1].text);
+    assert!(spec.pi.is_some(), "the empty [agents.spec.pi] stays: {}", migrations[1].text);
+    let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
+    assert_eq!(machine.agents[&Role::Spec].context_files, ["~/AGENTS.md"]);
+}
+
+#[test]
 fn a_file_that_cannot_migrate_names_itself() {
     // Setup
     let files = [
