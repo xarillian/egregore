@@ -288,26 +288,15 @@ name = "egregore"
 version = "0.1.0"
 dependencies = [
  "clap",
- "egregore-adapters",
+ "egregore-classify",
  "egregore-domain",
  "egregore-engine",
+ "egregore-forge",
+ "egregore-harnesses",
+ "egregore-ledger",
+ "egregore-runtime",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "egregore-adapters"
-version = "0.1.0"
-dependencies = [
- "base64",
- "egregore-betterleaks",
- "egregore-domain",
- "jiff",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "ureq",
 ]
 
 [[package]]
@@ -316,6 +305,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "egregore-classify"
+version = "0.1.0"
+dependencies = [
+ "egregore-domain",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -338,15 +337,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "egregore-forge"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "egregore-domain",
+ "jiff",
+ "ring",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "egregore-harnesses"
+version = "0.1.0"
+dependencies = [
+ "egregore-domain",
+ "jiff",
+ "ring",
+ "serde_json",
+]
+
+[[package]]
 name = "egregore-integration"
 version = "0.1.0"
 dependencies = [
- "egregore-adapters",
+ "egregore-classify",
  "egregore-domain",
  "egregore-engine",
+ "egregore-forge",
+ "egregore-harnesses",
+ "egregore-ledger",
+ "egregore-runtime",
  "jiff",
  "serde_json",
  "serde_yaml_ng",
+]
+
+[[package]]
+name = "egregore-ledger"
+version = "0.1.0"
+dependencies = [
+ "egregore-domain",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-runtime"
+version = "0.1.0"
+dependencies = [
+ "egregore-betterleaks",
+ "egregore-domain",
+ "egregore-harnesses",
+ "jiff",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

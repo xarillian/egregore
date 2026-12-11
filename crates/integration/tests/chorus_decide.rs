@@ -9,14 +9,14 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use egregore_adapters::chorus::{ChorusDecideAdapter, DecisionQueue};
-use egregore_adapters::github::GitHubAdapter;
+use egregore_classify::chorus::{ChorusDecideAdapter, DecisionQueue};
 use egregore_domain::decision::LocalDecisionModel;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierQuestion, IssueId, RepoId,
 };
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_forge::github::GitHubAdapter;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, github_status_reply, write_standard_classifiers,
 };

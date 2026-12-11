@@ -7,10 +7,10 @@ use std::io;
 
 use serde_json::{Value, json};
 
-use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::ports::{CodeForge, RepoId};
-use egregore_engine::doctor::{CheckStatus, DoctorFinding, run_doctor};
+use egregore_engine::diagnose::{CheckStatus, DoctorFinding, run_doctor};
 use egregore_engine::merge_rule::{MergeRuleSync, sync_merge_rule};
+use egregore_forge::github::GitHubAdapter;
 use support::{ClassifierSet, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
 
 const REPO: &str = "/repos/xarillian/egregore";

@@ -7,10 +7,6 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::reconciler::DEFAULT_RECONCILERS;
@@ -18,6 +14,10 @@ use egregore_domain::daemon::world::FINGERPRINT_LABEL;
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{IssueId, LedgerStore, RepoId, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_forge::github::GitHubAdapter;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::pickup_fakes::{self, FakeIssue};
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, github_status_reply,

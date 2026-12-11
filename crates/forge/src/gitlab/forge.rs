@@ -1,0 +1,366 @@
+use std::collections::BTreeMap;
+
+use egregore_domain::config::MergeMethod;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::labels::LabelSpec;
+
+use egregore_domain::ports::{
+    AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
+    CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
+    OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel, RepoId,
+    RequiredCheck, StatusVerdict, WatchedTargets,
+};
+use egregore_domain::triage::review_rules::CheckConclusion;
+
+use super::types::*;
+/// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
+use super::*;
+
+impl CodeForge for GitLabAdapter {
+    fn repo_id(&self) -> &RepoId {
+        &self.repo
+    }
+
+    fn authenticated_actor(&self) -> Result<AuthenticatedActor> {
+        let user: GitLabUser = self.rest_get("/user")?;
+        Ok(AuthenticatedActor { login: user.username, is_bot: user.bot.unwrap_or(false) })
+    }
+
+    fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}/notes", self.encoded_project());
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
+        Ok(())
+    }
+
+    fn get_pull_request(&self, number: u64) -> Result<PullRequest> {
+        let project = self.encoded_project();
+        let mr_path = format!("/projects/{project}/merge_requests/{number}");
+        let raw: GitLabMergeRequest = self.rest_get(&mr_path)?;
+        let origin = raw.origin();
+
+        let head_sha = raw.diff_refs.as_ref().and_then(|d| d.head_sha.clone()).unwrap_or(raw.sha);
+        let base_sha = raw.diff_refs.as_ref().and_then(|d| d.base_sha.clone()).unwrap_or_default();
+
+        Ok(PullRequest {
+            node_id: raw.iid.to_string(),
+            number: raw.iid,
+            title: raw.title,
+            body: raw.description.unwrap_or_default(),
+            head_sha,
+            head_ref: raw.source_branch,
+            base_ref: raw.target_branch,
+            base_sha,
+            author: raw.author.username,
+            origin,
+            labels: raw.labels,
+            auto_merge_enabled: raw.merge_when_pipeline_succeeds,
+        })
+    }
+
+    fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/repository/commits/{sha}/merge_requests");
+        let mrs: Vec<GitLabMrSummary> = self.rest_get(&path)?;
+        Ok(mrs.into_iter().find(|mr| mr.state == "opened").map(|mr| mr.iid))
+    }
+
+    fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
+        let project = self.encoded_project();
+        let mr_path = format!("/projects/{project}/merge_requests/{number}");
+        let mr: GitLabMergeRequest = self.rest_get(&mr_path)?;
+        let head_sha = mr.diff_refs.as_ref().and_then(|d| d.head_sha.clone()).unwrap_or(mr.sha);
+
+        let approvals_path = format!("/projects/{project}/merge_requests/{number}/approvals");
+        let approvals: GitLabApprovals = self.rest_get(&approvals_path)?;
+        if approvals.approved_by.is_empty() {
+            return Ok(Vec::new());
+        }
+        // GitLab Free keeps approvals across later pushes, so compare approval notes against the newest diff version.
+        let versions_path = format!("/projects/{project}/merge_requests/{number}/versions");
+        let versions: Vec<GitLabMrVersion> = self.rest_get(&versions_path)?;
+        let notes_path = format!("/projects/{project}/merge_requests/{number}/notes?sort=desc&per_page=100");
+        let notes: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        Ok(resolve_approval_reviews(&head_sha, approvals.approved_by, &versions, &notes))
+    }
+
+    fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{number}/resource_label_events?per_page=100");
+        let events: Vec<GitLabLabelEvent> = self.rest_get(&path)?;
+        Ok(events
+            .into_iter()
+            .filter(|e| e.action == "add")
+            .map(|e| IssueEvent {
+                event: "labeled".to_owned(),
+                label: e.label.map(|l| l.name),
+                actor: e.user.map(|u| u.username),
+                created_at: e.created_at,
+            })
+            .collect())
+    }
+
+    fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
+        let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
+        Ok(pipelines
+            .into_iter()
+            .next()
+            .map(|p| CiRun { conclusion: map_pipeline_conclusion(&p.status), created_at: p.created_at }))
+    }
+
+    fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
+        let project = self.encoded_project();
+        let enc_branch = crate::http::encode_path_segment(branch);
+        let path = format!("/projects/{project}/pipelines?ref={enc_branch}&per_page=20");
+        let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
+        let latest = pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"));
+        Ok(latest.filter(|p| p.status != "success").map(|p| p.web_url))
+    }
+
+    /// Returns no runs: GitLab runs triage in `.gitlab-ci.yml` pipelines, whose jobs the adapter does not read yet.
+    fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
+        Ok(Vec::new())
+    }
+
+    fn first_error_line(&self, _run_id: u64) -> Result<Option<String>> {
+        Err(Error::Forge("failed triage run reporting is not supported on GitLab yet".to_owned()))
+    }
+
+    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
+        let mrs: Vec<GitLabMrSummary> = self.merge_requests_for_branch(branch)?;
+        if mrs.iter().any(|mr| mr.state == "opened") {
+            return Ok(PullRequestBranchState::Open);
+        }
+        if mrs.iter().any(|mr| mr.state == "merged") {
+            return Ok(PullRequestBranchState::Merged);
+        }
+        if mrs.iter().any(|mr| mr.state == "closed") {
+            return Ok(PullRequestBranchState::Closed);
+        }
+        Ok(PullRequestBranchState::None)
+    }
+
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>> {
+        let mrs: Vec<GitLabBranchMr> = self.merge_requests_for_branch(branch)?;
+        let Some(mr) = crate::http::open_or_newest(mrs, |mr| mr.state == "opened") else {
+            return Ok(None);
+        };
+        let state = match mr.state.as_str() {
+            // A fast-forward merge makes no merge commit, so the merged head stands in for it.
+            "merged" => match mr.merge_commit_sha.or(mr.squash_commit_sha).or(mr.sha) {
+                Some(merge_commit_sha) => BranchPullRequestState::Merged { merge_commit_sha },
+                None => return Err(Error::Forge(format!("merged merge request !{} has no commit SHA", mr.iid))),
+            },
+            "closed" => BranchPullRequestState::Closed,
+            // `locked` means GitLab is merging it right now, so it has not ended yet.
+            _ => BranchPullRequestState::Open,
+        };
+        Ok(Some(BranchPullRequest { number: mr.iid, base_ref: mr.target_branch, state }))
+    }
+
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()> {
+        let path = format!("/projects/{}/merge_requests/{number}", self.encoded_project());
+        let payload = serde_json::json!({ "target_branch": base });
+        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
+        Ok(())
+    }
+
+    fn branch_head_sha(&self, branch: &str) -> Result<String> {
+        let path = format!(
+            "/projects/{}/repository/branches/{}",
+            self.encoded_project(),
+            crate::http::encode_path_segment(branch)
+        );
+        let branch: GitLabBranch = self.rest_get(&path)?;
+        Ok(branch.commit.id)
+    }
+
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/repository/merge_base?refs%5B%5D={descendant}&refs%5B%5D={ancestor}");
+        let merge_base: GitLabCommitId = self.rest_get(&path)?;
+        Ok(merge_base.id == ancestor)
+    }
+
+    /// Leaves `Merge` and `Rebase` to the project's own merge method, since GitLab's merge call chooses only whether
+    /// to squash.
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded> {
+        let path = format!("/projects/{}/merge_requests/{number}/merge", self.encoded_project());
+        let payload = serde_json::json!({ "sha": head_sha, "squash": method == MergeMethod::Squash });
+        crate::http::put_head_guarded(self.put_request(&path), &path, &payload, Some(409))
+    }
+
+    fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
+        let path = format!("/projects/{}/merge_requests/{number}/rebase", self.encoded_project());
+        crate::http::put_head_guarded(self.put_request(&path), &path, &serde_json::json!({}), None)
+    }
+
+    fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>> {
+        let project = self.encoded_project();
+        // Without the recheck, GitLab may leave `merge_status` unchecked until someone opens the merge request.
+        let path =
+            format!("/projects/{project}/merge_requests?state=opened&per_page=50&with_merge_status_recheck=true");
+        let open_mrs: Vec<GitLabOpenMr> = self.rest_get(&path)?;
+        let mut out = Vec::with_capacity(open_mrs.len());
+        for mr in open_mrs {
+            let review_triage = self.review_triage_verdict(&mr.sha)?;
+            let passed = review_triage.as_ref().is_some_and(StatusVerdict::passed);
+            let mergeable = mr.mergeability();
+            out.push(OpenPullRequest {
+                number: mr.iid,
+                title: mr.title,
+                head_sha: mr.sha.clone(),
+                head_ref: mr.source_branch,
+                base_ref: mr.target_branch,
+                labels: mr.labels,
+                ci: self.head_ci(&mr.sha)?,
+                review_triage,
+                body: mr.description.unwrap_or_default(),
+                label_actors: Vec::new(),
+                mergeable,
+                unresolved_threads: passed && self.has_unresolved_threads(mr.iid)?,
+            });
+        }
+        Ok(out)
+    }
+
+    fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>> {
+        let mut notes = Vec::new();
+        for &iid in &watched.pull_requests {
+            notes.extend(self.discussion_notes(since, Noteable::MergeRequest(iid))?);
+        }
+        for &iid in &watched.issues {
+            notes.extend(self.discussion_notes(since, Noteable::Issue(iid))?);
+        }
+        let mut access = BTreeMap::new();
+        let mut comments = Vec::with_capacity(notes.len());
+        for (author_id, mut comment) in notes {
+            comment.author_can_write = crate::http::cached(&mut access, &author_id, |&id| self.can_write(id))?;
+            comments.push(comment);
+        }
+        Ok(comments)
+    }
+
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>> {
+        self.latest_status(sha, context)?.map(GitLabCommitStatus::into_commit_status).transpose()
+    }
+
+    fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>> {
+        let project = self.encoded_project();
+        let after = crate::http::encode_path_segment(&crate::http::format_rfc3339_utc(since)?);
+        let path = format!("/projects/{project}/merge_requests?state=all&updated_after={after}&per_page=50");
+        let mrs: Vec<GitLabUpdatedMr> = self.rest_get(&path)?;
+        let ended_at = |at: Option<&str>| at.and_then(crate::http::parse_rfc3339_epoch_secs).filter(|at| *at >= since);
+        Ok(mrs
+            .into_iter()
+            .filter_map(|mr| {
+                let closed_at = match mr.state.as_str() {
+                    "merged" => ended_at(mr.merged_at.as_deref()),
+                    "closed" => ended_at(mr.closed_at.as_deref()),
+                    _ => None,
+                }?;
+                Some(ClosedPullRequest {
+                    number: mr.iid,
+                    head_ref: mr.source_branch,
+                    base_ref: mr.target_branch,
+                    labels: mr.labels,
+                    merged: mr.state == "merged",
+                    closed_at_epoch_secs: closed_at,
+                    body: mr.description.unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
+    fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests");
+        let payload = serde_json::json!({
+            "title": draft.title,
+            "description": draft.body,
+            "source_branch": draft.head_branch,
+            "target_branch": draft.base_branch,
+        });
+        let created: GitLabCreatedMr = self.rest_post(&path, &payload)?;
+        Ok(CreatedPullRequest { number: created.iid, url: created.web_url })
+    }
+
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/statuses/{}", request.sha);
+        let state = match request.conclusion {
+            CheckConclusion::Success => "success",
+            CheckConclusion::ActionRequired => "failed",
+        };
+        let description: String = request.description.chars().take(255).collect();
+        let payload = serde_json::json!({
+            "state": state,
+            "name": request.context,
+            "target_url": request.target_url,
+            "description": description,
+        });
+        let _: serde_json::Value = self.rest_post(&path, &payload)?;
+        Ok(())
+    }
+
+    fn branch_rulesets(&self, _branch: &str) -> Result<Vec<BranchRuleset>> {
+        Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
+    }
+
+    fn add_merge_rule(&self, _ruleset_id: u64, _check: &RequiredCheck) -> Result<()> {
+        Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
+    }
+
+    fn create_merge_rule(&self, _name: &str, _branch: &str, _check: &RequiredCheck) -> Result<()> {
+        Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
+    }
+
+    fn environment_secret_names(&self, _environment: &str) -> Result<Option<Vec<String>>> {
+        Err(Error::Forge("listing GitLab environment variables is not supported".to_owned()))
+    }
+
+    fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/merge_requests/{pr_node_id}/cancel_merge_when_pipeline_succeeds");
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({}))?;
+        Ok(())
+    }
+
+    fn list_labels(&self) -> Result<Vec<RemoteLabel>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/labels?per_page=100");
+        let raw: Vec<GitLabLabel> = self.rest_get(&path)?;
+        Ok(raw
+            .into_iter()
+            .map(|l| RemoteLabel {
+                name: l.name,
+                color: l.color.trim_start_matches('#').to_owned(),
+                description: l.description,
+            })
+            .collect())
+    }
+
+    fn create_label(&self, spec: LabelSpec) -> Result<()> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/labels");
+        let payload = serde_json::json!({
+            "name": spec.name,
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        let _: serde_json::Value = self.rest_post(&path, &payload)?;
+        Ok(())
+    }
+
+    fn update_label(&self, spec: LabelSpec) -> Result<()> {
+        let project = self.encoded_project();
+        let encoded_name = crate::http::encode_path_segment(spec.name);
+        let path = format!("/projects/{project}/labels/{encoded_name}");
+        let payload = serde_json::json!({
+            "color": format!("#{}", spec.color),
+            "description": spec.description,
+        });
+        let _: serde_json::Value = self.rest_put(&path, Some(&payload))?;
+        Ok(())
+    }
+}

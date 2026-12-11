@@ -5,11 +5,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use egregore_adapters::git::{LocalGit, LocalRuleRunner};
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::jev::JevAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_classify::jev::JevAdapter;
 use egregore_domain::config::{LinearStates, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::error::Error;
@@ -25,6 +21,10 @@ use egregore_engine::triage::review::{
     CommitSource, ReviewDecision, ReviewDeps, ReviewOutcome, ReviewTriageInput, ReviewVerdict, decide_review,
     run_review_triage,
 };
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::git::{LocalGit, LocalRuleRunner};
 use support::{
     COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script,
     write_standard_classifiers,

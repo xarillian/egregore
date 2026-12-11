@@ -1,0 +1,794 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use egregore_domain::config::MergeMethod;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::ports::{
+    BranchRuleset, Bypasser, CiFailure, CodeLocation, CommentKind, CommentTarget, CommitStatus, FailedTriageRun,
+    ForgeComment, HeadCi, LabelActor, LabelChangeKind, Mergeability, PullRequestOrigin, RequiredCheck, StatusVerdict,
+};
+use egregore_domain::triage::review_rules::REVIEW_TRIAGE;
+
+/// Comment fields every kind of GitHub comment shares.
+pub(super) struct Posted {
+    pub(super) id: u64,
+    pub(super) user: Option<RestLogin>,
+    pub(super) body: String,
+    pub(super) url: String,
+}
+
+impl Posted {
+    /// Returns the comment when it was created at or after `since` by a user GitHub still knows, its write access not
+    /// yet resolved.
+    pub(super) fn into_comment(
+        self,
+        kind: CommentKind,
+        target: CommentTarget,
+        created_at: &str,
+        since: u64,
+        location: Option<CodeLocation>,
+    ) -> Result<Option<ForgeComment>> {
+        let created_at_epoch_secs = crate::http::forge_epoch_secs(&format_args!("comment {}", self.url), created_at)?;
+        if created_at_epoch_secs < since {
+            return Ok(None);
+        }
+        let Some(user) = self.user else {
+            return Ok(None);
+        };
+        Ok(Some(ForgeComment {
+            id: self.id,
+            kind,
+            target,
+            author: user.login,
+            author_can_write: false,
+            body: self.body,
+            url: self.url,
+            created_at_epoch_secs,
+            location,
+        }))
+    }
+}
+
+pub(super) fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Result<HeadCi> {
+    let Some(commit) = commit else {
+        return Ok(HeadCi::Unfinished);
+    };
+    let suites = workflow_suites(commit);
+    let has_newer_run = suites.iter().any(|run| !run.is_completed());
+    let latest = latest_completed_per_workflow(&suites);
+    if let Some(failed) = latest.iter().filter(|run| run.concluded("failure")).max_by_key(|run| run.finished_at) {
+        let failed_at_epoch_secs = failed
+            .finished_at
+            .ok_or_else(|| Error::Forge(format!("workflow run {} has an unreadable time", failed.url)))?;
+        return Ok(HeadCi::Failed(CiFailure {
+            workflow_name: failed.workflow_name.to_owned(),
+            run_url: failed.url.to_owned(),
+            failed_at_epoch_secs,
+            has_newer_run,
+        }));
+    }
+    if has_newer_run || latest.is_empty() {
+        return Ok(HeadCi::Unfinished);
+    }
+    let unsuccessful = latest.iter().filter(|run| !run.concluded("success")).max_by_key(|run| run.finished_at);
+    match unsuccessful.and_then(|run| run.suite.conclusion.as_deref()) {
+        Some(conclusion) => Ok(HeadCi::Other(conclusion.to_ascii_lowercase())),
+        None => Ok(HeadCi::Passed),
+    }
+}
+
+/// Workflow run on a pull request's head, read from its check suite.
+pub(super) struct WorkflowSuite<'a> {
+    pub(super) suite: &'a GraphQlCheckSuite,
+    pub(super) workflow_name: &'a str,
+    pub(super) url: &'a str,
+    /// When the suite last changed, or `None` when the forge wrote an unreadable time.
+    pub(super) finished_at: Option<u64>,
+}
+
+impl WorkflowSuite<'_> {
+    pub(super) fn is_completed(&self) -> bool {
+        self.suite.conclusion.is_some() && self.suite.status.eq_ignore_ascii_case("COMPLETED")
+    }
+
+    pub(super) fn concluded(&self, conclusion: &str) -> bool {
+        self.suite.conclusion.as_deref().is_some_and(|seen| seen.eq_ignore_ascii_case(conclusion))
+    }
+}
+
+/// Returns the head's workflow runs, leaving out `Review triage`, which judges the pull request rather than building it.
+pub(super) fn workflow_suites(commit: &GraphQlPrHeadCommit) -> Vec<WorkflowSuite<'_>> {
+    commit
+        .check_suites
+        .nodes
+        .iter()
+        .filter_map(|suite| {
+            let run = suite.workflow_run.as_ref()?;
+            let workflow_name = run.workflow.as_ref().map_or("CI", |wf| wf.name.as_str());
+            let finished_at =
+                crate::http::parse_rfc3339_epoch_secs(suite.updated_at.as_deref().unwrap_or(&suite.created_at));
+            (!workflow_name.eq_ignore_ascii_case(REVIEW_TRIAGE)).then_some(WorkflowSuite {
+                suite,
+                workflow_name,
+                url: run.url.as_str(),
+                finished_at,
+            })
+        })
+        .collect()
+}
+
+/// Returns each workflow's latest completed run, so a workflow that passed later cannot hide another that failed.
+pub(super) fn latest_completed_per_workflow<'a>(suites: &'a [WorkflowSuite<'a>]) -> Vec<&'a WorkflowSuite<'a>> {
+    let mut latest: BTreeMap<&str, &WorkflowSuite<'_>> = BTreeMap::new();
+    for run in suites.iter().filter(|run| run.is_completed()) {
+        let newer = latest.get(run.workflow_name).is_none_or(|seen| run.finished_at >= seen.finished_at);
+        if newer {
+            latest.insert(run.workflow_name, run);
+        }
+    }
+    latest.into_values().collect()
+}
+
+pub(super) const fn rest_merge_method(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "merge",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
+    }
+}
+
+pub(super) fn parse_mergeable(mergeable: Option<&str>) -> Mergeability {
+    match mergeable {
+        Some("MERGEABLE") => Mergeability::Clean,
+        Some("CONFLICTING") => Mergeability::Conflicting,
+        Some(_) | None => Mergeability::Unknown,
+    }
+}
+
+pub(super) fn parse_graphql_review_triage(commit: &GraphQlPrHeadCommit) -> Option<StatusVerdict> {
+    let contexts = &commit.status.as_ref()?.contexts;
+    contexts.iter().find(|ctx| ctx.context == REVIEW_TRIAGE).map(|ctx| StatusVerdict {
+        state: ctx.state.to_ascii_lowercase(),
+        description: ctx.description.clone().unwrap_or_default(),
+        creator: ctx.creator.clone().map(|actor| rest_login(Some(actor))),
+    })
+}
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlEnvelope<T> {
+    pub(super) data: Option<T>,
+    pub(super) errors: Option<Vec<GraphQlError>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlError {
+    pub(super) message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlIssueData {
+    pub(super) repository: Option<GraphQlRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlRepository {
+    pub(super) issue: Option<GraphQlIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlIssue {
+    pub(super) number: u64,
+    pub(super) title: String,
+    pub(super) body: Option<String>,
+    pub(super) issue_type: Option<NamedNode>,
+    pub(super) status: Option<NamedNode>,
+    pub(super) labels: Nodes<NamedNode>,
+    pub(super) blocked_by: Nodes<BlockerNode>,
+    pub(super) comments: Nodes<GraphQlComment>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct Nodes<T> {
+    pub(super) nodes: Vec<T>,
+}
+
+impl<T> Default for Nodes<T> {
+    fn default() -> Self {
+        Self { nodes: Vec::new() }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct NamedNode {
+    pub(super) name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct BlockerNode {
+    pub(super) number: u64,
+    pub(super) state: String,
+    #[serde(default)]
+    pub(super) repository: Option<BlockerRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BlockerRepository {
+    pub(super) name_with_owner: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlComment {
+    pub(super) body: String,
+    pub(super) created_at: String,
+    pub(super) author: Option<GraphQlActor>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GraphQlActor {
+    #[serde(rename = "__typename")]
+    pub(super) typename: Option<String>,
+    pub(super) login: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestEnvironmentSecrets {
+    pub(super) secrets: Vec<RestSecretName>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestSecretName {
+    pub(super) name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestIssueComment {
+    pub(super) id: u64,
+    pub(super) body: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestPullRequest {
+    pub(super) node_id: String,
+    pub(super) number: u64,
+    pub(super) title: String,
+    pub(super) body: Option<String>,
+    pub(super) head: RestGitRef,
+    pub(super) base: RestGitRef,
+    pub(super) user: RestLogin,
+    pub(super) labels: Vec<NamedNode>,
+    #[serde(default)]
+    pub(super) auto_merge: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestPrSummary {
+    pub(super) number: u64,
+    pub(super) state: String,
+    pub(super) head: RestHeadSha,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchName {
+    #[serde(rename = "ref")]
+    pub(super) ref_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestClosedPr {
+    pub(super) number: u64,
+    pub(super) head: RestBranchName,
+    pub(super) base: RestBranchName,
+    #[serde(default)]
+    pub(super) labels: Vec<NamedNode>,
+    pub(super) merged_at: Option<String>,
+    pub(super) closed_at: Option<String>,
+    pub(super) body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestConversationComment {
+    pub(super) id: u64,
+    pub(super) issue_url: String,
+    pub(super) html_url: String,
+    pub(super) body: String,
+    pub(super) created_at: String,
+    pub(super) user: Option<RestLogin>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestReviewComment {
+    pub(super) id: u64,
+    pub(super) pull_request_url: String,
+    pub(super) html_url: String,
+    pub(super) body: String,
+    pub(super) created_at: String,
+    pub(super) user: Option<RestLogin>,
+    pub(super) path: String,
+    pub(super) line: Option<u64>,
+    pub(super) original_line: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestReviewBody {
+    pub(super) id: u64,
+    pub(super) html_url: String,
+    pub(super) body: Option<String>,
+    /// Absent on a pending review, which only its author sees.
+    pub(super) submitted_at: Option<String>,
+    pub(super) user: Option<RestLogin>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestPermission {
+    pub(super) permission: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestCommitStatus {
+    pub(super) context: String,
+    pub(super) state: String,
+    pub(super) description: Option<String>,
+    pub(super) target_url: Option<String>,
+    #[serde(default)]
+    pub(super) creator: Option<RestLogin>,
+    pub(super) created_at: String,
+}
+
+impl RestCommitStatus {
+    pub(super) fn into_commit_status(self) -> Result<CommitStatus> {
+        let created_at_epoch_secs =
+            crate::http::forge_epoch_secs(&format_args!("status {}", self.context), &self.created_at)?;
+        Ok(CommitStatus {
+            verdict: StatusVerdict {
+                state: self.state,
+                description: self.description.unwrap_or_default(),
+                creator: self.creator.map(|actor| actor.login),
+            },
+            target_url: self.target_url.unwrap_or_default(),
+            created_at_epoch_secs,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestAuthenticatedUser {
+    pub(super) login: String,
+    #[serde(rename = "type", default)]
+    pub(super) kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestHeadSha {
+    pub(super) sha: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestGitRef {
+    pub(super) sha: String,
+    #[serde(rename = "ref")]
+    pub(super) ref_name: String,
+    /// `null` when the fork behind a pull request was deleted.
+    #[serde(default)]
+    pub(super) repo: Option<RestRepoId>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestRepoId {
+    pub(super) id: u64,
+}
+
+impl RestPullRequest {
+    /// Treats a head without a known repository as a fork, so a deleted fork still needs the review label.
+    pub(super) fn origin(&self) -> PullRequestOrigin {
+        match (&self.head.repo, &self.base.repo) {
+            (Some(head), Some(base)) if head.id == base.id => PullRequestOrigin::SameRepository,
+            _ => PullRequestOrigin::Fork,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestLogin {
+    pub(super) login: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestPrReview {
+    pub(super) user: RestLogin,
+    pub(super) state: String,
+    pub(super) commit_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestIssueEvent {
+    pub(super) event: String,
+    pub(super) label: Option<NamedNode>,
+    pub(super) actor: Option<RestLogin>,
+    pub(super) created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestTriageRuns {
+    pub(super) workflow_runs: Vec<RestTriageRun>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestTriageRun {
+    pub(super) id: u64,
+    pub(super) html_url: String,
+    pub(super) head_sha: String,
+    pub(super) event: String,
+    pub(super) display_title: String,
+    pub(super) conclusion: Option<String>,
+    pub(super) pull_requests: Vec<RestRunPullRequest>,
+    pub(super) created_at: String,
+}
+
+impl RestTriageRun {
+    pub(super) fn into_failed_run(self) -> Result<FailedTriageRun> {
+        let created_at_epoch_secs =
+            crate::http::forge_epoch_secs(&format_args!("triage run {}", self.html_url), &self.created_at)?;
+        Ok(FailedTriageRun {
+            id: self.id,
+            url: self.html_url,
+            head_sha: self.head_sha,
+            event: self.event,
+            display_title: self.display_title,
+            pull_requests: self.pull_requests.into_iter().map(|pr| pr.number).collect(),
+            created_at_epoch_secs,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestRunPullRequest {
+    pub(super) number: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestRunJobs {
+    pub(super) jobs: Vec<RestRunJob>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestRunJob {
+    pub(super) id: u64,
+    pub(super) conclusion: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestWorkflowRuns {
+    pub(super) workflow_runs: Vec<RestWorkflowRun>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestWorkflowRun {
+    pub(super) name: String,
+    pub(super) html_url: String,
+    pub(super) conclusion: Option<String>,
+    pub(super) created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchRule {
+    pub(super) ruleset_source_type: String,
+    pub(super) ruleset_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestRuleset {
+    pub(super) id: u64,
+    pub(super) name: String,
+    pub(super) rules: Vec<RestRule>,
+    /// Missing when the token cannot administer the repository.
+    pub(super) bypass_actors: Option<Vec<RestBypassActor>>,
+}
+
+impl RestRuleset {
+    pub(super) fn into_branch_ruleset(self) -> Result<BranchRuleset> {
+        let bypass_actors = self.bypass_actors.ok_or_else(|| {
+            Error::Forge(format!("ruleset `{}` hides its bypass actors; reading them needs admin access", self.name))
+        })?;
+        let mut required_checks = Vec::new();
+        for rule in self.rules.iter().filter(|rule| rule.kind == super::REQUIRED_STATUS_CHECKS) {
+            required_checks.extend(rule.required_checks()?.into_iter().map(RequiredCheck::from));
+        }
+        Ok(BranchRuleset {
+            id: self.id,
+            name: self.name,
+            required_checks,
+            bypassers: bypass_actors.iter().map(RestBypassActor::bypasser).collect(),
+        })
+    }
+}
+
+/// A ruleset rule, kept whole so writing the ruleset back leaves rules Egregore does not manage as they were.
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct RestRule {
+    #[serde(rename = "type")]
+    pub(super) kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) parameters: Option<serde_json::Value>,
+}
+
+impl RestRule {
+    pub(super) fn required_checks(&self) -> Result<Vec<RestRequiredCheck>> {
+        let Some(checks) = self.parameters.as_ref().and_then(|p| p.get(super::REQUIRED_STATUS_CHECKS)) else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_value(checks.clone())
+            .map_err(|err| Error::Forge(format!("invalid required status checks in a ruleset: {err}")))
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct RestRequiredCheck {
+    pub(super) context: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) integration_id: Option<u64>,
+}
+
+impl From<&RequiredCheck> for RestRequiredCheck {
+    fn from(check: &RequiredCheck) -> Self {
+        Self { context: check.context.clone(), integration_id: check.ci_only.then_some(super::GITHUB_ACTIONS_APP_ID) }
+    }
+}
+
+impl From<RestRequiredCheck> for RequiredCheck {
+    fn from(check: RestRequiredCheck) -> Self {
+        Self { context: check.context, ci_only: check.integration_id == Some(super::GITHUB_ACTIONS_APP_ID) }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct RestBypassActor {
+    pub(super) actor_id: Option<u64>,
+    pub(super) actor_type: String,
+    pub(super) bypass_mode: String,
+}
+
+impl RestBypassActor {
+    /// Lets the admin role merge a pull request past the ruleset, without opening direct pushes to the branch.
+    pub(super) fn repository_admin() -> Self {
+        Self {
+            actor_id: Some(super::REPOSITORY_ADMIN_ROLE_ID),
+            actor_type: "RepositoryRole".to_owned(),
+            bypass_mode: "pull_request".to_owned(),
+        }
+    }
+
+    pub(super) fn is_repository_admin(&self) -> bool {
+        self.actor_type == "RepositoryRole" && self.actor_id == Some(super::REPOSITORY_ADMIN_ROLE_ID)
+    }
+
+    pub(super) fn bypasser(&self) -> Bypasser {
+        if self.is_repository_admin() {
+            return Bypasser::RepositoryAdmin;
+        }
+        match self.actor_id {
+            Some(id) => Bypasser::Other(format!("{} {id}", self.actor_type)),
+            None => Bypasser::Other(self.actor_type.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestCreatedIssue {
+    pub(super) number: u64,
+    pub(super) node_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestIssueBody {
+    pub(super) body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchPr {
+    pub(super) state: String,
+    pub(super) merged_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchPullRequest {
+    pub(super) number: u64,
+    pub(super) state: String,
+    pub(super) merged_at: Option<String>,
+    pub(super) merge_commit_sha: Option<String>,
+    pub(super) base: RestBranchName,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestCreatedPullRequest {
+    pub(super) number: u64,
+    pub(super) html_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOpenIssuesData {
+    pub(super) search: Nodes<GraphQlOpenIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlOpenIssue {
+    pub(super) number: u64,
+    pub(super) title: String,
+    pub(super) created_at: String,
+    pub(super) issue_type: Option<NamedNode>,
+    pub(super) status: Option<NamedNode>,
+    pub(super) labels: Nodes<NamedNode>,
+    pub(super) blocked_by: Nodes<BlockerNode>,
+    #[serde(default)]
+    pub(super) labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    pub(super) unlabeled: Nodes<GraphQlLabelEvent>,
+}
+
+/// Timeline `LabeledEvent` or `UnlabeledEvent`. Each kind comes in its own list, so removals never push the
+/// application that marked an issue ready out of its window.
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlLabelEvent {
+    pub(super) label: Option<NamedNode>,
+    pub(super) actor: Option<GraphQlActor>,
+    #[serde(rename = "createdAt")]
+    pub(super) created_at: String,
+}
+
+/// Returns who last applied and who last removed each label, and when, from `labeled` and `unlabeled` events each
+/// listed oldest first, as the REST API names them.
+///
+/// # Errors
+///
+/// Returns an error if an event's time is unreadable.
+pub(super) fn latest_label_actors(
+    labeled: Vec<GraphQlLabelEvent>,
+    unlabeled: Vec<GraphQlLabelEvent>,
+) -> Result<Vec<LabelActor>> {
+    let mut actors = latest_per_label(labeled, LabelChangeKind::Added)?;
+    actors.extend(latest_per_label(unlabeled, LabelChangeKind::Removed)?);
+    Ok(actors)
+}
+
+pub(super) fn latest_per_label(events: Vec<GraphQlLabelEvent>, change: LabelChangeKind) -> Result<Vec<LabelActor>> {
+    let mut latest: Vec<LabelActor> = Vec::new();
+    for event in events.into_iter().rev() {
+        let Some(label) = event.label else {
+            continue;
+        };
+        if latest.iter().any(|seen| seen.label == label.name) {
+            continue;
+        }
+        let at_epoch_secs =
+            crate::http::forge_epoch_secs(&format_args!("label event for {}", label.name), &event.created_at)?;
+        latest.push(LabelActor { label: label.name, change, actor: rest_login(event.actor), at_epoch_secs });
+    }
+    Ok(latest)
+}
+
+/// Names `actor` as REST and workflow events do: GraphQL drops a bot's `[bot]` suffix, and a deleted account is
+/// `ghost`.
+pub(super) fn rest_login(actor: Option<GraphQlActor>) -> String {
+    match actor {
+        Some(GraphQlActor { typename, login }) if typename.as_deref() == Some("Bot") => format!("{login}[bot]"),
+        Some(GraphQlActor { login, .. }) => login,
+        None => "ghost".to_owned(),
+    }
+}
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlOpenPrsData {
+    pub(super) repository: Option<GraphQlOpenPrsRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlOpenPrsRepository {
+    pub(super) pull_requests: Nodes<GraphQlOpenPr>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlOpenPr {
+    pub(super) number: u64,
+    pub(super) title: String,
+    #[serde(default)]
+    pub(super) body: String,
+    pub(super) head_ref_oid: String,
+    pub(super) head_ref_name: String,
+    pub(super) base_ref_name: String,
+    #[serde(default)]
+    pub(super) is_draft: bool,
+    /// `MERGEABLE`, `CONFLICTING`, or `UNKNOWN`. Optional so that a response without it reads as unknown.
+    #[serde(default)]
+    pub(super) mergeable: Option<String>,
+    #[serde(default)]
+    pub(super) review_threads: GraphQlReviewThreads,
+    pub(super) labels: Nodes<NamedNode>,
+    #[serde(default)]
+    pub(super) labeled: Nodes<GraphQlLabelEvent>,
+    #[serde(default)]
+    pub(super) unlabeled: Nodes<GraphQlLabelEvent>,
+    pub(super) commits: Nodes<GraphQlCommitNode>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlReviewThreads {
+    pub(super) total_count: usize,
+    pub(super) nodes: Vec<GraphQlReviewThread>,
+}
+
+impl GraphQlReviewThreads {
+    /// Counts a thread beyond the first page as unresolved, since nothing read says otherwise.
+    pub(super) fn has_unresolved(&self) -> bool {
+        self.total_count > self.nodes.len() || self.nodes.iter().any(|thread| !thread.is_resolved)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlReviewThread {
+    pub(super) is_resolved: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestBranchHead {
+    pub(super) commit: RestCommitSha,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestCommitSha {
+    pub(super) sha: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct RestComparison {
+    pub(super) behind_by: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlCommitNode {
+    pub(super) commit: GraphQlPrHeadCommit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlPrHeadCommit {
+    pub(super) status: Option<GraphQlCommitStatus>,
+    #[serde(default)]
+    pub(super) check_suites: Nodes<GraphQlCheckSuite>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlCommitStatus {
+    pub(super) contexts: Vec<GraphQlStatusContext>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlStatusContext {
+    pub(super) context: String,
+    pub(super) state: String,
+    pub(super) description: Option<String>,
+    #[serde(default)]
+    pub(super) creator: Option<GraphQlActor>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GraphQlCheckSuite {
+    #[serde(default)]
+    pub(super) status: String,
+    pub(super) conclusion: Option<String>,
+    pub(super) created_at: String,
+    pub(super) updated_at: Option<String>,
+    pub(super) workflow_run: Option<GraphQlWorkflowRun>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct GraphQlWorkflowRun {
+    pub(super) url: String,
+    pub(super) workflow: Option<NamedNode>,
+}

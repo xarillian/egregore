@@ -5,14 +5,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use egregore_adapters::environment::Machine;
-use egregore_adapters::git::LocalGit;
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
-use egregore_adapters::sleep::SystemSleepInhibitor;
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::Result;
@@ -27,6 +19,14 @@ use egregore_engine::daemon::{
     wait_for_next_pass,
 };
 use egregore_engine::lint::LintDeps;
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_harnesses::environment::Machine;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::git::LocalGit;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::sleep::SystemSleepInhibitor;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, FixedModel, MockServer, TempRepo, create_executable_script, daemon_log_in, is_local_time,
     lint_deps_without_model, linted_repo_with_change, logged_messages, no_fallback, stamped_lines,

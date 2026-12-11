@@ -7,16 +7,16 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::gitlab::GitLabAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, IssueReturn, Reconciler};
 use egregore_domain::ports::{CodeForge, IssueId, IssueTracker, LedgerStore, ProjectMirrorState, RepoId};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::gitlab::GitLabAdapter;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,
 };

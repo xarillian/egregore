@@ -4,18 +4,18 @@ use std::io;
 
 use std::path::{Path, PathBuf};
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_domain::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::DecisionConfig;
 use egregore_domain::ports::CodeForge;
 use egregore_domain::ports::RepoId;
-use egregore_engine::doctor::{
+use egregore_engine::diagnose::{
     AgentIdentityCheck, CheckStatus, DoctorFinding, LinearIdentityMode, check_agent_identity, check_decision_models,
     check_github_token, run_doctor,
 };
 use egregore_engine::sync::{sync_labels, write_workflow_stubs};
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::gitlab::GitLabAdapter;
 use support::{
     COMMENTS_LINT, ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers,
 };

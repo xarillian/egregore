@@ -2,11 +2,11 @@
 
 mod support;
 
-use egregore_adapters::git::LocalGit;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::ClassifierBackend;
 use egregore_engine::lint::{LintDeps, LintOutcome, run_lints};
+use egregore_runtime::git::LocalGit;
 use support::{FixedModel, TempRepo, linted_repo_with_change, no_fallback};
 
 fn lint(repo: &TempRepo, model: &FixedModel, base: Option<&str>) -> Result<LintOutcome> {

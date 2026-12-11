@@ -7,13 +7,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use egregore_adapters::git::main_checkout_root;
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::config::SpecDestination;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::ports::{IssueId, LedgerStore, RepoId, SpecReviewOutcome};
 use egregore_engine::spec::SpecDesk;
+use egregore_forge::github::GitHubAdapter;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::git::main_checkout_root;
 use support::{MockServer, TempRepo, daemon_log_in, written_field};
 
 const DESCRIPTION: &str = "# Description\n\nCount a text's characters.\n\n# Acceptance Criteria\n\n- AC1: it counts.";

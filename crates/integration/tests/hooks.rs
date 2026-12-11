@@ -2,13 +2,13 @@ mod support;
 
 use std::path::Path;
 
-use egregore_adapters::git::LocalGit;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::Result;
 use egregore_domain::hooks::HookVerdict;
 use egregore_domain::ports::ClassifierBackend;
 use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_stop};
 use egregore_engine::lint::LintDeps;
+use egregore_runtime::git::LocalGit;
 use support::{
     ClassifierSet, FixedModel, TempRepo, create_executable_script, lint_deps_without_model, linted_repo_with_change,
     no_fallback, write_standard_classifiers,

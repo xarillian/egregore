@@ -4,12 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::gitlab::GitLabAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{LinearStates, ProjectConfig, SpecDestination};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
@@ -20,6 +14,12 @@ use egregore_domain::ports::{IssueId, IssueTracker, LedgerStore, RepoId, SleepIn
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_once, run_pass};
 use egregore_engine::spec::SpecDesk;
 use egregore_engine::status::collect_status;
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::gitlab::GitLabAdapter;
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use jiff::tz::{self, TimeZone};
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in, logged_messages,

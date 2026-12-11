@@ -6,14 +6,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egregore_adapters::environment::Machine;
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::notify::discord::DiscordNotifier;
-use egregore_adapters::notify::herdr::HerdrNotifier;
-use egregore_adapters::sleep::SystemSleepInhibitor;
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, SpecDestination};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
@@ -29,6 +21,14 @@ use egregore_engine::daemon::{
 };
 use egregore_engine::decisions::{AskRequest, ask_decision_and_notify};
 use egregore_engine::spec::SpecDesk;
+use egregore_forge::github::GitHubAdapter;
+use egregore_harnesses::environment::Machine;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::notify::discord::DiscordNotifier;
+use egregore_runtime::notify::herdr::HerdrNotifier;
+use egregore_runtime::sleep::SystemSleepInhibitor;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,

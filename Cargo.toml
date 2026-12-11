@@ -9,10 +9,14 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+egregore-betterleaks = { path = "crates/betterleaks" }
+egregore-classify = { path = "crates/classify" }
 egregore-domain = { path = "crates/domain" }
 egregore-engine = { path = "crates/engine" }
-egregore-adapters = { path = "crates/adapters" }
-egregore-betterleaks = { path = "crates/betterleaks" }
+egregore-forge = { path = "crates/forge" }
+egregore-harnesses = { path = "crates/harnesses" }
+egregore-ledger = { path = "crates/ledger" }
+egregore-runtime = { path = "crates/runtime" }
 
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }

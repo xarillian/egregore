@@ -1,9 +1,6 @@
 mod support;
 
-use egregore_adapters::git::{LocalGit, LocalRuleRunner};
-use egregore_adapters::gitlab::GitLabAdapter;
-use egregore_adapters::jev::JevAdapter;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_classify::jev::JevAdapter;
 use egregore_domain::config::ForgeKind;
 use egregore_domain::config::{LinearStates, TrackerKind};
 use egregore_domain::ports::{
@@ -14,6 +11,9 @@ use egregore_engine::authoring::create_pr;
 use egregore_engine::sync::sync_labels;
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
 use egregore_engine::triage::review::{CommitSource, ReviewDeps, ReviewOutcome, ReviewTriageInput, run_review_triage};
+use egregore_forge::gitlab::GitLabAdapter;
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_runtime::git::{LocalGit, LocalRuleRunner};
 use support::{ClassifierSet, MockServer, TempRepo, lint_deps_without_model, write_standard_classifiers};
 
 #[test]

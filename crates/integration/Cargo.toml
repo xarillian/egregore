@@ -6,9 +6,13 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
-egregore-adapters = { workspace = true }
+egregore-classify = { workspace = true }
 egregore-domain = { workspace = true }
 egregore-engine = { workspace = true }
+egregore-forge = { workspace = true }
+egregore-harnesses = { workspace = true }
+egregore-ledger = { workspace = true }
+egregore-runtime = { workspace = true }
 jiff = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }

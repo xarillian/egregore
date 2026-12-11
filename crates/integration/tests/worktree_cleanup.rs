@@ -3,9 +3,6 @@ mod support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::{HARNESS_LABEL, STAGE_LABEL};
@@ -15,6 +12,9 @@ use egregore_domain::ports::{
     TerminalInfo, WorktreeManager,
 };
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
+use egregore_forge::github::GitHubAdapter;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::{ClassifierSet, MockServer, TempRepo, daemon_log_in, logged_messages, write_standard_classifiers};
 
 /// Lists fixed terminals and closes all of them, except one chosen address that fails.

@@ -3,11 +3,11 @@
 
 mod support;
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::gitlab::GitLabAdapter;
 use egregore_domain::ports::{
     CodeForge, CodeLocation, CommentKind, CommentTarget, ForgeComment, RepoId, WatchedTargets,
 };
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::gitlab::GitLabAdapter;
 use support::MockServer;
 
 /// 2026-12-04T11:00:00Z.

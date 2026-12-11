@@ -7,9 +7,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use egregore_adapters::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_domain::daemon::GitHubAppConfig;
 use egregore_domain::ports::{CodeForge, RepoId};
+use egregore_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use support::{MockServer, RecordedRequest, TempRepo};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
