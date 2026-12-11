@@ -61,15 +61,26 @@ fn handle_migrate(args: &MigrateArgs) -> Result<ExitCode> {
     };
     for ((_, path), migration) in files.iter().zip(&migrations) {
         report(&mut stdout, path, migration)?;
-        if args.write && !migration.changes.is_empty() {
-            write_through_links(path, &migration.text)?;
-            writeln!(stdout, "  Wrote {}.", path.display())?;
-        }
     }
-    if !args.write {
+    if args.write {
+        write_all(&mut stdout, &files, &migrations)?;
+    } else {
         writeln!(stdout, "Nothing was written. Run `egregore config migrate --write` to apply these changes.")?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes each changed file, the manifests before the machine config. A failed manifest write then leaves a moved
+/// setting in the machine config, where the next run moves it again, rather than in neither file.
+fn write_all(out: &mut impl Write, files: &[(ConfigFile, PathBuf)], migrations: &[Migration]) -> Result<()> {
+    let changed = || files.iter().zip(migrations).filter(|(_, migration)| !migration.changes.is_empty());
+    let manifests = changed().filter(|((file, _), _)| *file == ConfigFile::Manifest);
+    let machine = changed().filter(|((file, _), _)| *file == ConfigFile::Machine);
+    for ((_, path), migration) in manifests.chain(machine) {
+        write_through_links(path, &migration.text)?;
+        writeln!(out, "Wrote {}.", path.display())?;
+    }
+    Ok(())
 }
 
 /// The files to migrate, and the projects the machine config lists whose manifest is not on disk.
