@@ -7,10 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::{ProjectConfig, TrackerKind};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
@@ -28,6 +24,10 @@ use egregore_domain::ports::{
 };
 use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
+use egregore_forge::github::GitHubAdapter;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
@@ -104,6 +104,7 @@ fn run_passes(
         LoopOptions {
             interval: Duration::from_secs(300),
             poll_step: Duration::from_secs(30),
+            standby_step: Duration::from_millis(50),
             // 1_796_652_000 is 2026-12-07T14:00:00Z (08:00 America/Regina).
             now_epoch_secs: || 1_796_652_000,
             sleep_fn,

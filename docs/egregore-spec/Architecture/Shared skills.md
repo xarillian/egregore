@@ -13,7 +13,7 @@ tags: [egregore/architecture]
 - `humanize-technical`
 - `implementation-flow`
 - `issue-authoring`, which keeps an issue to what is known and leaves every decision to the maintainer
-- `mending`, which records friction with `egregore report`
+- `mending`, which records friction with `egregore snag`
 - `pangram`
 - `pr-authoring`
 - `prompting-models`

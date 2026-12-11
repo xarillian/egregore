@@ -1,19 +1,34 @@
 ---
-summary: Starts the dispatch and cleanup daemon, and decides which projects it polls.
+summary: Starts or pauses the dispatch and cleanup daemon, and decides which projects it polls.
 tags: [egregore/commands]
 ---
-# run
+# daemon run and daemon pause
 
-Usage: `egregore run [--once] [--all]`
+Usage:
+- `egregore daemon run [--once] [--paused] [--foreground] [--all] [--interval-secs <N>] [--config <path>] [--ledger <path>]`
+- `egregore daemon pause [--ledger <path>]`
 
-Local dispatch and cleanup daemon. The machine config (`~/.config/egregore/config.toml`, or `--config`) supplies harnesses, role pools, schedule, and decision models wherever the daemon starts. The directory it starts in decides which projects it polls:
+Local dispatch and cleanup daemon. The machine config (`~/.config/egregore/config.toml`, or `--config`) supplies harnesses, role pools, schedule, and decision models wherever the daemon starts.
+
+## Standby and polling lifecycle
+
+Bare `egregore` launches the Herdr workspace with the child `egregore` terminal running `egregore daemon run --paused`, which keeps the daemon in standby with `DaemonPollingState::Paused` in the ledger and performs no polling or agent launches.
+
+- Running `egregore daemon run` when a live `egregore` terminal exists in Herdr (unless `--foreground` is set) sets `DaemonPollingState::Polling` in the ledger and exits 0. The standby daemon begins polling on its next standby check.
+- Running `egregore daemon run` without a live `egregore` terminal (or with `--foreground`) sets `DaemonPollingState::Polling` and runs the polling loop in the current terminal.
+- Running `egregore daemon run --once` executes one strict pass in the foreground and exits without reading or changing the standby state.
+- Running `egregore daemon pause` sets `DaemonPollingState::Paused` in the ledger so the running daemon stops polling after any in-flight pass.
+
+## Project scope
+
+The directory the daemon starts in decides which projects it polls:
 
 - **Inside a project checkout**, the daemon polls that repository alone. A directory is inside a project when the root of its git checkout holds `.agents/egregore.toml`, and a worktree of the project counts. The project's settings come from the main checkout's `.agents/egregore.toml`, so a worktree's edits to its own manifest do not change the run. The slug and path come from the `[[projects]]` entry whose `path` is the main checkout, or else from the checkout's `origin` remote. A remote that names no `owner/repo` is an error that names the remote.
 - **Outside any project, or with `--all`**, the daemon polls the machine config's `[[projects]]` list.
 
 Nothing stops a daemon started inside a project from running beside an `--all` daemon, and then both poll that project.
 
-Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). A bare `egregore` runs the same check before it launches the demiurge or the daemon. It then validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, digest, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, skips the digest for that pass, and waits for the next pass. A failed digest leaves the cursor unchanged so the next pass in `[digest].hour` retries it. A failed wait still sleeps out the remaining poll interval. With `--once`, any pass, sleep inhibitor, digest, or log error exits non-zero.
+Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). Bare `egregore` runs the same check before it launches the demiurge or the standby daemon. Startup then validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, digest, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, skips the digest for that pass, and waits for the next pass. A failed digest leaves the cursor unchanged so the next pass in `[digest].hour` retries it. A failed wait still sleeps out the remaining poll interval. With `--once`, any pass, sleep inhibitor, digest, or log error exits non-zero.
 
 ## See also
 

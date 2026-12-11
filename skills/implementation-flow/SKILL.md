@@ -11,7 +11,7 @@ This skill defines the default workflow order for implementing tracked issues. D
 
 - If the issue has open questions, ambiguity, or unexpected complexity, stop and consult the maintainer instead of guessing.
 - If you are not already in a task worktree, create one under `.agents/worktrees` off the remote default branch.
-- When started inside an existing task worktree and branch (such as by `egregore run`), stay in that worktree and on that branch, and open one pull request (a merge request on GitLab) for the issue rather than splitting and stacking.
+- When started inside an existing task worktree and branch (such as by `egregore daemon run`), stay in that worktree and on that branch, and open one pull request (a merge request on GitLab) for the issue rather than splitting and stacking.
 - The daemon keeps the issue in progress while you work on it. Do not change its labels or status.
 
 ## Workflow order

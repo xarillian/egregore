@@ -6,9 +6,9 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::WorktreeManager;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::TempRepo;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

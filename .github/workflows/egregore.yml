@@ -1,8 +1,6 @@
 name: Egregore
 
 on:
-  issues:
-    types: [labeled]
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -20,23 +18,6 @@ on:
 permissions: {}
 
 jobs:
-  issue-triage:
-    if: >-
-      github.event_name == 'issues'
-      && contains(fromJSON('["egregore:triage", "egregore:implementation"]'), github.event.label.name)
-    uses: xarillian/egregore/.github/workflows/issue-triage.yml@main
-    permissions:
-      contents: read
-      issues: write
-    with:
-      issue_number: ${{ github.event.issue.number || 0 }}
-      label: ${{ github.event.label.name }}
-      sender: ${{ github.event.sender.login }}
-      egregore_ref: main
-      environment: "Triage"
-    secrets:
-      TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-
   review-triage:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')

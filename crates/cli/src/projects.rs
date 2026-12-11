@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use egregore_adapters::git::{checkout_root, main_checkout_root, origin_url};
 use egregore_domain::daemon::{DaemonConfig, ProjectEntry};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::RepoId;
+use egregore_runtime::git::{checkout_root, main_checkout_root, origin_url};
 
 /// Flags choosing where `egregore run` and `egregore status` look for their projects.
 #[derive(Debug, Args)]

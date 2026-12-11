@@ -6,17 +6,17 @@ mod support;
 
 use std::time::Duration;
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::gitlab::GitLabAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::reconciler::DEFAULT_RECONCILERS;
 use egregore_domain::ports::{IssueId, IssueTracker, RepoId};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::gitlab::GitLabAdapter;
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::pickup_fakes::{self, FakeIssue, LINEAR_VIEWER};
 use support::{
     ClassifierSet, GITHUB_LOGIN, MockServer, RecordedRequest, TempRepo, create_executable_script, daemon_log_in,

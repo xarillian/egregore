@@ -11,10 +11,6 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::strata::{StrataLauncher, StrataServer};
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::Result;
@@ -25,6 +21,10 @@ use egregore_domain::ports::{
 };
 use egregore_domain::strata::StrataModel;
 use egregore_engine::daemon::{DaemonDeps, PassContext, run_pass_with_context};
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::strata::{StrataLauncher, StrataServer};
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::{MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages};
 
 const MODEL: &str = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs";

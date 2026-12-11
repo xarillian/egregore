@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Fingerprints
 
-A fingerprint names one piece of factory work: an issue and everything egregore starts for it. The daemon sends work only to an agent that carries the fingerprint of that work. A pull request, branch, or checkout that carries no fingerprint gets no agent.
+A fingerprint names one piece of factory work: an issue and everything bare `egregore`s for it. The daemon sends work only to an agent that carries the fingerprint of that work. A pull request, branch, or checkout that carries no fingerprint gets no agent.
 
 ## Form
 
@@ -19,7 +19,7 @@ The daemon mints the fingerprint once, at the first launch for an issue, and sto
 | Ledger | `fingerprints` row per repository and issue | the daemon, at the first launch |
 | Agent terminal | `egregore.fingerprint` label | the daemon, at every launch |
 | Worktree | `egregore-fingerprint` file in the worktree's git directory | the daemon, at the first launch in the worktree |
-| Pull request | `<!-- egregore:fingerprint <fp> -->` as the last line of the body | `egregore open` |
+| Pull request | `<!-- egregore:fingerprint <fp> -->` as the last line of the body | `egregore pr open` |
 
 The worktree file sits in the git directory, so it is never committed or shown by `git status`. The prompts tell each agent to keep the marker when it edits the pull request body.
 

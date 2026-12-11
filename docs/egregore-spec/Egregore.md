@@ -86,24 +86,24 @@ One note per `egregore` command.
 
 - [[triage issue]]: Scores an issue against fixed rules and classifiers when the daemon picks it up, then claims it or sends it back to the maintainer.
 - [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
-- [[run]]: Starts the dispatch and cleanup daemon, and decides which projects it polls.
+- [[run]]: Starts or pauses the dispatch and cleanup daemon (`egregore daemon run`, `egregore daemon pause`), and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
 - [[hook]]: The uniform hook handler for Claude, Antigravity, and pi: start, guard, commit-msg, preflight, stop, secrets.
-- [[file and open]]: Files an issue in the configured tracker and opens a pull request after local checks.
-- [[report]]: Records tool failures, stale docs, and workflow friction in the ledger and files snag issues.
+- [[file and open]]: Files an issue (`egregore issue create`) in the configured tracker and opens a pull request (`egregore pr open`) after local checks.
+- [[report]]: Records tool failures, stale docs, and workflow friction (`egregore snag`) in the ledger and files snag issues.
 - [[sync, diagnose, brief, tally]]: Label and ruleset reconciliation, repository health checks, the digest, and tuning metrics.
 - [[spec submit]]: How a spec agent writes the spec into the issue, or hands the issue back as blocked.
-- [[resolve]]: The command an implementing agent runs to close an issue it found already solved.
-- [[ask, decisions, and answer]]: How agents ask the maintainer for a decision and how the answer returns to them.
+- [[resolve]]: The command (`egregore issue resolve`) an implementing agent runs to close an issue it found already solved.
+- [[ask, decisions, and answer]]: How agents ask the maintainer for a decision (`egregore decision ask`, `list`, `show`, `answer`, `record`, `history`) and how the answer returns to them.
 - [[update]]: Reinstalls the running egregore binary from the newest origin/main commit.
 - [[token]]: Prints a GitHub App installation token for the agent identity, or answers git as a credential helper.
 
 ### Daemon
 
-The `egregore run` loop, its slots, and its logs.
+The `egregore daemon run` loop, its slots, and its logs.
 
 - [[Daemon pass]]: What one pass reads and how effects apply once.
-- [[Daemon reconcilers]]: The eleven reconcilers a pass runs in order, and what each decides.
+- [[Daemon reconcilers]]: The thirteen reconcilers a pass runs in order, and what each decides.
 - [[Daemon log and console]]: The daemon.log format, the per-pass console layout, and every event a pass reports.
 - [[Agent terminals and Herdr]]: The labels on agent terminals, how headings reach each harness, and Herdr tab naming.
 - [[Fingerprints]]: The fingerprint that ties an issue's agents, worktree, and pull request together, and how the daemon routes work by it.
@@ -129,7 +129,7 @@ The orchestrator agent.
 - [[Demiurge]]: The long-lived orchestrator agent between the maintainer and the servitors, and its duties.
 - [[Demiurge configuration]]: The [demiurge] table and the model fallback chain.
 - [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
-- [[Notifications and decisions]]: The [notify] adapters triggered by egregore ask and how conversational decisions are recorded.
+- [[Notifications and decisions]]: The `[notify]` adapters triggered by `egregore decision ask` and how conversational decisions are recorded.
 - [[Decision panes]]: The three Herdr panes where the maintainer answers decisions, judges file approvals, and watches spec reviews.
 
 ### Chorus

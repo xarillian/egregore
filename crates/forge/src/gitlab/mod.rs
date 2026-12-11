@@ -1,0 +1,359 @@
+//! GitLab REST adapter implementing [`egregore_domain::ports::CodeForge`] and [`egregore_domain::ports::IssueTracker`].
+
+mod forge;
+mod pickup;
+mod tracker;
+mod types;
+
+#[cfg(test)]
+mod tests;
+
+use types::*;
+
+use std::fmt;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use egregore_domain::config::ForgeConfig;
+use egregore_domain::daemon::Stage;
+use egregore_domain::error::{Error, Result};
+use egregore_domain::labels::EgregoreLabel;
+use egregore_domain::pickup::PickupFilter;
+
+use egregore_domain::ports::{CiFailure, CommentKind, ForgeComment, HeadCi, IssueId, RepoId, StatusVerdict};
+use egregore_domain::triage::review_rules::REVIEW_TRIAGE;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const FEEDBACK_MARKER: &str = "<!-- egregore:triage-feedback -->";
+const RULESETS_UNSUPPORTED: &str = "GitLab has no branch rulesets that require a commit status";
+/// GitLab's Developer role, the lowest that may push to a repository.
+const DEVELOPER_ACCESS: u64 = 30;
+
+/// Blocking GitLab v4 REST client serving both as a [`egregore_domain::ports::CodeForge`] and an [`egregore_domain::ports::IssueTracker`].
+pub struct GitLabAdapter {
+    repo: RepoId,
+    api_base_url: String,
+    token: String,
+    agent: ureq::Agent,
+    pickup: PickupFilter,
+    maintainer: String,
+}
+
+impl fmt::Debug for GitLabAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitLabAdapter")
+            .field("repo", &self.repo)
+            .field("api_base_url", &self.api_base_url)
+            .field("token", &"[REDACTED]")
+            .field("pickup", &self.pickup)
+            .field("maintainer", &self.maintainer)
+            .finish()
+    }
+}
+
+impl GitLabAdapter {
+    /// Creates an adapter targeting GitLab `host` (or `gitlab.com` when `None`) for `repo`.
+    #[must_use]
+    pub fn new(repo: RepoId, host: Option<&str>, token: impl Into<String>) -> Self {
+        let cfg = ForgeConfig { kind: egregore_domain::config::ForgeKind::GitLab, host: host.map(str::to_owned) };
+        Self::with_api_base(repo, cfg.effective_gitlab_api_base(), token)
+    }
+
+    /// Creates an adapter targeting a custom GitLab `/api/v4` base URL (for integration tests).
+    #[must_use]
+    pub fn with_api_base(repo: RepoId, api_base_url: impl Into<String>, token: impl Into<String>) -> Self {
+        let config =
+            ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(REQUEST_TIMEOUT)).build();
+        Self {
+            maintainer: repo.owner.clone(),
+            repo,
+            api_base_url: api_base_url.into().trim_end_matches('/').to_owned(),
+            token: token.into(),
+            agent: config.into(),
+            pickup: PickupFilter::default(),
+        }
+    }
+
+    /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` username.
+    #[must_use]
+    pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
+        self.pickup = pickup;
+        self.maintainer = maintainer.into();
+        self
+    }
+
+    /// Returns the queries that list the open issues at `stage`: claimed issues skip the pickup filter.
+    fn listing_queries(&self, stage: Stage, label: EgregoreLabel) -> Vec<String> {
+        if stage.is_claimed() {
+            vec![label_query(label.name())]
+        } else {
+            pickup::unclaimed_queries(&self.pickup, Some(&self.maintainer), label.name())
+        }
+    }
+
+    fn encoded_project(&self) -> String {
+        crate::http::encode_path_segment(&self.repo.to_string())
+    }
+
+    fn require_gitlab_iid(id: &IssueId) -> Result<u64> {
+        match id {
+            IssueId::GitLab(n) => Ok(*n),
+            IssueId::GitHub(n) => {
+                Err(Error::Tracker(format!("GitLab tracker expected a GitLab issue IID, got GitHub issue `#{n}`")))
+            }
+            IssueId::Linear(ident) => Err(Error::Tracker(format!(
+                "GitLab tracker expected a numeric issue IID, got Linear identifier `{ident}`"
+            ))),
+        }
+    }
+
+    fn update_issue_labels(&self, iid: u64, add: &[&str], remove: &[&str]) -> Result<()> {
+        if add.is_empty() && remove.is_empty() {
+            return Ok(());
+        }
+        let mut payload = serde_json::Map::new();
+        if !add.is_empty() {
+            payload.insert("add_labels".to_owned(), serde_json::Value::String(add.join(",")));
+        }
+        if !remove.is_empty() {
+            payload.insert("remove_labels".to_owned(), serde_json::Value::String(remove.join(",")));
+        }
+        self.update_issue(iid, &serde_json::Value::Object(payload))
+    }
+
+    fn update_issue(&self, iid: u64, payload: &serde_json::Value) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let _: serde_json::Value = self.rest_put(&path, Some(payload))?;
+        Ok(())
+    }
+
+    fn issues_labelled<T: DeserializeOwned>(&self, state: &str, label: &str) -> Result<Vec<T>> {
+        self.issues_matching(state, &label_query(label))
+    }
+
+    /// Lists issues in `state` that match `query`, a query string without `state` or paging.
+    fn issues_matching<T: DeserializeOwned>(&self, state: &str, query: &str) -> Result<Vec<T>> {
+        let project = self.encoded_project();
+        self.rest_get(&format!("/projects/{project}/issues?state={state}&{query}&per_page=100"))
+    }
+
+    fn upsert_feedback_note(&self, iid: u64, body: &str) -> Result<()> {
+        let project = self.encoded_project();
+        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
+        let existing: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        let found_id = existing.into_iter().rev().find(|n| n.body.contains(FEEDBACK_MARKER)).map(|n| n.id);
+        let Some(note_id) = found_id else {
+            return self.post_note(iid, body);
+        };
+        let patch_path = format!("/projects/{project}/issues/{iid}/notes/{note_id}");
+        let _: serde_json::Value = self.rest_put(&patch_path, Some(&serde_json::json!({ "body": body })))?;
+        Ok(())
+    }
+
+    fn post_note(&self, iid: u64, body: &str) -> Result<()> {
+        let path = format!("/projects/{}/issues/{iid}/notes", self.encoded_project());
+        let _: serde_json::Value = self.rest_post(&path, &serde_json::json!({ "body": body }))?;
+        Ok(())
+    }
+
+    fn issue_label_events(&self, iid: u64) -> Result<Vec<GitLabLabelEvent>> {
+        let path = format!("/projects/{}/issues/{iid}/resource_label_events?per_page=100", self.encoded_project());
+        self.rest_get(&path)
+    }
+
+    fn list_open_blockers(&self, iid: u64) -> Result<Vec<String>> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/issues/{iid}/links");
+        let url = format!("{}{path}", self.api_base_url);
+        let mut response =
+            self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        let status = response.status().as_u16();
+        if status == 403 || status == 404 {
+            return Ok(Vec::new());
+        }
+        if !(200..300).contains(&status) {
+            let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+            return Err(Error::Tracker(format!("GET {path} failed with HTTP {status}: {text}")));
+        }
+        let links: Vec<GitLabIssueLink> = response
+            .body_mut()
+            .read_json()
+            .map_err(|err| Error::Tracker(format!("invalid JSON on GET {path}: {err}")))?;
+        Ok(links
+            .into_iter()
+            .filter(|l| l.link_type == "is_blocked_by" && l.state.eq_ignore_ascii_case("opened"))
+            .map(|l| format!("#{}", l.iid))
+            .collect())
+    }
+
+    fn apply_headers<B>(&self, builder: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        builder
+            .header("PRIVATE-TOKEN", &self.token)
+            .header("Accept", "application/json")
+            .header("User-Agent", "egregore")
+    }
+
+    /// Lists merge requests whose source is `branch`, newest first.
+    fn merge_requests_for_branch<T: DeserializeOwned>(&self, branch: &str) -> Result<Vec<T>> {
+        let project = self.encoded_project();
+        let enc_branch = crate::http::encode_path_segment(branch);
+        self.rest_get(&format!("/projects/{project}/merge_requests?source_branch={enc_branch}&state=all&per_page=20"))
+    }
+
+    fn rest_get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let url = format!("{}{path}", self.api_base_url);
+        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        read_json_response("GET", path, response)
+    }
+
+    fn rest_post<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: &B) -> Result<T> {
+        let url = format!("{}{path}", self.api_base_url);
+        let response =
+            self.apply_headers(self.agent.post(&url)).send_json(body).map_err(|err| Error::Http(err.to_string()))?;
+        read_json_response("POST", path, response)
+    }
+
+    fn put_request(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        self.apply_headers(self.agent.put(&format!("{}{path}", self.api_base_url)))
+    }
+
+    fn rest_put<T: DeserializeOwned, B: Serialize>(&self, path: &str, body: Option<&B>) -> Result<T> {
+        let url = format!("{}{path}", self.api_base_url);
+        let req = self.apply_headers(self.agent.put(&url));
+        let response = match body {
+            Some(payload) => req.send_json(payload),
+            None => req.send_empty(),
+        }
+        .map_err(|err| Error::Http(err.to_string()))?;
+        read_json_response("PUT", path, response)
+    }
+}
+
+fn read_json_response<T: DeserializeOwned>(
+    method: &str,
+    path: &str,
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<T> {
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
+        return Err(Error::Forge(format!("{method} {path} failed with HTTP {status}: {text}")));
+    }
+    response.body_mut().read_json().map_err(|err| Error::Forge(format!("invalid JSON on {method} {path}: {err}")))
+}
+
+impl GitLabAdapter {
+    fn head_ci(&self, sha: &str) -> Result<HeadCi> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/pipelines?sha={sha}&per_page=20");
+        let pipelines: Vec<GitLabPipeline> = self.rest_get(&path)?;
+        let has_newer_run = pipelines.iter().any(|p| matches!(p.status.as_str(), "running" | "pending" | "created"));
+        let Some(latest) =
+            pipelines.into_iter().find(|p| matches!(p.status.as_str(), "success" | "failed" | "canceled"))
+        else {
+            return Ok(HeadCi::Unfinished);
+        };
+        match latest.status.as_str() {
+            "success" => Ok(HeadCi::Passed),
+            "failed" | "canceled" => {
+                let ts = latest.updated_at.as_deref().unwrap_or(&latest.created_at);
+                let failed_at_epoch_secs =
+                    crate::http::forge_epoch_secs(&format_args!("pipeline {}", latest.web_url), ts)?;
+                Ok(HeadCi::Failed(CiFailure {
+                    workflow_name: "CI".to_owned(),
+                    run_url: latest.web_url,
+                    failed_at_epoch_secs,
+                    has_newer_run,
+                }))
+            }
+            other => Ok(HeadCi::Other(other.to_owned())),
+        }
+    }
+
+    fn review_triage_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {
+        Ok(self.latest_status(sha, REVIEW_TRIAGE)?.map(|status| StatusVerdict {
+            state: status.status,
+            description: status.description.unwrap_or_default(),
+            creator: None,
+        }))
+    }
+
+    /// Returns the most recent status named `context` on commit `sha`, if any.
+    fn latest_status(&self, sha: &str, context: &str) -> Result<Option<GitLabCommitStatus>> {
+        let path = format!(
+            "/projects/{}/repository/commits/{sha}/statuses?name={}",
+            self.encoded_project(),
+            crate::http::encode_path_segment(context)
+        );
+        // GitLab sorts statuses oldest first, so the last match is the latest.
+        let statuses: Vec<GitLabCommitStatus> = self.rest_get(&path)?;
+        Ok(statuses.into_iter().rfind(|status| status.name == context))
+    }
+
+    /// Returns whether a resolvable thread on merge request `iid` is unresolved.
+    fn has_unresolved_threads(&self, iid: u64) -> Result<bool> {
+        let path = format!("/projects/{}/merge_requests/{iid}/discussions", self.encoded_project());
+        let threads: Vec<GitLabThread> = self.rest_pages(&path)?;
+        Ok(threads.iter().flat_map(|thread| &thread.notes).any(|note| note.resolvable && note.resolved != Some(true)))
+    }
+
+    /// Lists the notes created at or after `since` on `noteable`, each paired with its author's user ID. System notes,
+    /// which GitLab writes for events such as a label change, are left out.
+    fn discussion_notes(&self, since: u64, noteable: Noteable) -> Result<Vec<(u64, ForgeComment)>> {
+        let project = self.encoded_project();
+        let discussions: Vec<GitLabDiscussion> =
+            self.rest_pages(&format!("/projects/{project}/{}/discussions", noteable.path()))?;
+        let web_page = format!("{}/{}/-/{}", self.web_base_url(), self.repo, noteable.path());
+        let mut notes = Vec::new();
+        for discussion in discussions {
+            let thread_kind = discussion.kind();
+            for note in discussion.notes.into_iter().filter(|note| !note.system) {
+                let created_at_epoch_secs =
+                    crate::http::forge_epoch_secs(&format_args!("note {} on {web_page}", note.id), &note.created_at)?;
+                if created_at_epoch_secs < since {
+                    continue;
+                }
+                let kind = if note.kind.as_deref() == Some("DiffNote") { CommentKind::Inline } else { thread_kind };
+                let comment = ForgeComment {
+                    id: note.id,
+                    kind,
+                    target: noteable.target(),
+                    author: note.author.username,
+                    author_can_write: false,
+                    body: note.body,
+                    url: format!("{web_page}#note_{}", note.id),
+                    created_at_epoch_secs,
+                    location: note.position.and_then(GitLabPosition::into_location),
+                };
+                notes.push((note.author.id, comment));
+            }
+        }
+        Ok(notes)
+    }
+
+    /// Returns whether user `user_id` is a member of the project, directly or through a group, at Developer or higher.
+    fn can_write(&self, user_id: u64) -> Result<bool> {
+        let path = format!("/projects/{}/members/all/{user_id}", self.encoded_project());
+        let url = format!("{}{path}", self.api_base_url);
+        let response = self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
+        if response.status().as_u16() == 404 {
+            return Ok(false);
+        }
+        let member: GitLabMember = read_json_response("GET", &path, response)?;
+        Ok(member.access_level >= DEVELOPER_ACCESS)
+    }
+
+    /// Reads every page of a REST list.
+    fn rest_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
+        crate::http::read_all_pages(|page| {
+            self.rest_get(&format!("{path}?per_page={}&page={page}", crate::http::PAGE_SIZE))
+        })
+    }
+
+    /// Returns the web address GitLab serves its pages from: the API base without `/api/v4`.
+    fn web_base_url(&self) -> &str {
+        self.api_base_url.strip_suffix("/api/v4").unwrap_or(&self.api_base_url)
+    }
+}

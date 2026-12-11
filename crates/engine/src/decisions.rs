@@ -10,7 +10,7 @@ use egregore_domain::ports::{
     HarnessLauncher, IssueId, LedgerStore, NewDecision, Notifier, RepoId, RequestedFile,
 };
 
-use crate::digest::epoch_secs_to_iso;
+use crate::time::epoch_secs_to_iso;
 
 /// Input to [`ask_decision`], recorded when an agent hits an open decision during implementation or repair, or needs
 /// approval to change files.
@@ -95,7 +95,7 @@ pub struct AnswerOutcome {
 /// fails.
 pub fn ask_decision(ledger: &dyn LedgerStore, req: &AskRequest<'_>) -> Result<u64> {
     let terminal = req.terminal.map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| {
-        Error::Validation("egregore ask must run inside an hc terminal (HC_TERMINAL_ID is not set)".to_owned())
+        Error::Validation("egregore decision ask must run inside an hc terminal (HC_TERMINAL_ID is not set)".to_owned())
     })?;
     let new = if req.files.is_empty() { new_decision(req, terminal)? } else { new_approval(req, terminal)? };
     ledger.record_decision(&new)
@@ -107,7 +107,7 @@ fn new_decision(req: &AskRequest<'_>, terminal: &str) -> Result<NewDecision> {
         return Err(Error::Validation("--question must not be empty".to_owned()));
     }
     if req.options.len() < 2 {
-        return Err(Error::Validation("egregore ask requires at least two --option values".to_owned()));
+        return Err(Error::Validation("egregore decision ask requires at least two --option values".to_owned()));
     }
     let options: Vec<String> = req
         .options

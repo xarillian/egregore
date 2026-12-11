@@ -2,17 +2,17 @@ mod support;
 
 use std::time::Duration;
 
-use egregore_adapters::daemon_log::DaemonLogWriter;
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::gitlab::GitLabAdapter;
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::worktree::LocalWorktreeManager;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::ports::{HeldMessage, LedgerStore, ProjectMirrorState, RepoId, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle};
 use egregore_engine::status::collect_status;
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::gitlab::GitLabAdapter;
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::daemon_log::DaemonLogWriter;
+use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::worktree::LocalWorktreeManager;
 use support::pickup_fakes::{self, FakeIssue};
 use support::{ClassifierSet, MockServer, TempRepo, create_executable_script, write_standard_classifiers};
 
@@ -233,6 +233,7 @@ esac
     assert_eq!(
         status.lines(),
         vec![
+            "Daemon: polling".to_owned(),
             "Harness slots".to_owned(),
             "  claude: 1 of 1 held (t1)".to_owned(),
             "Role slots".to_owned(),
@@ -350,6 +351,7 @@ esac
     assert_eq!(
         status.lines(),
         vec![
+            "Daemon: polling".to_owned(),
             "Harness slots".to_owned(),
             "  claude: 2 of 2 held (t-fix, t-spec)".to_owned(),
             "Role slots".to_owned(),
@@ -515,6 +517,7 @@ esac
     assert_eq!(
         status.lines(),
         vec![
+            "Daemon: polling".to_owned(),
             "Harness slots".to_owned(),
             "  claude: 1 of 1 held (t1)".to_owned(),
             "Role slots".to_owned(),

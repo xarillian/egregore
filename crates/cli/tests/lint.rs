@@ -153,7 +153,7 @@ impl Checkout {
     fn open(&self, body: &str) -> io::Result<Output> {
         self.write("pr.md", body)?;
         isolated::egregore(&self.root)
-            .args(["open", "xarillian/gl-app", "--title", "Add a feature", "--head", "egregore/9-feature"])
+            .args(["pr", "open", "xarillian/gl-app", "--title", "Add a feature", "--head", "egregore/9-feature"])
             .arg("--body-file")
             .arg(self.root.join("pr.md"))
             .arg("--repo-path")

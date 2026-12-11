@@ -4,8 +4,6 @@ mod support;
 
 use std::io;
 
-use egregore_adapters::git::{LocalGit, LocalRuleRunner};
-use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{ClassificationRequest, ClassificationResponse, ClassifierBackend, IssueTracker, RepoId};
@@ -13,6 +11,8 @@ use egregore_domain::triage::review_rules::CheckConclusion;
 use egregore_engine::triage::review::{
     ReviewVerdict, TrackerConnector, WorkingTreeDeps, WorkingTreeReview, review_working_tree,
 };
+use egregore_forge::github::GitHubAdapter;
+use egregore_runtime::git::{LocalGit, LocalRuleRunner};
 use support::{COMMENTS_LINT, ClassifierSet, FixedModel, MockServer, TempRepo, write_standard_classifiers};
 
 const BRANCH: &str = "egregore/12-update-ok";

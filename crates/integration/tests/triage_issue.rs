@@ -3,16 +3,16 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::gitlab::GitLabAdapter;
-use egregore_adapters::harness::HarnessClassifierAdapter;
-use egregore_adapters::jev::JevAdapter;
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
+use egregore_classify::harness_vote::HarnessClassifierAdapter;
+use egregore_classify::jev::JevAdapter;
 use egregore_domain::config::LinearStates;
 use egregore_domain::error::Error;
 use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::gitlab::GitLabAdapter;
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_ledger::SqliteLedger;
 use support::{
     ClassifierSet, MockServer, RecordedRequest, TempRepo, create_executable_script, github_status_moves,
     github_status_reply, write_standard_classifiers,

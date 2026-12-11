@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::daemon::effect::{EffectKey, SPEC_REVIEW_REQUEST};
 use egregore_domain::ports::LedgerStore as _;
+use egregore_ledger::SqliteLedger;
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn Error>>;

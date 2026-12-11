@@ -21,11 +21,11 @@ async function json(args) {
 }
 
 export async function pendingDecisions() {
-  return json(["decisions", "--format", "json"]);
+  return json(["decision", "list", "--format", "json"]);
 }
 
 export async function answeredDecisions(find) {
-  return json(["decisions", "history", "--format", "json", ...(find ? ["--find", find] : [])]);
+  return json(["decision", "history", "--format", "json", ...(find ? ["--find", find] : [])]);
 }
 
 export async function pendingSpecs() {
@@ -33,9 +33,9 @@ export async function pendingSpecs() {
 }
 
 export function answer(id, text) {
-  return egregore(["answer", String(id), "--", text]);
+  return egregore(["decision", "answer", String(id), "--", text]);
 }
 
 export function judge(id, approve, note) {
-  return egregore(["answer", String(id), "--verdict", approve ? "approve" : "refuse", ...(note ? ["--", note] : [])]);
+  return egregore(["decision", "answer", String(id), "--verdict", approve ? "approve" : "refuse", ...(note ? ["--", note] : [])]);
 }

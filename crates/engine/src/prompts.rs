@@ -225,7 +225,7 @@ mod tests {
     fn named_dispatch_sections_render_without_unfilled_placeholders() {
         let decisions = render_decisions_section("42");
         assert!(decisions.starts_with("## Decisions"), "{decisions}");
-        assert!(decisions.contains("egregore ask 42"), "{decisions}");
+        assert!(decisions.contains("egregore decision ask 42"), "{decisions}");
         assert!(!decisions.contains("{{"), "{decisions}");
 
         let spec = render_spec_section(Path::new("docs/specs/spec.md"), "1. Step one.");

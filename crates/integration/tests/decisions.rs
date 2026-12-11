@@ -3,10 +3,10 @@ mod support;
 use std::fs;
 use std::time::Duration;
 
-use egregore_adapters::herdr::HerdrAdapter;
-use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::ports::{DecisionFilter, DecisionLinks, DeliveryStatus, IssueId, LedgerStore, RepoId};
 use egregore_engine::decisions::{AskRequest, Reply, answer_decision, ask_decision};
+use egregore_ledger::SqliteLedger;
+use egregore_runtime::herdr::HerdrAdapter;
 use support::{TempRepo, create_executable_script};
 
 #[test]

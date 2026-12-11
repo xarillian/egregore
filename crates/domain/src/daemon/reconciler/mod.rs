@@ -1,0 +1,65 @@
+//! Pure policy reconcilers transforming [`WorldView`] into idempotent [`Intent`] values.
+
+mod ci_repair;
+mod claim_release;
+mod dispatch;
+mod issue_return;
+mod spec_handover;
+mod stacked_prs;
+mod stage_guard;
+mod worktree_cleanup;
+
+#[cfg(test)]
+mod tests;
+
+pub use ci_repair::CiRepair;
+pub use claim_release::ClaimRelease;
+pub use dispatch::{Dispatch, forecast_dispatch};
+pub use issue_return::IssueReturn;
+pub use spec_handover::SpecHandover;
+pub use stacked_prs::StackedPullRequests;
+pub use stage_guard::StageGuard;
+pub use worktree_cleanup::WorktreeCleanup;
+
+use crate::daemon::comment_handover::CommentHandover;
+use crate::daemon::conflict_handover::ConflictHandover;
+use crate::daemon::effect::Intent;
+use crate::daemon::issue_triage::IssueTriage;
+use crate::daemon::merge_queue::MergeQueue;
+use crate::daemon::stall::StallWatch;
+use crate::daemon::world::WorldView;
+
+/// Pure policy component deciding which effects a pass should apply given the current [`WorldView`].
+pub trait Reconciler {
+    /// Returns the name used in daemon logs when reporting a failure from this reconciler.
+    fn name(&self) -> &'static str;
+
+    /// Returns the ordered intents called for by `world`, without mutating state or performing I/O.
+    fn reconcile(&self, world: &WorldView<'_>) -> Vec<Intent>;
+}
+
+/// Default daemon reconcilers in execution order, which is also the order free harness slots go in: after verdict
+/// handover (run before any reconciler), stall nudges to resting agents come first, then agents with work on an open
+/// pull request (stacked pull request messages, branch-update notices, CI repair, conflict handover, comment handover),
+/// then spec handovers, then new issues in queue order. Release, cleanup, and stopping stalled agents run first to free
+/// labels and slots. The merge queue's merges and branch updates take no slot. Conflict handover follows CI repair, so
+/// an agent whose pull request is both red and conflicting hears of CI first and of the conflict on a later pass.
+/// Comment handover holds back comments on an issue whose spec awaits handover, so they reach the implementing agent
+/// instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a reopened
+/// pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered issues
+/// dispatch would launch, so dispatch claims those that pass in the same pass.
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 13] = [
+    &ClaimRelease,
+    &WorktreeCleanup,
+    &StallWatch,
+    &StackedPullRequests,
+    &IssueReturn,
+    &MergeQueue,
+    &CiRepair,
+    &ConflictHandover,
+    &CommentHandover,
+    &SpecHandover,
+    &StageGuard,
+    &IssueTriage,
+    &Dispatch,
+];

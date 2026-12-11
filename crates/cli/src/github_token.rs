@@ -5,9 +5,9 @@ use std::fmt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 
-use egregore_adapters::github::{GitHubAppTokenProvider, GitHubAuth};
 use egregore_domain::daemon::GitHubAppConfig;
 use egregore_domain::error::{Error, Result};
+use egregore_forge::github::{GitHubAppTokenProvider, GitHubAuth};
 
 /// Names every place egregore looks for a GitHub token, since the fix is the same whichever one came up empty.
 pub(crate) const NO_GITHUB_TOKEN: &str =

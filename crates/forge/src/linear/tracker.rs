@@ -1,0 +1,316 @@
+use egregore_domain::config::TriageOnFail;
+use egregore_domain::daemon::{QueuedIssue, Stage};
+use egregore_domain::error::{Error, Result};
+use egregore_domain::labels::{EgregoreLabel, Priority};
+use egregore_domain::ports::{
+    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
+    IssueTransition, RepoId, SentBackBy, TrackerIssue,
+};
+use egregore_domain::spec::{Collapsible, with_spec};
+use egregore_domain::triage::issue_rules::IssueType;
+
+use super::types::*;
+use super::*;
+
+impl IssueTracker for LinearAdapter {
+    fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+
+        let readiness_state = if raw.state.name == self.states.triage {
+            IssueReadinessState::ReadyForTriage
+        } else {
+            IssueReadinessState::OutsideTriageStage(format!("is in {}, not {}", raw.state.name, self.states.triage))
+        };
+
+        let labels: Vec<String> = raw.labels.nodes.into_iter().map(|l| l.name).collect();
+        let issue_type = if labels.iter().any(|l| l.eq_ignore_ascii_case("Decision")) {
+            Some(IssueType::Decision)
+        } else if labels.iter().any(|l| l.eq_ignore_ascii_case("Research")) {
+            Some(IssueType::Research)
+        } else {
+            None
+        };
+
+        let comments = raw
+            .comments
+            .nodes
+            .into_iter()
+            .map(|c| {
+                let (author, author_kind) = match c.user {
+                    Some(user) => {
+                        let kind =
+                            if user.app == Some(true) { CommentAuthorKind::Bot } else { CommentAuthorKind::Human };
+                        (user.name, kind)
+                    }
+                    None => ("app".to_owned(), CommentAuthorKind::Bot),
+                };
+                IssueComment { author, body: c.body, created_at: c.created_at, author_kind }
+            })
+            .collect();
+
+        let open_blockers = raw
+            .inverse_relations
+            .nodes
+            .into_iter()
+            .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
+            .map(|rel| rel.issue.identifier)
+            .collect();
+
+        Ok(TrackerIssue {
+            id: IssueId::Linear(raw.identifier),
+            title: raw.title,
+            body: raw.description,
+            readiness_state,
+            labels,
+            issue_type,
+            comments,
+            open_blockers,
+        })
+    }
+
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let assignee = self.assignee_on_ready(&raw)?;
+        self.update_issue(&raw, &self.states.ready, assignee.as_deref())?;
+        match note {
+            Some(note) => self.create_comment(&raw, note),
+            None => Ok(()),
+        }
+    }
+
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        if on_fail.moves() {
+            self.move_to_state(&raw, &self.states.not_ready)?;
+        }
+        if !on_fail.comments() {
+            return Ok(());
+        }
+
+        let mut body = if on_fail.moves() {
+            format!("{} moved this issue back to {}. It is not ready for an agent:\n", by.name(), self.states.not_ready)
+        } else {
+            format!("{} left this issue in {}. It is not ready for an agent:\n", by.name(), raw.state.name)
+        };
+        for reason in reasons {
+            body.push_str("\n- ");
+            body.push_str(reason);
+        }
+        body.push_str(&format!("\n\nFix these and move the issue to {} again.", self.states.triage));
+        self.create_comment(&raw, &body)
+    }
+
+    fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
+        let raw = self.fetch_raw_issue(Self::require_identifier(id)?)?;
+        self.create_comment(&raw, body)
+    }
+
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let completed = Self::completed_state(&raw)?;
+        let label = self.team_label_id(&raw, EgregoreLabel::Duplicate.spec())?;
+        self.create_comment(&raw, comment)?;
+        let mut input = serde_json::Map::new();
+        input.insert("stateId".to_owned(), completed.into());
+        // Send `addedLabelIds`, not `labelIds`, which would drop the issue's other labels.
+        input.insert("addedLabelIds".to_owned(), serde_json::json!([label]));
+        self.send_issue_update(&raw, &input, &format!("closing {} as already solved", raw.identifier))
+    }
+
+    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let description = with_spec(raw.description.as_deref().unwrap_or_default(), spec, Collapsible::Linear);
+        let mut input = serde_json::Map::new();
+        input.insert("description".to_owned(), description.into());
+        self.send_issue_update(&raw, &input, &format!("writing the spec into {}", raw.identifier))
+    }
+
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
+        let team_key = self
+            .team_key
+            .as_deref()
+            .ok_or_else(|| Error::Tracker("tracker.team_key is required to list open Linear issues".to_owned()))?;
+        let query = r"
+            query($filter: IssueFilter!) {
+              issues(first: 100, filter: $filter) {
+                nodes {
+                  identifier
+                  title
+                  priority
+                  createdAt
+                  branchName
+                  state { name }
+                  labels { nodes { name } }
+                  inverseRelations { nodes { type issue { identifier state { type } } } }
+                  history(last: 25) {
+                    nodes {
+                      createdAt
+                      fromState { name }
+                      toState { name }
+                      actor { id name displayName email app }
+                      botActor { name type subType }
+                    }
+                  }
+                }
+              }
+            }
+        ";
+        let filter = self.open_issues_filter(team_key)?;
+        let data: OpenLinearIssuesData = self.graphql(query, &serde_json::json!({ "filter": filter }))?;
+        let placeholder_repo = RepoId::parse("linear/workspace")?;
+        Ok(data
+            .issues
+            .nodes
+            .into_iter()
+            .filter_map(|node| {
+                let stage = self.stage_for_state(&node.state.name)?;
+                let (stage_actor, previous_stage) =
+                    self.stage_transition_from_history(&node.state.name, &node.history.nodes);
+                let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
+                let priority = match node.priority {
+                    1 => Priority::P0,
+                    2 => Priority::P1,
+                    3 => Priority::P2,
+                    4 => Priority::P3,
+                    _other => Priority::Unset,
+                };
+                let open_blockers = node
+                    .inverse_relations
+                    .nodes
+                    .into_iter()
+                    .filter(|rel| rel.kind == "blocks" && rel.issue.state.kind != "completed")
+                    .map(|rel| rel.issue.identifier)
+                    .collect();
+                Some(QueuedIssue {
+                    repo: placeholder_repo.clone(),
+                    issue_id: IssueId::Linear(node.identifier),
+                    stage,
+                    title: node.title,
+                    priority,
+                    issue_type: None,
+                    labels,
+                    created_at: node.created_at,
+                    branch_hint: Some(node.branch_name),
+                    open_blockers,
+                    stage_actor,
+                    previous_stage,
+                    label_actors: Vec::new(),
+                })
+            })
+            .collect())
+    }
+
+    fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        self.move_to_state(&raw, &self.states.claimed)?;
+        Ok(IssueTransition::State { to: self.states.claimed.clone() })
+    }
+
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        self.move_to_state(&raw, &self.states.not_ready)?;
+        self.create_comment(&raw, note)
+    }
+
+    fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let target_name = self.state_name_for_stage(stage)?;
+        if raw.team.states.nodes.iter().any(|state| state.name == target_name) {
+            self.move_to_state(&raw, target_name)?;
+            return Ok(IssueTransition::State { to: target_name.to_owned() });
+        }
+        if stage == Stage::Closed {
+            let completed_id = Self::completed_state(&raw)?;
+            let completed_name = raw
+                .team
+                .states
+                .nodes
+                .iter()
+                .find(|s| s.id == completed_id)
+                .map_or_else(|| self.states.closed.clone(), |s| s.name.clone());
+            let mut input = serde_json::Map::new();
+            input.insert("stateId".to_owned(), completed_id.into());
+            self.send_issue_update(&raw, &input, &format!("moving {} to `{completed_name}`", raw.identifier))?;
+            return Ok(IssueTransition::State { to: completed_name });
+        }
+        self.move_to_state(&raw, target_name)?;
+        Ok(IssueTransition::State { to: target_name.to_owned() })
+    }
+
+    fn revert_stage(&self, id: &IssueId, to: Stage, note: &str) -> Result<IssueTransition> {
+        let identifier = Self::require_identifier(id)?;
+        let raw = self.fetch_raw_issue(identifier)?;
+        let target_name = self.state_name_for_stage(to)?;
+        self.move_to_state(&raw, target_name)?;
+        self.create_comment(&raw, note)?;
+        Ok(IssueTransition::State { to: target_name.to_owned() })
+    }
+
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
+        // Linear issues track stages via workflow state, which closing the issue replaces.
+        Ok(Vec::new())
+    }
+
+    fn release_issue(&self, id: &IssueId, _labels: &[String]) -> Result<()> {
+        Err(Error::Tracker(format!("Linear issue {id} has no stage labels to release")))
+    }
+
+    fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
+        let team_key = self
+            .team_key
+            .as_deref()
+            .ok_or_else(|| Error::Tracker("tracker.team_key is required to create Linear issues".to_owned()))?;
+        let team_query = r"
+            query($key: String!) {
+              teams(filter: {key: {eq: $key}}) { nodes { id } }
+            }
+        ";
+        let team_data: TeamLookupData = self.graphql(team_query, &serde_json::json!({ "key": team_key }))?;
+        let team_id = team_data
+            .teams
+            .nodes
+            .into_iter()
+            .next()
+            .map(|t| t.id)
+            .ok_or_else(|| Error::Tracker(format!("Linear team `{team_key}` was not found")))?;
+
+        let project_id = self.project.as_deref().map(|name| self.project_id(name)).transpose()?;
+        // Linear's 0 means no priority.
+        let priority = pickup::linear_priority(draft.priority).unwrap_or(0);
+        let mutation = r"
+            mutation($teamId: String!, $title: String!, $description: String!, $priority: Int!, $projectId: String) {
+              issueCreate(input: {teamId: $teamId, title: $title, description: $description, priority: $priority, projectId: $projectId}) {
+                success
+                issue { identifier }
+              }
+            }
+        ";
+        let data: IssueCreateData = self.graphql(
+            mutation,
+            &serde_json::json!({
+                "teamId": team_id,
+                "title": draft.title,
+                "description": draft.body,
+                "priority": priority,
+                "projectId": project_id,
+            }),
+        )?;
+        if !data.issue_create.success {
+            return Err(Error::Tracker("Linear refused creating issue".to_owned()));
+        }
+        let ident = data
+            .issue_create
+            .issue
+            .map(|i| i.identifier)
+            .ok_or_else(|| Error::Tracker("Linear issueCreate returned no identifier".to_owned()))?;
+        Ok(IssueId::Linear(ident))
+    }
+}

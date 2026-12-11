@@ -2,14 +2,14 @@
 
 mod support;
 
-use egregore_adapters::github::GitHubAdapter;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::LinearStates;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::Result as DomainResult;
 use egregore_domain::ports::DaemonLog;
 use egregore_domain::ports::{IssueId, RepoId};
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage, run_logged_issue_triage};
+use egregore_forge::github::GitHubAdapter;
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
 use std::sync::Mutex;
 use support::{MockServer, RecordedRequest, TempRepo, github_status_moves, github_status_reply};
 

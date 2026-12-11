@@ -1,0 +1,756 @@
+//! Code forge port and pull request, CI, commit status, ruleset, and comment types.
+
+use std::fmt;
+
+use serde::Deserialize;
+
+use crate::config::{ForgeKind, MergeMethod};
+use crate::error::Result;
+use crate::fingerprint::Fingerprint;
+use crate::labels::LabelSpec;
+use crate::triage::review_rules::{CheckConclusion, SignOff};
+
+use super::{AuthenticatedActor, RepoId};
+
+/// The login GitHub gives review triage, which posts its status with a workflow's `GITHUB_TOKEN`.
+const REVIEW_TRIAGE_LOGIN: &str = "github-actions[bot]";
+
+/// Draft payload for creating a new pull request through [`CodeForge::create_pull_request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestDraft {
+    pub title: String,
+    pub body: String,
+    pub head_branch: String,
+    pub base_branch: String,
+}
+
+/// Pull request reference returned by [`CodeForge::create_pull_request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedPullRequest {
+    pub number: u64,
+    pub url: String,
+}
+
+/// Aggregate PR state for a worktree branch, used during worktree cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestBranchState {
+    Open,
+    Merged,
+    Closed,
+    None,
+}
+
+/// Newest pull request whose head is a branch, preferring an open one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchPullRequest {
+    pub number: u64,
+    pub base_ref: String,
+    pub state: BranchPullRequestState,
+}
+
+/// Whether a [`BranchPullRequest`] is open, merged, or closed without merging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchPullRequestState {
+    Open,
+    Merged { merge_commit_sha: String },
+    Closed,
+}
+
+/// Pull request the ledger recorded as stacked on another pull request's head branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackedBase {
+    pub pr_number: u64,
+    pub base_ref: String,
+}
+
+/// Pull request metadata retrieved from a [`CodeForge`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    pub node_id: String,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub base_sha: String,
+    pub author: String,
+    pub origin: PullRequestOrigin,
+    pub labels: Vec<String>,
+    pub auto_merge_enabled: bool,
+}
+
+/// Where a pull request's head branch lives.
+///
+/// Only a fork pull request needs the maintainer's `egregore:review` label, since only the maintainer and the agent
+/// identity can push branches to the base repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestOrigin {
+    /// The head branch lives in the base repository.
+    SameRepository,
+    /// The head branch lives in a fork, or in a fork that was deleted.
+    Fork,
+}
+
+/// Pull request review entry used for maintainer sign-off detection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrReview {
+    pub author: String,
+    pub state: String,
+    pub commit_id: String,
+}
+
+/// Issue/PR timeline event used to check who added a label and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueEvent {
+    pub event: String,
+    pub label: Option<String>,
+    pub actor: Option<String>,
+    pub created_at: String,
+}
+
+/// Latest CI workflow run for a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiRun {
+    pub conclusion: Option<String>,
+    pub created_at: String,
+}
+
+/// Label currently configured on a code forge repository.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RemoteLabel {
+    pub name: String,
+    pub color: String,
+    pub description: Option<String>,
+}
+
+/// Payload for publishing a commit status on a pull request head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStatusRequest {
+    pub context: String,
+    pub sha: String,
+    pub conclusion: CheckConclusion,
+    /// Where the status links for details, or empty when it links nowhere.
+    pub target_url: String,
+    pub description: String,
+}
+
+/// A status check a branch ruleset requires before a pull request merges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredCheck {
+    pub context: String,
+    /// Whether only the forge's own CI can satisfy the check, so a status anyone else posts under the same context
+    /// does not.
+    pub ci_only: bool,
+}
+
+/// Who a branch ruleset lets merge past its rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bypasser {
+    RepositoryAdmin,
+    /// Any other actor, named as the forge names it, such as `Team 42`.
+    Other(String),
+}
+
+/// A repository's branch ruleset, reduced to the parts that block a merge on a status check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchRuleset {
+    pub id: u64,
+    pub name: String,
+    pub required_checks: Vec<RequiredCheck>,
+    pub bypassers: Vec<Bypasser>,
+}
+
+/// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrCiStatus {
+    pub pr_number: u64,
+    pub title: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub workflow_name: String,
+    pub run_url: String,
+    pub failed_at_epoch_secs: u64,
+    pub has_newer_run: bool,
+    /// The fingerprint of the factory work the pull request belongs to.
+    pub fingerprint: Fingerprint,
+}
+
+/// Latest completed CI state for an open pull request's head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadCi {
+    Unfinished,
+    Passed,
+    Failed(CiFailure),
+    Other(String),
+}
+
+impl HeadCi {
+    /// Returns the state in words: `unfinished`, `passed`, `failed in <run url>`, or the run's own conclusion.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Unfinished => "unfinished".to_owned(),
+            Self::Passed => "passed".to_owned(),
+            Self::Failed(failure) => format!("failed in {}", failure.run_url),
+            Self::Other(conclusion) => conclusion.clone(),
+        }
+    }
+
+    /// Returns the state a [`Self::summary_key`] names, leaving out a failed run's URL.
+    #[must_use]
+    pub fn describe_key(key: &str) -> &str {
+        match key.split_once(':') {
+            Some(("other", conclusion)) => conclusion,
+            Some((kind, _)) => kind,
+            None => key,
+        }
+    }
+
+    /// Returns a stable string key identifying the CI state across passes.
+    #[must_use]
+    pub fn summary_key(&self) -> String {
+        match self {
+            Self::Unfinished => "unfinished".to_owned(),
+            Self::Passed => "passed".to_owned(),
+            Self::Failed(failure) => format!("failed:{}", failure.run_url),
+            Self::Other(conclusion) => format!("other:{conclusion}"),
+        }
+    }
+}
+
+/// Failed non-triage CI run on a pull request's head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFailure {
+    pub workflow_name: String,
+    pub run_url: String,
+    pub failed_at_epoch_secs: u64,
+    pub has_newer_run: bool,
+}
+
+/// Commit status posted for `Review triage` on a pull request's head commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusVerdict {
+    /// The forge's own word for the state, such as `success` or `failure`.
+    pub state: String,
+    pub description: String,
+    /// Login of whoever created the status, as REST names it (`github-actions[bot]` for GitHub Actions).
+    pub creator: Option<String>,
+}
+
+impl StatusVerdict {
+    /// Returns whether the verdict lets the pull request merge.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.state == "success"
+    }
+
+    /// Returns whether the `Review triage` status was created by a trusted CI actor for `forge`.
+    ///
+    /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.
+    #[must_use]
+    pub fn is_trusted_review_triage(&self, forge: ForgeKind) -> bool {
+        match forge {
+            ForgeKind::GitHub => self.creator.as_deref() == Some(REVIEW_TRIAGE_LOGIN),
+            ForgeKind::GitLab => true,
+        }
+    }
+
+    /// Returns whether this passing status came from a maintainer pull request approval.
+    #[must_use]
+    pub fn is_maintainer_approval(&self) -> bool {
+        self.passed() && self.description == SignOff::ApprovedByMaintainer.verdict()
+    }
+
+    /// Returns the state followed by the description, such as `success: Approved by the maintainer`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        if self.description.is_empty() { self.state.clone() } else { format!("{}: {}", self.state, self.description) }
+    }
+}
+
+/// Commit status read back from the forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStatus {
+    pub verdict: StatusVerdict,
+    /// Where the status links for details, or empty when it links nowhere.
+    pub target_url: String,
+    /// When the forge recorded this status.
+    pub created_at_epoch_secs: u64,
+}
+
+/// Open pull or merge request observed by a pass's pull request mirror.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub labels: Vec<String>,
+    pub ci: HeadCi,
+    pub review_triage: Option<StatusVerdict>,
+    /// Description, empty when the pull request has none.
+    pub body: String,
+    pub label_actors: Vec<LabelActor>,
+    pub mergeable: Mergeability,
+    /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
+    /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
+    pub unresolved_threads: bool,
+}
+
+/// Whether a label was applied to or taken off an issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelChangeKind {
+    Added,
+    Removed,
+}
+
+/// Who last applied, or last removed, one label, and when, as the forge reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelActor {
+    pub label: String,
+    pub change: LabelChangeKind,
+    /// Login as GitHub's REST API writes it (`github-actions[bot]` for a bot).
+    pub actor: String,
+    /// When the change happened.
+    pub at_epoch_secs: u64,
+}
+
+/// Whether the forge can merge a pull request into its base without conflicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeability {
+    Clean,
+    Conflicting,
+    /// The forge would refuse the merge for a reason the maintainer settles, such as a draft or a missing approval.
+    Blocked,
+    /// The forge has not finished computing it, as GitHub often reports on the first read after a push.
+    Unknown,
+}
+
+/// Outcome of a forge write that names the head SHA it expects, so it applies only to the branch the daemon saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadGuarded {
+    Applied,
+    /// The branch moved after the daemon read it, and the forge refused the write.
+    HeadMoved,
+}
+
+/// Pull request head the daemon asked the forge to bring the default branch into, recorded so its agent hears of the
+/// update once the new head shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchUpdate {
+    pub pr_number: u64,
+    pub old_head_sha: String,
+    /// Default branch tip the update brought in.
+    pub default_tip_sha: String,
+    pub updated_at: u64,
+    /// Whether `old_head_sha` was signed off by maintainer approval, which the new head invalidates.
+    pub was_approved: bool,
+}
+
+/// Pull or merge request closed or merged since the previous mirror cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedPullRequest {
+    pub number: u64,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub labels: Vec<String>,
+    pub merged: bool,
+    pub closed_at_epoch_secs: u64,
+    /// Description, empty when the pull request has none.
+    pub body: String,
+}
+
+/// Compact summary of one open pull request stored across passes to detect transitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedPr {
+    pub number: u64,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub ci_key: String,
+    pub review_triage: Option<StatusVerdict>,
+}
+
+/// Run of the Egregore workflow that finished as failed, as the forge lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTriageRun {
+    pub id: u64,
+    pub url: String,
+    pub head_sha: String,
+    /// Event that started the run, such as `workflow_run` or `pull_request_review`.
+    pub event: String,
+    /// Run title.
+    pub display_title: String,
+    /// Pull requests the forge links to the run. GitHub links them only to `pull_request_review` runs.
+    pub pull_requests: Vec<u64>,
+    /// When the forge created the run. A re-run attempt keeps the original creation time.
+    pub created_at_epoch_secs: u64,
+}
+
+impl FailedTriageRun {
+    /// Returns whether the run carried review triage. Workflows generated before the daemon triaged issues itself also
+    /// ran issue triage, on `issues` events.
+    #[must_use]
+    pub fn is_review_run(&self) -> bool {
+        self.event != "issues"
+    }
+}
+
+/// Kind of forge comment. GitHub numbers each kind in its own ID space, so a comment's kind is part of its identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CommentKind {
+    /// A conversation comment on a pull request or issue, or a single GitLab note.
+    Comment,
+    /// The body of a pull request review.
+    Review,
+    /// An inline review comment or reply on a line of the diff.
+    Inline,
+    /// A threaded GitLab note that sits on no line of the diff.
+    Discussion,
+}
+
+impl CommentKind {
+    /// Returns the name the ledger keys a handed-over comment by.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Review => "review",
+            Self::Inline => "inline",
+            Self::Discussion => "discussion",
+        }
+    }
+
+    /// Returns the words an agent reads for this kind of comment.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Review => "review",
+            Self::Inline => "inline review comment",
+            Self::Discussion => "discussion note",
+        }
+    }
+}
+
+/// Pull request or issue a comment was left on, by number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CommentTarget {
+    PullRequest(u64),
+    Issue(u64),
+}
+
+impl fmt::Display for CommentTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PullRequest(number) => write!(f, "pull request #{number}"),
+            Self::Issue(number) => write!(f, "issue #{number}"),
+        }
+    }
+}
+
+/// File, and line when the forge reports one, that an inline review comment sits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeLocation {
+    pub path: String,
+    pub line: Option<u64>,
+}
+
+/// Comment on a pull request or issue, with its author's write access already resolved by the forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeComment {
+    pub id: u64,
+    pub kind: CommentKind,
+    pub target: CommentTarget,
+    pub author: String,
+    /// Whether the author may write to the repository: a GitHub collaborator with `write` or higher, or a GitLab member
+    /// at Developer or higher.
+    pub author_can_write: bool,
+    pub body: String,
+    pub url: String,
+    pub created_at_epoch_secs: u64,
+    pub location: Option<CodeLocation>,
+}
+
+/// Pull requests and issues whose comments the daemon reads, by number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchedTargets {
+    pub pull_requests: Vec<u64>,
+    pub issues: Vec<u64>,
+}
+
+impl WatchedTargets {
+    /// Returns whether no pull request or issue is watched.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.pull_requests.is_empty() && self.issues.is_empty()
+    }
+}
+
+/// Code forge port for pull requests and their merges, CI runs, commit statuses, branch rulesets, auto-merge, and labels.
+pub trait CodeForge: Sync {
+    /// Returns the `owner/repo` target of this forge adapter.
+    fn repo_id(&self) -> &RepoId;
+
+    /// Returns the identity of the credentials this forge adapter authenticates with.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn authenticated_actor(&self) -> Result<AuthenticatedActor>;
+
+    /// Posts a conversation comment on pull request `number`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn comment_on_pull_request(&self, number: u64, body: &str) -> Result<()>;
+
+    /// Fetches pull request `number`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn get_pull_request(&self, number: u64) -> Result<PullRequest>;
+
+    /// Finds the open pull request whose head commit matches `sha`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>>;
+
+    /// Lists reviews on pull request `number`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>>;
+
+    /// Lists timeline label events on pull request `number`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn list_issue_events(&self, number: u64) -> Result<Vec<IssueEvent>>;
+
+    /// Fetches the latest `CI` workflow run for `sha`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn latest_ci_run(&self, sha: &str) -> Result<Option<CiRun>>;
+
+    /// Returns the URL of the latest completed CI run on `branch` when it failed, or `None` when it passed or no CI
+    /// workflow exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn default_branch_failure(&self, branch: &str) -> Result<Option<String>>;
+
+    /// Lists the Egregore workflow runs that finished as failed, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>>;
+
+    /// Returns the first `Error:` line of run `run_id`'s failed job log, or `None` when the forge holds no such log or
+    /// the log has no error line.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn first_error_line(&self, run_id: u64) -> Result<Option<String>>;
+
+    /// Returns the state of pull requests for `branch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState>;
+
+    /// Returns the open pull request whose head is `branch`, or else the newest one, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure, or [`crate::error::Error::Forge`] when a merged pull request carries
+    /// no commit SHA.
+    fn pull_request_for_branch(&self, branch: &str) -> Result<Option<BranchPullRequest>>;
+
+    /// Returns the SHA of the commit at the tip of `branch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn branch_head_sha(&self, branch: &str) -> Result<String>;
+
+    /// Returns whether `ancestor` is `descendant` or one of its ancestors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn contains_commit(&self, descendant: &str, ancestor: &str) -> Result<bool>;
+
+    /// Merges pull request `number` by `method` while its head is still `head_sha`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] when the forge refuses the merge for any reason but a moved head.
+    fn merge_pull_request(&self, number: u64, head_sha: &str, method: MergeMethod) -> Result<HeadGuarded>;
+
+    /// Asks the forge to bring the base branch into pull request `number`'s branch, which it does asynchronously.
+    /// GitHub merges the base in while the head is still `expected_head_sha`. GitLab rebases the branch and takes no
+    /// expected SHA.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] when the forge refuses the update for any reason but a moved head.
+    fn update_pull_request_branch(&self, number: u64, expected_head_sha: &str) -> Result<HeadGuarded>;
+
+    /// Changes the base branch of pull request `number` to `base`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn change_pull_request_base(&self, number: u64, base: &str) -> Result<()>;
+
+    /// Lists open pull/merge requests with head CI, `Review triage` verdict, and labels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn list_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>>;
+
+    /// Lists every comment created at or after `since` (Unix epoch seconds) on the `watched` pull requests and issues,
+    /// with each author's write access already resolved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn list_comments_since(&self, since: u64, watched: &WatchedTargets) -> Result<Vec<ForgeComment>>;
+
+    /// Lists pull/merge requests closed or merged at or after `since` (Unix epoch seconds).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn list_closed_pull_requests(&self, since: u64) -> Result<Vec<ClosedPullRequest>>;
+
+    /// Reads the latest commit status named `context` on commit `sha`, or `None` when the commit has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn commit_status(&self, sha: &str, context: &str) -> Result<Option<CommitStatus>>;
+
+    /// Opens a pull request and returns its number and URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn create_pull_request(&self, draft: &PullRequestDraft) -> Result<CreatedPullRequest>;
+
+    /// Publishes a commit status.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn create_commit_status(&self, request: &CommitStatusRequest) -> Result<()>;
+
+    /// Lists the repository's own active rulesets that apply to `branch`, leaving out rulesets it inherits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] when the forge cannot be read or does not support rulesets.
+    fn branch_rulesets(&self, branch: &str) -> Result<Vec<BranchRuleset>>;
+
+    /// Makes ruleset `ruleset_id` require `check`, replacing any check with the same context, and lets the repository
+    /// admin role bypass it. Keeps the ruleset's other rules and bypass actors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()>;
+
+    /// Creates a ruleset named `name` on `branch` that requires `check` and that only the repository admin role can
+    /// bypass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()>;
+
+    /// Lists the secret names in deployment environment `environment`, or `None` when the environment does not exist.
+    /// Never returns secret values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] when the forge cannot be read.
+    fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>>;
+
+    /// Turns off auto-merge on a pull request node ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn disable_auto_merge(&self, pr_node_id: &str) -> Result<()>;
+
+    /// Lists repository labels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn list_labels(&self) -> Result<Vec<RemoteLabel>>;
+
+    /// Creates a repository label.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn create_label(&self, spec: LabelSpec) -> Result<()>;
+
+    /// Updates a repository label.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn update_label(&self, spec: LabelSpec) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CiFailure, HeadCi, StatusVerdict};
+
+    #[test]
+    fn a_ci_state_reads_as_words_and_its_summary_key_drops_a_failed_runs_url() {
+        let failed = HeadCi::Failed(CiFailure {
+            workflow_name: "CI".to_owned(),
+            run_url: "https://ci.example/runs/2".to_owned(),
+            failed_at_epoch_secs: 0,
+            has_newer_run: false,
+        });
+        let states = [HeadCi::Unfinished, HeadCi::Passed, failed, HeadCi::Other("cancelled".to_owned())];
+
+        let described: Vec<String> = states.iter().map(HeadCi::describe).collect();
+        let keyed: Vec<String> = states.iter().map(|ci| HeadCi::describe_key(&ci.summary_key()).to_owned()).collect();
+
+        assert_eq!(described, ["unfinished", "passed", "failed in https://ci.example/runs/2", "cancelled"]);
+        assert_eq!(keyed, ["unfinished", "passed", "failed", "cancelled"]);
+    }
+
+    #[test]
+    fn a_verdict_reads_as_its_state_and_its_description_when_it_has_one() {
+        let verdict = |description: &str| StatusVerdict {
+            state: "success".to_owned(),
+            description: description.to_owned(),
+            creator: Some("github-actions[bot]".to_owned()),
+        };
+
+        assert_eq!(verdict("Approved by the maintainer").describe(), "success: Approved by the maintainer");
+        assert_eq!(verdict("").describe(), "success");
+    }
+}

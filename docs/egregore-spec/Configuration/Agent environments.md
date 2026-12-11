@@ -53,7 +53,7 @@ Skills a harness ships inside its own binary, such as Claude Code's `code-review
 
 ## Which manifest configures the demiurge
 
-The demiurge serves every project of a pass and runs in the daemon's directory. It reads `[agents.demiurge]` from the manifest of the project whose checkout holds that directory. Outside every project, such as `egregore run --all` from elsewhere, it gets the baseline and the daemon warns that no project holds its directory.
+The demiurge serves every project of a pass and runs in the daemon's directory. It reads `[agents.demiurge]` from the manifest of the project whose checkout holds that directory. Outside every project, such as `egregore daemon run --all` from elsewhere, it gets the baseline and the daemon warns that no project holds its directory.
 
 ## Where environments live
 

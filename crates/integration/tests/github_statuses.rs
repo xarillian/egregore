@@ -5,9 +5,9 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use egregore_adapters::github::GitHubAdapter;
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::ports::RepoId;
+use egregore_forge::github::GitHubAdapter;
 use support::{MockServer, RecordedRequest, github_status_moves, github_status_reply};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

@@ -2,14 +2,14 @@
 
 mod support;
 
-use egregore_adapters::ledger::SqliteLedger;
-use egregore_adapters::linear::{LinearAdapter, LinearAuth};
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueId, IssueTracker, SnagInput, SnagKind};
 use egregore_engine::snags::report_snag;
 use egregore_engine::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use egregore_forge::linear::{LinearAdapter, LinearAuth};
+use egregore_ledger::SqliteLedger;
 use serde_json::{Value, json};
 use support::{ClassifierSet, FixedModel, MockServer, RecordedRequest, TempRepo, write_standard_classifiers};
 

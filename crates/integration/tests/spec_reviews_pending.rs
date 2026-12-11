@@ -1,11 +1,11 @@
 //! Which submitted specs the Specs pane shows: those waiting inside their review window.
 
-use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::{EffectKey, SPEC_REVIEW_REQUEST};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{IssueId, LedgerStore, RepoId, SpecReviewOutcome};
 use egregore_engine::spec::pending_spec_reviews;
+use egregore_ledger::SqliteLedger;
 
 const WINDOW_MINUTES: u64 = 30;
 

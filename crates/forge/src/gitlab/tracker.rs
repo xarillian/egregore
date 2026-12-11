@@ -1,0 +1,266 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use egregore_domain::config::TriageOnFail;
+use egregore_domain::daemon::{QueuedIssue, Stage};
+use egregore_domain::error::{Error, Result};
+use egregore_domain::labels::{EgregoreLabel, Priority};
+
+use egregore_domain::ports::{
+    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
+    IssueTransition, SentBackBy, TrackerIssue,
+};
+use egregore_domain::spec::{Collapsible, with_spec};
+
+use super::types::*;
+/// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
+use super::*;
+
+impl IssueTracker for GitLabAdapter {
+    fn get_issue(&self, id: &IssueId) -> Result<TrackerIssue> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let project = self.encoded_project();
+        let issue_path = format!("/projects/{project}/issues/{iid}");
+        let raw: GitLabIssue = self.rest_get(&issue_path)?;
+
+        let notes_path = format!("/projects/{project}/issues/{iid}/notes?per_page=100");
+        let notes: Vec<GitLabNote> = self.rest_get(&notes_path)?;
+        let comments = notes
+            .into_iter()
+            .filter(|n| !n.system)
+            .map(|n| IssueComment {
+                author: n.author.username,
+                body: n.body,
+                created_at: n.created_at,
+                author_kind: if n.author.bot == Some(true) { CommentAuthorKind::Bot } else { CommentAuthorKind::Human },
+            })
+            .collect();
+
+        let readiness_state = if raw.labels.iter().any(|l| l == EgregoreLabel::Triage.name()) {
+            IssueReadinessState::ReadyForTriage
+        } else {
+            IssueReadinessState::OutsideTriageStage(format!(
+                "does not carry the `{}` label",
+                EgregoreLabel::Triage.name()
+            ))
+        };
+
+        let issue_type = infer_issue_type(&raw.labels, raw.issue_type.as_deref());
+        let open_blockers = self.list_open_blockers(iid)?;
+
+        Ok(TrackerIssue {
+            id: IssueId::GitLab(raw.iid),
+            title: raw.title,
+            body: raw.description,
+            readiness_state,
+            labels: raw.labels,
+            issue_type,
+            comments,
+            open_blockers,
+        })
+    }
+
+    fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        let labelled = Stage::OPEN.into_iter().filter_map(|stage| Some((stage, stage.label()?)));
+        let queries: Vec<String> = labelled.flat_map(|(stage, label)| self.listing_queries(stage, label)).collect();
+        for query in queries {
+            let raw: Vec<GitLabIssue> = self.issues_matching("opened", &query)?;
+            for issue in raw {
+                if !seen.insert(issue.iid) {
+                    continue;
+                }
+                let Some(parsed_stage) = Stage::from_labels(issue.labels.iter().map(String::as_str)) else {
+                    continue;
+                };
+                let priority = Priority::from_labels(issue.labels.iter().map(String::as_str));
+                let issue_type = infer_issue_type(&issue.labels, issue.issue_type.as_deref());
+                let open_blockers = self.list_open_blockers(issue.iid)?;
+                let (stage_actor, previous_stage) = if parsed_stage == Stage::Ready {
+                    let events = self.issue_label_events(issue.iid)?;
+                    (
+                        gitlab_stage_actor(parsed_stage, &events),
+                        gitlab_previous_stage(parsed_stage, &issue.labels, &events),
+                    )
+                } else {
+                    (None, None)
+                };
+                out.push(QueuedIssue {
+                    repo: self.repo.clone(),
+                    issue_id: IssueId::GitLab(issue.iid),
+                    stage: parsed_stage,
+                    title: issue.title,
+                    priority,
+                    issue_type,
+                    labels: issue.labels,
+                    created_at: issue.created_at,
+                    branch_hint: None,
+                    open_blockers,
+                    stage_actor,
+                    previous_stage,
+                    label_actors: Vec::new(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn claim_issue(&self, id: &IssueId) -> Result<IssueTransition> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let (removed, added) = (EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name());
+        self.update_issue_labels(iid, &[added], &[removed])?;
+        Ok(IssueTransition::Labels { removed: vec![removed.to_owned()], added: vec![added.to_owned()] })
+    }
+
+    fn drop_claim(&self, id: &IssueId, note: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(iid, &[], &[EgregoreLabel::InProgress.name()])?;
+        self.post_note(iid, note)
+    }
+
+    fn list_closed_unreleased_issues(&self) -> Result<Vec<ClosedIssue>> {
+        let stage_labels = [EgregoreLabel::Implementation.name(), EgregoreLabel::InProgress.name()];
+        let mut by_iid = BTreeMap::new();
+        for label in stage_labels {
+            let raw: Vec<GitLabClosedIssue> = self.issues_labelled("closed", label)?;
+            by_iid.extend(raw.into_iter().map(|issue| (issue.iid, issue)));
+        }
+        Ok(by_iid
+            .into_values()
+            .map(|issue| ClosedIssue {
+                id: IssueId::GitLab(issue.iid),
+                closed_at: issue.closed_at,
+                labels: issue.labels.into_iter().filter(|name| stage_labels.contains(&name.as_str())).collect(),
+            })
+            .collect())
+    }
+
+    fn release_issue(&self, id: &IssueId, labels: &[String]) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.update_issue_labels(iid, &[], &labels)
+    }
+
+    fn mark_ready(&self, id: &IssueId, note: Option<&str>) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.update_issue_labels(
+            iid,
+            &[EgregoreLabel::Implementation.name()],
+            &[EgregoreLabel::Triage.name(), EgregoreLabel::UnderSpecified.name()],
+        )?;
+        match note {
+            Some(note) => self.upsert_feedback_note(iid, &format!("{FEEDBACK_MARKER}\n{note}")),
+            None => Ok(()),
+        }
+    }
+
+    fn mark_not_ready(&self, id: &IssueId, by: SentBackBy, reasons: &[String], on_fail: TriageOnFail) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        if on_fail.moves() {
+            self.update_issue_labels(
+                iid,
+                &[EgregoreLabel::UnderSpecified.name()],
+                &[EgregoreLabel::Triage.name(), EgregoreLabel::InProgress.name()],
+            )?;
+        }
+        if !on_fail.comments() {
+            return Ok(());
+        }
+
+        let mut body = String::from(FEEDBACK_MARKER);
+        body.push_str(&format!(
+            "\n{} {}",
+            by.name(),
+            if on_fail.moves() {
+                "moved this issue to `egregore:under-specified`. Address these and re-apply `egregore:triage`:\n"
+            } else {
+                "left this issue's labels as they are. Address these and re-apply `egregore:triage`:\n"
+            }
+        ));
+        for reason in reasons {
+            body.push_str("\n- ");
+            body.push_str(reason);
+        }
+        self.upsert_feedback_note(iid, &body)
+    }
+
+    fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()> {
+        self.post_note(Self::require_gitlab_iid(id)?, body)
+    }
+
+    fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        self.post_note(iid, comment)?;
+        let close = serde_json::json!({ "add_labels": EgregoreLabel::Duplicate.name(), "state_event": "close" });
+        self.update_issue(iid, &close)
+    }
+
+    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let current: GitLabIssue = self.rest_get(&path)?;
+        let description = with_spec(current.description.as_deref().unwrap_or_default(), spec, Collapsible::Details);
+        let _: serde_json::Value = self.rest_put(&path, Some(&serde_json::json!({ "description": description })))?;
+        Ok(())
+    }
+
+    fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {
+        let iid = Self::require_gitlab_iid(id)?;
+        if stage == Stage::InReview {
+            return Err(Error::Tracker(format!("GitLab issue {}#{iid} holds no review stage", self.repo)));
+        }
+        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
+        let raw: GitLabIssue = self.rest_get(&path)?;
+        let target_label = stage.label();
+        let removed: Vec<&str> = EgregoreLabel::STAGE_LABELS
+            .into_iter()
+            .filter(|&label| Some(label) != target_label && raw.labels.iter().any(|l| l == label.name()))
+            .map(EgregoreLabel::name)
+            .collect();
+        let removed_owned: Vec<String> = removed.iter().map(|&name| name.to_owned()).collect();
+        match target_label {
+            Some(label) => {
+                self.update_issue_labels(iid, &[label.name()], &removed)?;
+                Ok(IssueTransition::Labels { removed: removed_owned, added: vec![label.name().to_owned()] })
+            }
+            None => {
+                let mut payload = serde_json::Map::new();
+                payload.insert("state_event".to_owned(), serde_json::Value::String("close".to_owned()));
+                if !removed.is_empty() {
+                    payload.insert("remove_labels".to_owned(), serde_json::Value::String(removed.join(",")));
+                }
+                self.update_issue(iid, &serde_json::Value::Object(payload))?;
+                Ok(IssueTransition::Labels { removed: removed_owned, added: Vec::new() })
+            }
+        }
+    }
+
+    fn revert_stage(&self, id: &IssueId, to: Stage, note: &str) -> Result<IssueTransition> {
+        let iid = Self::require_gitlab_iid(id)?;
+        let transition = self.set_stage(id, to)?;
+        self.post_note(iid, note)?;
+        Ok(transition)
+    }
+
+    fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
+        let project = self.encoded_project();
+        let path = format!("/projects/{project}/issues");
+        let mut labels = draft.labels.clone();
+        if let Some(priority_label) = draft.priority.name() {
+            labels.push(priority_label.to_owned());
+        }
+        if draft.ready_for_triage {
+            labels.push(EgregoreLabel::Triage.name().to_owned());
+        }
+        if let Some(issue_type) = &draft.issue_type {
+            labels.push(issue_type.as_str().to_owned());
+        }
+        let payload = serde_json::json!({
+            "title": draft.title,
+            "description": draft.body,
+            "labels": labels.join(","),
+        });
+        let created: GitLabCreatedIssue = self.rest_post(&path, &payload)?;
+        Ok(IssueId::GitLab(created.iid))
+    }
+}

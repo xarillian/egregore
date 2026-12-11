@@ -525,7 +525,7 @@ watch_minutes = 15
             "Check pull request descriptions and diffs for departures from acceptance criteria",
             "only when stuck.",
             "would be surprised by what the software does",
-            "shows no `egregore ask` for that issue, raise it with `egregore ask`",
+            "shows no `egregore decision ask` for that issue, raise it with `egregore decision ask`",
             "Never raise behavior added beyond the criteria",
         ] {
             assert!(prompt.contains(servitor_report_rule), "{prompt}");
@@ -549,9 +549,9 @@ watch_minutes = 15
 
         for watch_rule in [
             "When the daemon sends a watch prompt (every 15 minutes), inspect only what changed since the timestamp it names",
-            "egregore decisions --since <time>",
+            "egregore decision list --since <time>",
             "never the whole log",
-            "`egregore file` (omit `--triage`)",
+            "`egregore issue create` (omit `--triage`)",
             "Unstick a servitor only for mechanical faults",
             "When a servitor errors (`AgentErrored`) or dies",
             "relaunch a fresh agent in that worktree to finish the work without waiting to be asked",
@@ -563,16 +563,16 @@ watch_minutes = 15
             "Decisions apply only to their specific issue and do not carry over across issues.",
             "appear in the Herdr panes beside you",
             "Never present a pending decision in chat",
-            "egregore ask <issue> --question ... --why ...",
-            "egregore answer <id>",
-            "Never answer an `egregore ask` decision or a file approval request on your own.",
+            "egregore decision ask <issue> --question ... --why ...",
+            "egregore decision answer <id>",
+            "Never answer an `egregore decision ask` decision or a file approval request on your own.",
             "Never record routine conversational choices into the ledger.",
             "so the operator can decide without opening anything else",
             "Scale the brief to the stakes",
         ] {
             assert!(prompt.contains(decision_rule), "{prompt}");
         }
-        assert!(!prompt.contains("egregore decisions record"), "{prompt}");
+        assert!(!prompt.contains("egregore decision record"), "{prompt}");
         for chat_presentation in ["one decision at a time", "list what is still pending"] {
             assert!(!prompt.contains(chat_presentation), "decisions live in the panes, not in chat: {prompt}");
         }

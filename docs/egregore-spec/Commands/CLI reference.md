@@ -6,18 +6,17 @@ tags: [egregore/commands]
 
 | Command | Note |
 |---|---|
-| `egregore triage issue` | [[triage issue]] |
-| `egregore triage review` | [[triage review]] |
-| `egregore run` | [[run]] |
+| `egregore` | [[Demiurge]], [[Decision panes]] |
+| `egregore daemon run`, `egregore daemon pause` | [[run]] |
 | `egregore status` | [[status]] |
-| `egregore hook` | [[hook]], [[Secret guard]] |
-| `egregore file`, `egregore open` | [[file and open]] |
-| `egregore report` | [[report]] |
+| `egregore decision ask`, `list`, `show`, `answer`, `record`, `history` | [[ask, decisions, and answer]] |
+| `egregore issue create`, `egregore issue resolve` | [[file and open]], [[resolve]] |
+| `egregore pr open` | [[file and open]] |
+| `egregore spec submit`, `egregore spec review`, `egregore spec pending` | [[spec submit]], [[Spec review gate]], [[Decision panes]] |
+| `egregore triage issue`, `egregore triage review` | [[triage issue]], [[triage review]] |
+| `egregore snag` | [[report]] |
 | `egregore lint` | [[Decision-model lints]] |
 | `egregore sync`, `diagnose`, `brief`, `tally` | [[sync, diagnose, brief, tally]] |
-| `egregore spec submit`, `egregore spec review`, `egregore spec pending` | [[spec submit]], [[Spec review gate]], [[Decision panes]] |
-| `egregore resolve` | [[resolve]] |
-| `egregore ask`, `decisions`, `answer` | [[ask, decisions, and answer]] |
-| `egregore start` | [[Demiurge]], [[Decision panes]] |
 | `egregore update` | [[update]] |
-| `egregore token` | [[token]] |
+| `egregore hook` (hidden) | [[hook]], [[Secret guard]] |
+| `egregore token` (hidden) | [[token]] |

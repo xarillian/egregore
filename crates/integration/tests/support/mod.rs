@@ -13,14 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use egregore_adapters::daemon_log::DaemonLogWriter;
-use egregore_adapters::git::LocalGit;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     ClassificationRequest, ClassificationResponse, ClassifierAnswer, ClassifierBackend, ClassifierUsage,
 };
 use egregore_engine::lint::LintDeps;
+use egregore_runtime::daemon_log::DaemonLogWriter;
+use egregore_runtime::git::LocalGit;
 
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedRequest {

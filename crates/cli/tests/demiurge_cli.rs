@@ -40,7 +40,7 @@ fn cli_exposes_spec_review_decisions_record_and_diagnose_fails_on_pi_without_mod
     let spec_out = String::from_utf8_lossy(&spec_help.stdout);
     assert!(spec_out.contains("--approve") && spec_out.contains("--revise"), "{spec_out}");
 
-    let rec_help = home.egregore(&["decisions", "record", "--help"]).expect("record help");
+    let rec_help = home.egregore(&["decision", "record", "--help"]).expect("record help");
     assert!(rec_help.status.success());
     let rec_out = String::from_utf8_lossy(&rec_help.stdout);
     assert!(rec_out.contains("--question") && rec_out.contains("--answer"), "{rec_out}");
@@ -75,5 +75,5 @@ fn help_includes_brief_explainer_and_commands() {
     assert!(help.status.success());
     let out = String::from_utf8_lossy(&help.stdout);
     assert!(out.contains("Egregore is a software factory for agent-driven development"), "{out}");
-    assert!(out.contains("Usage: egregore <COMMAND>"), "{out}");
+    assert!(out.contains("Usage: egregore"), "{out}");
 }

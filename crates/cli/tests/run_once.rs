@@ -54,7 +54,7 @@ fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
     let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
 
     let output = isolated::egregore(&dir.0)
-        .args(["run", "--once", "--config"])
+        .args(["daemon", "run", "--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(&ledger_path)
@@ -94,7 +94,7 @@ fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
     let state_dir = dir.0.join("state");
 
     let output = isolated::egregore(&dir.0)
-        .args(["run", "--once", "--config"])
+        .args(["daemon", "run", "--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(dir.0.join("ledger.db"))
@@ -114,7 +114,7 @@ fn run_once_refuses_a_project_without_a_pickup_section_before_any_pass() {
     let (succeeded, stderr, passed) = run_billing("").expect("run egregore");
 
     assert!(!succeeded);
-    assert!(stderr.contains("egregore run starts no project while any manifest lacks [pickup]"), "{stderr}");
+    assert!(stderr.contains("egregore daemon run starts no project while any manifest lacks [pickup]"), "{stderr}");
     assert!(stderr.contains("acme/billing: "), "{stderr}");
     assert!(!passed, "the daemon logs no pass");
 }
@@ -143,7 +143,7 @@ fn run_once_refuses_a_linear_project_without_a_maintainer_before_any_pass() {
     let state_dir = dir.0.join("state");
 
     let output = isolated::egregore(&dir.0)
-        .args(["run", "--once", "--config"])
+        .args(["daemon", "run", "--once", "--config"])
         .arg(&config_path)
         .arg("--ledger")
         .arg(dir.0.join("ledger.db"))

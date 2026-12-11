@@ -5,7 +5,7 @@ description: >-
 ---
 
 # Mending
-Record friction with `egregore report` so Egregore's self-repair and self-improvement loops can diagnose patterns and file or fix issues automatically.
+Record friction with `egregore snag` so Egregore's self-repair and self-improvement loops can diagnose patterns and file or fix issues automatically.
 
 ## When to record
 Default to recording. Workarounds hide broken setups. Log first, work around second.
@@ -27,7 +27,7 @@ Default to recording. Workarounds hide broken setups. Log first, work around sec
 2. Submit the snag before retrying or working around the issue:
 
 ```sh
-egregore report --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause>" "<1-2 sentence summary>"
+egregore snag --kind <repair|improvement> --model "<active-model-id>" --hypothesis "<suspected cause>" "<1-2 sentence summary>"
 ```
 
 The report becomes an issue, so write it by `issue-authoring`. The summary states what you observed, such as the command, its output, or the stale line. The hypothesis is your inference and stays labelled as one.

@@ -4,7 +4,7 @@ tags: [egregore/commands]
 ---
 # resolve
 
-Usage: `egregore resolve <issue> --file <path> [--repo-path <path>] [--ledger <path>]`
+Usage: `egregore issue resolve <issue> --file <path> [--repo-path <path>] [--ledger <path>]`
 
 An implementing agent runs this in its worktree instead of implementing an issue the default branch already solves. See [[Already-solved issues]]. It posts the file's Markdown as a comment, adds `egregore:duplicate`, and closes the issue. The comment goes first and the close last, so a failure partway leaves the issue open.
 

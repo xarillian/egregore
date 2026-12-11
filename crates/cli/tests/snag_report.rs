@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 
-use egregore_adapters::ledger::SqliteLedger;
 use egregore_domain::ports::{LedgerStore, SnagInput, SnagKind};
 use egregore_engine::snags::snag_fingerprint;
+use egregore_ledger::SqliteLedger;
 
 const SOURCE_REPO: &str = "acme/widgets";
 const SUMMARY: &str = "node is missing from PATH in daemon-launched shells";
@@ -62,7 +62,7 @@ impl ScratchProject {
     fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
         let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
         let mut command = isolated::egregore(&self.path);
-        command.args(["report", "--kind", "repair", "--project"]).arg(project).arg("--ledger").arg(self.ledger());
+        command.args(["snag", "--kind", "repair", "--repo-path"]).arg(project).arg("--ledger").arg(self.ledger());
         command.args(extra).arg(SUMMARY).env("PATH", path);
         for var in CREDENTIAL_VARS {
             command.env_remove(var);
@@ -289,7 +289,7 @@ fn report_with_an_invalid_snags_repo_fails_before_recording() {
 #[test]
 fn report_help_asks_for_observations_and_labels_the_hypothesis_as_inference() {
     let output =
-        support::run(Command::new(env!("CARGO_BIN_EXE_egregore")).args(["report", "--help"])).expect("run egregore");
+        support::run(Command::new(env!("CARGO_BIN_EXE_egregore")).args(["snag", "--help"])).expect("run egregore");
 
     assert!(output.status.success(), "{output:?}");
     let help = stdout(&output);

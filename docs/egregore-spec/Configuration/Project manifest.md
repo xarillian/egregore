@@ -32,10 +32,10 @@ kind = "github" # "github" | "gitlab" | "linear"
 # not_ready_state = "Todo"      # failed triage, with a comment saying why
 # closed_state = "Done"         # completed or closed
 # The five states must all differ.
-# maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Required when kind = "linear": without it, `egregore run` refuses to start and `egregore diagnose` fails. Elsewhere it defaults to the repository owner.
+# maintainer = "austin@example.com" # the maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Required when kind = "linear": without it, `egregore daemon run` refuses to start and `egregore diagnose` fails. Elsewhere it defaults to the repository owner.
 
 [pickup]
-# Required for `egregore run`. Which unclaimed issues the daemon may list; see [[Pickup filter]].
+# Required for `egregore daemon run`. Which unclaimed issues the daemon may list; see [[Pickup filter]].
 assignee = ["@daemon", "@maintainer", "@none"] # the default
 # labels = ["agent"]
 # exclude_labels = ["blocked"]
@@ -96,7 +96,7 @@ environment = "Triage"
 on_fail = "move_and_comment"
 
 [snags]
-# Where `egregore report` files issues for snags met in this repository.
+# Where `egregore snag` files issues for snags met in this repository.
 target = "tracker" # "tracker" (this repository's own tracker, the default) | "ledger" (local only) | "github" | "linear"
 # When target = "github":
 # repo = "owner/repo"
