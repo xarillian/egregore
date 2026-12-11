@@ -8,6 +8,8 @@ Egregore chooses what each agent it launches sees. An agent gets the baseline, p
 
 MCP servers are the exception. The servers the user set up for the harness pass through, signed in as the user is, so an agent reaches a Linear MCP server the user signed in to without signing in again. A role adds servers with `mcp_servers` and removes servers with `exclude_mcp_servers`. The maintainer chose passthrough with exclusion on 2026-12-10, in #306.
 
+Known gap: MCP servers sign in as the maintainer on every machine, including one with `identity = "servitor"`. An agent there acts in Linear as the maintainer, not as the servitor's Linear app. The planned fix gives only the `linear` server the servitor's credentials, through a Claude Code `headersHelper` that runs `egregore token --mcp-headers`. Egregore does not do this yet.
+
 ## The tables
 
 Both files take one optional table per role. The roles are the ones the daemon launches: `spec`, `implementation` (which also covers CI repair, conflict hand-over, and comment hand-over), and `demiurge`. Any other key fails to load.
