@@ -412,6 +412,14 @@ impl LinearAdapter {
         Ok(None)
     }
 
+    /// Returns the viewer that a claim assigns, or none when the issue already has an assignee.
+    fn assignee_on_claim(&self, raw: &RawLinearIssue) -> Result<Option<String>> {
+        match raw.assignee {
+            Some(_) => Ok(None),
+            None => self.viewer_id().map(Some),
+        }
+    }
+
     fn viewer_id(&self) -> Result<String> {
         let data: ViewerData = self.graphql("query { viewer { id } }", &serde_json::json!({}))?;
         Ok(data.viewer.id)
