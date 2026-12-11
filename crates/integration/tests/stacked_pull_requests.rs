@@ -113,8 +113,8 @@ impl Factory {
         policy: ReadPolicy,
     ) -> TestResult {
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
-             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
+             [harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
              default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n",
             self.repo.path.display()
         ))?;

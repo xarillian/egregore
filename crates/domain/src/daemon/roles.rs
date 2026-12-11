@@ -4,16 +4,17 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::daemon::world::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
 use crate::daemon::{DaemonConfig, HarnessPoolEntry, ScheduleConfig};
-use crate::demiurge::{DemiurgeModelCandidate, is_demiurge_terminal};
+use crate::demiurge::{DemiurgeConfig, DemiurgeModelCandidate, is_demiurge_terminal};
 use crate::error::{Error, Result};
 use crate::ports::{AgentStage, TerminalInfo};
 
 /// Kind of work an agent launches for. Each role draws its slots from its own pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Spec,
@@ -68,16 +69,22 @@ impl fmt::Display for Role {
 }
 
 /// One `[[role_slots]]` entry as written in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoleSlotEntry {
+    /// Role the entry serves.
     pub role: Role,
+    /// Harness the role runs on. It needs a `[harnesses.<name>]` table.
     pub harness: String,
+    /// Model the role runs. Without it, the harness's `default_model`.
     pub model: Option<String>,
+    /// Reasoning effort the role runs at. Without it, the harness's `default_effort`.
     pub effort: Option<String>,
-    /// Harness-specific agent mode; only `demiurge` entries take one.
+    /// Harness-specific agent mode. Only `demiurge` entries take one.
     pub mode: Option<String>,
+    /// Agents of the role this entry may run at once during the daytime window.
     pub daytime_slots: usize,
+    /// Agents of the role this entry may run at once outside the daytime window.
     pub nighttime_slots: usize,
 }
 
@@ -91,7 +98,7 @@ pub struct PoolEntry {
     pub mode: Option<String>,
     pub daytime_slots: usize,
     pub nighttime_slots: usize,
-    /// Whether the entry stands in for a `[[harnesses]]` entry because the role has no `[[role_slots]]` of its own.
+    /// Whether the entry stands in for a `[harnesses.<name>]` table because the role has no `[[role_slots]]` of its own.
     pub implicit: bool,
 }
 
@@ -159,9 +166,9 @@ fn or_default(value: Option<&str>, default: &str) -> String {
 
 impl DaemonConfig {
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
-    /// `[[harnesses]]` entry when it has none.
+    /// `[harnesses.<name>]` table when it has none.
     ///
-    /// The demiurge has no implicit entries. Without `demiurge` entries it keeps the `[demiurge]` model chain.
+    /// The demiurge has no implicit entries. Without `demiurge` entries it runs [`DemiurgeConfig::default_chain`].
     #[must_use]
     pub fn role_pool(&self, role: Role) -> Vec<PoolEntry> {
         let configured: Vec<PoolEntry> = self
@@ -176,52 +183,34 @@ impl DaemonConfig {
         self.harnesses.iter().map(|harness| PoolEntry::implicit(role, harness)).collect()
     }
 
-    /// Returns the demiurge's launch candidates in order: its pool entries open at `hour`, or the `[demiurge]` model
-    /// chain when it has no `demiurge` entries. Without `[demiurge]` there are none.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when the `[demiurge]` chain cannot be resolved.
-    pub fn demiurge_candidates(&self, hour: u8) -> Result<Vec<DemiurgeModelCandidate>> {
+    /// Returns the demiurge's launch candidates in order: its pool entries open at `hour`, or
+    /// [`DemiurgeConfig::default_chain`] when it has no `demiurge` entries. Without `[demiurge]` there are none.
+    #[must_use]
+    pub fn demiurge_candidates(&self, hour: u8) -> Vec<DemiurgeModelCandidate> {
         self.demiurge_chain_where(|entry| entry.slot_limit(self.schedule, hour) > 0)
     }
 
-    /// Returns the demiurge's whole model chain, whatever the hour: every `demiurge` entry, or the `[demiurge]` chain.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Config`] when the `[demiurge]` chain cannot be resolved.
-    pub fn demiurge_chain(&self) -> Result<Vec<DemiurgeModelCandidate>> {
+    /// Returns the demiurge's whole model chain, whatever the hour: every `demiurge` entry, or the default chain.
+    #[must_use]
+    pub fn demiurge_chain(&self) -> Vec<DemiurgeModelCandidate> {
         self.demiurge_chain_where(|_| true)
     }
 
-    fn demiurge_chain_where(&self, open: impl Fn(&PoolEntry) -> bool) -> Result<Vec<DemiurgeModelCandidate>> {
-        let Some(demiurge) = &self.demiurge else {
-            return Ok(Vec::new());
-        };
+    fn demiurge_chain_where(&self, open: impl Fn(&PoolEntry) -> bool) -> Vec<DemiurgeModelCandidate> {
+        if self.demiurge.is_none() {
+            return Vec::new();
+        }
         let pool = self.role_pool(Role::Demiurge);
         if pool.is_empty() {
-            return demiurge.candidates();
+            return DemiurgeConfig::default_chain();
         }
-        Ok(pool.iter().filter(|entry| open(entry)).map(PoolEntry::demiurge_candidate).collect())
+        pool.iter().filter(|entry| open(entry)).map(PoolEntry::demiurge_candidate).collect()
     }
 
-    /// Returns the `[[harnesses]]` entry named `name`.
+    /// Returns the `[harnesses.<name>]` table named `name`.
     pub(crate) fn harness(&self, name: &str) -> Option<&HarnessPoolEntry> {
         self.harnesses.iter().find(|harness| harness.name == name)
     }
-}
-
-/// Rejects a config that still routes with `[[routing]]`, which serde would otherwise drop without a word.
-pub(crate) fn reject_routing(table: &toml::Table) -> Result<()> {
-    if table.contains_key("routing") {
-        return Err(Error::Config(
-            "[[routing]] was removed; give each role a slot pool with [[role_slots]] (role, harness, model, effort, \
-             daytime_slots, nighttime_slots)"
-                .to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 /// Checks every `[[role_slots]]` entry against the harnesses, the other entries, and `[demiurge]`.
@@ -238,7 +227,7 @@ pub(crate) fn validate_role_slots(config: &DaemonConfig) -> Result<()> {
         require_some_slots(role, &pool)?;
     }
     reject_duplicate_entries(config)?;
-    require_single_demiurge_source(config)
+    require_demiurge_table(config)
 }
 
 fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Result<()> {
@@ -246,8 +235,8 @@ fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Resul
         return Ok(());
     }
     Err(Error::Config(format!(
-        "[[role_slots]] entry for role {} names harness {}, which no [[harnesses]] entry lists",
-        entry.role, entry.harness
+        "[[role_slots]] entry for role {} names harness {}, which no [harnesses.{}] table lists",
+        entry.role, entry.harness, entry.harness
     )))
 }
 
@@ -287,24 +276,12 @@ fn reject_duplicate_entries(config: &DaemonConfig) -> Result<()> {
     Ok(())
 }
 
-/// Requires `[demiurge]` beside `demiurge` entries, since it still turns the demiurge on, and rejects its harness and
-/// models there, which would disagree with the entries.
-fn require_single_demiurge_source(config: &DaemonConfig) -> Result<()> {
-    if !config.role_slots.iter().any(|entry| entry.role == Role::Demiurge) {
+/// Requires `[demiurge]` beside `demiurge` entries, since the table turns the demiurge on.
+fn require_demiurge_table(config: &DaemonConfig) -> Result<()> {
+    if config.demiurge.is_some() || !config.role_slots.iter().any(|entry| entry.role == Role::Demiurge) {
         return Ok(());
     }
-    let Some(demiurge) = &config.demiurge else {
-        return Err(Error::Config(
-            "[[role_slots]] has demiurge entries but no [demiurge] table turns the demiurge on".to_owned(),
-        ));
-    };
-    if demiurge.harness.is_some() || !demiurge.models.is_empty() {
-        return Err(Error::Config(
-            "[[role_slots]] demiurge entries cannot sit beside [demiurge].harness or [demiurge.models]; keep one"
-                .to_owned(),
-        ));
-    }
-    Ok(())
+    Err(Error::Config("[[role_slots]] has demiurge entries but no [demiurge] table turns the demiurge on".to_owned()))
 }
 
 #[cfg(test)]
@@ -315,19 +292,17 @@ mod tests {
     use super::{PoolEntry, Role};
     use crate::daemon::DaemonConfig;
     use crate::daemon::world::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
-    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DemiurgeModelCandidate};
+    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DemiurgeConfig, DemiurgeModelCandidate};
     use crate::ports::{TerminalActivity, TerminalInfo};
 
     const HARNESSES: &str = r#"
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 2
 nighttime_slots = 3
 default_model = "sonnet"
 default_effort = "high"
 
-[[harnesses]]
-name = "pi"
+[harnesses.pi]
 daytime_slots = 1
 nighttime_slots = 2
 default_model = "llama.cpp/qwen"
@@ -392,7 +367,7 @@ nighttime_slots = 2
         ];
         assert_eq!(spec, harness_pools);
         assert_eq!(implementation, harness_pools);
-        assert!(config.role_pool(Role::Demiurge).is_empty(), "the demiurge keeps its [demiurge] chain");
+        assert!(config.role_pool(Role::Demiurge).is_empty(), "the demiurge keeps its default chain");
     }
 
     #[test]
@@ -420,7 +395,7 @@ nighttime_slots = 2
         let error =
             rejection("[[role_slots]]\nrole = \"spec\"\nharness = \"codex\"\ndaytime_slots = 1\nnighttime_slots = 1\n");
 
-        assert!(error.contains("harness codex, which no [[harnesses]] entry lists"), "{error}");
+        assert!(error.contains("harness codex, which no [harnesses.codex] table lists"), "{error}");
     }
 
     #[test]
@@ -430,14 +405,6 @@ nighttime_slots = 2
         );
 
         assert!(error.contains("role spec has [[role_slots]] entries but zero slots in both windows"), "{error}");
-    }
-
-    #[test]
-    fn a_leftover_routing_table_is_rejected_with_a_pointer_to_role_pools() {
-        let error = rejection("[[routing]]\nissue_type = \"Docs\"\nharness = \"claude\"\n");
-
-        assert!(error.contains("[[routing]] was removed"), "{error}");
-        assert!(error.contains("role a slot pool with [[role_slots]]"), "{error}");
     }
 
     #[test]
@@ -463,17 +430,16 @@ nighttime_slots = 2
     }
 
     #[test]
-    fn demiurge_entries_need_a_demiurge_table_without_its_own_harness_or_models() {
+    fn demiurge_entries_need_a_demiurge_table() {
+        // Setup
         let entry =
             "[[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
+        // Execute
         let without_table = rejection(entry);
-        let beside_harness = rejection(&format!("[demiurge]\nharness = \"claude\"\n\n{entry}"));
-        let beside_models = rejection(&format!("[demiurge.models]\nclaude = [\"opus\"]\n\n{entry}"));
 
+        // Assert
         assert!(without_table.contains("no [demiurge] table"), "{without_table}");
-        assert!(beside_harness.contains("cannot sit beside [demiurge].harness"), "{beside_harness}");
-        assert!(beside_models.contains("cannot sit beside [demiurge].harness or [demiurge.models]"), "{beside_models}");
     }
 
     #[test]
@@ -491,24 +457,27 @@ nighttime_slots = 2
             mode: mode.map(str::to_owned),
         };
 
-        let night = config.demiurge_candidates(2).expect("night");
-        let day = config.demiurge_candidates(14).expect("day");
+        let night = config.demiurge_candidates(2);
+        let day = config.demiurge_candidates(14);
 
         assert_eq!(
             night,
             [candidate("claude", "fable", Some("orchestrator")), candidate("pi", "llama.cpp/qwen", None)]
         );
         assert_eq!(day, [candidate("pi", "llama.cpp/qwen", None)], "an entry with no daytime slots is skipped by day");
-        assert_eq!(config.demiurge_chain().expect("chain"), night, "the whole chain ignores the hour");
+        assert_eq!(config.demiurge_chain(), night, "the whole chain ignores the hour");
     }
 
     #[test]
-    fn without_demiurge_entries_the_candidates_are_the_demiurge_table_chain() {
-        let config = parse("[demiurge]\nharness = \"claude\"\n").expect("config");
+    fn without_demiurge_entries_the_candidates_are_the_default_chain() {
+        // Setup
+        let config = parse("[demiurge]\neffort = \"low\"\n").expect("config");
 
-        let candidates = config.demiurge_candidates(14).expect("candidates");
+        // Execute
+        let candidates = config.demiurge_candidates(14);
 
-        assert_eq!(candidates, config.demiurge.as_ref().expect("[demiurge]").candidates().expect("chain"));
+        // Assert
+        assert_eq!(candidates, DemiurgeConfig::default_chain());
     }
 
     fn terminal(labels: &[(&str, &str)]) -> TerminalInfo {

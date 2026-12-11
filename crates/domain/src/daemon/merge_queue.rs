@@ -283,6 +283,8 @@ mod tests {
         ProjectWorld {
             repo: repo(),
             spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Squash,
             default_branch: "main".to_owned(),
@@ -609,7 +611,7 @@ mod tests {
 
     #[test]
     fn an_idle_agent_whose_harness_has_no_free_slot_hears_of_the_update_on_a_later_pass() {
-        let one_slot = "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        let one_slot = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
         let terminals = vec![agent(7, "idle"), agent(9, "working")];
 
         let intents = queue_with(one_slot, awaiting_ci(vec![candidate(7)]), terminals, &pending(7, "sha-old"));

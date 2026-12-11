@@ -379,7 +379,7 @@ esac
 
     fn pass(work: &TempRepo, server: &MockServer) -> Result<PassSummary, Box<dyn std::error::Error>> {
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\n\
              daytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
             work.path.display()
         ))?;

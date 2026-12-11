@@ -36,7 +36,7 @@ pub fn send_due_digest(
     now_epoch_secs: u64,
     connect: impl FnOnce() -> Option<DigestDelivery>,
 ) -> Result<Option<DigestEmail>> {
-    if !config.digest.enabled || config.effective_digest_hour() != Some(regina_hour) {
+    if !config.digest.enabled || config.digest.hour != Some(regina_hour) {
         return Ok(None);
     }
     let now_iso = epoch_secs_to_iso(now_epoch_secs);

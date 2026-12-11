@@ -13,7 +13,7 @@ pub use view::*;
 
 use std::collections::BTreeSet;
 
-use crate::config::{AutoMergeMode, ForgeKind, TrackerKind, TriageOnFail};
+use crate::config::{AutoMergeMode, CiConfig, ForgeKind, TrackerKind, TriageOnFail};
 use crate::fingerprint::Fingerprint;
 use crate::labels::EgregoreLabel;
 use crate::ports::{
@@ -171,6 +171,10 @@ pub struct ProjectWorld {
     pub repo: RepoId,
     /// Whether the project's manifest enables the `[spec]` stage.
     pub spec_enabled: bool,
+    /// Minutes a spec hand-over waits for the demiurge's review, from the manifest's `[spec].review_minutes`.
+    pub spec_review_minutes: u64,
+    /// When and how often the daemon repairs the project's CI, from the manifest's `[ci]`.
+    pub ci: CiConfig,
     /// How the daemon merges the project's pull requests, from the manifest's `[review].auto_merge`.
     pub auto_merge: AutoMergeMode,
     pub default_branch: String,

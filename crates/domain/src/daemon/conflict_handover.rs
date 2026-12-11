@@ -2,7 +2,8 @@
 //! hands over a red pull request: messages an idle or done agent, waits while the agent works, and launches one in the
 //! existing checkout when none is alive.
 //!
-//! Each hand-over counts toward `max_ci_repair_attempts` for the pull request's head, apart from its CI repairs.
+//! Each hand-over counts toward the manifest's `[ci] max_repair_attempts` for the pull request's head, apart from its
+//! CI repairs.
 
 use crate::daemon::effect::{Intent, MessagePurpose};
 use crate::daemon::reconciler::Reconciler;
@@ -75,7 +76,7 @@ fn conflicts(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<ConflictRepai
         .filter_map(|pr| {
             let fingerprint = world.pr_fingerprint(&project.repo, pr)?;
             let attempts = world.conflict_repair_attempts(&project.repo, pr.number, &pr.head_sha);
-            (attempts < u64::from(world.config.max_ci_repair_attempts)).then(|| ConflictRepair {
+            (attempts < u64::from(project.ci.max_repair_attempts)).then(|| ConflictRepair {
                 repo: project.repo.clone(),
                 pr_number: pr.number,
                 title: pr.title.clone(),
@@ -161,6 +162,8 @@ mod tests {
         ProjectWorld {
             repo: repo(),
             spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Off,
             default_branch: "main".to_owned(),
@@ -214,9 +217,7 @@ mod tests {
         ledger: &LedgerSnapshot,
     ) -> Vec<Intent> {
         let config = DaemonConfig::parse(
-            "max_ci_repair_attempts = 2
-[[harnesses]]
-name = \"claude\"
+            "[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 \

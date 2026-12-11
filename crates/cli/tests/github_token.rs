@@ -149,7 +149,7 @@ fn filing_an_issue_fails_naming_every_source_when_gh_is_logged_out() {
 #[test]
 fn the_daemon_asks_gh_for_the_token_at_startup() {
     let scratch = Scratch::new("run-logged-out").expect("scratch");
-    let config = format!("[[projects]]\nrepo = \"acme/widgets\"\npath = \"{}\"\n", scratch.path.display());
+    let config = format!("[projects.\"acme/widgets\"]\npath = \"{}\"\n", scratch.path.display());
     fs::write(scratch.path.join("daemon.toml"), config).expect("daemon config");
     let (config, ledger) = (scratch.arg("daemon.toml"), scratch.arg("ledger.db"));
 

@@ -67,9 +67,13 @@ impl DoctorFinding {
 /// secrets, and the merge rule.
 ///
 /// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
-/// unavailable.
+/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's.
 #[must_use]
-pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &str>) -> Vec<DoctorFinding> {
+pub fn run_doctor(
+    repo_path: &Path,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    machine_agents: &AgentsConfig,
+) -> Vec<DoctorFinding> {
     let mut findings = Vec::new();
     let config = ProjectConfig::load_from_repo(repo_path);
 
@@ -86,7 +90,7 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
             findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
             findings.push(check_spec(&cfg.spec));
             findings.extend(check_tracker_maintainer(&cfg.tracker));
-            findings.extend(check_agent_environments(repo_path, &cfg.agents));
+            findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
         }
         Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
     }
@@ -104,28 +108,27 @@ pub fn run_doctor(repo_path: &Path, forge: std::result::Result<&dyn CodeForge, &
 
 /// Reports, for each role, whether its `[agents.<role>]` table exists and every path it names is there.
 ///
-/// A missing path only warns: `~/` paths name the factory machine's files, which another machine running diagnose,
-/// such as CI, does not have.
-fn check_agent_environments(repo_path: &Path, agents: &AgentsConfig) -> Vec<DoctorFinding> {
+/// A missing path only warns: the machine config's paths name the factory machine's files, which another machine
+/// running diagnose, such as CI, does not have.
+fn check_agent_environments(repo_path: &Path, machine: &AgentsConfig, manifest: &AgentsConfig) -> Vec<DoctorFinding> {
     let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
         return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
     };
-    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, agents.get(&role))).collect()
+    let layered = |role: Role| {
+        let table = |agents: &AgentsConfig| agents.get(&role).cloned().unwrap_or_default();
+        RoleEnvironment::layered(&table(machine), &table(manifest))
+    };
+    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, &layered(role))).collect()
 }
 
-fn check_agent_environment(
-    repo_path: &Path,
-    home: &Path,
-    role: Role,
-    declared: Option<&RoleEnvironment>,
-) -> DoctorFinding {
+fn check_agent_environment(repo_path: &Path, home: &Path, role: Role, declared: &RoleEnvironment) -> DoctorFinding {
     let check = format!("agents.{role}");
-    let Some(declared) = declared.filter(|declared| !declared.is_unconfigured()) else {
+    if declared.is_unconfigured() {
         return DoctorFinding::warn(
             check,
             format!("{role} agents get only the baseline: {}", missing_table_notice(role)),
         );
-    };
+    }
     let mut problems: Vec<String> = declared
         .declared_paths()
         .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())
@@ -378,7 +381,7 @@ fn command_found(program: &str, search_path: Option<&OsStr>) -> bool {
     search_path.is_some_and(|paths| env::split_paths(paths).any(|dir| dir.join(program).is_file()))
 }
 
-/// Checks each `[[strata]]` entry: its `serve` program must resolve on `search_path`, and the finding reports what
+/// Checks each `[strata."<model>"]` table: its `serve` program must resolve on `search_path`, and the finding reports what
 /// `probe` finds at the server and host RAM (`available_ram_gib`, or why it is unknown) against the entry's floor.
 #[must_use]
 pub fn check_strata(
@@ -633,13 +636,8 @@ pub fn check_demiurge_config(
     };
     let mut findings = Vec::new();
     if cfg.demiurge.is_some() {
-        match cfg.demiurge_chain() {
-            Ok(candidates) => {
-                let names: Vec<String> = candidates.iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
-                findings.push(DoctorFinding::pass("demiurge", format!("models: {}", names.join(", "))));
-            }
-            Err(err) => findings.push(DoctorFinding::fail("demiurge", err.to_string())),
-        }
+        let names: Vec<String> = cfg.demiurge_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
+        findings.push(DoctorFinding::pass("demiurge", format!("models: {}", names.join(", "))));
     }
     if let Some(notify) = &cfg.notify {
         if let Some(discord) = &notify.discord {
@@ -736,7 +734,7 @@ mod tests {
     }
 
     fn strata_entries(serve: &str) -> Vec<StrataModel> {
-        DaemonConfig::parse(&format!("[[strata]]\nmodel = \"llama.cpp/qwen\"\nserve = [\"{serve}\", \"launch\"]\n"))
+        DaemonConfig::parse(&format!("[strata.\"llama.cpp/qwen\"]\nserve = [\"{serve}\", \"launch\"]\n"))
             .expect("cfg")
             .strata
     }
@@ -782,24 +780,27 @@ mod tests {
     }
 
     #[test]
-    fn check_demiurge_config_fails_when_custom_harness_omits_models_and_when_discord_token_missing() {
-        let pi_cfg = DaemonConfig::parse("[demiurge]\nharness = \"pi\"\n").expect("cfg");
-        let findings = check_demiurge_config(Ok(Some(&pi_cfg)), CredentialStatus::Present);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].check, "demiurge");
-        assert_eq!(findings[0].status, CheckStatus::Fail);
-
-        let ok_cfg =
+    fn check_demiurge_config_lists_the_chain_and_fails_without_the_discord_token() {
+        // Setup
+        let cfg =
             DaemonConfig::parse("[demiurge]\n[notify.discord]\nuser_id = \"149367034700890113\"\n[notify.herdr]\n")
                 .expect("cfg");
-        let missing_tok = check_demiurge_config(Ok(Some(&ok_cfg)), CredentialStatus::Missing);
+
+        // Execute
+        let missing_tok = check_demiurge_config(Ok(Some(&cfg)), CredentialStatus::Missing);
+        let with_tok = check_demiurge_config(Ok(Some(&cfg)), CredentialStatus::Present);
+
+        // Assert
         assert_eq!(missing_tok[0].status, CheckStatus::Pass);
+        assert!(
+            missing_tok[0].detail.contains("antigravity/gemini-pro-orchestrator-neon"),
+            "{}",
+            missing_tok[0].detail
+        );
         assert_eq!(missing_tok[1].check, "notify:discord");
         assert_eq!(missing_tok[1].status, CheckStatus::Fail);
         assert_eq!(missing_tok[2].check, "notify:herdr");
         assert_eq!(missing_tok[2].status, CheckStatus::Pass);
-
-        let with_tok = check_demiurge_config(Ok(Some(&ok_cfg)), CredentialStatus::Present);
         assert!(with_tok.iter().all(|f| f.status == CheckStatus::Pass), "{with_tok:?}");
     }
 }

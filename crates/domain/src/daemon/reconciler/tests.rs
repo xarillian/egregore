@@ -38,18 +38,14 @@ fn fingerprint(raw: &str) -> Fingerprint {
 fn base_config() -> DaemonConfig {
     DaemonConfig::parse(
         r#"
-ci_repair_delay_minutes = 10
-max_ci_repair_attempts = 2
 
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "sonnet"
 default_effort = "high"
 
-[[harnesses]]
-name = "antigravity"
+[harnesses.antigravity]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "gemini"
@@ -89,6 +85,8 @@ fn worktree_cleanup_reconciles_only_clean_finished_factory_worktrees() {
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
@@ -478,6 +476,8 @@ fn worktree_cleanup_removes_a_resolved_issues_worktree_only_while_it_is_clean_an
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
             forge: crate::config::ForgeKind::GitHub,
@@ -550,6 +550,8 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
             repo: green.clone(),
             maintainer: green.owner.clone(),
             spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             default_branch: "main".to_owned(),
             stacked_prs: Observed::Skipped,
@@ -622,6 +624,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
                 spec_enabled: false,
+                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+                ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -657,6 +661,8 @@ fn dispatch_emits_red_branch_pauses_and_episode_keyed_launch_and_claim() {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+                ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -736,6 +742,8 @@ fn plain_project(repo: &RepoId, issues: Vec<QueuedIssue>) -> ProjectWorld {
         repo: repo.clone(),
         maintainer: repo.owner.clone(),
         spec_enabled: false,
+        spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+        ci: crate::config::CiConfig::default(),
         triage_on_fail: crate::config::TriageOnFail::default(),
         default_branch: "main".to_owned(),
         stacked_prs: Observed::Skipped,
@@ -936,6 +944,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 repo: red.clone(),
                 maintainer: red.owner.clone(),
                 spec_enabled: false,
+                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+                ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -971,6 +981,8 @@ fn claim_release_emits_release_intents_and_forecast_explains_wait_reasons() {
                 repo: green.clone(),
                 maintainer: green.owner.clone(),
                 spec_enabled: false,
+                spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+                ci: crate::config::CiConfig::default(),
                 triage_on_fail: crate::config::TriageOnFail::default(),
                 default_branch: "main".to_owned(),
                 stacked_prs: Observed::Skipped,
@@ -1079,6 +1091,8 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
         repo,
         maintainer,
         spec_enabled: false,
+        spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+        ci: crate::config::CiConfig::default(),
         triage_on_fail: crate::config::TriageOnFail::default(),
         default_branch: "main".to_owned(),
         stacked_prs: Observed::Skipped,
@@ -1098,10 +1112,7 @@ fn project_with(repo: RepoId, open_prs: Vec<OpenPullRequest>, checkouts: Observe
 #[test]
 fn with_zero_slots_a_daemon_agents_ci_repair_is_held_and_a_hand_made_pull_request_gets_no_agent() {
     let green = repo("acme/green");
-    let cfg = DaemonConfig::parse(
-        "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 0\nnighttime_slots = 0\n",
-    )
-    .expect("cfg");
+    let cfg = DaemonConfig::parse("\n[harnesses.claude]\ndaytime_slots = 0\nnighttime_slots = 0\n").expect("cfg");
     let mut snapshot = WorldSnapshot {
         projects: vec![project_with(
             green.clone(),
@@ -1281,10 +1292,10 @@ fn ci_repair_skips_when_checkouts_not_fresh_and_prioritizes_messages_over_launch
     let open = repo("acme/open");
     let missing = repo("acme/missing");
     let cfg = DaemonConfig::parse(
-        "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n\
-         [[projects]]\nrepo = \"acme/full\"\npath = \"/full\"\nmax_concurrent = 1\n\n\
-         [[projects]]\nrepo = \"acme/open\"\npath = \"/open\"\nmax_concurrent = 1\n\n\
-         [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+        "\n\
+         [projects.\"acme/full\"]\npath = \"/full\"\nmax_concurrent = 1\n\n\
+         [projects.\"acme/open\"]\npath = \"/open\"\nmax_concurrent = 1\n\n\
+         [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
     )
     .expect("cfg");
 
@@ -1658,7 +1669,7 @@ const WAITING_PATH: &str = "/repo/.agents/worktrees/issue-5";
 
 fn claude_slots(slots: usize) -> DaemonConfig {
     DaemonConfig::parse(&format!(
-        "ci_repair_delay_minutes = 10\nmax_ci_repair_attempts = 2\n\n[[harnesses]]\nname = \"claude\"\n\
+        "\n[harnesses.claude]\n\
          daytime_slots = {slots}\nnighttime_slots = {slots}\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n"
     ))
     .expect("config")
@@ -1944,10 +1955,8 @@ fn a_spec_without_a_fingerprint_waits_before_the_demiurge_is_asked_to_review_it(
     use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
 
     let green = repo("acme/green");
-    let cfg = DaemonConfig::parse(
-        "[demiurge]\nspec_review_minutes = 15\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
-    )
-    .expect("cfg");
+    let cfg =
+        DaemonConfig::parse("[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
     let demiurge = TerminalInfo {
         address: "t-demiurge".to_owned(),
         name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
@@ -1981,10 +1990,8 @@ fn spec_handover_gates_on_demiurge_review_and_bypasses_when_absent_or_timed_out(
     let cfg = DaemonConfig::parse(
         r#"
 [demiurge]
-spec_review_minutes = 15
 
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 1
 default_model = "sonnet"
@@ -2054,6 +2061,51 @@ default_effort = "high"
         panic!("expected handover with no-demiurge bypass: {intents5:?}");
     };
     assert_eq!(*bypass, Some(SpecReviewBypass::NoDemiurge));
+}
+
+#[test]
+fn a_project_with_a_shorter_spec_review_wait_hands_over_when_its_own_wait_ends() {
+    use crate::daemon::effect::SpecReviewBypass;
+    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
+
+    // Setup
+    let green = repo("acme/green");
+    let cfg = DaemonConfig::parse(
+        "[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+         default_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+    )
+    .expect("cfg");
+    let demiurge = TerminalInfo {
+        address: "t-demiurge".to_owned(),
+        name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+        cwd: PathBuf::from("/repo"),
+        status_state: "working".to_owned(),
+        labels: BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]),
+        activity: TerminalActivity::default(),
+    };
+    let mut project = specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)]);
+    project.spec_review_minutes = 5;
+    let snapshot = WorldSnapshot {
+        projects: vec![project],
+        terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), demiurge],
+        current_hour: 14,
+        now_epoch_secs: 1_300,
+    };
+    let (diff, overlay) = (WorldDiff::default(), PassOverlay::default());
+    let mut ledger = LedgerSnapshot::default();
+    ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
+    ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
+    ledger.spec_review_requested_at.insert((green, IssueId::GitHub(5), 2), 1_000);
+    let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    // Execute
+    let intents = SpecHandover.reconcile(&view);
+
+    // Assert
+    let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents)[..] else {
+        panic!("expected handover with timeout bypass: {intents:?}");
+    };
+    assert_eq!(*bypass, Some(SpecReviewBypass::TimedOut { minutes: 5 }));
 }
 
 #[test]

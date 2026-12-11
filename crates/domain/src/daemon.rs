@@ -6,15 +6,19 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::daemon::roles::{PoolEntry, Role, RoleSlotEntry, reject_routing, validate_role_slots};
+use crate::daemon::keyed::{Keyed, keyed};
+use crate::daemon::roles::{PoolEntry, Role, RoleSlotEntry, validate_role_slots};
 use crate::daemon::slots::{HoldReason, SkippedEntry, Slots};
 use crate::decision::DecisionConfig;
 use crate::demiurge::DemiurgeConfig;
+use crate::environment::{AgentsConfig, require_machine_paths};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
 use crate::labels::Priority;
+use crate::migration::{ConfigFile, reject_removed};
 use crate::notify::NotifyConfig;
 pub use crate::ports::Stage;
 use crate::ports::{IssueId, LabelActor, OpenPrCiStatus, RepoId};
@@ -26,6 +30,7 @@ pub mod comment_handover;
 pub mod conflict_handover;
 pub mod effect;
 pub mod issue_triage;
+pub(crate) mod keyed;
 pub mod merge_queue;
 pub mod reconciler;
 pub mod roles;
@@ -37,10 +42,13 @@ pub mod world;
 pub mod implementing_agent;
 
 /// Daytime vs. nighttime concurrency schedule window (local hours `0..24`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleConfig {
+    /// Local hour (0 to 23) when the daytime window opens and harnesses switch to their daytime slots.
     #[serde(default = "default_daytime_start")]
     pub daytime_start_hour: u8,
+    /// Local hour (0 to 23) when the daytime window closes. An end before the start wraps past midnight.
     #[serde(default = "default_daytime_end")]
     pub daytime_end_hour: u8,
 }
@@ -69,27 +77,76 @@ impl ScheduleConfig {
     }
 }
 
-/// Registered repository managed by `egregore run`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// Registered repository managed by `egregore run`, from `[projects."<owner>/<repo>"]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectEntry {
     pub repo: String,
     pub path: PathBuf,
     pub max_concurrent: Option<NonZeroUsize>,
 }
 
-/// Harness pool configuration with daytime and nighttime slot caps.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// Fields under a `[projects."<owner>/<repo>"]` table.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectFields {
+    /// Path to the repository's main checkout on this machine.
+    path: PathBuf,
+    /// Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them.
+    max_concurrent: Option<NonZeroUsize>,
+}
+
+impl Keyed for ProjectEntry {
+    type Fields = ProjectFields;
+
+    fn from_keyed(repo: String, fields: ProjectFields) -> Self {
+        Self { repo, path: fields.path, max_concurrent: fields.max_concurrent }
+    }
+}
+
+/// Harness pool configuration with daytime and nighttime slot caps, from `[harnesses.<name>]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessPoolEntry {
     pub name: String,
     pub daytime_slots: usize,
     pub nighttime_slots: usize,
-    #[serde(default)]
     pub default_model: String,
-    #[serde(default)]
     pub default_effort: String,
     /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
-    #[serde(default = "default_stall_minutes")]
     pub stall_minutes: u64,
+}
+
+/// Fields under a `[harnesses.<name>]` table.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HarnessFields {
+    /// Agents of this harness that may run at once during the daytime window.
+    daytime_slots: usize,
+    /// Agents of this harness that may run at once outside the daytime window.
+    nighttime_slots: usize,
+    /// Model a role pool entry on this harness runs when it names none.
+    #[serde(default)]
+    default_model: String,
+    /// Reasoning effort a role pool entry on this harness runs at when it names none.
+    #[serde(default)]
+    default_effort: String,
+    /// Minutes an agent of this harness may go without the step its stage expects before the stall watch nudges it.
+    #[serde(default = "default_stall_minutes")]
+    stall_minutes: u64,
+}
+
+impl Keyed for HarnessPoolEntry {
+    type Fields = HarnessFields;
+
+    fn from_keyed(name: String, fields: HarnessFields) -> Self {
+        Self {
+            name,
+            daytime_slots: fields.daytime_slots,
+            nighttime_slots: fields.nighttime_slots,
+            default_model: fields.default_model,
+            default_effort: fields.default_effort,
+            stall_minutes: fields.stall_minutes,
+        }
+    }
 }
 
 impl HarnessPoolEntry {
@@ -101,12 +158,17 @@ impl HarnessPoolEntry {
 }
 
 /// Morning digest delivery settings configured under `[digest]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DigestConfig {
+    /// Sends the morning digest email.
     #[serde(default = "default_digest_enabled")]
     pub enabled: bool,
+    /// Local hour (0 to 23) the digest goes out.
     pub hour: Option<u8>,
+    /// Address the digest goes to.
     pub to: Option<String>,
+    /// Address the digest comes from.
     pub from: Option<String>,
 }
 
@@ -117,10 +179,14 @@ impl Default for DigestConfig {
 }
 
 /// GitHub App authentication settings configured under `[github_app]` in `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitHubAppConfig {
+    /// ID of the GitHub App that agents act as when the machine runs as the servitor.
     pub app_id: u64,
+    /// ID of the App's installation on the repositories egregore manages.
     pub installation_id: u64,
+    /// Path to the App's private key file. A leading `~/` expands to the home directory.
     pub private_key_path: PathBuf,
 }
 
@@ -164,7 +230,7 @@ impl GitHubAppConfig {
 /// Who agents and the daemon act as on forges and trackers, set by `identity` in the machine configuration.
 ///
 /// One machine may run agents as the operator (at work, say) while another runs them as Egregore's own accounts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Identity {
     /// The operator's own logins: `gh`'s token or `GH_TOKEN`, a personal `LINEAR_API_KEY`, and `GITLAB_TOKEN`.
@@ -174,39 +240,53 @@ pub enum Identity {
 }
 
 /// Daemon configuration parsed from `~/.config/egregore/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
-    #[serde(default)]
+    /// Repositories that `egregore run` manages, one table per `owner/repo`.
+    #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, ProjectFields>")]
     pub projects: Vec<ProjectEntry>,
-    #[serde(default)]
+    /// Harnesses on this machine, one table per harness name. Their order is the order of a role pool that has no
+    /// `[[role_slots]]` entries.
+    #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, HarnessFields>")]
     pub harnesses: Vec<HarnessPoolEntry>,
-    /// Slot pools per role. A role without entries draws from the harness pools.
+    /// Ordered pools of harness, model, and effort for each role. A role without entries draws from the harnesses.
     #[serde(default)]
     pub role_slots: Vec<RoleSlotEntry>,
+    /// The daytime window, in which harnesses use their daytime slots.
     #[serde(default)]
     pub schedule: ScheduleConfig,
+    /// Seconds between daemon passes.
     #[serde(default = "default_poll_interval_secs")]
     pub poll_interval_secs: u64,
+    /// Minutes the daemon avoids a harness after a rate limit that names no reset time.
     #[serde(default = "default_cooldown_minutes")]
     pub default_cooldown_minutes: u64,
-    #[serde(default = "default_ci_repair_delay_minutes")]
-    pub ci_repair_delay_minutes: u64,
-    #[serde(default = "default_max_ci_repair_attempts")]
-    pub max_ci_repair_attempts: u32,
-    pub digest_hour: Option<u8>,
+    /// The morning digest email.
     #[serde(default)]
     pub digest: DigestConfig,
-    pub worktree_base_dir: Option<PathBuf>,
+    /// Local decision models for triage.
     pub decision: Option<DecisionConfig>,
+    /// Turns the demiurge on and sets its effort and watch interval.
     pub demiurge: Option<DemiurgeConfig>,
+    /// Where the maintainer hears about pending decisions.
     pub notify: Option<NotifyConfig>,
+    /// The GitHub App that agents act as when the machine runs as the servitor.
     pub github_app: Option<GitHubAppConfig>,
-    /// Who agents and the daemon act as. Read it through [`DaemonConfig::identity`], which supplies the default.
+    /// Who agents and the daemon act as on forges and trackers. Without it, a machine with `[github_app]` acts as
+    /// `servitor` and any other machine as `operator`.
+    // Read it through [`DaemonConfig::identity`], which supplies the default.
     #[serde(rename = "identity")]
     pub identity_setting: Option<Identity>,
     /// Local Strata servers that egregore starts before a pi agent runs on their model.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "keyed")]
+    #[schemars(with = "BTreeMap<String, crate::strata::StrataFields>")]
     pub strata: Vec<StrataModel>,
+    /// Paths and servers on this machine that each role receives in every project, under the manifest's tables.
+    #[serde(default)]
+    pub agents: AgentsConfig,
 }
 
 impl DaemonConfig {
@@ -214,12 +294,6 @@ impl DaemonConfig {
     #[must_use]
     pub const fn default_cooldown_end(&self, now: u64) -> u64 {
         now.saturating_add(self.default_cooldown_minutes.saturating_mul(60))
-    }
-
-    /// Returns the configured morning digest hour (`0..24`), preferring `[digest].hour` over `digest_hour`.
-    #[must_use]
-    pub fn effective_digest_hour(&self) -> Option<u8> {
-        self.digest.hour.or(self.digest_hour)
     }
 
     /// Loads and validates daemon configuration from `path`.
@@ -241,9 +315,10 @@ impl DaemonConfig {
     pub fn parse(toml_str: &str) -> Result<Self> {
         let invalid = |err: toml::de::Error| Error::Config(format!("invalid daemon config: {err}"));
         let table: toml::Table = toml::from_str(toml_str).map_err(invalid)?;
-        reject_routing(&table)?;
+        reject_removed(ConfigFile::Machine, &table)?;
         // Deserialize from the text, not the table, so errors keep their line and column.
         let config: Self = toml::from_str(toml_str).map_err(invalid)?;
+        require_machine_paths(&config.agents)?;
         for project in &config.projects {
             let _repo = RepoId::parse(&project.repo)?;
         }
@@ -265,11 +340,6 @@ impl DaemonConfig {
             && hour >= 24
         {
             return Err(Error::Config(format!("digest.hour must be in 0..24, got {hour}")));
-        }
-        if let Some(hour) = config.digest_hour
-            && hour >= 24
-        {
-            return Err(Error::Config(format!("digest_hour must be in 0..24, got {hour}")));
         }
         if let Some(decision) = &config.decision {
             decision.validate()?;
@@ -635,15 +705,7 @@ const fn default_cooldown_minutes() -> u64 {
     30
 }
 
-const fn default_ci_repair_delay_minutes() -> u64 {
-    10
-}
-
-const fn default_max_ci_repair_attempts() -> u32 {
-    2
-}
-
-/// Stall window for a harness whose `[[harnesses]]` entry sets no `stall_minutes`.
+/// Stall window for a harness whose `[harnesses.<name>]` table sets no `stall_minutes`.
 pub const DEFAULT_STALL_MINUTES: u64 = 30;
 
 const fn default_stall_minutes() -> u64 {
@@ -725,6 +787,32 @@ mod tests {
     }
 
     #[test]
+    fn a_misspelled_key_under_schedule_github_app_or_notify_fails_to_load() {
+        // Setup
+        let misspelled = [
+            ("daytime_start", "[schedule]\ndaytime_start = 8\n"),
+            (
+                "private_key",
+                "[github_app]\napp_id = 1\ninstallation_id = 2\nprivate_key_path = \"/k.pem\"\nprivate_key = \"/k.pem\"\n",
+            ),
+            ("slack", "[notify.slack]\nchannel = \"ops\"\n"),
+            ("userid", "[notify.discord]\nuserid = \"149367034700890113\"\n"),
+            ("acton", "[notify.herdr]\nacton = \"peek\"\n"),
+        ];
+
+        // Execute
+        let errors: Vec<(&str, String)> = misspelled
+            .iter()
+            .map(|(key, text)| (*key, DaemonConfig::parse(text).expect_err(text).to_string()))
+            .collect();
+
+        // Assert
+        for (key, error) in &errors {
+            assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
+        }
+    }
+
+    #[test]
     fn parses_and_validates_github_app_config() {
         let parsed = DaemonConfig::parse(
             r#"
@@ -755,20 +843,17 @@ private_key_path = "~/.config/egregore/egregore-servitor.pem"
     fn sample_config() -> DaemonConfig {
         DaemonConfig::parse(
             r#"
-[[projects]]
-repo = "xarillian/chorus-rust"
+[projects."xarillian/chorus-rust"]
 path = "/tmp/chorus-rust"
 max_concurrent = 2
 
-[[harnesses]]
-name = "claude"
+[harnesses.claude]
 daytime_slots = 1
 nighttime_slots = 2
 default_model = "claude-sonnet"
 default_effort = "high"
 
-[[harnesses]]
-name = "antigravity"
+[harnesses.antigravity]
 daytime_slots = 2
 nighttime_slots = 2
 default_model = "gemini-4-neon"
@@ -927,7 +1012,7 @@ default_effort = "high"
     }
 
     #[test]
-    fn parses_digest_section_falls_back_to_digest_hour_and_rejects_invalid_hour() {
+    fn parses_the_digest_section_and_rejects_an_invalid_hour() {
         let configured = DaemonConfig::parse(
             r#"
 [digest]
@@ -939,21 +1024,16 @@ from = "egregore@example.com"
         )
         .expect("digest config");
         assert!(!configured.digest.enabled);
-        assert_eq!(configured.effective_digest_hour(), Some(7));
+        assert_eq!(configured.digest.hour, Some(7));
         assert_eq!(configured.digest.to.as_deref(), Some("dev@example.com"));
         assert_eq!(configured.digest.from.as_deref(), Some("egregore@example.com"));
-
-        let legacy = DaemonConfig::parse("digest_hour = 8").expect("legacy digest_hour");
-        assert!(legacy.digest.enabled);
-        assert_eq!(legacy.effective_digest_hour(), Some(8));
 
         assert!(DaemonConfig::parse("[digest]\nhour = 24").is_err());
     }
 
     #[test]
     fn a_harness_stalls_after_its_own_stall_minutes_or_thirty_and_never_after_zero() {
-        let pool =
-            |extra: &str| format!("[[harnesses]]\nname = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n{extra}");
+        let pool = |extra: &str| format!("[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n{extra}");
 
         let default = DaemonConfig::parse(&pool("")).expect("default stall window");
         let explicit = DaemonConfig::parse(&pool("stall_minutes = 90")).expect("explicit stall window");

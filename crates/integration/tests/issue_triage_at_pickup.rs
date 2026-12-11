@@ -48,8 +48,8 @@ impl Factory {
     /// Runs one daemon pass with the default reconcilers and rule-only issue triage.
     fn pass(&self) -> TestResult<PassSummary> {
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n\
-             [[harnesses]]\nname = \"claude\"\ndaytime_slots = 2\nnighttime_slots = 2\n\
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
+             [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
              default_model = \"sonnet\"\ndefault_effort = \"high\"\n",
             self.work.path.display()
         ))?;

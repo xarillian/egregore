@@ -41,7 +41,7 @@ impl Project {
         }
         fs::write(
             project.0.join("config.toml"),
-            format!("[demiurge]\n\n[[projects]]\nrepo = \"acme/app\"\npath = {checkout:?}\n"),
+            format!("[demiurge]\n\n[projects.\"acme/app\"]\npath = {checkout:?}\n"),
         )?;
         let key =
             EffectKey { kind: SPEC_REVIEW_REQUEST, subject: "acme/app 7".to_owned(), event: "episode 0".to_owned() };

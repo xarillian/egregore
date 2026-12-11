@@ -4,19 +4,37 @@ tags: [egregore/configuration]
 ---
 # Agent environments
 
-Egregore chooses what each agent it launches sees. An agent gets the baseline, plus what its role's `[agents.<role>]` table in `.agents/egregore.toml` names, and nothing else the machine has installed. Each harness starts with its own discovery turned off and is pointed at a directory Egregore writes for the launch. The table is an allowlist: anything not in it is absent, and a skill outside it is absent by name and description too.
+Egregore chooses what each agent it launches sees. An agent gets the baseline, plus what its role's `[agents.<role>]` tables in the machine config and in `.agents/egregore.toml` name, and nothing else the machine has installed. Each harness starts with its own discovery turned off and is pointed at a directory Egregore writes for the launch. The table is an allowlist: anything not in it is absent, and a skill outside it is absent by name and description too.
 
-## The manifest
+## The tables
 
-One optional table per role. The roles are the ones the daemon launches: `spec`, `implementation` (which also covers CI repair, conflict hand-over, and comment hand-over), and `demiurge`. Any other key fails to load.
+Both files take one optional table per role. The roles are the ones the daemon launches: `spec`, `implementation` (which also covers CI repair, conflict hand-over, and comment hand-over), and `demiurge`. Any other key fails to load.
+
+The machine config names files on the machine, and the manifest names files in the repository:
+
+- In `~/.config/egregore/config.toml`, every path starts with `~/` or `/`. The machine's table applies to the role in every project the machine runs.
+- In `.agents/egregore.toml`, every path is relative to the repository root, which is the agent's worktree. The manifest is checked in, so a `~/` or `/` path there would name a file that only one machine has. Such a path fails to load, and `egregore config migrate` moves it to the machine config.
 
 ```toml
+# ~/.config/egregore/config.toml
 [agents.implementation]
-skills = ["skills/prompting-models", "~/.agents/skills"]         # a skill, or a directory of skills
-exclude_skills = ["~/.agents/skills/truesight"]                  # taken back out of what skills gives
-commands = ["commands/mend.md"]                                  # slash commands and prompt templates
-context_files = ["~/.agents/build/AGENTS.md"]                    # extra instruction files
-# no_context = true                                              # silences the "baseline only" warning
+skills = ["~/.agents/skills"]                     # a skill, or a directory of skills
+exclude_skills = ["~/.agents/skills/truesight"]   # taken back out of what skills gives
+context_files = ["~/.agents/build/AGENTS.md"]     # extra instruction files
+
+[agents.implementation.antigravity]
+hooks = "~/.agents/harnesses/antigravity/config/hooks.json"
+
+[agents.implementation.pi]
+extensions = ["~/.pi/agent/packages/memory"]
+```
+
+```toml
+# .agents/egregore.toml
+[agents.implementation]
+skills = ["skills/prompting-models"]
+commands = ["commands/mend.md"]                   # slash commands and prompt templates
+# no_context = true                               # silences the "baseline only" warning
 
 [agents.implementation.mcp_servers.linear]
 url = "https://mcp.linear.app/mcp"         # or: command = ["npx", "-y", "server"], env = { KEY = "value" }
@@ -26,17 +44,21 @@ settings = { enabledPlugins = { "rust-analyzer-lsp@claude-plugins-official" = tr
 
 [agents.implementation.antigravity]
 settings = { plugins = { swarm = { enabled = true } } }
-hooks = "~/.agents/harnesses/antigravity/config/hooks.json"
-
-[agents.implementation.pi]
-extensions = ["~/.pi/agent/packages/memory"]
 ```
 
-- A path is relative to the repository root (the agent's worktree), absolute, or starts with `~/`.
+A launch merges the role's two tables, with the manifest over the machine config:
+
+- `skills`, `exclude_skills`, `commands`, `context_files`, and `pi.extensions` list the machine config's entries first, then the manifest's. An entry in both lists appears once.
+- `mcp_servers` merge by server name. A manifest server replaces the machine config's server of the same name.
+- `claude.settings` and `antigravity.settings` merge key by key, and the manifest's value wins. The manifest's `antigravity.hooks` replaces the machine config's.
+- `no_context = true` in either table silences the warning.
+
 - Skills, commands, context files, and MCP servers mean the same thing on every harness. Plugins and other harness-specific settings go in the harness's own sub-table.
-- A `skills` entry is a skill directory holding `SKILL.md`, or a directory whose subdirectories holding `SKILL.md` are each a skill. `exclude_skills` entries take the same forms and remove those skills again; an exclusion written through a link matches the skill it resolves to. An exclusion that removes nothing fails the launch, since a typo there would let the skill through. Exclusions apply to the manifest's skills only: the baseline is always given.
+- A `skills` entry is a skill directory holding `SKILL.md`, or a directory whose subdirectories holding `SKILL.md` are each a skill. `exclude_skills` entries take the same forms and remove those skills again. An exclusion written through a link matches the skill it resolves to. An exclusion in either table removes skills that either table gives. The baseline is always given.
+- An exclusion that names no skill directory fails the launch, since a typo there would let the skill through. An exclusion may name a real skill that the role is not given, so a machine config exclusion aimed at one project's skill does nothing in other projects.
+- A manifest exclusion is relative to the repository, like every manifest path. A project removes a machine config skill through a link inside the repository that points to it, or through `exclude_skills` in the machine config.
 - An MCP server takes a `command` (with optional `env`) or a `url` (with optional `headers`), never both.
-- A role whose table is absent, or names nothing and leaves `no_context` unset, is unconfigured. Its agents get the baseline alone, and the daemon logs a warning before each launch naming the project and the role. `no_context = true` silences it. `no_context` defaults to `false`.
+- A role whose tables are absent, or name nothing and leave `no_context` unset, is unconfigured. Its agents get the baseline alone, and the daemon logs a warning before each launch naming the project and the role. `no_context = true` silences it. `no_context` defaults to `false`.
 - A path that does not exist fails the launch with an error naming the key and the path, instead of launching the agent with less than its role asks for. `egregore diagnose` warns about missing paths and unconfigured roles ahead of time.
 
 ## The baseline
@@ -53,7 +75,7 @@ Skills a harness ships inside its own binary, such as Claude Code's `code-review
 
 ## Which manifest configures the demiurge
 
-The demiurge serves every project of a pass and runs in the daemon's directory. It reads `[agents.demiurge]` from the manifest of the project whose checkout holds that directory. Outside every project, such as `egregore daemon run --all` from elsewhere, it gets the baseline and the daemon warns that no project holds its directory.
+The demiurge serves every project of a pass and runs in the daemon's directory. It reads `[agents.demiurge]` from the machine config and from the manifest of the project whose checkout holds that directory. Outside every project, such as `egregore daemon run --all` from elsewhere, it gets the machine config's `[agents.demiurge]` alone.
 
 ## Where environments live
 

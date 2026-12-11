@@ -58,6 +58,8 @@ impl Scene {
         let project = ProjectWorld {
             repo: repo(),
             spec_enabled: true,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             auto_merge: AutoMergeMode::Off,
             default_branch: "main".to_owned(),
@@ -185,10 +187,9 @@ impl Scene {
     }
 
     fn view_with<T>(&self, look: impl Fn(&WorldView<'_>) -> T) -> T {
-        let config = DaemonConfig::parse(
-            "[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\nstall_minutes = 30\n",
-        )
-        .expect("config");
+        let config =
+            DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\nstall_minutes = 30\n")
+                .expect("config");
         let snapshot = WorldSnapshot {
             projects: vec![self.project.clone()],
             terminals: [vec![self.terminal.clone()], self.others.clone()].concat(),

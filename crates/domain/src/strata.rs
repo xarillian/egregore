@@ -1,31 +1,75 @@
-//! Local Strata servers that serve a `pi` agent's model, configured as `[[strata]]` in the machine config.
+//! Local Strata servers that serve a `pi` agent's model, configured as `[strata."<model>"]` in the machine config.
 
-use std::collections::BTreeSet;
+use std::time::Duration;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::daemon::keyed::Keyed;
+use crate::daemon::world::MODEL_LABEL;
 use crate::error::{Error, Result};
+use crate::ports::TerminalInfo;
 
 /// The only harness whose models a Strata server serves.
 pub const PI_HARNESS: &str = "pi";
 
-/// One `[[strata]]` entry: a pi model that a local Strata server serves, and the command that starts the server.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One `[strata."<model>"]` entry: a pi model that a local Strata server serves, and the command that starts the
+/// server.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrataModel {
     /// Full pi model id, `<provider>/<served id>`, such as `llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs`.
     pub model: String,
     /// Argv that starts the server and exits once it is ready.
     pub serve: Vec<String>,
     /// Server root that answers `/v1/models`.
-    #[serde(default = "default_base_url")]
     pub base_url: String,
     /// Seconds `serve` and the server get to serve the model before the launch is refused.
-    #[serde(default = "default_ready_timeout_secs")]
     pub ready_timeout_secs: u64,
     /// Host `MemAvailable`, in GiB, below which egregore refuses to start the server.
-    #[serde(default = "default_min_free_ram_gib")]
     pub min_free_ram_gib: u64,
+    /// Argv that stops a server `serve` started. Without it, egregore leaves every server running.
+    pub stop: Option<Vec<String>>,
+    /// Minutes a server egregore started may go unused before the running daemon stops it. Zero never stops it
+    /// while the daemon runs.
+    pub idle_stop_minutes: u64,
+}
+
+/// Fields under a `[strata."<model>"]` table.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StrataFields {
+    /// Command that starts the server when no server answers. It must exit once the server is ready.
+    serve: Vec<String>,
+    /// URL where the server answers OpenAI-compatible requests.
+    #[serde(default = "default_base_url")]
+    base_url: String,
+    /// Seconds egregore waits for the server to answer after `serve` exits.
+    #[serde(default = "default_ready_timeout_secs")]
+    ready_timeout_secs: u64,
+    /// GiB of free memory the machine must have before egregore runs `serve`.
+    #[serde(default = "default_min_free_ram_gib")]
+    min_free_ram_gib: u64,
+    /// Command that stops a server that egregore started. Without it, egregore leaves every server running.
+    stop: Option<Vec<String>>,
+    /// Minutes a server that egregore started may go unused before the running daemon stops it. Zero keeps it running until the daemon stops.
+    #[serde(default = "default_idle_stop_minutes")]
+    idle_stop_minutes: u64,
+}
+
+impl Keyed for StrataModel {
+    type Fields = StrataFields;
+
+    fn from_keyed(model: String, fields: StrataFields) -> Self {
+        Self {
+            model,
+            serve: fields.serve,
+            base_url: fields.base_url,
+            ready_timeout_secs: fields.ready_timeout_secs,
+            min_free_ram_gib: fields.min_free_ram_gib,
+            stop: fields.stop,
+            idle_stop_minutes: fields.idle_stop_minutes,
+        }
+    }
 }
 
 /// What a server root answered at `/v1/models`.
@@ -79,6 +123,22 @@ impl StrataModel {
         }
     }
 
+    /// Returns the addresses of the terminals whose agent runs on this entry's model.
+    #[must_use]
+    pub fn users(&self, terminals: &[TerminalInfo]) -> Vec<String> {
+        terminals
+            .iter()
+            .filter(|terminal| terminal.labels.get(MODEL_LABEL).is_some_and(|model| model.trim() == self.model))
+            .map(|terminal| terminal.address.clone())
+            .collect()
+    }
+
+    /// Returns whether a server unused for `idle` has gone unused long enough for the running daemon to stop it.
+    #[must_use]
+    pub fn idle_long_enough(&self, idle: Duration) -> bool {
+        self.idle_stop_minutes > 0 && idle >= Duration::from_secs(self.idle_stop_minutes.saturating_mul(60))
+    }
+
     /// Checks that `available_gib` of host RAM meets this entry's floor for starting the server.
     ///
     /// # Errors
@@ -100,6 +160,8 @@ impl StrataModel {
             Some("model must be <provider>/<id>")
         } else if self.serve.first().is_none_or(|program| program.trim().is_empty()) {
             Some("serve must name a program")
+        } else if self.stop.as_ref().is_some_and(|stop| stop.first().is_none_or(|program| program.trim().is_empty())) {
+            Some("stop must name a program")
         } else if self.base_url.trim().is_empty() {
             Some("base_url must not be empty")
         } else if self.ready_timeout_secs == 0 {
@@ -113,20 +175,13 @@ impl StrataModel {
     }
 }
 
-/// Checks every `[[strata]]` entry and that no two name the same model.
+/// Checks every `[strata."<model>"]` entry. TOML itself refuses a model listed twice.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Config`] naming the first entry that is malformed or repeated.
+/// Returns [`Error::Config`] naming the first entry that is malformed.
 pub fn validate_entries(entries: &[StrataModel]) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    for entry in entries {
-        entry.validate()?;
-        if !seen.insert(entry.model.as_str()) {
-            return Err(Error::Config(format!("strata `{}` is listed twice", entry.model)));
-        }
-    }
-    Ok(())
+    entries.iter().try_for_each(StrataModel::validate)
 }
 
 /// Returns the entry whose server serves `model` when `harness` is pi.
@@ -150,14 +205,26 @@ const fn default_min_free_ram_gib() -> u64 {
     12
 }
 
+const fn default_idle_stop_minutes() -> u64 {
+    30
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use crate::daemon::DaemonConfig;
+    use crate::daemon::world::MODEL_LABEL;
+    use crate::ports::{TerminalActivity, TerminalInfo};
+
     use super::{Readiness, ServerAnswer, StrataModel, strata_model_for, validate_entries};
 
     const MODEL: &str = "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs";
 
     fn entry() -> StrataModel {
-        toml::from_str(&format!("model = \"{MODEL}\"\nserve = [\"strata\", \"launch\"]\n")).expect("entry")
+        let config = DaemonConfig::parse(&format!("[strata.\"{MODEL}\"]\nserve = [\"strata\", \"launch\"]\n"));
+        config.expect("config").strata.remove(0)
     }
 
     fn ids(names: &[&str]) -> Vec<String> {
@@ -172,6 +239,56 @@ mod tests {
         assert_eq!(entry.ready_timeout_secs, 300);
         assert_eq!(entry.min_free_ram_gib, 12);
         assert_eq!(entry.models_url(), "http://127.0.0.1:8080/v1/models");
+    }
+
+    #[test]
+    fn an_entry_has_no_stop_command_and_waits_thirty_idle_minutes_by_default() {
+        // Execute
+        let entry = entry();
+
+        // Assert
+        assert_eq!(entry.stop, None);
+        assert_eq!(entry.idle_stop_minutes, 30);
+    }
+
+    fn terminal(address: &str, model: Option<&str>) -> TerminalInfo {
+        TerminalInfo {
+            address: address.to_owned(),
+            name: None,
+            cwd: PathBuf::from("/"),
+            status_state: "working".to_owned(),
+            labels: model.into_iter().map(|model| (MODEL_LABEL.to_owned(), model.to_owned())).collect(),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    #[test]
+    fn the_users_of_a_server_are_the_terminals_labelled_with_its_model() {
+        // Setup
+        let terminals = [terminal("t-pi", Some(MODEL)), terminal("t-claude", Some("opus")), terminal("t-shell", None)];
+
+        // Execute
+        let users = entry().users(&terminals);
+
+        // Assert
+        assert_eq!(users, ["t-pi"]);
+    }
+
+    #[test]
+    fn a_server_is_idle_long_enough_after_its_minutes_and_never_at_zero() {
+        // Setup
+        let thirty = entry();
+        let never = StrataModel { idle_stop_minutes: 0, ..entry() };
+
+        // Execute
+        let early = thirty.idle_long_enough(Duration::from_secs(29 * 60 + 59));
+        let due = thirty.idle_long_enough(Duration::from_secs(30 * 60));
+        let at_zero = never.idle_long_enough(Duration::from_secs(u64::MAX));
+
+        // Assert
+        assert!(!early);
+        assert!(due);
+        assert!(!at_zero);
     }
 
     #[test]
@@ -234,6 +351,19 @@ mod tests {
         assert!(refuse(&[StrataModel { base_url: String::new(), ..entry() }]).contains("base_url"));
         assert!(refuse(&[StrataModel { ready_timeout_secs: 0, ..entry() }]).contains("ready_timeout_secs"));
         assert!(refuse(&[StrataModel { min_free_ram_gib: 0, ..entry() }]).contains("min_free_ram_gib"));
-        assert!(refuse(&[entry(), entry()]).contains("listed twice"));
+        assert!(refuse(&[StrataModel { stop: Some(Vec::new()), ..entry() }]).contains("stop"));
+        assert!(refuse(&[StrataModel { stop: Some(ids(&[""])), ..entry() }]).contains("stop"));
+    }
+
+    #[test]
+    fn a_model_listed_twice_does_not_load() {
+        // Setup
+        let twice = format!("[strata.\"{MODEL}\"]\nserve = [\"a\"]\n[strata.\"{MODEL}\"]\nserve = [\"b\"]\n");
+
+        // Execute
+        let refused = DaemonConfig::parse(&twice).expect_err("duplicate key").to_string();
+
+        // Assert
+        assert!(refused.contains("duplicate key"), "{refused}");
     }
 }

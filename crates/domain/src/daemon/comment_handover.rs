@@ -408,7 +408,7 @@ mod tests {
 
     fn config(slots: u8) -> DaemonConfig {
         DaemonConfig::parse(&format!(
-            "[[harnesses]]\nname = \"claude\"\ndaytime_slots = {slots}\nnighttime_slots = {slots}\n\
+            "[harnesses.claude]\ndaytime_slots = {slots}\nnighttime_slots = {slots}\n\
              default_model = \"sonnet\"\ndefault_effort = \"high\"\n"
         ))
         .expect("config")
@@ -474,6 +474,8 @@ mod tests {
             failed_runs: Observed::Skipped,
             repo: repo(),
             spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
             triage_on_fail: crate::config::TriageOnFail::default(),
             forge: crate::config::ForgeKind::GitHub,
             tracker: TrackerKind::GitHub,

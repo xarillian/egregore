@@ -2,6 +2,9 @@
 
 mod parse;
 
+pub(crate) use parse::manifest_schema;
+mod review_passes;
+
 #[cfg(test)]
 mod tests;
 
@@ -9,6 +12,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::environment::AgentsConfig;
@@ -18,6 +22,12 @@ use crate::ports::{RepoId, Stage};
 
 pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
+/// `[spec] review_minutes`.
+pub const DEFAULT_SPEC_REVIEW_MINUTES: u64 = 15;
+/// `[ci] repair_delay_minutes`.
+pub const DEFAULT_CI_REPAIR_DELAY_MINUTES: u64 = 10;
+/// `[ci] max_repair_attempts`.
+pub const DEFAULT_MAX_CI_REPAIR_ATTEMPTS: u32 = 2;
 
 /// `size_exclude`.
 pub const DEFAULT_SIZE_EXCLUDE: [&str; 5] =
@@ -37,7 +47,7 @@ use parse::default_size_exclude;
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
 
 /// Validated probability floor in the half-open interval `(0.0, 1.0]`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema, Serialize)]
 #[serde(try_from = "f64", into = "f64")]
 pub struct ProbabilityFloor(f64);
 
@@ -83,7 +93,7 @@ impl Default for ProbabilityFloor {
 
 /// `[review].auto_merge`: how the daemon merges a project's passing pull requests, or `Off` to leave merging to the
 /// maintainer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AutoMergeMode {
     #[default]
@@ -127,7 +137,7 @@ impl MergeMethod {
 }
 
 /// Code forge backend configured for a repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ForgeKind {
     #[default]
@@ -187,7 +197,7 @@ impl ForgeConfig {
 }
 
 /// Issue tracker backend configured for a repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackerKind {
     #[default]
@@ -303,7 +313,7 @@ impl TrackerConfig {
 }
 
 /// Model classifier backend configured for issue and review triage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ClassifierBackendKind {
     #[default]
@@ -374,6 +384,10 @@ pub struct ReviewConfig {
     pub size_exclude: Vec<String>,
     pub min_probability: ProbabilityFloor,
     pub auto_merge: AutoMergeMode,
+    /// Slash commands an implementing agent runs before it opens a pull request, when the machine runs a demiurge.
+    pub passes: Vec<String>,
+    /// Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.
+    pub thorough_priorities: Vec<String>,
 }
 
 impl Default for ReviewConfig {
@@ -383,6 +397,26 @@ impl Default for ReviewConfig {
             size_exclude: default_size_exclude(),
             min_probability: ProbabilityFloor::default(),
             auto_merge: AutoMergeMode::Off,
+            passes: review_passes::default_passes(),
+            thorough_priorities: review_passes::default_thorough_priorities(),
+        }
+    }
+}
+
+/// CI repair configuration from `[ci]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CiConfig {
+    /// Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair.
+    pub repair_delay_minutes: u64,
+    /// CI repairs, and separately conflict hand-overs, a pull request's head gets before the maintainer takes over.
+    pub max_repair_attempts: u32,
+}
+
+impl Default for CiConfig {
+    fn default() -> Self {
+        Self {
+            repair_delay_minutes: DEFAULT_CI_REPAIR_DELAY_MINUTES,
+            max_repair_attempts: DEFAULT_MAX_CI_REPAIR_ATTEMPTS,
         }
     }
 }
@@ -395,7 +429,7 @@ pub struct LintConfig {
 }
 
 /// Model that judges a project's lints when its own decision model cannot be built or fails a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LintFallback {
     /// Leaves the lints unable to run.
@@ -433,7 +467,7 @@ impl Default for TriageConfig {
 }
 
 /// What issue triage does to an issue it fails, from `[triage] on_fail`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TriageOnFail {
     /// Moves the issue back to the maintainer and comments the reasons.
@@ -481,12 +515,20 @@ impl TriageOnFail {
 }
 
 /// Spec stage configuration from `[spec]` in `.agents/egregore.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecConfig {
     /// Whether a spec agent writes the pathway for each ready issue before an implementing agent starts.
     pub enabled: bool,
     /// Where the spec agent's spec lands.
     pub destination: SpecDestination,
+    /// Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
+    pub review_minutes: u64,
+}
+
+impl Default for SpecConfig {
+    fn default() -> Self {
+        Self { enabled: false, destination: SpecDestination::default(), review_minutes: DEFAULT_SPEC_REVIEW_MINUTES }
+    }
 }
 
 /// Where `egregore spec submit` puts a spec.
@@ -558,6 +600,7 @@ pub struct ProjectConfig {
     pub triage: TriageConfig,
     pub snags: SnagTarget,
     pub spec: SpecConfig,
+    pub ci: CiConfig,
     /// What each agent role receives on top of the baseline.
     pub agents: AgentsConfig,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.

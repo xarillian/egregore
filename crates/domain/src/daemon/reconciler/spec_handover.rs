@@ -39,7 +39,7 @@ impl Reconciler for SpecHandover {
                 }
             };
             let bypass = match (&world.config.demiurge, world.is_spec_reviewed(&issue.repo, &issue.issue_id, episode)) {
-                (Some(demiurge_cfg), false) => match world.active_demiurge() {
+                (Some(_), false) => match world.active_demiurge() {
                     Some(demiurge) => match world.spec_review_requested_at(&issue.repo, &issue.issue_id, episode) {
                         None => {
                             intents.push(Intent::request_spec_review(
@@ -54,11 +54,11 @@ impl Reconciler for SpecHandover {
                             continue;
                         }
                         Some(requested_at) => {
-                            let wait_secs = demiurge_cfg.spec_review_minutes.saturating_mul(60);
-                            if world.snapshot.now_epoch_secs.saturating_sub(requested_at) < wait_secs {
+                            let minutes = world.spec_review_minutes(&issue.repo);
+                            if world.snapshot.now_epoch_secs.saturating_sub(requested_at) < minutes.saturating_mul(60) {
                                 continue;
                             }
-                            Some(SpecReviewBypass::TimedOut { minutes: demiurge_cfg.spec_review_minutes })
+                            Some(SpecReviewBypass::TimedOut { minutes })
                         }
                     },
                     None => Some(SpecReviewBypass::NoDemiurge),

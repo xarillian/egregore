@@ -1,0 +1,286 @@
+//! The JSON schemas of the machine config and the project manifest, generated from the types that parse them, and the
+//! lookups and reference text that `egregore config explain` and the documentation read from them.
+
+mod effective;
+#[cfg(test)]
+mod tests;
+
+pub use effective::{Setting, Source, effective, pools};
+
+use schemars::generate::SchemaSettings;
+use serde_json::Value;
+
+use crate::config::manifest_schema;
+use crate::daemon::DaemonConfig;
+use crate::error::{Error, Result};
+use crate::migration::ConfigFile;
+
+/// Returns the JSON schema of `file`, with every subschema inlined so each key's description sits under the key.
+#[must_use]
+pub fn schema(file: ConfigFile) -> Value {
+    let mut generator =
+        SchemaSettings::draft2020_12().with(|settings| settings.inline_subschemas = true).into_generator();
+    let schema = match file {
+        ConfigFile::Machine => generator.root_schema_for::<DaemonConfig>(),
+        ConfigFile::Manifest => manifest_schema(&mut generator),
+    };
+    schema.to_value()
+}
+
+/// What the schema says about one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyDoc {
+    /// The key as the reference lists it, with `<name>` for a key the file chooses and `[]` for a list entry.
+    pub key: String,
+    pub description: Option<String>,
+    /// The TOML type, such as `integer` or `list of strings`.
+    pub kind: String,
+    pub default: Option<String>,
+    /// The values an enumerated key accepts, each with its description when it has one.
+    pub allowed: Vec<(String, Option<String>)>,
+    /// Whether the key is an `Option` in the type that parses it, so leaving it out means "not set" rather than "the
+    /// default".
+    pub nullable: bool,
+}
+
+/// Returns every key of `file` in schema order, tables before the keys under them.
+#[must_use]
+pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
+    let root = schema(file);
+    let mut found = Vec::new();
+    walk(&root, "", &mut found);
+    found
+}
+
+/// Returns the key of `file` that `dotted` names, such as `demiurge.watch_minutes` or `projects."acme/app".path`,
+/// followed by every key under it, so a table such as `review` or `projects."acme/app"` lists its keys. A segment
+/// matches `<name>` when the file chooses that key, and a list such as `role_slots[]` matches with or without its
+/// `[]`. Returns nothing when no key starts with `dotted`.
+#[must_use]
+pub fn explain(file: ConfigFile, dotted: &str) -> Vec<KeyDoc> {
+    let wanted = segments(dotted);
+    keys(file)
+        .into_iter()
+        .filter(|doc| {
+            let listed = segments(&doc.key);
+            listed.len() >= wanted.len() && listed.iter().zip(&wanted).all(|(listed, wanted)| matches(listed, wanted))
+        })
+        .collect()
+}
+
+fn matches(listed: &str, wanted: &str) -> bool {
+    let without_list = |segment: &str| segment.strip_suffix("[]").unwrap_or(segment).to_owned();
+    listed == NAME || without_list(listed) == without_list(wanted)
+}
+
+/// Returns the keys of `file` whose schema carries no description.
+#[must_use]
+pub fn undocumented_keys(file: ConfigFile) -> Vec<String> {
+    keys(file).into_iter().filter(|doc| doc.description.is_none()).map(|doc| doc.key).collect()
+}
+
+/// Returns the reference table of `file`'s keys, as the generated section of its documentation note holds it.
+#[must_use]
+pub fn reference(file: ConfigFile) -> String {
+    let mut table = String::from("| Key | Type | Default | Description |\n|---|---|---|---|\n");
+    for doc in keys(file) {
+        let default = doc.default.map_or_else(String::new, |default| format!("`{default}`"));
+        let mut description = doc.description.unwrap_or_default().replace('\n', " ");
+        if !doc.allowed.is_empty() {
+            let allowed: Vec<String> = doc.allowed.iter().map(|(value, _)| format!("`{value}`")).collect();
+            description.push_str(&format!(" Allowed: {}.", allowed.join(", ")));
+        }
+        table.push_str(&format!("| `{}` | {} | {default} | {} |\n", doc.key, doc.kind, description.trim()));
+    }
+    table
+}
+
+/// Returns the URL of `file`'s committed schema on `main`, which a `#:schema` line points editors at.
+#[must_use]
+pub fn url(file: ConfigFile) -> String {
+    format!("https://raw.githubusercontent.com/xarillian/egregore/main/schemas/{}.schema.json", file_stem(file))
+}
+
+/// Returns the name `file`'s schema and reference go by: `machine` or `manifest`.
+#[must_use]
+pub const fn file_stem(file: ConfigFile) -> &'static str {
+    match file {
+        ConfigFile::Machine => "machine",
+        ConfigFile::Manifest => "manifest",
+    }
+}
+
+/// Marks where the generated reference starts in a documentation note.
+pub const REFERENCE_START: &str =
+    "<!-- Generated from the schema by `EGREGORE_BLESS=1 cargo test -p egregore-domain schema`. -->";
+
+/// Marks where the generated reference ends in a documentation note.
+pub const REFERENCE_END: &str = "<!-- End of the generated reference. -->";
+
+/// Stands for a key the file chooses, such as a repository under `[projects]`.
+const NAME: &str = "<name>";
+
+fn walk(schema: &Value, prefix: &str, found: &mut Vec<KeyDoc>) {
+    let schema = without_null(schema);
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for (name, property) in properties {
+            let key = join(prefix, name);
+            found.push(describe(&key, property));
+            walk(property, &key, found);
+        }
+    }
+    if let Some(entry) = schema.get("additionalProperties").filter(|entry| entry.is_object()) {
+        let entry = without_null(entry);
+        if entry.get("properties").is_some() {
+            walk(entry, &join(prefix, NAME), found);
+        }
+    }
+    if let Some(item) = schema.get("items").filter(|item| item.get("properties").is_some()) {
+        walk(item, &format!("{prefix}[]"), found);
+    }
+}
+
+fn join(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() { name.to_owned() } else { format!("{prefix}.{name}") }
+}
+
+/// Returns the schema an optional key wraps, dropping the `null` that `Option` adds.
+fn without_null(schema: &Value) -> &Value {
+    let variants = schema.get("anyOf").or_else(|| schema.get("oneOf")).and_then(Value::as_array);
+    let Some(variants) = variants else {
+        return schema;
+    };
+    let not_null: Vec<&Value> =
+        variants.iter().filter(|variant| variant.get("type") != Some(&Value::from("null"))).collect();
+    match not_null.as_slice() {
+        [only] if not_null.len() < variants.len() => only,
+        _ => schema,
+    }
+}
+
+fn describe(key: &str, property: &Value) -> KeyDoc {
+    let inner = without_null(property);
+    let description =
+        property.get("description").or_else(|| inner.get("description")).and_then(Value::as_str).map(one_line);
+    KeyDoc {
+        key: key.to_owned(),
+        description,
+        kind: kind(inner),
+        default: property.get("default").or_else(|| inner.get("default")).map(Value::to_string),
+        allowed: allowed(inner),
+        nullable: !std::ptr::eq(inner, property) || allows_null(property),
+    }
+}
+
+fn allows_null(schema: &Value) -> bool {
+    schema.get("type").and_then(Value::as_array).is_some_and(|names| names.contains(&Value::from("null")))
+}
+
+fn kind(schema: &Value) -> String {
+    if let Some(items) = schema.get("items") {
+        return format!("list of {}", plural(&kind(without_null(items))));
+    }
+    if let Some(entry) = schema.get("additionalProperties").filter(|entry| entry.is_object())
+        && schema.get("properties").is_none()
+    {
+        let entry = without_null(entry);
+        return if entry.get("properties").is_some() {
+            "table of tables".to_owned()
+        } else {
+            format!("table of {}", plural(&kind(entry)))
+        };
+    }
+    if !allowed(schema).is_empty() {
+        return "string".to_owned();
+    }
+    match schema.get("type") {
+        Some(Value::String(name)) => toml_type(name).to_owned(),
+        Some(Value::Array(names)) => names
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| *name != "null")
+            .map(toml_type)
+            .collect::<Vec<&str>>()
+            .join(" or "),
+        _ => "any".to_owned(),
+    }
+}
+
+fn toml_type(json: &str) -> &str {
+    match json {
+        "object" => "table",
+        "array" => "list",
+        "number" => "float",
+        other => other,
+    }
+}
+
+fn plural(kind: &str) -> String {
+    match kind {
+        "table of tables" => "tables of tables".to_owned(),
+        other => format!("{other}s"),
+    }
+}
+
+fn allowed(schema: &Value) -> Vec<(String, Option<String>)> {
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        return values.iter().filter_map(Value::as_str).map(|value| (value.to_owned(), None)).collect();
+    }
+    let variants = schema.get("oneOf").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    variants
+        .iter()
+        .flat_map(|variant| {
+            let description = variant.get("description").and_then(Value::as_str).map(one_line);
+            let values: Vec<&Value> = match (variant.get("const"), variant.get("enum").and_then(Value::as_array)) {
+                (Some(value), _) => vec![value],
+                (None, Some(values)) => values.iter().collect(),
+                (None, None) => Vec::new(),
+            };
+            values.into_iter().filter_map(Value::as_str).map(move |value| (value.to_owned(), description.clone()))
+        })
+        .collect()
+}
+
+/// Splits a dotted key into its segments, keeping a quoted segment such as `"acme/app"` whole.
+fn segments(dotted: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in dotted.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            '.' if !quoted => parts.push(std::mem::take(&mut current)),
+            other => current.push(other),
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+/// Returns the schema of `file` as the committed `schemas/<file>.schema.json` holds it.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if the schema does not serialize.
+pub fn pretty(file: ConfigFile) -> Result<String> {
+    let mut value = schema(file);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("title".to_owned(), Value::from(title(file)));
+    }
+    let mut text = serde_json::to_string_pretty(&value)
+        .map_err(|err| Error::Config(format!("cannot serialize the schema: {err}")))?;
+    text.push('\n');
+    Ok(text)
+}
+
+fn title(file: ConfigFile) -> &'static str {
+    match file {
+        ConfigFile::Machine => "egregore machine config",
+        ConfigFile::Manifest => "egregore project manifest",
+    }
+}
+
+/// Joins a doc comment's wrapped lines, so a description reads as one line in a table row or a terminal.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}

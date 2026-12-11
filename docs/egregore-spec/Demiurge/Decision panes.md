@@ -18,7 +18,7 @@ Each card holds one request from `egregore decision ask --file`. Each file's rea
 
 ## Specs
 
-Each card is a spec waiting inside its review window, from `egregore spec pending --format json`: the issue link, a link to the spec agent's terminal, and a countdown to the hand-over `spec_review_minutes` after submission. A card leaves when the demiurge records a review or the window closes. The pane has no review controls; reviews stay with the demiurge (see [[Spec review gate]]).
+Each card is a spec waiting inside its review window, from `egregore spec pending --format json`: the issue link, a link to the spec agent's terminal, and a countdown to the hand-over, which comes the project's `[spec] review_minutes` after submission. A card leaves when the demiurge records a review or the window closes. The pane has no review controls; reviews stay with the demiurge (see [[Spec review gate]]).
 ## Opening and reopening
 
 The three panes are Herdr splits of one column, so they share its height: dragging the border between two panes resizes both, no pane covers another, and each scrolls its own cards. `egregore` opens any pane that is missing, each in its place in the stack: below the nearest open pane above it, or, with none above, below the nearest one beneath and then swapped above it, since Herdr splits only right or down. With no pane open, the first docks right of the demiurge. Running `egregore` again is the one action that reopens a closed pane; panes that are open are left alone. The ledger keeps each pane's Herdr pane ID as a `herdr-pane` effect, and a pane counts as open while Herdr still knows that ID.

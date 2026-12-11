@@ -65,6 +65,7 @@ Terms used across the notes.
 
 The files that configure a project and a machine.
 
+- [[Machine config]]: Every key of ~/.config/egregore/config.toml, generated from the types that parse it.
 - [[Project manifest]]: Every key of .agents/egregore.toml, with defaults and allowed values.
 - [[Agent environments]]: What each agent role receives, the baseline every agent gets, and how each harness is given its environment.
 - [[Pickup filter]]: The [pickup] manifest section that says which unclaimed issues the daemon may list, and how each tracker receives it.
@@ -89,6 +90,7 @@ One note per `egregore` command.
 - [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
 - [[run]]: Starts or pauses the dispatch and cleanup daemon (`egregore daemon run`, `egregore daemon pause`), and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
+- [[config]]: Rewrites the machine config and the project manifest when Egregore stops reading a key (`egregore config migrate`).
 - [[hook]]: The uniform hook handler for Claude, Antigravity, and pi: start, guard, commit-msg, preflight, stop, secrets.
 - [[file and open]]: Files an issue (`egregore issue create`) in the configured tracker and opens a pull request (`egregore pr open`) after local checks.
 - [[report]]: Records tool failures, stale docs, and workflow friction (`egregore snag`) in the ledger and files snag issues.

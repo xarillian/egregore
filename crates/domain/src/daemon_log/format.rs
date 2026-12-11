@@ -239,6 +239,15 @@ impl DaemonEvent<'_> {
                 local_time(*cooldown_ends_at)
             ),
             Self::DemiurgeUnavailable { reason } => format!("Could not launch demiurge this pass: {reason}"),
+            Self::StrataServerStopped { model, reason } => {
+                format!("Stopped the Strata server for {model}, which egregore started, because {reason}.")
+            }
+            Self::StrataServerLeftRunning { model, reason } => {
+                format!("Left the Strata server for {model} running, because {reason}.")
+            }
+            Self::StrataServerStopFailed { model, error } => {
+                format!("Could not stop the Strata server for {model}: {error}")
+            }
             Self::RoleWithoutContext { repo, role } => describe_role_without_context(*repo, *role),
             Self::DemiurgeWatchPrompted { address, watch } => {
                 format!("Sent demiurge terminal {address} watch prompt {watch}.")
@@ -517,8 +526,8 @@ fn describe_role_without_context(repo: Option<&RepoId>, role: Role) -> String {
     match repo {
         Some(repo) => format!("{role} agents in {repo} get only the baseline: {}", missing_table_notice(role)),
         None => format!(
-            "The {role} gets only the baseline: no project holds the daemon's directory, so no manifest names its \
-             [agents.{role}]."
+            "The {role} gets only the baseline: no project holds the daemon's directory. Add [agents.{role}] to the \
+             machine config."
         ),
     }
 }

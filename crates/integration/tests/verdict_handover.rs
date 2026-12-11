@@ -101,7 +101,7 @@ impl Factory {
 
     fn pass(&self, ledger: &SqliteLedger) -> TestResult {
         let config = DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = \
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = \
              1\nnighttime_slots = 1\n",
             self.repo.path.display()
         ))?;

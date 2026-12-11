@@ -14,7 +14,7 @@ use egregore_runtime::git::{checkout_root, main_checkout_root, origin_url};
 /// Flags choosing where `egregore run` and `egregore status` look for their projects.
 #[derive(Debug, Args)]
 pub(crate) struct ProjectScopeArgs {
-    /// Use the machine config's `[[projects]]` list wherever the command starts.
+    /// Use the machine config's `[projects]` tables wherever the command starts.
     #[arg(long)]
     all: bool,
 }
@@ -29,14 +29,14 @@ impl ProjectScopeArgs {
 /// Where `egregore run` and `egregore status` look for their projects.
 #[derive(Debug)]
 pub(crate) enum ProjectScope {
-    /// The project whose checkout holds this directory, or the machine config's `[[projects]]` outside any project.
+    /// The project whose checkout holds this directory, or the machine config's `[projects]` tables outside any project.
     StartedIn(PathBuf),
-    /// The machine config's `[[projects]]`, wherever the command starts.
+    /// The machine config's `[projects]` tables, wherever the command starts.
     All,
 }
 
 /// Returns the projects in `scope`: the one project whose checkout holds the starting directory, or else the machine
-/// config's `[[projects]]`.
+/// config's `[projects]` tables.
 pub(crate) fn chosen_projects(daemon_cfg: &DaemonConfig, scope: &ProjectScope) -> Result<Vec<ProjectEntry>> {
     let root = match scope {
         ProjectScope::StartedIn(start) => project_root(start)?,
@@ -64,7 +64,7 @@ fn project_root(start: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(fs::canonicalize(main_checkout_root(&checkout)?)?))
 }
 
-/// Returns the `[[projects]]` entry whose path is `root`.
+/// Returns the `[projects]` table whose path is `root`.
 fn listed_entry(daemon_cfg: &DaemonConfig, root: &Path) -> Option<ProjectEntry> {
     // A path that does not resolve cannot be this checkout, so it fails to match instead of failing the command.
     daemon_cfg.projects.iter().find(|entry| fs::canonicalize(&entry.path).is_ok_and(|path| path == root)).cloned()
@@ -159,8 +159,8 @@ mod tests {
     /// Returns a machine config listing `listed` as `acme/listed` with a cap of 2, plus an unrelated project.
     fn machine_config(listed: &Path) -> DaemonConfig {
         DaemonConfig::parse(&format!(
-            "[[projects]]\nrepo = \"acme/elsewhere\"\npath = \"/nonexistent/elsewhere\"\n\n\
-             [[projects]]\nrepo = \"acme/listed\"\npath = \"{}\"\nmax_concurrent = 2\n",
+            "[projects.\"acme/elsewhere\"]\npath = \"/nonexistent/elsewhere\"\n\n\
+             [projects.\"acme/listed\"]\npath = \"{}\"\nmax_concurrent = 2\n",
             listed.display()
         ))
         .expect("machine config")

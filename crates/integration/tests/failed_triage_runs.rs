@@ -133,7 +133,7 @@ const UNREADABLE_RUN: u64 = 9;
 
 fn daemon_config(path: &Path) -> TestResult<DaemonConfig> {
     Ok(DaemonConfig::parse(&format!(
-        "[[projects]]\nrepo = \"acme/app\"\npath = \"{}\"\n\n[[harnesses]]\nname = \"claude\"\ndaytime_slots = 1\n\
+        "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\ndaytime_slots = 1\n\
          nighttime_slots = 1\n",
         path.display()
     ))?)

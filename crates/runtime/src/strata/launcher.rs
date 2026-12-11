@@ -10,7 +10,7 @@ use egregore_domain::strata::{StrataModel, strata_model_for};
 
 use super::StrataServer;
 
-/// Wraps a launcher so a pi agent or demiurge on a `[[strata]]` model launches only once its server serves it.
+/// Wraps a launcher so a pi agent or demiurge on a `[strata."<model>"]` model launches only once its server serves it.
 ///
 /// A refusal is an error rather than [`LaunchOutcome::RateLimited`], so the daemon logs it and starts no cooldown.
 pub struct StrataLauncher<'a> {

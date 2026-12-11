@@ -61,10 +61,14 @@ fn a_role_without_context_names_the_project_the_role_and_the_silencing_key() {
 
     assert_eq!(
         in_project,
-        "implementation agents in acme/green get only the baseline: .agents/egregore.toml has no \
-         [agents.implementation]. Set no_context = true there to silence this."
+        "implementation agents in acme/green get only the baseline: neither the machine config nor \
+         .agents/egregore.toml has [agents.implementation]. Set no_context = true in either to silence this."
     );
-    assert!(outside.contains("demiurge") && outside.contains("no project"), "{outside}");
+    assert_eq!(
+        outside,
+        "The demiurge gets only the baseline: no project holds the daemon's directory. Add [agents.demiurge] to the \
+         machine config."
+    );
 }
 
 #[test]
@@ -1035,4 +1039,23 @@ fn a_conflict_hand_over_names_the_pull_request_the_tip_and_the_attempt() {
         "Launched an agent in terminal t42 (issue-11) with claude, model opus, effort high, on branch \
          egregore/issue-11 because acme/app pull request #7 conflicts with main at tip-sha (attempt 2)."
     );
+}
+
+#[test]
+fn strata_server_lines_name_the_model_and_why() {
+    // Setup
+    let model = "llama.cpp/qwen";
+
+    // Execute
+    let stopped = describe(&DaemonEvent::StrataServerStopped { model, reason: "the daemon is stopping" });
+    let left = describe(&DaemonEvent::StrataServerLeftRunning { model, reason: "terminal t-pi runs on its model" });
+    let failed = describe(&DaemonEvent::StrataServerStopFailed { model, error: "stop exited with 1" });
+
+    // Assert
+    assert_eq!(
+        stopped,
+        "Stopped the Strata server for llama.cpp/qwen, which egregore started, because the daemon is stopping."
+    );
+    assert_eq!(left, "Left the Strata server for llama.cpp/qwen running, because terminal t-pi runs on its model.");
+    assert_eq!(failed, "Could not stop the Strata server for llama.cpp/qwen: stop exited with 1");
 }
