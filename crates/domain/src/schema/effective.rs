@@ -8,6 +8,7 @@ use toml_edit::{Document, Item, TableLike};
 use super::{KeyDoc, NAME, keys};
 use crate::daemon::DaemonConfig;
 use crate::daemon::roles::Role;
+use crate::demiurge::DemiurgeConfig;
 use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 
@@ -91,20 +92,26 @@ fn demiurge_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setti
         let value = "off, since the machine config has no [demiurge] table".to_owned();
         return vec![Setting { key: "roles.demiurge".to_owned(), value, source: Source::Default }];
     };
-    let configured = !config.role_pool(Role::Demiurge).is_empty();
-    config
-        .demiurge_chain()
-        .iter()
+    let effort = or_none(&demiurge.effort);
+    let pool = config.role_pool(Role::Demiurge);
+    if pool.is_empty() {
+        let defaults = DemiurgeConfig::default_chain();
+        let models =
+            defaults.iter().map(|candidate| (format!("{}/{}", candidate.harness, candidate.model), Source::Default));
+        return chain_settings(models, effort);
+    }
+    let models =
+        pool.iter().enumerate().map(|(index, entry)| (entry.label(), role_slot_line(document, Role::Demiurge, index)));
+    chain_settings(models, effort)
+}
+
+fn chain_settings(models: impl Iterator<Item = (String, Source)>, effort: &str) -> Vec<Setting> {
+    models
         .enumerate()
-        .map(|(index, candidate)| {
-            let model = if candidate.model.is_empty() {
-                candidate.harness.clone()
-            } else {
-                format!("{}/{}", candidate.harness, candidate.model)
-            };
-            let source = if configured { role_slot_line(document, Role::Demiurge, index) } else { Source::Default };
-            let value = format!("{model}, effort {}", or_none(&demiurge.effort));
-            Setting { key: format!("roles.demiurge[{index}]"), value, source }
+        .map(|(index, (model, source))| Setting {
+            key: format!("roles.demiurge[{index}]"),
+            value: format!("{model}, effort {effort}"),
+            source,
         })
         .collect()
 }
