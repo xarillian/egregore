@@ -14,6 +14,7 @@ use egregore_runtime::daemon_log::DaemonLogWriter;
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::worktree::LocalWorktreeManager;
 
+use crate::credentials::daemon_build;
 use crate::projects::{ProjectScopeArgs, chosen_projects};
 use crate::wiring::{decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects};
 
@@ -43,7 +44,11 @@ pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
         DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log, decision_model: &judge };
 
     let now = now_epoch_secs();
-    let status = collect_status(&daemon_cfg, &handles, &deps, regina_hour(now), now)?;
+    let mut status = collect_status(&daemon_cfg, &handles, &deps, regina_hour(now), now)?;
+    match daemon_build().and_then(|build| build.map_or(Ok(None), |build| build.newer_binary())) {
+        Ok(newer) => status.newer_daemon_binary = newer,
+        Err(err) => writeln!(io::stderr().lock(), "warning: cannot tell which build the daemon runs: {err}")?,
+    }
     let mut out = io::stdout().lock();
     for line in status.lines() {
         writeln!(out, "{line}")?;

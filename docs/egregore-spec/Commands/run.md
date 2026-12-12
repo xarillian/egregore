@@ -40,7 +40,7 @@ A looping daemon reads each project's manifest again before every pass. When a s
 
 A manifest that does not parse, has no `[pickup]` section, lacks a required Linear `maintainer`, or names a tracker or forge the daemon cannot connect to leaves the project on the last valid manifest. The daemon logs `Kept the last valid manifest of <repo>, because <path> is not valid: <error>` once. It logs the line again only when the error changes, or when the manifest breaks again after it was valid. `egregore status` reads the manifest itself, so it reports the error instead of the queue.
 
-`--once` reads each manifest once. The machine config is read once at startup, so a change to it still needs a restart.
+`--once` reads each manifest once. The machine config is read once at startup, so a change to it still needs a restart. A new egregore build also needs a restart, and `egregore status` says when the daemon runs an older build than the one on disk (see [[status]]).
 
 ## See also
 

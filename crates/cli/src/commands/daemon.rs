@@ -20,9 +20,11 @@ use egregore_engine::daemon::{
     DaemonDeps, LoopOptions, ManifestRoster, PassContext, ProjectRoster as _, run_loop_with_context,
     run_once_with_context,
 };
+use egregore_runtime::build_stamp::BuildStamp;
 use egregore_runtime::daemon_log::{self, DaemonLogWriter};
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::notify::discord::DiscordNotifier;
+use egregore_runtime::secrets::broker::Startup;
 use egregore_runtime::shutdown::ShutdownSignal;
 use egregore_runtime::sleep::SystemSleepInhibitor;
 use egregore_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer};
@@ -172,6 +174,7 @@ fn run_foreground(
     mode: RunMode,
     ledger_path: Option<&Path>,
 ) -> Result<ExitCode> {
+    let build = BuildStamp::current()?;
     let shutdown = ShutdownSignal::install()?;
     let daemon_cfg = load_daemon_config(config_path)?;
     let mut warnings = hold_secrets()?;
@@ -182,7 +185,7 @@ fn run_foreground(
         writeln!(io::stderr().lock(), "warning: {warning}")?;
     }
     // Serve only once every project has connected, so `egregore` reads a live socket as a daemon that is ready.
-    let _serving = match serve_credentials(Some(&daemon_cfg), &warnings) {
+    let _serving = match serve_credentials(Some(&daemon_cfg), &Startup { warnings: &warnings, build: &build }) {
         Ok(serving) => Some(serving),
         Err(err) => {
             writeln!(io::stderr().lock(), "warning: agents cannot ask this daemon for credentials: {err}")?;
