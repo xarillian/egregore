@@ -48,6 +48,7 @@ Run `egregore <command> --help` for flags.
 | `egregore daemon run` | Start polling and dispatching work, or resume a standby daemon in Herdr (`--once` for a single pass). |
 | `egregore daemon pause` | Pause a running daemon so it stops polling after any in-flight pass. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
+| `egregore graph` | Draw each project's dependency graph as a local page, and open it in Herdr with `--herdr`. |
 | `egregore decision ask`, `list`, `show`, `answer`, `record`, `history` | Manage maintainer decisions in the ledger. |
 | `egregore issue create`, `resolve` | File a tracked issue, or close an already-solved issue as a duplicate. |
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |

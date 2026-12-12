@@ -90,6 +90,7 @@ One note per `egregore` command.
 - [[triage review]]: Judges a pull request against fixed rules, classifiers, and lints, and posts the Review triage status.
 - [[run]]: Starts or pauses the dispatch and cleanup daemon (`egregore daemon run`, `egregore daemon pause`), and decides which projects it polls.
 - [[status]]: Prints a read-only picture of slots, agents, queued issues, and open factory pull requests.
+- [[graph]]: Draws each project's dependency graph from its tracker as a page and a Herdr tab, and the daemon keeps it current.
 - [[config]]: Rewrites the machine config and the project manifest when Egregore stops reading a key (`egregore config migrate`).
 - [[hook]]: The uniform hook handler for Claude, Antigravity, and pi: start, guard, commit-msg, preflight, stop, secrets.
 - [[file and open]]: Files an issue (`egregore issue create`) in the configured tracker and opens a pull request (`egregore pr open`) after local checks.
