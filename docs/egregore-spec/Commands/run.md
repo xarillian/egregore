@@ -34,6 +34,14 @@ The daemon stops the Strata servers that Egregore started once no agent uses the
 
 Startup refuses to run while any project it would poll has no `[pickup]` section, and the error lists every such project with its manifest path (see [[Pickup filter]]). Bare `egregore` runs the same check before it launches the demiurge or the standby daemon. Startup then validates the machine config, project manifests, required forge and tracker tokens, SQLite ledger, and daemon log before entering the loop. Once in loop mode, pass, sleep inhibitor, digest, wait, and log errors do not stop the daemon. On a global pass error, the daemon logs the failure (writing to stderr if the log itself fails), reconciles the sleep inhibitor against live terminals when `hc` responds or leaves it unchanged when `hc` fails, skips the digest for that pass, and waits for the next pass. A failed digest leaves the cursor unchanged so the next pass in `[digest].hour` retries it. A failed wait still sleeps out the remaining poll interval. With `--once`, any pass, sleep inhibitor, digest, or log error exits non-zero.
 
+## Manifest changes
+
+A looping daemon reads each project's manifest again before every pass. When a setting changed, the daemon rebuilds the project's tracker and forge from the new manifest and logs `Reloaded the manifest of <repo> from <path>.` The next pass runs by it, so a change to `[pickup]`, `[review]`, or any other manifest key takes effect without a restart, and the daemon dispatches the issues that `egregore status` lists. An edit that changes no setting, such as a comment, logs nothing. Agents that are already running keep what they launched with.
+
+A manifest that does not parse, has no `[pickup]` section, lacks a required Linear `maintainer`, or names a tracker or forge the daemon cannot connect to leaves the project on the last valid manifest. The daemon logs `Kept the last valid manifest of <repo>, because <path> is not valid: <error>` once. It logs the line again only when the error changes, or when the manifest breaks again after it was valid. `egregore status` reads the manifest itself, so it reports the error instead of the queue.
+
+`--once` reads each manifest once. The machine config is read once at startup, so a change to it still needs a restart.
+
 ## See also
 
 - [[Pickup filter]]

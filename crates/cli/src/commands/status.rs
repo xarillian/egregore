@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::Args;
 
 use egregore_domain::error::Result;
-use egregore_engine::daemon::{DaemonDeps, ProjectHandle};
+use egregore_engine::daemon::{DaemonDeps, OwnedProject, ProjectHandle};
 use egregore_engine::status::collect_status;
 use egregore_engine::time::regina_hour;
 use egregore_runtime::daemon_log::DaemonLogWriter;
@@ -15,7 +15,7 @@ use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::worktree::LocalWorktreeManager;
 
 use crate::projects::{ProjectScopeArgs, chosen_projects};
-use crate::wiring::{OwnedProject, decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects};
+use crate::wiring::{decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects};
 
 #[derive(Args)]
 pub(crate) struct StatusArgs {

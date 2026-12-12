@@ -36,7 +36,7 @@ The manifest refuses `status` and `project` on GitLab: the REST issues API canno
 
 ## A project without the section
 
-`egregore daemon run` refuses to start while any project it would poll has no `[pickup]` section, since one missing section stops the daemon for every project. The error lists every such project with its manifest path. A bare `egregore` (`start`) checks first and exits with the same error before it launches the demiurge or the daemon, so the refusal appears in the maintainer's terminal rather than in a daemon tab that closed. `egregore diagnose` fails its `pickup` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees.
+`egregore daemon run` refuses to start while any project it would poll has no `[pickup]` section, since one missing section stops the daemon for every project. The error lists every such project with its manifest path. A bare `egregore` (`start`) checks first and exits with the same error before it launches the demiurge or the daemon, so the refusal appears in the maintainer's terminal rather than in a daemon tab that closed. `egregore diagnose` fails its `pickup` check the same way. Other commands, such as `status` and `triage issue`, still run and list by the default assignees. A running daemon reads `[pickup]` again before each pass, and it keeps the last valid filter while the manifest is invalid. See [[run#Manifest changes]].
 
 ## Claimed issues stay listed
 

@@ -1,16 +1,21 @@
 //! Checks which issues each tracker lists under a `[pickup]` filter, against fakes that read the filter as the service
 //! does: one test per named setting and the raw filter on each tracker, the default assignees (AC3), and claimed issues
-//! that stay listed whatever the filter says (AC5).
+//! that stay listed whatever the filter says (AC5). A looping daemon applies an edited filter on its next pass and keeps the
+//! last valid filter while the manifest is invalid (#351).
 
 mod support;
 
+use std::path::Path;
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::reconciler::DEFAULT_RECONCILERS;
-use egregore_domain::ports::{IssueId, IssueTracker, RepoId};
-use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_domain::ports::{IssueId, IssueTracker, RepoId, SleepInhibitor};
+use egregore_engine::daemon::{
+    DaemonDeps, LoopOptions, ManifestRoster, OwnedProject, PassContext, PassSummary, ReadPolicy, run_loop_with_context,
+    run_pass_with,
+};
 use egregore_forge::github::GitHubAdapter;
 use egregore_forge::gitlab::GitLabAdapter;
 use egregore_forge::linear::{LinearAdapter, LinearAuth};
@@ -344,7 +349,7 @@ fn linear_keeps_listing_a_claimed_issue_that_fails_every_setting() -> TestResult
 
 // AC5 in a daemon pass: an issue the filter leaves out is never triaged, reverted, commented on, claimed or launched.
 
-/// One daemon pass over acme/app with rule-only triage, against a GitHub fake that applies the pickup filter.
+/// A daemon over acme/app with rule-only triage, against a GitHub fake that applies the pickup filter.
 struct PickupPass {
     work: TempRepo,
     _origin: TempRepo,
@@ -353,12 +358,19 @@ struct PickupPass {
 
 impl PickupPass {
     fn run(issues: Vec<FakeIssue>) -> Result<(Self, PassSummary), Box<dyn std::error::Error>> {
+        let pass = Self::start(issues, "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        let summary = pass.once()?;
+        Ok((pass, summary))
+    }
+
+    /// Sets up acme/app with `manifest` and a GitHub fake holding `issues`, without running a pass.
+    fn start(issues: Vec<FakeIssue>, manifest: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let server = pickup_fakes::github_serving(issues, rest_of_github)?;
         let origin = TempRepo::new("pickup-pass-origin")?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
         let work = TempRepo::new("pickup-pass")?;
         write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
-        work.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[pickup]\nunfiltered = true\n")?;
+        work.write(".agents/egregore.toml", manifest)?;
         work.init_git_with_base("main")?;
         work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
         work.git(&["push", "--quiet", "-u", "origin", "main"])?;
@@ -373,30 +385,16 @@ case "$1" in
 esac
 "#,
         )?;
-        let summary = Self::pass(&work, &server)?;
-        Ok((Self { work, _origin: origin, server }, summary))
+        Ok(Self { work, _origin: origin, server })
     }
 
-    fn pass(work: &TempRepo, server: &MockServer) -> Result<PassSummary, Box<dyn std::error::Error>> {
-        let config = DaemonConfig::parse(&format!(
-            "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\n\
-             daytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
-            work.path.display()
-        ))?;
+    fn once(&self) -> Result<PassSummary, Box<dyn std::error::Error>> {
+        let config = self.machine()?;
         let repo = RepoId::parse("acme/app")?;
-        let manifest = ProjectConfig::load_from_repo(&work.path)?;
-        let base = &server.base_url;
-        let github = GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok")
-            .with_pickup(manifest.pickup_filter(), manifest.tracker.effective_maintainer(&repo));
-        let projects =
-            [ProjectHandle { repo, path: work.path.clone(), config: manifest, tracker: &github, forge: &github }];
-        let launcher = HerdrAdapter::with_bin(
-            work.path.join("fake_hc.sh").display().to_string(),
-            Duration::from_secs(2),
-            Duration::from_millis(20),
-        );
+        let project = self.connect(&repo, &self.work.path, ProjectConfig::load_from_repo(&self.work.path)?)?;
+        let launcher = self.launcher();
         let ledger = SqliteLedger::open_in_memory()?;
-        let log = daemon_log_in(&work.path)?;
+        let log = daemon_log_in(&self.work.path)?;
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
@@ -404,7 +402,106 @@ esac
             log: &log,
             decision_model: &|_| Ok(None),
         };
-        Ok(run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, ReadPolicy::Strict, 14, 1_796_602_200)?)
+        Ok(run_pass_with(
+            &config,
+            &[project.handle()],
+            &deps,
+            &DEFAULT_RECONCILERS,
+            ReadPolicy::Strict,
+            14,
+            1_796_602_200,
+        )?)
+    }
+
+    /// Runs `passes` passes of the looping daemon, calling `between` while it waits after each pass but the last.
+    fn looping(&self, passes: usize, mut between: impl FnMut(&TempRepo)) -> TestResult {
+        let config = self.machine()?;
+        let repo = RepoId::parse("acme/app")?;
+        let started = self.connect(&repo, &self.work.path, ProjectConfig::load_from_repo(&self.work.path)?)?;
+        let connect = |repo: &RepoId, path: &Path, config| self.connect(repo, path, config);
+        let mut projects = ManifestRoster::new(vec![started], &connect);
+        let launcher = self.launcher();
+        let ledger = SqliteLedger::open_in_memory()?;
+        let log = daemon_log_in(&self.work.path)?;
+        let deps = DaemonDeps {
+            worktrees: &LocalWorktreeManager,
+            launcher: &launcher,
+            ledger: &ledger,
+            log: &log,
+            decision_model: &|_| Ok(None),
+        };
+        let mut remaining = passes.saturating_sub(1);
+        let mut stderr = Vec::new();
+        run_loop_with_context(
+            &config,
+            &mut projects,
+            &deps,
+            &mut NoInhibitor,
+            LoopOptions {
+                interval: Duration::from_secs(300),
+                poll_step: Duration::from_secs(30),
+                standby_step: Duration::from_millis(50),
+                now_epoch_secs: || 1_796_602_200,
+                sleep_fn: |_| between(&self.work),
+                connect_digest: || None,
+                keep_running: || {
+                    let keep = remaining > 0;
+                    remaining = remaining.saturating_sub(1);
+                    keep
+                },
+                stderr: &mut stderr,
+            },
+            &PassContext::default(),
+        );
+        assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+        Ok(())
+    }
+
+    fn machine(&self) -> Result<DaemonConfig, Box<dyn std::error::Error>> {
+        Ok(DaemonConfig::parse(&format!(
+            "[projects.\"acme/app\"]\npath = \"{}\"\n\n[harnesses.claude]\n\
+             daytime_slots = 2\nnighttime_slots = 2\ndefault_model = \"sonnet\"\ndefault_effort = \"high\"\n",
+            self.work.path.display()
+        ))?)
+    }
+
+    /// Builds acme/app's adapters against the fake, its tracker listing by the `[pickup]` of `config`.
+    fn connect(
+        &self,
+        repo: &RepoId,
+        path: &Path,
+        config: ProjectConfig,
+    ) -> egregore_domain::error::Result<OwnedProject> {
+        let base = &self.server.base_url;
+        let github = || GitHubAdapter::with_urls(repo.clone(), base, format!("{base}/graphql"), "tok");
+        let tracker = github().with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo));
+        Ok(OwnedProject {
+            repo: repo.clone(),
+            path: path.to_path_buf(),
+            config,
+            tracker: Box::new(tracker),
+            forge: Box::new(github()),
+        })
+    }
+
+    fn launcher(&self) -> HerdrAdapter {
+        HerdrAdapter::with_bin(
+            self.work.path.join("fake_hc.sh").display().to_string(),
+            Duration::from_secs(2),
+            Duration::from_millis(20),
+        )
+    }
+
+    /// Returns the search string of each issue search the daemon sent, in order.
+    fn searches(&self) -> Vec<String> {
+        self.server
+            .requests()
+            .iter()
+            .filter_map(|req| {
+                let body = serde_json::from_str::<serde_json::Value>(&req.body).ok()?;
+                body["variables"]["search"].as_str().map(str::to_owned)
+            })
+            .collect()
     }
 
     /// Returns the requests that named issue `number` other than the listing searches.
@@ -470,4 +567,94 @@ fn a_pass_leaves_alone_an_issue_assigned_to_a_colleague_and_launches_an_unassign
     assert!(pass.requests_about(53).is_empty(), "{:?}", pass.requests_about(53));
     let messages = logged_messages(&pass.work.path).expect("daemon.log");
     assert!(!messages.iter().any(|m| m.contains("#53")), "{messages:?}");
+}
+
+// A looping daemon re-reads the manifest before each pass, so an edited filter applies without a restart.
+
+struct NoInhibitor;
+
+impl SleepInhibitor for NoInhibitor {
+    fn acquire(&mut self, _: &str) -> egregore_domain::error::Result<()> {
+        Ok(())
+    }
+    fn release(&mut self) -> egregore_domain::error::Result<()> {
+        Ok(())
+    }
+    fn is_active(&self) -> bool {
+        false
+    }
+}
+
+fn picks_up(label: &str) -> String {
+    format!("default_branch = \"main\"\n\n[pickup]\nlabels = [\"{label}\"]\n")
+}
+
+fn position(messages: &[String], prefix: &str) -> Option<usize> {
+    messages.iter().position(|message| message.starts_with(prefix))
+}
+
+#[test]
+fn a_running_daemon_launches_an_issue_its_edited_filter_admits_without_a_restart() -> TestResult {
+    // Setup
+    let later = FakeIssue { labels: vec!["later"], ..FakeIssue::passing(62) };
+    let daemon = PickupPass::start(vec![later], &picks_up("agent"))?;
+
+    // Execute
+    daemon.looping(2, |work| work.write(".agents/egregore.toml", &picks_up("later")).expect("edit manifest"))?;
+
+    // Assert
+    assert_eq!(github_status_moves(&daemon.server.requests()), [(62, "In progress".to_owned())]);
+    let messages = logged_messages(&daemon.work.path)?;
+    let reloaded = position(&messages, "Reloaded the manifest of acme/app from ").ok_or("no reload line")?;
+    let launched = position(&messages, "Launched").ok_or("no launch line")?;
+    assert!(reloaded < launched, "{messages:?}");
+    Ok(())
+}
+
+#[test]
+fn a_running_daemon_keeps_its_last_valid_filter_and_says_so_once_when_the_manifest_breaks() -> TestResult {
+    // Setup
+    let later = FakeIssue { labels: vec!["later"], ..FakeIssue::passing(62) };
+    let daemon = PickupPass::start(vec![later], &picks_up("agent"))?;
+
+    // Execute
+    daemon.looping(3, |work| work.write(".agents/egregore.toml", "[pickup\n").expect("break manifest"))?;
+
+    // Assert
+    let unclaimed: Vec<String> =
+        daemon.searches().into_iter().filter(|search| search.contains(" status:Todo ")).collect();
+    assert_eq!(unclaimed.len(), 9, "three passes of three unclaimed searches: {unclaimed:?}");
+    assert!(unclaimed.iter().all(|search| search.ends_with(" label:agent")), "{unclaimed:?}");
+    let messages = logged_messages(&daemon.work.path)?;
+    let refusals =
+        messages.iter().filter(|m| m.starts_with("Kept the last valid manifest of acme/app, because ")).count();
+    assert_eq!(refusals, 1, "{messages:?}");
+    assert_eq!(messages.iter().filter(|m| m.starts_with("Pass complete")).count(), 3, "{messages:?}");
+    assert!(github_status_moves(&daemon.server.requests()).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_manifest_that_breaks_again_after_a_repair_is_reported_again() -> TestResult {
+    // Setup
+    let daemon = PickupPass::start(Vec::new(), &picks_up("agent"))?;
+    let mut edits = ["[pickup\n".to_owned(), picks_up("agent"), "[pickup\n".to_owned()].into_iter();
+
+    // Execute
+    daemon.looping(4, |work| {
+        let manifest = edits.next().expect("one edit per wait");
+        work.write(".agents/egregore.toml", &manifest).expect("edit manifest");
+    })?;
+
+    // Assert
+    let messages = logged_messages(&daemon.work.path)?;
+    let refusals =
+        messages.iter().filter(|m| m.starts_with("Kept the last valid manifest of acme/app, because ")).count();
+    assert_eq!(refusals, 2, "{messages:?}");
+    assert_eq!(
+        position(&messages, "Reloaded the manifest"),
+        None,
+        "the repair matched the running manifest: {messages:?}"
+    );
+    Ok(())
 }

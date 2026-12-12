@@ -267,6 +267,12 @@ impl DaemonEvent<'_> {
             Self::DecisionAnsweredFromChannel { id, repo, issue_id, channel } => {
                 format!("Answered decision #{id} on {} via {channel}.", issue_ref(repo, issue_id))
             }
+            Self::ManifestReloaded { repo, manifest } => {
+                format!("Reloaded the manifest of {repo} from {}.", manifest.display())
+            }
+            Self::ManifestRefused { repo, manifest, error } => {
+                format!("Kept the last valid manifest of {repo}, because {} is not valid: {error}", manifest.display())
+            }
             Self::DaemonPaused => "Daemon paused (not polling). Run `egregore daemon run` to start polling.".to_owned(),
             Self::DaemonResumed => "Daemon polling resumed.".to_owned(),
         };

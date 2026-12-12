@@ -364,6 +364,17 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         channel: &'a str,
     },
+    /// A project's manifest changed between passes, and the daemon now runs the project by it.
+    ManifestReloaded {
+        repo: &'a RepoId,
+        manifest: &'a Path,
+    },
+    /// A project's manifest changed to one the daemon cannot run, so it keeps running the project by the last valid one.
+    ManifestRefused {
+        repo: &'a RepoId,
+        manifest: &'a Path,
+        error: &'a Error,
+    },
     /// Daemon entered standby/paused mode and will not poll until resumed.
     DaemonPaused,
     /// Daemon resumed polling after being paused.
