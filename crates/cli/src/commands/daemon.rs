@@ -22,6 +22,7 @@ use egregore_engine::daemon::{
 };
 use egregore_runtime::build_stamp::BuildStamp;
 use egregore_runtime::daemon_log::{self, DaemonLogWriter};
+use egregore_runtime::dependency_graph_dir;
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::notify::discord::DiscordNotifier;
 use egregore_runtime::secrets::broker::Startup;
@@ -212,8 +213,14 @@ fn run_foreground(
         Some(d) => Some(d),
         None => None,
     };
-    let context =
-        PassContext { daemon_cwd: Some(&start_dir), reply_reader, cli_help: Some(&cli_help), ..PassContext::default() };
+    let graph_dir = dependency_graph_dir()?;
+    let context = PassContext {
+        daemon_cwd: Some(&start_dir),
+        reply_reader,
+        cli_help: Some(&cli_help),
+        graph_dir: Some(&graph_dir),
+        ..PassContext::default()
+    };
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let keeper = StrataKeeper::new(&strata, &daemon_cfg.strata, &herdr, &log);

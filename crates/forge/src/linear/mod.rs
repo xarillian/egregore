@@ -1,6 +1,7 @@
 //! Linear GraphQL adapter implementing [`egregore_domain::ports::IssueTracker`].
 
 mod pickup;
+mod relations;
 mod tracker;
 mod types;
 

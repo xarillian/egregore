@@ -10,7 +10,7 @@ use super::{
 use crate::error::Error;
 use crate::migration::ConfigFile;
 use crate::pickup::PickupFilter;
-use crate::ports::{RepoId, Stage};
+use crate::ports::{FinishedIssues, RepoId, Stage};
 use crate::schema::explain;
 
 #[test]
@@ -491,4 +491,14 @@ fn a_zero_spec_review_wait_is_refused() {
 
     // Assert
     assert!(refused.contains("spec.review_minutes"), "{refused}");
+}
+
+#[test]
+fn the_graph_lists_finished_issues_only_where_they_block_unless_the_manifest_asks_for_all() {
+    let unset = ProjectConfig::parse("").expect("empty manifest");
+    let all = ProjectConfig::parse("[graph]\nfinished = true").expect("finished");
+
+    assert_eq!(unset.graph.finished, FinishedIssues::Blocking);
+    assert_eq!(all.graph.finished, FinishedIssues::All);
+    assert!(ProjectConfig::parse("[graph]\nfinished = \"yes\"").is_err());
 }

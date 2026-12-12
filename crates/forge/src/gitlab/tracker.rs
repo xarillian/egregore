@@ -6,8 +6,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, Priority};
 
 use egregore_domain::ports::{
-    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, SentBackBy, TrackerIssue,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 
@@ -262,5 +262,9 @@ impl IssueTracker for GitLabAdapter {
         });
         let created: GitLabCreatedIssue = self.rest_post(&path, &payload)?;
         Ok(IssueId::GitLab(created.iid))
+    }
+
+    fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
+        self.blocking_relations(finished)
     }
 }

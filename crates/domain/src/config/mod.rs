@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
 use crate::pickup::PickupFilter;
-use crate::ports::{RepoId, Stage};
+use crate::ports::{FinishedIssues, RepoId, Stage};
 
 pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
@@ -439,6 +439,12 @@ pub enum LintFallback {
     Local,
 }
 
+/// Dependency graph configuration from `[graph]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GraphConfig {
+    pub finished: FinishedIssues,
+}
+
 /// Worktree configuration from `[worktree]` in `.agents/egregore.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorktreeConfig {
@@ -601,6 +607,7 @@ pub struct ProjectConfig {
     pub snags: SnagTarget,
     pub spec: SpecConfig,
     pub ci: CiConfig,
+    pub graph: GraphConfig,
     /// What each agent role receives on top of the baseline.
     pub agents: AgentsConfig,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.

@@ -66,6 +66,47 @@ pub struct ClosedIssue {
     pub labels: Vec<String>,
 }
 
+/// How far along an issue is, which sets the colour of its box on the dependency graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    NotStarted,
+    Started,
+    /// Closed, completed, or cancelled.
+    Finished,
+}
+
+/// Whether an issue belongs to the tracker project whose dependency graph is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Membership {
+    Inside,
+    Outside,
+}
+
+/// Which of a tracker project's finished issues its dependency graph lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FinishedIssues {
+    /// Only those that block an open issue, so a project that never ends does not pile up years of closed work.
+    #[default]
+    Blocking,
+    /// Every finished issue of the project, for a project with an end, where what is done shows how far it has come.
+    All,
+}
+
+/// Issue with the keys of the issues that block it, as the tracker holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelatedIssue {
+    /// Key as the tracker writes it: `#12` in the project's repository, `acme/other#4` in another, or `ENG-12` on
+    /// Linear. Keys in `blocked_by` use the same form.
+    pub key: String,
+    pub title: String,
+    /// Status name as the tracker shows it, such as `In progress`.
+    pub status: String,
+    pub progress: Progress,
+    pub membership: Membership,
+    pub url: Option<String>,
+    pub blocked_by: Vec<String>,
+}
+
 /// Issue tracker port implemented for GitHub Issues, GitLab Issues, and Linear.
 pub trait IssueTracker: Sync {
     /// Fetches a normalized issue snapshot by ID.
@@ -173,4 +214,12 @@ pub trait IssueTracker: Sync {
     ///
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] on creation failure.
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId>;
+
+    /// Lists every open issue of the tracker project, and every finished one when `finished` asks for all, then every
+    /// issue that blocks one of them, in any state and any project, each with the keys of the issues that block it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] on query failure.
+    fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>>;
 }

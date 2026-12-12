@@ -583,6 +583,18 @@ fn a_tab_left_unnamed_gives_the_reason_and_a_named_tab_its_name() {
 }
 
 #[test]
+fn a_rebuilt_dependency_graph_names_its_project_and_page() {
+    let project = repo("acme/app");
+
+    let line = describe(&DaemonEvent::DependencyGraphRebuilt {
+        repo: &project,
+        page: Path::new("/state/graphs/acme/app.html"),
+    });
+
+    assert_eq!(line, "Rebuilt the acme/app dependency graph at /state/graphs/acme/app.html.");
+}
+
+#[test]
 fn a_cleanup_names_the_worktree_its_branch_and_why() {
     let removed = |reason| {
         describe(&DaemonEvent::WorktreeRemoved {
