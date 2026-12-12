@@ -213,6 +213,8 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `forge` | table |  | Where the repository and its pull requests live. |
 | `forge.host` | string |  | GitLab host URL. For GitLab, defaults to `https://gitlab.com`. |
 | `forge.kind` | string | `"github"` | The forge. Allowed: `github`, `gitlab`. |
+| `graph` | table |  | What the dependency graph from `egregore graph` shows. |
+| `graph.finished` | boolean | `false` | Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come. |
 | `guard_cmd` | list of strings |  | Fast check the `guard` hook runs before each agent edit. |
 | `lint` | table |  | How the decision model judges `.agents/lints/`. |
 | `lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |

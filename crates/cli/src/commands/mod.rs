@@ -5,6 +5,7 @@ pub(crate) mod config;
 pub(crate) mod daemon;
 pub(crate) mod decision;
 pub(crate) mod diagnose;
+pub(crate) mod graph;
 pub(crate) mod hook;
 pub(crate) mod issue;
 pub(crate) mod lint;

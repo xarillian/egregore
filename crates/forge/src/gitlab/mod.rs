@@ -2,6 +2,7 @@
 
 mod forge;
 mod pickup;
+mod relations;
 mod tracker;
 mod types;
 
@@ -164,8 +165,18 @@ impl GitLabAdapter {
     }
 
     fn list_open_blockers(&self, iid: u64) -> Result<Vec<String>> {
-        let project = self.encoded_project();
-        let path = format!("/projects/{project}/issues/{iid}/links");
+        Ok(self
+            .issue_links(&self.repo.to_string(), iid)?
+            .into_iter()
+            .filter(|link| link.link_type == "is_blocked_by" && link.state.eq_ignore_ascii_case("opened"))
+            .map(|link| format!("#{}", link.iid))
+            .collect())
+    }
+
+    /// Lists the issues linked to issue `iid` of `project` (its `group/name` path), or none when GitLab refuses or does
+    /// not know the issue, as on a tier without linked issues.
+    fn issue_links(&self, project: &str, iid: u64) -> Result<Vec<GitLabIssueLink>> {
+        let path = format!("/projects/{}/issues/{iid}/links", crate::http::encode_path_segment(project));
         let url = format!("{}{path}", self.api_base_url);
         let mut response =
             self.apply_headers(self.agent.get(&url)).call().map_err(|err| Error::Http(err.to_string()))?;
@@ -177,15 +188,7 @@ impl GitLabAdapter {
             let text = response.body_mut().read_to_string().unwrap_or_else(|_| String::new());
             return Err(Error::Tracker(format!("GET {path} failed with HTTP {status}: {text}")));
         }
-        let links: Vec<GitLabIssueLink> = response
-            .body_mut()
-            .read_json()
-            .map_err(|err| Error::Tracker(format!("invalid JSON on GET {path}: {err}")))?;
-        Ok(links
-            .into_iter()
-            .filter(|l| l.link_type == "is_blocked_by" && l.state.eq_ignore_ascii_case("opened"))
-            .map(|l| format!("#{}", l.iid))
-            .collect())
+        response.body_mut().read_json().map_err(|err| Error::Tracker(format!("invalid JSON on GET {path}: {err}")))
     }
 
     fn apply_headers<B>(&self, builder: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
@@ -347,8 +350,9 @@ impl GitLabAdapter {
 
     /// Reads every page of a REST list.
     fn rest_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
+        let separator = if path.contains('?') { '&' } else { '?' };
         crate::http::read_all_pages(|page| {
-            self.rest_get(&format!("{path}?per_page={}&page={page}", crate::http::PAGE_SIZE))
+            self.rest_get(&format!("{path}{separator}per_page={}&page={page}", crate::http::PAGE_SIZE))
         })
     }
 

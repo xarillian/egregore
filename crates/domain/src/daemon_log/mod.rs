@@ -112,6 +112,11 @@ pub enum DaemonEvent<'a> {
         address: &'a str,
         name: &'a str,
     },
+    /// The project's dependency graph page changed, so the daemon wrote it again.
+    DependencyGraphRebuilt {
+        repo: &'a RepoId,
+        page: &'a Path,
+    },
     PullRequestBaseChanged {
         repo: &'a RepoId,
         pr_number: u64,

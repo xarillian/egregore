@@ -1,0 +1,63 @@
+html, body { height: 100%; }
+body {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 16px/1.5 Jost, Futura, "Century Gothic", "URW Gothic", "Avenir Next", "Noto Sans", sans-serif;
+}
+header { padding: 40px 40px 8px; }
+h1 { margin: 0; font-size: 40px; line-height: 1.1; font-weight: 700; }
+h1 .subject { font-weight: 400; }
+.rule { height: 6px; max-width: 720px; margin: 16px 0 14px; background: var(--ink); }
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin: 18px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.legend li { display: flex; align-items: center; gap: 8px; }
+.legend svg { width: 16px; height: 16px; overflow: visible; }
+.outside-swatch { fill: none; stroke: var(--red); stroke-width: 2; stroke-dasharray: 4 2; }
+.cycle-swatch { stroke: var(--red); stroke-width: 2; stroke-dasharray: 6 3; }
+main { flex: 1; min-height: 0; overflow: auto; padding: 8px 40px 40px; cursor: grab; }
+main.panning { cursor: grabbing; user-select: none; }
+svg.graph { display: block; }
+.controls { position: fixed; right: 20px; bottom: 20px; display: flex; gap: 12px; }
+.group { display: flex; }
+.controls button { min-width: 40px; height: 40px; margin-left: -2px; padding: 0 10px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border: 2px solid var(--ink); background: var(--ground); color: var(--ink); font: 700 18px/1 Jost, sans-serif; }
+.controls button { cursor: pointer; }
+.controls button:hover, .controls button:focus-visible, .controls button[aria-pressed="true"] { background: var(--ink); color: var(--ground); outline: none; }
+.stage { font-size: 34px; font-weight: 700; fill: var(--ink); }
+.stage-rule { stroke: var(--concrete); stroke-width: 2; }
+.shelf-rule { stroke: var(--concrete); stroke-width: 6; }
+.arrow path { fill: none; stroke-linejoin: miter; }
+.arrow .casing { stroke: var(--ground); stroke-width: 7; }
+.arrow .line { stroke: var(--ink); stroke-width: 2; marker-end: url(#head); }
+.arrow.cycle .line { stroke: var(--red); stroke-dasharray: 7 4; }
+.frame { fill: var(--ground); stroke: var(--ink); stroke-width: 2; }
+.bar { fill: var(--ink); }
+.key { font-size: 14px; font-weight: 700; fill: var(--ground); }
+.status, .blocks { font-size: 11.5px; fill: var(--ground); text-anchor: end; }
+.blocks { display: none; font-weight: 700; }
+.title { font-size: 14px; font-weight: 500; fill: var(--ink); }
+.mark { font-size: 11.5px; fill: var(--ink); opacity: 0.75; }
+.mark.trouble { fill: var(--red); opacity: 1; }
+.started .bar { fill: var(--yellow); }
+.started .key, .started .status, .started .blocks { fill: var(--black); }
+.finished .bar { fill: var(--blue); }
+.finished .key, .finished .status, .finished .blocks { fill: var(--white); }
+.outside .frame { stroke: var(--red); stroke-dasharray: 6 4; }
+.outside .bar { fill: var(--red); }
+.outside .key, .outside .status, .outside .blocks { fill: var(--white); }
+.issue.finished { opacity: 0.5; }
+.glyph { stroke: var(--ink); stroke-width: 1.5; }
+.glyph.not-started { fill: none; }
+.glyph.started { fill: var(--yellow); }
+.glyph.finished { fill: var(--blue); }
+.issue a { cursor: pointer; }
+.issue:hover .frame { stroke: var(--gold); stroke-width: 3; }
+.issue, .arrow { transition: opacity 140ms ease, stroke 140ms ease; }
+svg.tracing .issue:not(.lit) { opacity: 0.14; }
+svg.tracing .arrow:not(.lit) { opacity: 0.07; }
+svg.tracing .arrow.lit .line { stroke: var(--gold); stroke-width: 3; }
+svg.bottlenecks .issue.bottleneck .frame { stroke: var(--gold); stroke-width: 3; }
+svg.bottlenecks .issue.bottleneck .status { display: none; }
+svg.bottlenecks .issue.bottleneck .blocks { display: inline; }
+@media (prefers-reduced-motion: reduce) { .issue, .arrow { transition: none; } }

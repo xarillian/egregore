@@ -612,6 +612,24 @@
         "null"
       ]
     },
+    "graph": {
+      "additionalProperties": false,
+      "description": "What the dependency graph from `egregore graph` shows.",
+      "properties": {
+        "finished": {
+          "default": false,
+          "description": "Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "guard_cmd": {
       "description": "Fast check the `guard` hook runs before each agent edit.",
       "items": {

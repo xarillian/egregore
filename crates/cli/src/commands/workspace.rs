@@ -21,7 +21,7 @@ use egregore_engine::decision_panes::restore_decision_panes;
 use egregore_engine::demiurge::{DemiurgeSite, ensure_demiurge_running};
 use egregore_engine::time::regina_hour;
 use egregore_runtime::daemon_log::DaemonLogWriter;
-use egregore_runtime::herdr::{ChildSpec, HerdrAdapter, MOD_NAME, app_home, install_mod};
+use egregore_runtime::herdr::{ChildSpec, HerdrAdapter, MOD_NAME, app_home, install_mods};
 use egregore_runtime::strata::{StrataLauncher, StrataServer};
 use egregore_runtime::worktree::LocalWorktreeManager;
 
@@ -50,7 +50,7 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     // Check here, not only in the daemon's tab, so a refusal reaches the maintainer instead of a tab that closed.
     load_runnable_projects(&daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?;
     let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
-    warn_on_failure("install the Egregore mod into Herdr", app_home().and_then(|home| install_mod(&home)))?;
+    warn_on_failure("install the Egregore mods into Herdr", app_home().and_then(|home| install_mods(&home)))?;
     let demiurge_was_live = launcher.list_terminals()?.iter().any(is_demiurge_terminal);
     ensure_demiurge(&daemon_cfg, &launcher, &cwd, ledger_path)?;
     ensure_standby_daemon(&launcher, &cwd, config_path, ledger_path)?;

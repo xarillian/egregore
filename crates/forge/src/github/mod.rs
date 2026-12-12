@@ -4,6 +4,7 @@ pub mod app_auth;
 mod forge;
 mod job_log;
 mod pickup;
+mod relations;
 mod retire;
 mod status;
 mod tracker;

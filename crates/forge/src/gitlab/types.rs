@@ -226,6 +226,18 @@ pub(super) struct GitLabIssueLink {
     pub(super) iid: u64,
     pub(super) state: String,
     pub(super) link_type: String,
+    #[serde(default)]
+    pub(super) title: String,
+    #[serde(default)]
+    pub(super) labels: Vec<String>,
+    pub(super) web_url: Option<String>,
+    pub(super) references: Option<GitLabReferences>,
+}
+
+/// Ways GitLab writes an issue's reference; `full` is `group/project#12`.
+#[derive(Debug, Deserialize)]
+pub(super) struct GitLabReferences {
+    pub(super) full: String,
 }
 
 #[derive(Debug, Deserialize)]

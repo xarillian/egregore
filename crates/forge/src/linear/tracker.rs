@@ -3,8 +3,8 @@ use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::{EgregoreLabel, Priority};
 use egregore_domain::ports::{
-    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, RepoId, SentBackBy, TrackerIssue,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
+    IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -313,5 +313,9 @@ impl IssueTracker for LinearAdapter {
             .map(|i| i.identifier)
             .ok_or_else(|| Error::Tracker("Linear issueCreate returned no identifier".to_owned()))?;
         Ok(IssueId::Linear(ident))
+    }
+
+    fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
+        self.blocking_relations(finished)
     }
 }

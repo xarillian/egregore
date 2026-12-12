@@ -6,8 +6,8 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::issue_status::IssueStatus;
 use egregore_domain::labels::EgregoreLabel;
 use egregore_domain::ports::{
-    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, SentBackBy, TrackerIssue,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
@@ -255,6 +255,10 @@ impl IssueTracker for GitHubAdapter {
             self.set_status_of_node(&created.node_id, IssueStatus::Todo)?;
         }
         Ok(IssueId::GitHub(created.number))
+    }
+
+    fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
+        self.blocking_relations(finished)
     }
 }
 

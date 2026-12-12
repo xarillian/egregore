@@ -52,6 +52,8 @@ struct RawProjectConfig {
     spec: Option<RawSpecConfig>,
     /// When and how often the daemon repairs failed CI.
     ci: Option<RawCiConfig>,
+    /// What the dependency graph from `egregore graph` shows.
+    graph: Option<RawGraphConfig>,
     /// What each agent role receives on top of the baseline. Paths are relative to the repository root.
     #[serde(default)]
     agents: AgentsConfig,
@@ -178,6 +180,14 @@ struct RawWorktreeConfig {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct RawGraphConfig {
+    /// Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come.
+    #[schemars(extend("default" = false))]
+    finished: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct RawTriageConfig {
     /// GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow.
     #[schemars(extend("default" = DEFAULT_TRIAGE_ENVIRONMENT))]
@@ -292,6 +302,13 @@ impl ProjectConfig {
             repair_delay_minutes: ci.repair_delay_minutes.unwrap_or(DEFAULT_CI_REPAIR_DELAY_MINUTES),
             max_repair_attempts: ci.max_repair_attempts.unwrap_or(DEFAULT_MAX_CI_REPAIR_ATTEMPTS),
         });
+        let graph = GraphConfig {
+            finished: if raw.graph.and_then(|graph| graph.finished) == Some(true) {
+                FinishedIssues::All
+            } else {
+                FinishedIssues::Blocking
+            },
+        };
         let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind)).transpose()?;
 
         Ok(Self {
@@ -309,6 +326,7 @@ impl ProjectConfig {
             snags,
             spec,
             ci,
+            graph,
             agents: raw.agents,
             pickup,
         })
