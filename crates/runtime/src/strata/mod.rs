@@ -6,7 +6,6 @@ mod launcher;
 mod meminfo;
 mod pi_models;
 mod probe;
-mod process;
 
 use std::fs::{self, File};
 use std::io;
@@ -23,6 +22,7 @@ pub use launcher::StrataLauncher;
 pub use meminfo::mem_available_gib;
 pub use probe::probe_models;
 
+use crate::logged_command::{Exit, run_logged};
 use crate::{encode_path_segment, xdg_path};
 
 /// How long a `stop` command gets to finish.
@@ -144,12 +144,12 @@ impl StrataServer {
             return Ok(Tended::NoStopCommand);
         };
         let log = self.lock_dir.join(format!("{}.stop.log", encode_path_segment(&entry.model)));
-        match process::run_logged(stop, &log, Instant::now() + STOP_TIMEOUT, self.poll_interval)? {
-            process::Exit::Success => {
+        match run_logged(stop, None, &log, Instant::now() + STOP_TIMEOUT, self.poll_interval)? {
+            Exit::Success => {
                 fs::remove_file(&marker)?;
                 Ok(Tended::Stopped)
             }
-            process::Exit::Failed(reason) => Err(Error::Config(format!("strata {}: stop {reason}", entry.model))),
+            Exit::Failed(reason) => Err(Error::Config(format!("strata {}: stop {reason}", entry.model))),
         }
     }
 
@@ -184,9 +184,9 @@ impl StrataServer {
 
     fn serve(&self, entry: &StrataModel, deadline: Instant) -> Result<()> {
         let log = self.log_path(entry);
-        match process::run_logged(&entry.serve, &log, deadline, self.poll_interval)? {
-            process::Exit::Success => Ok(()),
-            process::Exit::Failed(reason) => Err(Error::Config(format!("strata {}: serve {reason}", entry.model))),
+        match run_logged(&entry.serve, None, &log, deadline, self.poll_interval)? {
+            Exit::Success => Ok(()),
+            Exit::Failed(reason) => Err(Error::Config(format!("strata {}: serve {reason}", entry.model))),
         }
     }
 

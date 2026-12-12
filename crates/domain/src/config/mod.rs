@@ -446,14 +446,16 @@ pub struct GraphConfig {
 }
 
 /// Worktree configuration from `[worktree]` in `.agents/egregore.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeConfig {
     pub shared_target_dir: bool,
+    /// Runs in an agent worktree before the daemon removes it.
+    pub teardown_cmd: Option<Vec<String>>,
 }
 
 impl Default for WorktreeConfig {
     fn default() -> Self {
-        Self { shared_target_dir: true }
+        Self { shared_target_dir: true, teardown_cmd: None }
     }
 }
 

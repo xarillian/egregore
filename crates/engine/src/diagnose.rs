@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_domain::compose::ComposeProject;
 use egregore_domain::config::{
     ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
     TrackerConfig, TrackerKind,
@@ -291,6 +292,88 @@ pub fn check_secret_scanner(probe: std::result::Result<(), ScanFailure>) -> Doct
             DoctorFinding::fail("secret-scanner", format!("betterleaks fails: {reason}"))
         }
     }
+}
+
+/// Checks for Docker Compose projects that ran in an agent worktree under `worktrees` that no longer exists, as a
+/// removed worktree leaves behind when the manifest has no `[worktree] teardown_cmd` or the teardown failed.
+///
+/// `projects` is every Compose project on the host, `None` when Docker is not installed, or why it could not be read.
+#[must_use]
+pub fn check_worktree_stacks(
+    worktrees: &Path,
+    projects: std::result::Result<Option<&[ComposeProject]>, &str>,
+) -> DoctorFinding {
+    let projects = match listed_projects(WORKTREE_STACKS, projects) {
+        Ok(projects) => projects,
+        Err(skipped) => return skipped,
+    };
+    let left: Vec<String> =
+        projects.iter().filter(|project| project.outlived_its_worktree(worktrees)).map(describe_stack).collect();
+    if left.is_empty() {
+        return DoctorFinding::pass(WORKTREE_STACKS, "no Compose project outlived its agent worktree");
+    }
+    DoctorFinding::warn(
+        WORKTREE_STACKS,
+        format!(
+            "Compose projects outlived their agent worktrees: {}. Stop each with `docker compose -p <name> down`, and \
+             set [worktree] teardown_cmd so the daemon stops them when it removes a worktree",
+            left.join("; ")
+        ),
+    )
+}
+
+const WORKTREE_STACKS: &str = "worktree-stacks";
+
+/// Checks for Compose projects of which only networks are left, whichever repository started them. Each such network
+/// holds one of Docker's address pools, and no container label ties it to a directory, so it is reported for the host.
+///
+/// `projects` is every Compose project on the host, `None` when Docker is not installed, or why it could not be read.
+#[must_use]
+pub fn check_compose_networks(projects: std::result::Result<Option<&[ComposeProject]>, &str>) -> DoctorFinding {
+    let projects = match listed_projects(COMPOSE_NETWORKS, projects) {
+        Ok(projects) => projects,
+        Err(skipped) => return skipped,
+    };
+    let left: Vec<String> = projects
+        .iter()
+        .filter(|project| project.left_only_networks())
+        .map(|project| format!("{} (project {})", project.networks.join(", "), project.name))
+        .collect();
+    if left.is_empty() {
+        return DoctorFinding::pass(COMPOSE_NETWORKS, "every Compose network has a container");
+    }
+    DoctorFinding::warn(
+        COMPOSE_NETWORKS,
+        format!(
+            "Compose networks are left without containers, each holding an address pool: {}. Remove each with \
+             `docker network rm <name>`",
+            left.join("; ")
+        ),
+    )
+}
+
+const COMPOSE_NETWORKS: &str = "compose-networks";
+
+/// Returns the listed Compose projects, or the finding `check` gives when they could not be listed.
+fn listed_projects<'a>(
+    check: &str,
+    projects: std::result::Result<Option<&'a [ComposeProject]>, &str>,
+) -> std::result::Result<&'a [ComposeProject], DoctorFinding> {
+    match projects {
+        Ok(Some(projects)) => Ok(projects),
+        Ok(None) => Err(DoctorFinding::skip(check, "docker is not installed")),
+        Err(reason) => Err(DoctorFinding::skip(check, format!("cannot list Compose projects: {reason}"))),
+    }
+}
+
+fn describe_stack(project: &ComposeProject) -> String {
+    let networks = if project.networks.is_empty() { "none".to_owned() } else { project.networks.join(", ") };
+    format!(
+        "{} (containers: {}; networks: {networks}) from {}",
+        project.name,
+        project.containers,
+        project.working_dir.as_deref().map_or_else(String::new, |dir| dir.display().to_string())
+    )
 }
 
 /// Checks that the repository's issues can take every status the daemon moves them through, matched by name.
@@ -704,8 +787,98 @@ mod tests {
     use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
 
     use super::{
-        CheckStatus, CredentialStatus, check_demiurge_config, check_issue_statuses, check_secret_scanner, check_strata,
+        CheckStatus, CredentialStatus, check_compose_networks, check_demiurge_config, check_issue_statuses,
+        check_secret_scanner, check_strata, check_worktree_stacks,
     };
+    use egregore_domain::compose::ComposeProject;
+
+    fn stack(name: &str, working_dir: &std::path::Path) -> ComposeProject {
+        ComposeProject {
+            name: name.to_owned(),
+            working_dir: Some(working_dir.to_path_buf()),
+            containers: 3,
+            networks: vec![format!("{name}_default")],
+        }
+    }
+
+    #[test]
+    fn a_compose_project_whose_worktree_is_gone_warns_and_one_still_in_use_does_not() {
+        // Setup
+        let worktrees = std::env::temp_dir().join(format!("egregore-worktree-stacks-{}", std::process::id()));
+        let live = worktrees.join("441-search");
+        std::fs::create_dir_all(&live).expect("live worktree");
+        let projects = [
+            stack("app-409", &worktrees.join("409-login")),
+            stack("app-441", &live),
+            stack("elsewhere", std::path::Path::new("/srv/gone")),
+        ];
+
+        // Execute
+        let finding = check_worktree_stacks(&worktrees, Ok(Some(&projects)));
+
+        // Assert
+        assert_eq!(finding.status, CheckStatus::Warn);
+        assert!(
+            finding.detail.contains(&format!(
+                "app-409 (containers: 3; networks: app-409_default) from {}",
+                worktrees.join("409-login").display()
+            )),
+            "{}",
+            finding.detail
+        );
+        assert!(!finding.detail.contains("app-441") && !finding.detail.contains("elsewhere"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn a_compose_project_left_with_only_networks_warns_naming_them() {
+        // Setup
+        let orphan = ComposeProject {
+            name: "487".to_owned(),
+            working_dir: None,
+            containers: 0,
+            networks: vec!["487_default".to_owned(), "487_db".to_owned()],
+        };
+        let running = stack("app-441", std::path::Path::new("/repo/.agents/worktrees/441-search"));
+
+        // Execute
+        let finding = check_compose_networks(Ok(Some(&[orphan, running])));
+
+        // Assert
+        assert_eq!(finding.status, CheckStatus::Warn);
+        assert!(finding.detail.contains("487_default, 487_db (project 487)"), "{}", finding.detail);
+        assert!(!finding.detail.contains("app-441"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn compose_networks_pass_when_every_project_has_a_container_and_skip_without_docker() {
+        // Setup
+        let running = stack("app-441", std::path::Path::new("/repo/.agents/worktrees/441-search"));
+
+        // Execute
+        let clean = check_compose_networks(Ok(Some(&[running])));
+        let no_docker = check_compose_networks(Ok(None));
+
+        // Assert
+        assert_eq!(clean.status, CheckStatus::Pass);
+        assert_eq!((no_docker.status, no_docker.detail.as_str()), (CheckStatus::Skip, "docker is not installed"));
+    }
+
+    #[test]
+    fn worktree_stacks_pass_when_none_outlived_a_worktree_and_skip_without_docker() {
+        // Setup
+        let worktrees = std::path::Path::new("/repo/.agents/worktrees");
+
+        // Execute
+        let clean = check_worktree_stacks(worktrees, Ok(Some(&[])));
+        let no_docker = check_worktree_stacks(worktrees, Ok(None));
+        let refused = check_worktree_stacks(worktrees, Err("permission denied"));
+
+        // Assert
+        assert_eq!(clean.status, CheckStatus::Pass);
+        assert_eq!((no_docker.status, no_docker.detail.as_str()), (CheckStatus::Skip, "docker is not installed"));
+        assert_eq!(refused.status, CheckStatus::Skip);
+        assert!(refused.detail.contains("permission denied"), "{}", refused.detail);
+    }
 
     #[test]
     fn the_secret_scanner_check_fails_with_the_install_message_when_betterleaks_is_missing() {

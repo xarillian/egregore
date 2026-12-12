@@ -98,6 +98,23 @@ fn defaults_populate_github_and_jev() {
 }
 
 #[test]
+fn a_worktree_teardown_command_is_kept_and_an_empty_one_is_refused() {
+    // Execute
+    let declared =
+        ProjectConfig::parse("[worktree]\nteardown_cmd = [\"docker\", \"compose\", \"down\"]").expect("loads");
+    let unset = ProjectConfig::parse("[worktree]\nshared_target_dir = false").expect("loads");
+    let empty = ProjectConfig::parse("[worktree]\nteardown_cmd = []").expect_err("empty command");
+
+    // Assert
+    assert_eq!(
+        declared.worktree.teardown_cmd,
+        Some(vec!["docker".to_owned(), "compose".to_owned(), "down".to_owned()])
+    );
+    assert_eq!(unset.worktree.teardown_cmd, None);
+    assert!(empty.to_string().contains("worktree.teardown_cmd must be a non-empty command array"), "{empty}");
+}
+
+#[test]
 fn zero_max_diff_lines_turns_the_size_limit_off() {
     let config = ProjectConfig::parse("[review]\nmax_diff_lines = 0").expect("zero loads");
 

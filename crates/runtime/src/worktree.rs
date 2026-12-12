@@ -4,14 +4,22 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{Checkout, CommitMessage, WorktreeManager};
 
 use crate::git::{COMMIT_LOG_FORMAT, main_checkout_root, parse_commit_log};
+use crate::logged_command::{Exit, run_logged};
 
 const FINGERPRINT_FILE: &str = "egregore-fingerprint";
+
+/// How long a worktree's teardown may run before it is stopped, so a hung command cannot stall the daemon's pass.
+const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How often a running teardown is checked for its exit.
+const TEARDOWN_POLL: Duration = Duration::from_millis(200);
 
 /// Manages isolated git worktrees under `.agents/worktrees/` of the main checkout.
 #[derive(Debug, Clone, Copy, Default)]
@@ -121,6 +129,15 @@ impl WorktreeManager for LocalWorktreeManager {
         Ok(count > 0)
     }
 
+    fn tear_down(&self, worktree: &Path, command: &[String]) -> Result<()> {
+        let log = teardown_log(worktree)?;
+        let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+        match run_logged(command, Some(worktree), &log, deadline, TEARDOWN_POLL)? {
+            Exit::Success => Ok(()),
+            Exit::Failed(reason) => Err(Error::RuleCommand(format!("teardown {reason}"))),
+        }
+    }
+
     fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {
         let root = main_checkout_root(repo_path)?;
         let wt_str = worktree.to_string_lossy().into_owned();
@@ -132,6 +149,23 @@ impl WorktreeManager for LocalWorktreeManager {
     fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
         main_checkout_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()).join(".agents").join("target")
     }
+}
+
+/// Returns where the teardown of `worktree` writes its output: a file in the repository's shared git directory, which
+/// outlives the worktree and is never committed.
+fn teardown_log(worktree: &Path) -> Result<PathBuf> {
+    let common = run_git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let name = worktree.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    Ok(PathBuf::from(common.trim()).join(format!("egregore-teardown-{name}.log")))
+}
+
+/// Returns the directory that holds the managed worktrees of the repository containing `repo_path`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if `repo_path` is not inside a git checkout.
+pub fn managed_worktrees_dir(repo_path: &Path) -> Result<PathBuf> {
+    Ok(worktrees_dir(&main_checkout_root(repo_path)?))
 }
 
 /// Returns the directory holding the managed worktrees of the main checkout at `root`.

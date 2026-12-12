@@ -74,6 +74,9 @@ fallback = "none" # "none" (the default) | "local" (the machine's [decision].def
 
 [worktree]
 shared_target_dir = true
+# Optional. Runs in an agent worktree before the daemon removes it, for example to stop the worktree's Docker Compose
+# stack. It may run more than once for one worktree, and it should leave the worktree clean.
+# teardown_cmd = ["docker", "compose", "down", "--volumes"]
 
 [spec]
 # Optional. When true, a spec agent writes a spec for each issue before an implementing agent starts.
@@ -266,8 +269,9 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `triage.environment` | string | `"Triage"` | GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow. |
 | `triage.on_fail` | string | `"move_and_comment"` | What a failing issue verdict does to the issue. Allowed: `move_and_comment`, `move`, `comment`, `none`. |
 | `verify_cmd` | list of strings | `[]` | Command an agent runs to verify its change before it stops. |
-| `worktree` | table |  | How agent worktrees share build output. |
+| `worktree` | table |  | How agent worktrees share build output, and what the daemon runs before it removes one. |
 | `worktree.shared_target_dir` | boolean | `true` | Shares one Cargo target directory between agent worktrees. |
+| `worktree.teardown_cmd` | list of strings |  | Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the worktree's Docker Compose stack. A failure is logged and the worktree is still removed. |
 
 <!-- End of the generated reference. -->
 
