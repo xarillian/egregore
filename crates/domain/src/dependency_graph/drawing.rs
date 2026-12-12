@@ -5,7 +5,6 @@ use serde::Serialize;
 
 use super::geometry::{BAR_HEIGHT, BOX_HEIGHT, BOX_WIDTH, Grid, Point, STAGE_BAND};
 use super::page::{label, mark};
-use super::palette::{PALETTE, Palette};
 use super::{BOTTLENECK_FAN_OUT, Course, DependencyGraph, FINISHED_NOTE, Hold};
 use crate::ports::{Membership, Progress};
 
@@ -20,7 +19,6 @@ pub fn render_drawing(graph: &DependencyGraph, project: &str) -> crate::error::R
         project,
         cycles: !graph.cycles().is_empty(),
         finished_note: FINISHED_NOTE,
-        palette: &PALETTE,
         width: grid.width,
         height: grid.height,
         stage_band: STAGE_BAND,
@@ -86,7 +84,6 @@ struct Drawing<'a> {
     cycles: bool,
     /// Why a finished issue may be missing, for the legend's "Finished" entry to say.
     finished_note: &'static str,
-    palette: &'a Palette,
     width: usize,
     height: usize,
     /// Height of the band above the first row that holds the stage numerals.

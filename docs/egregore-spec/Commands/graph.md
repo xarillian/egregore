@@ -36,7 +36,7 @@ A finished issue shows only when it blocks an open issue. `[graph] finished = tr
 - **Loose issues.** Issues that neither block nor wait on another sit on a shelf below the graph, under a rule.
 - **Bottlenecks.** A bottleneck is an issue in one stage that at least three unfinished issues of the next stage wait on directly, so the work narrows to that one issue. The **bottlenecks** button appears when the graph has one. It lights each bottleneck and the next-stage issues that wait on it, fades the rest, and replaces the status with `blocks <n>`.
 
-Pointing at an issue lights everything it waits on and everything that waits on it, and fades the rest. The colours follow the system's light or dark setting.
+Pointing at an issue lights everything it waits on and everything that waits on it, and fades the rest. The page's colours, named above, follow the system's light or dark setting. The Herdr tab keeps the same shapes and takes its colours from the Herdr theme: a started issue takes the colour Herdr gives a working agent, a finished issue the colour of a done agent, and an outside issue or a cycle the colour of a blocked agent. The traced chain takes the theme's accent.
 
 ## Zoom and pan
 
