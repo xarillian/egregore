@@ -4,7 +4,6 @@
 use serde::Serialize;
 
 use super::geometry::{BAR_HEIGHT, BOX_HEIGHT, BOX_WIDTH, Grid, Point, STAGE_BAND};
-use super::page::{label, mark};
 use super::{BOTTLENECK_FAN_OUT, Course, DependencyGraph, FINISHED_NOTE, Hold};
 use crate::ports::{Membership, Progress};
 
@@ -127,4 +126,25 @@ struct DrawnArrow<'a> {
     to: &'a str,
     cycle: bool,
     points: Vec<Point>,
+}
+
+/// Returns the key a box shows: `key` without the owner it shares with `project`, so `acme/other#4` reads
+/// `other#4` on a graph of `acme/app`.
+fn label<'a>(key: &'a str, project: &str) -> &'a str {
+    match project.split_once('/') {
+        Some((owner, _)) => key.strip_prefix(owner).and_then(|rest| rest.strip_prefix('/')).unwrap_or(key),
+        None => key,
+    }
+}
+
+/// Returns the line under an issue's title that says what holds it.
+fn mark(hold: &Hold, project: &str) -> String {
+    let labels = |keys: &[String]| keys.iter().map(|key| label(key, project)).collect::<Vec<_>>().join(", ");
+    match hold {
+        Hold::Finished => String::new(),
+        Hold::Free => "unblocked".to_owned(),
+        Hold::WaitsOn(keys) => format!("waits on {}", labels(keys)),
+        Hold::HeldOutside(keys) => format!("held by {} outside", labels(keys)),
+        Hold::InCycle(keys) => format!("in a cycle with {}", labels(keys)),
+    }
 }

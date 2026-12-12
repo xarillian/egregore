@@ -1,8 +1,7 @@
-// Draws one project's dependency graph natively, laid out like its HTML page and coloured by the Herdr theme, from the
-// JSON drawing egregore keeps current beside that page. Egregore opens the tab with the `drawing` prop, that file's
-// path, and the tab reads the file again whenever its folder changes, so the graph follows the daemon's rebuilds.
-// Pointing at an issue traces everything it waits on and everything that waits on it; clicking an issue opens it in the
-// tracker.
+// Draws one project's dependency graph natively, coloured by the Herdr theme, from the JSON drawing egregore keeps
+// current. Egregore opens the tab with the `drawing` prop, that file's path, and the tab reads the file again whenever
+// its folder changes, so the graph follows the daemon's rebuilds. Pointing at an issue traces everything it waits on and
+// everything that waits on it; clicking an issue opens it in the tracker.
 
 import { View, div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";

@@ -112,10 +112,10 @@ pub enum DaemonEvent<'a> {
         address: &'a str,
         name: &'a str,
     },
-    /// The project's dependency graph page changed, so the daemon wrote it again.
+    /// The project's dependency graph changed, so the daemon wrote its drawing again.
     DependencyGraphRebuilt {
         repo: &'a RepoId,
-        page: &'a Path,
+        drawing: &'a Path,
     },
     PullRequestBaseChanged {
         repo: &'a RepoId,

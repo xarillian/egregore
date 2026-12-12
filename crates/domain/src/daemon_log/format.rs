@@ -88,8 +88,8 @@ impl DaemonEvent<'_> {
                 format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
             }
             Self::TabNamed { address, name } => format!("Named the Herdr tab of terminal {address} {name}."),
-            Self::DependencyGraphRebuilt { repo, page } => {
-                format!("Rebuilt the {repo} dependency graph at {}.", page.display())
+            Self::DependencyGraphRebuilt { repo, drawing } => {
+                format!("Rebuilt the {repo} dependency graph at {}.", drawing.display())
             }
             Self::PullRequestBaseChanged { repo, pr_number, underneath, from, to } => format!(
                 "Moved {repo} pull request #{pr_number} from {from} onto {to} because pull request #{underneath} under \
