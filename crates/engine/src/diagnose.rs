@@ -326,8 +326,13 @@ pub fn check_worktree_stacks(
 const WORKTREE_STACKS: &str = "worktree-stacks";
 
 fn describe_stack(project: &ComposeProject) -> String {
-    let networks = if project.networks.is_empty() { "no networks".to_owned() } else { project.networks.join(", ") };
-    format!("{} ({} containers, {networks}) from {}", project.name, project.containers, project.working_dir.display())
+    let networks = if project.networks.is_empty() { "none".to_owned() } else { project.networks.join(", ") };
+    format!(
+        "{} (containers: {}; networks: {networks}) from {}",
+        project.name,
+        project.containers,
+        project.working_dir.display()
+    )
 }
 
 /// Checks that the repository's issues can take every status the daemon moves them through, matched by name.
@@ -774,7 +779,7 @@ mod tests {
         assert_eq!(finding.status, CheckStatus::Warn);
         assert!(
             finding.detail.contains(&format!(
-                "app-409 (3 containers, app-409_default) from {}",
+                "app-409 (containers: 3; networks: app-409_default) from {}",
                 worktrees.join("409-login").display()
             )),
             "{}",
