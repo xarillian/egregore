@@ -74,14 +74,20 @@ struct CleanedPass {
 }
 
 /// Runs one pass over a repository whose pull request for `issue-131` merged, and returns the worktree and the log.
+/// `teardown_cmd`, when given, is the TOML array the manifest's `[worktree] teardown_cmd` holds.
 fn clean_up_merged_worktree(
     terminals: impl FnOnce(&Path) -> Vec<TerminalInfo>,
     refuses: Option<&'static str>,
+    teardown_cmd: Option<&str>,
 ) -> Result<CleanedPass> {
     let origin = TempRepo::new("cleanup-origin")?;
     origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
     let work = TempRepo::new("cleanup-work")?;
     write_standard_classifiers(&work, ClassifierSet::IssuesOnly)?;
+    if let Some(command) = teardown_cmd {
+        let manifest = std::fs::read_to_string(work.path.join(".agents/egregore.toml"))?;
+        work.write(".agents/egregore.toml", &format!("{manifest}\n[worktree]\nteardown_cmd = {command}\n"))?;
+    }
     work.write("README.md", "ok\n")?;
     work.init_git_with_base("main")?;
     work.git(&["remote", "add", "origin", &origin.path.display().to_string()])?;
@@ -142,13 +148,16 @@ fn clean_up_merged_worktree(
 
 #[test]
 fn removing_a_worktree_names_both_terminals_it_closed() {
+    // Execute
     let pass = clean_up_merged_worktree(
         |wt| vec![agent_in(wt, "t13f", "lgbp", "implement"), agent_in(wt, "t13g", "sprtchkn", "spec")],
+        None,
         None,
     )
     .expect("pass runs");
     let (worktree, messages) = (&pass.worktree, &pass.messages);
 
+    // Assert
     let removal: Vec<&String> = messages.iter().filter(|message| message.starts_with("Removed worktree")).collect();
     assert_eq!(
         removal,
@@ -163,13 +172,16 @@ fn removing_a_worktree_names_both_terminals_it_closed() {
 
 #[test]
 fn a_terminal_that_will_not_close_is_named_and_keeps_the_worktree() {
+    // Execute
     let pass = clean_up_merged_worktree(
         |wt| vec![agent_in(wt, "t13f", "lgbp", "implement"), agent_in(wt, "t13g", "sprtchkn", "spec")],
         Some("t13g"),
+        None,
     )
     .expect("pass runs");
     let (worktree, messages) = (&pass.worktree, &pass.messages);
 
+    // Assert
     let failure: Vec<&String> = messages.iter().filter(|message| message.starts_with("Could not close")).collect();
     assert_eq!(
         failure,
@@ -181,4 +193,45 @@ fn a_terminal_that_will_not_close_is_named_and_keeps_the_worktree() {
     );
     assert!(messages.iter().all(|message| !message.starts_with("Removed worktree")), "{messages:?}");
     assert!(worktree.exists());
+}
+
+/// Returns a fresh path outside every repository for a teardown command to write to.
+fn marker(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("egregore-teardown-{name}-{}", std::process::id()));
+    drop(std::fs::remove_file(&path));
+    path
+}
+
+#[test]
+fn the_teardown_runs_in_the_worktree_before_the_worktree_is_removed() {
+    // Setup
+    let ran_in = marker("ran-in");
+    let command = format!(r#"["sh", "-c", "pwd > \"$0\"; test -d .git || test -f .git", "{}"]"#, ran_in.display());
+
+    // Execute
+    let pass = clean_up_merged_worktree(|_| Vec::new(), None, Some(&command)).expect("pass runs");
+
+    // Assert
+    let recorded = std::fs::read_to_string(&ran_in).expect("the teardown ran");
+    assert_eq!(recorded.trim(), pass.worktree.display().to_string());
+    assert!(pass.messages.iter().all(|message| !message.starts_with("Could not tear down")), "{:?}", pass.messages);
+    assert!(!pass.worktree.exists());
+}
+
+#[test]
+fn a_failed_teardown_is_logged_with_its_output_and_the_worktree_is_still_removed() {
+    // Setup
+    let command = r#"["sh", "-c", "echo network egregore_409_default has active endpoints >&2; exit 3"]"#;
+
+    // Execute
+    let pass = clean_up_merged_worktree(|_| Vec::new(), None, Some(command)).expect("pass runs");
+
+    // Assert
+    let failure: Vec<&String> =
+        pass.messages.iter().filter(|message| message.starts_with("Could not tear down")).collect();
+    assert_eq!(failure.len(), 1, "{:?}", pass.messages);
+    assert!(failure[0].contains("exit status: 3"), "{}", failure[0]);
+    assert!(failure[0].contains("network egregore_409_default has active endpoints"), "{}", failure[0]);
+    assert!(pass.messages.iter().any(|message| message.starts_with("Removed worktree")), "{:?}", pass.messages);
+    assert!(!pass.worktree.exists());
 }

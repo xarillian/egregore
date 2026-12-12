@@ -13,21 +13,32 @@ const TAIL_LINES: usize = 5;
 
 /// How a logged command ended.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Exit {
+pub(crate) enum Exit {
     Success,
     /// Why the command failed, with the log path and its last lines.
     Failed(String),
 }
 
-/// Runs `argv` with stdin closed and stdout and stderr written to a fresh `log`, killing it at `deadline`.
+/// Runs `argv` in `cwd`, or the current directory when `None`, with stdin closed and stdout and stderr written to a
+/// fresh `log`, killing it at `deadline`.
 ///
 /// The output goes to a file rather than a pipe because `strata launch` leaves a detached engine holding the
 /// inherited descriptors, and a pipe would then never reach end of file.
-pub(super) fn run_logged(argv: &[String], log: &Path, deadline: Instant, poll: Duration) -> Result<Exit> {
+pub(crate) fn run_logged(
+    argv: &[String],
+    cwd: Option<&Path>,
+    log: &Path,
+    deadline: Instant,
+    poll: Duration,
+) -> Result<Exit> {
     let (program, args) =
         argv.split_first().ok_or_else(|| Error::Validation("a command needs a program".to_owned()))?;
     let out = File::create(log)?;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
@@ -69,7 +80,7 @@ mod tests {
     }
 
     fn log_path(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("egregore-strata-process-{name}-{}.log", std::process::id()))
+        std::env::temp_dir().join(format!("egregore-logged-command-{name}-{}.log", std::process::id()))
     }
 
     #[test]
@@ -77,7 +88,7 @@ mod tests {
         let log = log_path("failing");
 
         let exit =
-            run_logged(&argv("echo loading; echo out of memory >&2; exit 6"), &log, far(), short()).expect("ran");
+            run_logged(&argv("echo loading; echo out of memory >&2; exit 6"), None, &log, far(), short()).expect("ran");
 
         let Exit::Failed(reason) = exit else { panic!("expected a failure, got {exit:?}") };
         assert!(reason.contains("exit status: 6") && reason.contains("out of memory"), "{reason}");
@@ -88,7 +99,7 @@ mod tests {
     fn a_command_past_its_deadline_is_stopped() {
         let log = log_path("slow");
 
-        let exit = run_logged(&argv("sleep 5"), &log, Instant::now(), short()).expect("ran");
+        let exit = run_logged(&argv("sleep 5"), None, &log, Instant::now(), short()).expect("ran");
 
         assert!(matches!(exit, Exit::Failed(ref reason) if reason.contains("did not finish in time")), "{exit:?}");
         drop(std::fs::remove_file(log));
@@ -98,7 +109,7 @@ mod tests {
     fn a_succeeding_command_succeeds() {
         let log = log_path("ok");
 
-        assert_eq!(run_logged(&argv("true"), &log, far(), short()).expect("ran"), Exit::Success);
+        assert_eq!(run_logged(&argv("true"), None, &log, far(), short()).expect("ran"), Exit::Success);
         drop(std::fs::remove_file(log));
     }
 

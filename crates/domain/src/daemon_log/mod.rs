@@ -178,6 +178,10 @@ pub enum DaemonEvent<'a> {
         reason: CleanupReason,
         closed: &'a [ClosedTerminal],
     },
+    WorktreeTeardownFailed {
+        worktree: &'a Path,
+        error: &'a Error,
+    },
     TerminalCloseFailed {
         terminal: &'a ClosedTerminal,
         worktree: &'a Path,

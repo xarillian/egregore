@@ -646,6 +646,23 @@ fn a_terminal_without_sigil_or_stage_is_named_by_address_alone() {
 }
 
 #[test]
+fn a_failed_teardown_names_the_worktree_and_its_error_and_goes_on_with_the_removal() {
+    // Setup
+    let error =
+        Error::RuleCommand("teardown `docker` exited with exit status: 1; log /r/teardown.log:\nno network".to_owned());
+
+    // Execute
+    let line = describe(&DaemonEvent::WorktreeTeardownFailed { worktree: Path::new("/wt/issue-131"), error: &error });
+
+    // Assert
+    assert_eq!(
+        line,
+        "Could not tear down worktree /wt/issue-131: Project rule command error: teardown `docker` exited with exit \
+         status: 1; log /r/teardown.log: no network. Removing it anyway."
+    );
+}
+
+#[test]
 fn a_failed_close_names_the_terminal_the_error_and_those_already_closed() {
     let failed = closed("t13g", Some("lgbp"), Some("implement"));
     let earlier = [closed("t13f", Some("sprtchkn"), Some("spec"))];

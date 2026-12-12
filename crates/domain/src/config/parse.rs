@@ -42,7 +42,7 @@ struct RawProjectConfig {
     review: Option<RawReviewConfig>,
     /// How the decision model judges `.agents/lints/`.
     lint: Option<RawLintConfig>,
-    /// How agent worktrees share build output.
+    /// How agent worktrees share build output, and what the daemon runs before it removes one.
     worktree: Option<RawWorktreeConfig>,
     /// The triage workflow and what a failed issue verdict does.
     triage: Option<RawTriageConfig>,
@@ -174,6 +174,9 @@ struct RawWorktreeConfig {
     /// Shares one Cargo target directory between agent worktrees.
     #[schemars(extend("default" = true))]
     shared_target_dir: Option<bool>,
+    /// Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the
+    /// worktree's Docker Compose stack. A failure is logged and the worktree is still removed.
+    teardown_cmd: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -281,10 +284,7 @@ impl ProjectConfig {
         let classifier = parse_classifier(raw.classifier)?;
         let review = parse_review(raw.review)?;
         let lint = parse_lint(raw.lint)?;
-        let worktree = match raw.worktree {
-            Some(w) => WorktreeConfig { shared_target_dir: w.shared_target_dir.unwrap_or(true) },
-            None => WorktreeConfig::default(),
-        };
+        let worktree = parse_worktree(raw.worktree)?;
         let triage = parse_triage(raw.triage)?;
         let snags = parse_snags(raw.snags)?;
         let spec = parse_spec(raw.spec)?;
@@ -560,6 +560,14 @@ fn non_empty_or(value: Option<String>, default: &str, field: &str) -> Result<Str
         Some(v) => Ok(v),
         None => Ok(default.to_owned()),
     }
+}
+
+fn parse_worktree(raw: Option<RawWorktreeConfig>) -> Result<WorktreeConfig> {
+    let Some(raw) = raw else {
+        return Ok(WorktreeConfig::default());
+    };
+    validate_optional_cmd("worktree.teardown_cmd", raw.teardown_cmd.as_deref())?;
+    Ok(WorktreeConfig { shared_target_dir: raw.shared_target_dir.unwrap_or(true), teardown_cmd: raw.teardown_cmd })
 }
 
 fn validate_optional_cmd(field: &str, cmd: Option<&[String]>) -> Result<()> {

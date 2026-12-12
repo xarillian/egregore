@@ -139,6 +139,9 @@ impl DaemonEvent<'_> {
                 reason.describe(),
                 describe_closed_list(closed)
             ),
+            Self::WorktreeTeardownFailed { worktree, error } => {
+                format!("Could not tear down worktree {}: {error}. Removing it anyway.", worktree.display())
+            }
             Self::TerminalCloseFailed { terminal, worktree, closed, error } => {
                 let already = if closed.is_empty() {
                     String::new()

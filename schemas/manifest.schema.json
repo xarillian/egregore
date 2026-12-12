@@ -1127,13 +1127,23 @@
     },
     "worktree": {
       "additionalProperties": false,
-      "description": "How agent worktrees share build output.",
+      "description": "How agent worktrees share build output, and what the daemon runs before it removes one.",
       "properties": {
         "shared_target_dir": {
           "default": true,
           "description": "Shares one Cargo target directory between agent worktrees.",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "teardown_cmd": {
+          "description": "Command the daemon runs in an agent worktree before it removes the worktree, such as one that stops the\nworktree's Docker Compose stack. A failure is logged and the worktree is still removed.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
             "null"
           ]
         }
