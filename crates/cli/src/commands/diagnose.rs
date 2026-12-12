@@ -2,7 +2,7 @@
 
 use std::env;
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
@@ -15,8 +15,8 @@ use egregore_domain::ports::{CodeForge, RepoId};
 use egregore_domain::secrets::Secret;
 use egregore_engine::diagnose::{
     AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_agent_identity,
-    check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses, check_secret_scanner,
-    check_secrets, check_strata, check_worktree_stacks, run_doctor,
+    check_compose_networks, check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses,
+    check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
 use egregore_forge::github::GitHubAppTokenProvider;
 use egregore_runtime::betterleaks::BetterleaksScanner;
@@ -71,11 +71,7 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     };
     findings.push(check_github_token(token_source.as_deref().map_err(String::as_str)));
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
-    if let Ok(worktrees) = managed_worktrees_dir(&args.repo_path) {
-        let projects = compose_projects().map_err(|err| err.to_string());
-        findings
-            .push(check_worktree_stacks(&worktrees, projects.as_ref().map(Option::as_deref).map_err(String::as_str)));
-    }
+    findings.extend(diagnose_compose(&args.repo_path));
     if let Some(cfg) = project_config.as_ref() {
         let check =
             AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };
@@ -160,6 +156,16 @@ fn diagnose_decision_models(
         }
         Err(err) => check_decision_models(Err(&err.to_string()), backend, search_path.as_deref()),
     }
+}
+
+fn diagnose_compose(repo_path: &Path) -> Vec<DoctorFinding> {
+    let listed = compose_projects().map_err(|err| err.to_string());
+    let projects = listed.as_ref().map(Option::as_deref).map_err(String::as_str);
+    let mut findings = vec![check_compose_networks(projects)];
+    if let Ok(worktrees) = managed_worktrees_dir(repo_path) {
+        findings.push(check_worktree_stacks(&worktrees, projects));
+    }
+    findings
 }
 
 fn diagnose_strata(machine: Option<&DaemonConfig>, search_path: Option<&std::ffi::OsStr>) -> Vec<DoctorFinding> {

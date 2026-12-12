@@ -303,10 +303,9 @@ pub fn check_worktree_stacks(
     worktrees: &Path,
     projects: std::result::Result<Option<&[ComposeProject]>, &str>,
 ) -> DoctorFinding {
-    let projects = match projects {
-        Ok(Some(projects)) => projects,
-        Ok(None) => return DoctorFinding::skip(WORKTREE_STACKS, "docker is not installed"),
-        Err(reason) => return DoctorFinding::skip(WORKTREE_STACKS, format!("cannot list Compose projects: {reason}")),
+    let projects = match listed_projects(WORKTREE_STACKS, projects) {
+        Ok(projects) => projects,
+        Err(skipped) => return skipped,
     };
     let left: Vec<String> =
         projects.iter().filter(|project| project.outlived_its_worktree(worktrees)).map(describe_stack).collect();
@@ -325,13 +324,55 @@ pub fn check_worktree_stacks(
 
 const WORKTREE_STACKS: &str = "worktree-stacks";
 
+/// Checks for Compose projects of which only networks are left, whichever repository started them. Each such network
+/// holds one of Docker's address pools, and no container label ties it to a directory, so it is reported for the host.
+///
+/// `projects` is every Compose project on the host, `None` when Docker is not installed, or why it could not be read.
+#[must_use]
+pub fn check_compose_networks(projects: std::result::Result<Option<&[ComposeProject]>, &str>) -> DoctorFinding {
+    let projects = match listed_projects(COMPOSE_NETWORKS, projects) {
+        Ok(projects) => projects,
+        Err(skipped) => return skipped,
+    };
+    let left: Vec<String> = projects
+        .iter()
+        .filter(|project| project.left_only_networks())
+        .map(|project| format!("{} (project {})", project.networks.join(", "), project.name))
+        .collect();
+    if left.is_empty() {
+        return DoctorFinding::pass(COMPOSE_NETWORKS, "every Compose network has a container");
+    }
+    DoctorFinding::warn(
+        COMPOSE_NETWORKS,
+        format!(
+            "Compose networks are left without containers, each holding an address pool: {}. Remove each with \
+             `docker network rm <name>`",
+            left.join("; ")
+        ),
+    )
+}
+
+const COMPOSE_NETWORKS: &str = "compose-networks";
+
+/// Returns the listed Compose projects, or the finding `check` gives when they could not be listed.
+fn listed_projects<'a>(
+    check: &str,
+    projects: std::result::Result<Option<&'a [ComposeProject]>, &str>,
+) -> std::result::Result<&'a [ComposeProject], DoctorFinding> {
+    match projects {
+        Ok(Some(projects)) => Ok(projects),
+        Ok(None) => Err(DoctorFinding::skip(check, "docker is not installed")),
+        Err(reason) => Err(DoctorFinding::skip(check, format!("cannot list Compose projects: {reason}"))),
+    }
+}
+
 fn describe_stack(project: &ComposeProject) -> String {
     let networks = if project.networks.is_empty() { "none".to_owned() } else { project.networks.join(", ") };
     format!(
         "{} (containers: {}; networks: {networks}) from {}",
         project.name,
         project.containers,
-        project.working_dir.display()
+        project.working_dir.as_deref().map_or_else(String::new, |dir| dir.display().to_string())
     )
 }
 
@@ -746,15 +787,15 @@ mod tests {
     use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
 
     use super::{
-        CheckStatus, CredentialStatus, check_demiurge_config, check_issue_statuses, check_secret_scanner, check_strata,
-        check_worktree_stacks,
+        CheckStatus, CredentialStatus, check_compose_networks, check_demiurge_config, check_issue_statuses,
+        check_secret_scanner, check_strata, check_worktree_stacks,
     };
     use egregore_domain::compose::ComposeProject;
 
     fn stack(name: &str, working_dir: &std::path::Path) -> ComposeProject {
         ComposeProject {
             name: name.to_owned(),
-            working_dir: working_dir.to_path_buf(),
+            working_dir: Some(working_dir.to_path_buf()),
             containers: 3,
             networks: vec![format!("{name}_default")],
         }
@@ -786,6 +827,40 @@ mod tests {
             finding.detail
         );
         assert!(!finding.detail.contains("app-441") && !finding.detail.contains("elsewhere"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn a_compose_project_left_with_only_networks_warns_naming_them() {
+        // Setup
+        let orphan = ComposeProject {
+            name: "487".to_owned(),
+            working_dir: None,
+            containers: 0,
+            networks: vec!["487_default".to_owned(), "487_db".to_owned()],
+        };
+        let running = stack("app-441", std::path::Path::new("/repo/.agents/worktrees/441-search"));
+
+        // Execute
+        let finding = check_compose_networks(Ok(Some(&[orphan, running])));
+
+        // Assert
+        assert_eq!(finding.status, CheckStatus::Warn);
+        assert!(finding.detail.contains("487_default, 487_db (project 487)"), "{}", finding.detail);
+        assert!(!finding.detail.contains("app-441"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn compose_networks_pass_when_every_project_has_a_container_and_skip_without_docker() {
+        // Setup
+        let running = stack("app-441", std::path::Path::new("/repo/.agents/worktrees/441-search"));
+
+        // Execute
+        let clean = check_compose_networks(Ok(Some(&[running])));
+        let no_docker = check_compose_networks(Ok(None));
+
+        // Assert
+        assert_eq!(clean.status, CheckStatus::Pass);
+        assert_eq!((no_docker.status, no_docker.detail.as_str()), (CheckStatus::Skip, "docker is not installed"));
     }
 
     #[test]

@@ -29,24 +29,22 @@ pub fn compose_projects() -> Result<Option<Vec<ComposeProject>>> {
 }
 
 /// Groups `docker ps` lines (`<project>\t<working dir>`) and `docker network ls` lines (`<project>\t<network>`) by
-/// project. A network whose project has no container left names no directory, so it is dropped.
+/// project. A project with networks and no container left has no working directory.
 fn group_by_project(containers: &str, networks: &str) -> Vec<ComposeProject> {
     let mut projects: BTreeMap<&str, ComposeProject> = BTreeMap::new();
     for (name, working_dir) in containers.lines().filter_map(|line| line.split_once('\t')) {
-        let project = projects.entry(name).or_insert_with(|| ComposeProject {
-            name: name.to_owned(),
-            working_dir: PathBuf::from(working_dir),
-            containers: 0,
-            networks: Vec::new(),
-        });
+        let project = projects.entry(name).or_insert_with(|| empty_project(name));
+        project.working_dir = Some(PathBuf::from(working_dir));
         project.containers += 1;
     }
     for (name, network) in networks.lines().filter_map(|line| line.split_once('\t')) {
-        if let Some(project) = projects.get_mut(name) {
-            project.networks.push(network.to_owned());
-        }
+        projects.entry(name).or_insert_with(|| empty_project(name)).networks.push(network.to_owned());
     }
     projects.into_values().collect()
+}
+
+fn empty_project(name: &str) -> ComposeProject {
+    ComposeProject { name: name.to_owned(), working_dir: None, containers: 0, networks: Vec::new() }
 }
 
 /// Runs `docker` with `args` and returns its stdout, or `None` when `docker` is not installed.
@@ -88,12 +86,20 @@ mod tests {
         // Assert
         assert_eq!(
             projects,
-            [ComposeProject {
-                name: "app-409".to_owned(),
-                working_dir: PathBuf::from("/repo/.agents/worktrees/409-login"),
-                containers: 2,
-                networks: vec!["app-409_default".to_owned()],
-            }]
+            [
+                ComposeProject {
+                    name: "app-409".to_owned(),
+                    working_dir: Some(PathBuf::from("/repo/.agents/worktrees/409-login")),
+                    containers: 2,
+                    networks: vec!["app-409_default".to_owned()],
+                },
+                ComposeProject {
+                    name: "app-487".to_owned(),
+                    working_dir: None,
+                    containers: 0,
+                    networks: vec!["app-487_default".to_owned()],
+                },
+            ]
         );
     }
 }
