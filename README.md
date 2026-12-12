@@ -23,8 +23,10 @@ Supports GitHub (default), GitLab, and Linear. Triage defaults to Jev, with agen
 Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 
 ```sh
-cargo install --path crates/cli
+cargo install --path crates/cli --root ~/.local
 ```
+
+Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
 `egregore update` builds the head of `main` and installs it over the running binary. `egregore --version` prints the commit a binary was built from.
 
