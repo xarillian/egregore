@@ -159,6 +159,15 @@ fn teardown_log(worktree: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(common.trim()).join(format!("egregore-teardown-{name}.log")))
 }
 
+/// Returns the directory that holds the managed worktrees of the repository containing `repo_path`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if `repo_path` is not inside a git checkout.
+pub fn managed_worktrees_dir(repo_path: &Path) -> Result<PathBuf> {
+    Ok(worktrees_dir(&main_checkout_root(repo_path)?))
+}
+
 /// Returns the directory holding the managed worktrees of the main checkout at `root`.
 fn worktrees_dir(root: &Path) -> PathBuf {
     root.join(".agents").join("worktrees")

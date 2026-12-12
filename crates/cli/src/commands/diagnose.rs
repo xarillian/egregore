@@ -16,11 +16,13 @@ use egregore_domain::secrets::Secret;
 use egregore_engine::diagnose::{
     AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_agent_identity,
     check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses, check_secret_scanner,
-    check_secrets, check_strata, run_doctor,
+    check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
 use egregore_forge::github::GitHubAppTokenProvider;
 use egregore_runtime::betterleaks::BetterleaksScanner;
+use egregore_runtime::docker::compose_projects;
 use egregore_runtime::strata::{mem_available_gib, probe_models};
+use egregore_runtime::worktree::managed_worktrees_dir;
 
 use crate::credentials::{daemon_is_serving, secret, secrets_file};
 use crate::github_token::{NO_GITHUB_TOKEN, github_token_source};
@@ -69,6 +71,11 @@ pub(crate) fn handle_diagnose(args: &DiagnoseArgs) -> Result<ExitCode> {
     };
     findings.push(check_github_token(token_source.as_deref().map_err(String::as_str)));
     findings.push(check_secret_scanner(BetterleaksScanner.probe()));
+    if let Ok(worktrees) = managed_worktrees_dir(&args.repo_path) {
+        let projects = compose_projects().map_err(|err| err.to_string());
+        findings
+            .push(check_worktree_stacks(&worktrees, projects.as_ref().map(Option::as_deref).map_err(String::as_str)));
+    }
     if let Some(cfg) = project_config.as_ref() {
         let check =
             AgentIdentityCheck { identity, github_app: github_app_check, linear_auth: linear_identity_mode(identity)? };
