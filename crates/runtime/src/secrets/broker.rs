@@ -3,8 +3,9 @@
 //!
 //! The socket sits in a directory only its owner can open, and that directory is its whole access control. Any process
 //! of the operator's user may ask, and no process of another user may. A request is one line naming a credential,
-//! `ready`, or `warnings`, which asks for what the daemon could not set up at startup as a JSON array of strings. The
-//! answer is one line, `ok <value>` or `err <reason>`.
+//! `ready`, `warnings`, which asks for what the daemon could not set up at startup as a JSON array of strings, or
+//! `build`, which asks which executable the daemon started from. The answer is one line, `ok <value>` or
+//! `err <reason>`.
 
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
@@ -17,12 +18,15 @@ use std::time::Duration;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::secrets::Credential;
 
+use crate::build_stamp::BuildStamp;
 use crate::xdg_path;
 
 /// The word that asks whether the daemon is serving, answered `ok ready`.
 const READY: &str = "ready";
 /// The word that asks for the daemon's startup warnings.
 const WARNINGS: &str = "warnings";
+/// The word that asks which build the daemon runs, answered with its [`BuildStamp`] line.
+const BUILD: &str = "build";
 /// Bounds a request line, which only ever names a credential.
 const MAX_REQUEST_BYTES: u64 = 64;
 /// How long the daemon waits for a client to send its request.
@@ -54,18 +58,30 @@ impl Drop for Serving {
     }
 }
 
+/// What the daemon knows about itself once it has started, and answers for on the socket.
+#[derive(Debug)]
+pub struct Startup<'a> {
+    /// What the daemon could not set up.
+    pub warnings: &'a [String],
+    /// The executable the daemon started from.
+    pub build: &'a BuildStamp,
+}
+
 /// Serves credentials from `issue` at `path` on a background thread for as long as the returned [`Serving`] lives.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Config`] when another process already serves at `path`, and [`Error::Io`] when the socket or its
 /// directory cannot be made private.
-pub fn serve(path: &Path, issue: Issuer, warnings: &[String]) -> Result<Serving> {
+pub fn serve(path: &Path, issue: Issuer, startup: &Startup<'_>) -> Result<Serving> {
     let listener = bind_private(path)?;
-    let warnings = serde_json::to_string(warnings).map_err(|err| Error::Config(err.to_string()))?;
+    let facts = Facts {
+        warnings: serde_json::to_string(startup.warnings).map_err(|err| Error::Config(err.to_string()))?,
+        build: one_line(&startup.build.to_line()),
+    };
     thread::spawn(move || {
         for stream in listener.incoming() {
-            let outcome = stream.map_err(Error::from).and_then(|stream| answer(stream, &issue, &warnings));
+            let outcome = stream.map_err(Error::from).and_then(|stream| answer(stream, &issue, &facts));
             if let Err(err) = outcome {
                 drop(writeln!(io::stderr().lock(), "credential socket: {err}"));
             }
@@ -97,6 +113,43 @@ pub fn startup_warnings(path: &Path) -> Result<Vec<String>> {
     }
 }
 
+/// Which build a running daemon runs, as far as it can say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonBuild {
+    /// The executable the daemon started from, as it was then.
+    Stamped(BuildStamp),
+    /// The daemon predates the `build` question, so it runs a build older than any that can ask it.
+    Predates,
+}
+
+impl DaemonBuild {
+    /// Returns the executable the daemon is older than, or `None` while it runs the one it started from.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the daemon's executable, or this process's, cannot be read.
+    pub fn newer_binary(&self) -> Result<Option<PathBuf>> {
+        match self {
+            Self::Stamped(stamp) => Ok(stamp.is_replaced()?.then(|| stamp.path().to_path_buf())),
+            Self::Predates => Ok(Some(BuildStamp::current()?.path().to_path_buf())),
+        }
+    }
+}
+
+/// Returns which build the daemon serving at `path` runs, or `None` when no daemon serves there.
+///
+/// # Errors
+///
+/// Returns an error when the daemon cannot be reached or its answer is unreadable.
+pub fn daemon_build(path: &Path) -> Result<Option<DaemonBuild>> {
+    match exchange(path, BUILD)? {
+        None => Ok(None),
+        Some(Reply::Ok(stamp)) => Ok(Some(DaemonBuild::Stamped(BuildStamp::from_line(&stamp)?))),
+        // A daemon that refuses the word does not know it.
+        Some(Reply::Err(_)) => Ok(Some(DaemonBuild::Predates)),
+    }
+}
+
 /// Returns whether a daemon is serving credentials at `path`.
 #[must_use]
 pub fn is_serving(path: &Path) -> bool {
@@ -121,7 +174,13 @@ fn bind_private(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-fn answer(stream: UnixStream, issue: &Issuer, warnings: &str) -> Result<()> {
+/// The startup facts the daemon answers with, each already one line.
+struct Facts {
+    warnings: String,
+    build: String,
+}
+
+fn answer(stream: UnixStream, issue: &Issuer, facts: &Facts) -> Result<()> {
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     let mut word = String::new();
     BufReader::new(&stream).take(MAX_REQUEST_BYTES).read_line(&mut word)?;
@@ -132,7 +191,8 @@ fn answer(stream: UnixStream, issue: &Issuer, warnings: &str) -> Result<()> {
     }
     let reply = match word {
         READY => "ok ready".to_owned(),
-        WARNINGS => format!("ok {warnings}"),
+        WARNINGS => format!("ok {}", facts.warnings),
+        BUILD => format!("ok {}", facts.build),
         _ => match Credential::named(word).map(issue) {
             Some(Ok(value)) => format!("ok {value}"),
             Some(Err(err)) => format!("err {}", one_line(&err.to_string())),
@@ -145,6 +205,23 @@ fn answer(stream: UnixStream, issue: &Issuer, warnings: &str) -> Result<()> {
 }
 
 fn ask(path: &Path, word: &str) -> Result<Option<String>> {
+    match exchange(path, word)? {
+        None => Ok(None),
+        Some(Reply::Ok(value)) => Ok(Some(value)),
+        Some(Reply::Err(reason)) => {
+            Err(Error::Config(format!("the egregore daemon could not make the {word} credential: {reason}")))
+        }
+    }
+}
+
+/// The daemon's answer to one request.
+enum Reply {
+    Ok(String),
+    Err(String),
+}
+
+/// Sends `word` to the daemon at `path` and returns its answer, or `None` when no daemon serves there.
+fn exchange(path: &Path, word: &str) -> Result<Option<Reply>> {
     let mut stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
         Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
@@ -156,12 +233,10 @@ fn ask(path: &Path, word: &str) -> Result<Option<String>> {
     BufReader::new(&stream).read_line(&mut reply)?;
     let reply = reply.trim_end_matches(['\r', '\n']);
     if let Some(value) = reply.strip_prefix("ok ") {
-        return Ok(Some(value.to_owned()));
+        return Ok(Some(Reply::Ok(value.to_owned())));
     }
     match reply.strip_prefix("err ") {
-        Some(reason) => {
-            Err(Error::Config(format!("the egregore daemon could not make the {word} credential: {reason}")))
-        }
+        Some(reason) => Ok(Some(Reply::Err(reason.to_owned()))),
         None => Err(Error::Config(format!("the egregore daemon answered `{word}` with something unreadable"))),
     }
 }

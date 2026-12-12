@@ -34,11 +34,14 @@ mod executor;
 mod failed_runs;
 pub mod mirror;
 mod observations;
+mod roster;
 mod verdict_handover;
 
 pub use mirror::{ReadPolicy, observe_world};
+pub use roster::{ConnectProject, ManifestRoster, OwnedProject, ProjectRoster};
 
 /// Managed repository handle passed into [`run_pass`].
+#[derive(Clone)]
 pub struct ProjectHandle<'a> {
     pub repo: RepoId,
     pub path: PathBuf,
@@ -542,14 +545,14 @@ pub fn run_loop<N, S, D, C, W>(
     C: FnMut() -> bool,
     W: Write,
 {
-    run_loop_with_context(config, projects, deps, inhibitor, options, &PassContext::default());
+    run_loop_with_context(config, &mut { projects }, deps, inhibitor, options, &PassContext::default());
 }
 
 /// Runs continuous best-effort daemon passes with explicit demiurge/reply context until `options.keep_running` returns
-/// `false`.
+/// `false`, bringing `projects` up to date before each pass.
 pub fn run_loop_with_context<N, S, D, C, W>(
     config: &DaemonConfig,
-    projects: &[ProjectHandle<'_>],
+    projects: &mut dyn ProjectRoster,
     deps: &DaemonDeps<'_>,
     inhibitor: &mut dyn SleepInhibitor,
     mut options: LoopOptions<N, S, D, C, W>,
@@ -593,12 +596,14 @@ pub fn run_loop_with_context<N, S, D, C, W>(
                 continue;
             }
         }
+        projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
+        let handles = projects.handles();
         let started_at = (options.now_epoch_secs)();
         let hour = regina_hour(started_at);
         let pass_log = PassLog::new(deps.log);
         let pass_deps = DaemonDeps { log: &pass_log, ..*deps };
         let loop_context = PassContext { policy: ReadPolicy::BestEffort, ..*context };
-        let pass_result = run_pass_with_context(config, projects, &pass_deps, hour, started_at, &loop_context);
+        let pass_result = run_pass_with_context(config, &handles, &pass_deps, hour, started_at, &loop_context);
         let initial_active_runs = match pass_result {
             Ok(summary) => {
                 if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {

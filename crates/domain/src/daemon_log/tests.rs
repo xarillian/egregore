@@ -848,6 +848,26 @@ fn a_failed_call_names_the_project_the_call_and_the_error() {
 }
 
 #[test]
+fn a_reloaded_or_refused_manifest_names_its_project_and_file() {
+    // Setup
+    let green = repo("acme/green");
+    let manifest = Path::new("/src/green/.agents/egregore.toml");
+    let error = Error::Config("TOML parse error at line 3".to_owned());
+
+    // Execute
+    let reloaded = describe(&DaemonEvent::ManifestReloaded { repo: &green, manifest });
+    let refused = describe(&DaemonEvent::ManifestRefused { repo: &green, manifest, error: &error });
+
+    // Assert
+    assert_eq!(reloaded, "Reloaded the manifest of acme/green from /src/green/.agents/egregore.toml.");
+    assert_eq!(
+        refused,
+        "Kept the last valid manifest of acme/green, because /src/green/.agents/egregore.toml is not valid: \
+         Configuration error: TOML parse error at line 3"
+    );
+}
+
+#[test]
 fn a_skipped_reconciler_or_source_failure_names_its_target_call_and_error() {
     let green = repo("acme/green");
     let error = Error::Forge("502 Bad Gateway".to_owned());

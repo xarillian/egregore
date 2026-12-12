@@ -227,13 +227,19 @@ enum RawSnagTargetKind {
 }
 
 impl ProjectConfig {
+    /// Returns where the manifest of the repository at `repo_path` lives.
+    #[must_use]
+    pub fn manifest_path(repo_path: &Path) -> PathBuf {
+        repo_path.join(".agents").join("egregore.toml")
+    }
+
     /// Loads and validates `.agents/egregore.toml` from `repo_path`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if the file cannot be read or fails validation.
     pub fn load_from_repo(repo_path: &Path) -> Result<Self> {
-        let path = repo_path.join(".agents").join("egregore.toml");
+        let path = Self::manifest_path(repo_path);
         let raw = fs::read_to_string(&path)
             .map_err(|err| Error::Config(format!("failed to read {}: {err}", path.display())))?;
         Self::parse(&raw)
@@ -245,11 +251,7 @@ impl ProjectConfig {
     ///
     /// Returns [`Error::Config`] if an existing manifest cannot be read or fails validation.
     pub fn load_or_default(repo_path: &Path) -> Result<Self> {
-        if repo_path.join(".agents").join("egregore.toml").is_file() {
-            Self::load_from_repo(repo_path)
-        } else {
-            Self::parse("")
-        }
+        if Self::manifest_path(repo_path).is_file() { Self::load_from_repo(repo_path) } else { Self::parse("") }
     }
 
     /// Parses and validates TOML contents of `.agents/egregore.toml`.

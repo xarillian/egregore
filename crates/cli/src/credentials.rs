@@ -137,10 +137,18 @@ pub(crate) fn credential(credential: Credential, machine: Option<&DaemonConfig>)
 /// # Errors
 ///
 /// Returns an error when another daemon already serves, or the socket cannot be made private.
-pub(crate) fn serve_credentials(machine: Option<&DaemonConfig>, warnings: &[String]) -> Result<broker::Serving> {
+pub(crate) fn serve_credentials(
+    machine: Option<&DaemonConfig>,
+    startup: &broker::Startup<'_>,
+) -> Result<broker::Serving> {
     let local = LocalCredentials::for_machine(machine)?;
     let issuer: Issuer = Box::new(move |credential| local.issue(credential));
-    broker::serve(&broker::socket_path()?, issuer, warnings)
+    broker::serve(&broker::socket_path()?, issuer, startup)
+}
+
+/// Returns which build the daemon serving on this machine runs, or `None` when no daemon is serving.
+pub(crate) fn daemon_build() -> Result<Option<broker::DaemonBuild>> {
+    broker::daemon_build(&broker::socket_path()?)
 }
 
 /// Returns what the daemon serving on this machine could not set up at startup.

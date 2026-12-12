@@ -1,5 +1,7 @@
 //! Read-only factory status derived from the central resource mirrors without recording a pass.
 
+use std::path::PathBuf;
+
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::reconciler::forecast_dispatch;
 use egregore_domain::daemon::slots::{HarnessSlots, RoleSlots, WaitingOn, harness_slots, role_slots, waiting_on};
@@ -25,6 +27,8 @@ use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy, observe_world};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoryStatus {
     pub daemon_polling: DaemonPollingState,
+    /// The executable the running daemon is older than, when it runs an older build than the one on disk.
+    pub newer_daemon_binary: Option<PathBuf>,
     pub harness_slots: Vec<HarnessSlots>,
     pub role_slots: Vec<RoleSlots>,
     pub projects: Vec<ProjectStatus>,
@@ -162,7 +166,13 @@ pub fn collect_status(
             project_status(project, config, &view, &forecast, &pending_decisions, deps)
         })
         .collect::<Result<_>>()?;
-    Ok(FactoryStatus { daemon_polling, harness_slots: harness_slots(&view), role_slots: role_slots(&view), projects })
+    Ok(FactoryStatus {
+        daemon_polling,
+        newer_daemon_binary: None,
+        harness_slots: harness_slots(&view),
+        role_slots: role_slots(&view),
+        projects,
+    })
 }
 
 fn project_status(
@@ -371,6 +381,9 @@ impl FactoryStatus {
             DaemonPollingState::Paused => "Daemon: paused (run `egregore daemon run` to start polling)".to_owned(),
         };
         let mut lines = vec![daemon_line];
+        if let Some(binary) = &self.newer_daemon_binary {
+            lines.push(format!("Daemon build: older than {}. Restart the daemon to run it.", binary.display()));
+        }
         let slots = self.harness_slots.iter().map(harness_slots_line);
         if self.harness_slots.is_empty() {
             lines.push("Harness slots: none".to_owned());
@@ -576,6 +589,7 @@ mod tests {
         };
         let status = FactoryStatus {
             daemon_polling: super::DaemonPollingState::Polling,
+            newer_daemon_binary: None,
             harness_slots: vec![HarnessSlots {
                 harness: "claude".to_owned(),
                 limit: 2,
@@ -605,9 +619,31 @@ mod tests {
     }
 
     #[test]
+    fn status_says_when_the_daemon_runs_an_older_build_than_the_one_on_disk() {
+        // Setup
+        let status = FactoryStatus {
+            daemon_polling: super::DaemonPollingState::Polling,
+            newer_daemon_binary: Some(PathBuf::from("/home/me/.cargo/bin/egregore")),
+            harness_slots: Vec::new(),
+            role_slots: Vec::new(),
+            projects: Vec::new(),
+        };
+
+        // Execute
+        let lines = status.lines();
+
+        // Assert
+        assert_eq!(
+            lines[..2],
+            ["Daemon: polling", "Daemon build: older than /home/me/.cargo/bin/egregore. Restart the daemon to run it.",]
+        );
+    }
+
+    #[test]
     fn status_says_no_role_slots_without_harnesses_or_a_live_demiurge() {
         let status = FactoryStatus {
             daemon_polling: super::DaemonPollingState::Polling,
+            newer_daemon_binary: None,
             harness_slots: Vec::new(),
             role_slots: Vec::new(),
             projects: Vec::new(),

@@ -1,13 +1,17 @@
 use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use egregore_domain::error::Error;
 use egregore_domain::secrets::{Credential, Secret, SecretsFile};
 
-use super::broker::{is_serving, request, serve, startup_warnings};
+use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
 use super::{Found, Keyring, SecretTools, look_up, read_secrets_file, resolve_file};
+use crate::build_stamp::BuildStamp;
 
 fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -19,6 +23,10 @@ fn scratch(name: &str) -> PathBuf {
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).expect("scratch dir");
     dir
+}
+
+fn quiet(build: &BuildStamp) -> Startup<'_> {
+    Startup { warnings: &[], build }
 }
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
@@ -183,13 +191,15 @@ fn the_daemon_answers_each_credential_and_says_why_it_cannot() {
     // Setup
     let dir = scratch("broker");
     let path = dir.join("run/broker.sock");
+    let build = BuildStamp::current().expect("stamp");
+    let warnings = ["DISCORD_BOT_TOKEN is not set".to_owned()];
     let serving = serve(
         &path,
         Box::new(|credential| match credential {
             Credential::GitHub => Ok("ghs_minted".to_owned()),
             Credential::Linear | Credential::GitLab => Err(Error::Config("no GitLab token\nis configured".to_owned())),
         }),
-        &["DISCORD_BOT_TOKEN is not set".to_owned()],
+        &Startup { warnings: &warnings, build: &build },
     )
     .expect("serves");
 
@@ -215,7 +225,8 @@ fn without_a_daemon_a_request_finds_nobody_serving() {
     // Setup
     let dir = scratch("nobody");
     let path = dir.join("broker.sock");
-    drop(serve(&path, Box::new(|_| Ok("x".to_owned())), &[]).expect("serves"));
+    let build = BuildStamp::current().expect("stamp");
+    drop(serve(&path, Box::new(|_| Ok("x".to_owned())), &quiet(&build)).expect("serves"));
 
     // Execute
     let answer = request(&path, Credential::GitHub).expect("asks");
@@ -224,6 +235,7 @@ fn without_a_daemon_a_request_finds_nobody_serving() {
     assert_eq!(answer, None);
     assert!(!is_serving(&path));
     assert!(startup_warnings(&path).expect("asks").is_empty());
+    assert_eq!(daemon_build(&path).expect("asks"), None);
 }
 
 #[test]
@@ -231,12 +243,54 @@ fn a_second_daemon_cannot_take_over_a_live_socket() {
     // Setup
     let dir = scratch("twice");
     let path = dir.join("broker.sock");
-    let _first = serve(&path, Box::new(|_| Ok("first".to_owned())), &[]).expect("serves");
+    let build = BuildStamp::current().expect("stamp");
+    let _first = serve(&path, Box::new(|_| Ok("first".to_owned())), &quiet(&build)).expect("serves");
 
     // Execute
-    let err = serve(&path, Box::new(|_| Ok("second".to_owned())), &[]).expect_err("already served").to_string();
+    let err =
+        serve(&path, Box::new(|_| Ok("second".to_owned())), &quiet(&build)).expect_err("already served").to_string();
 
     // Assert
     assert!(err.contains("another egregore daemon already serves credentials"), "{err}");
     assert_eq!(request(&path, Credential::GitHub).expect("asks").as_deref(), Some("first"));
+}
+
+#[test]
+fn the_daemon_says_which_build_it_started_from() {
+    // Setup
+    let dir = scratch("build");
+    let path = dir.join("broker.sock");
+    let binary = dir.join("my egregore");
+    fs::write(&binary, "build one").expect("binary");
+    let build = BuildStamp::of(&binary).expect("stamp");
+    let _serving = serve(&path, Box::new(|_| Ok("x".to_owned())), &quiet(&build)).expect("serves");
+
+    // Execute
+    let answer = daemon_build(&path).expect("asks");
+
+    // Assert
+    assert_eq!(answer, Some(DaemonBuild::Stamped(build)));
+}
+
+#[test]
+fn a_daemon_that_refuses_the_build_question_runs_a_build_older_than_the_one_asking() {
+    // Setup
+    let dir = scratch("old-daemon");
+    let path = dir.join("broker.sock");
+    let listener = UnixListener::bind(&path).expect("binds");
+    let old_daemon = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accepts");
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).expect("reads");
+        writeln!(&stream, "err `build` is not a credential the daemon serves").expect("answers");
+    });
+
+    // Execute
+    let answer = daemon_build(&path).expect("asks");
+
+    // Assert
+    old_daemon.join().expect("old daemon answered");
+    assert_eq!(answer, Some(DaemonBuild::Predates));
+    let current = std::env::current_exe().expect("current exe");
+    assert_eq!(DaemonBuild::Predates.newer_binary().expect("reads"), Some(current));
 }

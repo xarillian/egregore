@@ -14,14 +14,17 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model};
 use egregore_domain::demiurge::DAEMON_TERMINAL_NAME;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{DaemonPollingState, DecisionReplyReader, HarnessLauncher as _, LedgerStore as _};
+use egregore_domain::ports::{DaemonPollingState, DecisionReplyReader, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_domain::secrets::Secret;
 use egregore_engine::daemon::{
-    DaemonDeps, LoopOptions, PassContext, ProjectHandle, run_loop_with_context, run_once_with_context,
+    DaemonDeps, LoopOptions, ManifestRoster, PassContext, ProjectRoster as _, run_loop_with_context,
+    run_once_with_context,
 };
+use egregore_runtime::build_stamp::BuildStamp;
 use egregore_runtime::daemon_log::{self, DaemonLogWriter};
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::notify::discord::DiscordNotifier;
+use egregore_runtime::secrets::broker::Startup;
 use egregore_runtime::shutdown::ShutdownSignal;
 use egregore_runtime::sleep::SystemSleepInhibitor;
 use egregore_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer};
@@ -30,8 +33,8 @@ use egregore_runtime::worktree::LocalWorktreeManager;
 use crate::credentials::{hold_secrets, missing_secret, secret, serve_credentials};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::wiring::{
-    LoadedProject, OwnedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses,
-    digest_delivery, load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger,
+    LoadedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses, digest_delivery,
+    load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger, reconnect_project,
 };
 
 #[derive(Subcommand)]
@@ -171,6 +174,7 @@ fn run_foreground(
     mode: RunMode,
     ledger_path: Option<&Path>,
 ) -> Result<ExitCode> {
+    let build = BuildStamp::current()?;
     let shutdown = ShutdownSignal::install()?;
     let daemon_cfg = load_daemon_config(config_path)?;
     let mut warnings = hold_secrets()?;
@@ -181,7 +185,7 @@ fn run_foreground(
         writeln!(io::stderr().lock(), "warning: {warning}")?;
     }
     // Serve only once every project has connected, so `egregore` reads a live socket as a daemon that is ready.
-    let _serving = match serve_credentials(Some(&daemon_cfg), &warnings) {
+    let _serving = match serve_credentials(Some(&daemon_cfg), &Startup { warnings: &warnings, build: &build }) {
         Ok(serving) => Some(serving),
         Err(err) => {
             writeln!(io::stderr().lock(), "warning: agents cannot ask this daemon for credentials: {err}")?;
@@ -193,7 +197,8 @@ fn run_foreground(
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
-    let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
+    let reconnect = |repo: &RepoId, path: &Path, config| reconnect_project(&daemon_cfg, repo, path, config);
+    let mut projects = ManifestRoster::new(owned, &reconnect);
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
     let discord_reader = match daemon_cfg.notify.as_ref().and_then(|n| n.discord.as_ref()) {
@@ -220,7 +225,7 @@ fn run_foreground(
     let ran = match mode {
         RunMode::Once => run_once_with_context(
             &daemon_cfg,
-            &handles,
+            &projects.handles(),
             &deps,
             &mut inhibitor,
             now_epoch_secs,
@@ -235,7 +240,7 @@ fn run_foreground(
             let interval = interval_override.unwrap_or_else(|| Duration::from_secs(daemon_cfg.poll_interval_secs));
             run_loop_with_context(
                 &daemon_cfg,
-                &handles,
+                &mut projects,
                 &deps,
                 &mut inhibitor,
                 LoopOptions {

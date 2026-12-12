@@ -4,6 +4,7 @@ use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::slice;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +20,7 @@ use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_li
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueTracker, RepoId};
 use egregore_domain::secrets::Secret;
-use egregore_engine::daemon::ProjectHandle;
+use egregore_engine::daemon::OwnedProject;
 use egregore_engine::digest::DigestDelivery;
 use egregore_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_forge::gitlab::GitLabAdapter;
@@ -88,26 +89,6 @@ pub(crate) fn open_optional_ledger(path: Option<&Path>) -> Result<Option<SqliteL
     path.map(|p| open_ledger(Some(p))).transpose()
 }
 
-pub(crate) struct OwnedProject {
-    pub(crate) repo: RepoId,
-    pub(crate) path: PathBuf,
-    pub(crate) config: ProjectConfig,
-    pub(crate) forge: Box<dyn CodeForge>,
-    pub(crate) tracker: Box<dyn IssueTracker>,
-}
-
-impl OwnedProject {
-    pub(crate) fn handle(&self) -> ProjectHandle<'_> {
-        ProjectHandle {
-            repo: self.repo.clone(),
-            path: self.path.clone(),
-            config: self.config.clone(),
-            tracker: self.tracker.as_ref(),
-            forge: self.forge.as_ref(),
-        }
-    }
-}
-
 /// A project's manifest, read before any adapter is built.
 pub(crate) struct LoadedProject {
     pub(crate) repo: RepoId,
@@ -137,30 +118,49 @@ pub(crate) fn connect_projects(loaded: Vec<LoadedProject>, daemon_cfg: &DaemonCo
         project.config.forge.kind == ForgeKind::GitHub || project.config.tracker.kind == TrackerKind::GitHub
     });
     let github_auth = if needs_github { Some(github_auth(Some(daemon_cfg))?) } else { None };
-    loaded
-        .into_iter()
-        .map(|LoadedProject { repo, path, config }| {
-            let forge = build_forge_with_auth(&repo, &config, github_auth.as_ref(), Some(daemon_cfg))?;
-            let tracker = build_tracker_with_auth(&repo, &config, github_auth.as_ref(), Some(daemon_cfg))?;
-            Ok(OwnedProject { repo, path, config, forge, tracker })
-        })
-        .collect()
+    loaded.into_iter().map(|project| connect_project(project, github_auth.as_ref(), daemon_cfg)).collect()
+}
+
+fn connect_project(
+    LoadedProject { repo, path, config }: LoadedProject,
+    github: Option<&GitHubAuth>,
+    daemon_cfg: &DaemonConfig,
+) -> Result<OwnedProject> {
+    let forge = build_forge_with_auth(&repo, &config, github, Some(daemon_cfg))?;
+    let tracker = build_tracker_with_auth(&repo, &config, github, Some(daemon_cfg))?;
+    Ok(OwnedProject { repo, path, config, tracker, forge })
+}
+
+/// Rebuilds the project at `path` from a manifest that changed while the daemon runs, refusing one it cannot run.
+pub(crate) fn reconnect_project(
+    daemon_cfg: &DaemonConfig,
+    repo: &RepoId,
+    path: &Path,
+    config: ProjectConfig,
+) -> Result<OwnedProject> {
+    let project = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config };
+    require_runnable(slice::from_ref(&project))?;
+    connect_project(project, None, daemon_cfg)
 }
 
 /// Loads the projects `egregore daemon run` would poll in `scope`, refusing them all when any manifest is not fit to
 /// run.
 pub(crate) fn load_runnable_projects(daemon_cfg: &DaemonConfig, scope: &ProjectScope) -> Result<Vec<LoadedProject>> {
     let loaded = load_projects(&chosen_projects(daemon_cfg, scope)?)?;
-    require_pickup_sections(&loaded)?;
-    require_linear_maintainers(&loaded)?;
+    require_runnable(&loaded)?;
     Ok(loaded)
+}
+
+fn require_runnable(loaded: &[LoadedProject]) -> Result<()> {
+    require_pickup_sections(loaded)?;
+    require_linear_maintainers(loaded)
 }
 
 fn require_pickup_sections(loaded: &[LoadedProject]) -> Result<()> {
     let missing: Vec<String> = loaded
         .iter()
         .filter(|project| project.config.pickup.is_none())
-        .map(|project| format!("\n  {}: {}", project.repo, project.path.join(".agents/egregore.toml").display()))
+        .map(|project| format!("\n  {}: {}", project.repo, ProjectConfig::manifest_path(&project.path).display()))
         .collect();
     if missing.is_empty() {
         return Ok(());
@@ -402,4 +402,31 @@ pub(crate) fn digest_delivery(daemon_cfg: &DaemonConfig) -> Option<DigestDeliver
         return None;
     };
     Some(DigestDelivery { sender: Box::new(ResendEmailAdapter::new(api_key)), to, from })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use egregore_domain::config::ProjectConfig;
+    use egregore_domain::daemon::DaemonConfig;
+    use egregore_domain::ports::RepoId;
+
+    use super::reconnect_project;
+
+    #[test]
+    fn a_manifest_that_drops_pickup_while_the_daemon_runs_is_refused() {
+        // Setup
+        let machine = DaemonConfig::parse("").expect("machine config");
+        let repo = RepoId::parse("acme/widgets").expect("repo");
+        let without_pickup = ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest");
+
+        // Execute
+        let refused = reconnect_project(&machine, &repo, Path::new("/src/widgets"), without_pickup);
+
+        // Assert
+        let message = refused.expect_err("no [pickup]").to_string();
+        assert!(message.contains("lacks [pickup]"), "{message}");
+        assert!(message.contains("acme/widgets: /src/widgets/.agents/egregore.toml"), "{message}");
+    }
 }
