@@ -18,7 +18,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | What skills, context, and MCP servers an agent sees | [[Agent environments]] |
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
 | Why a pull request is held or allowed to merge | [[triage review]], [[Decision-model lints]], [[Merge rule]] |
-| What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |Egregore
+| What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |
 | Which agent receives a piece of work | [[Fingerprints]] |
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
