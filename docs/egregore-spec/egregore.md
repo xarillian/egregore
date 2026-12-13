@@ -2,9 +2,9 @@
 summary: Entry point to the Egregore specification vault.
 tags: [egregore/home]
 ---
-# Egregore
+# egregore
 
-Egregore is a software factory for agent-driven development across multiple repositories on GitHub or GitLab. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
+egregore is a software factory for agent-driven development across multiple repositories on GitHub or GitLab. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
 The repository is a monorepo. Besides the `egregore` binary it holds [[oneironautics]], the memory binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
@@ -18,7 +18,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | What skills, context, and MCP servers an agent sees | [[Agent environments]] |
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
 | Why a pull request is held or allowed to merge | [[triage review]], [[Decision-model lints]], [[Merge rule]] |
-| What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |
+| What the daemon does each pass | [[Daemon pass]], [[Daemon reconcilers]], [[Harness slots]] |Egregore
 | Which agent receives a piece of work | [[Fingerprints]] |
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |

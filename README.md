@@ -1,4 +1,10 @@
-# Egregore
+> 1. Quality of thought determines colour.
+> 2. Nature of thought determines form.
+> 3. Definiteness of thought determines clearness of outline.
+>
+> – *Thought-Forms, Annie Besant & C. W. Leadbeater*
+
+# egregore
 
 A single Rust binary (`egregore`) that turns tracker issues into merged pull requests across multiple repositories.
 
