@@ -1,7 +1,13 @@
-/target
 *.db
 *.db-wal
 *.db-shm
+
+mutants.out*/
+
+.agents/handoff/
+.agents/specs/
+.agents/target/
 .agents/worktrees/
 oneironautics/embed/chorus-embed
-mutants.out*/
+target/
+
