@@ -274,3 +274,26 @@ fn a_branch_protection_refusal_is_an_error_not_a_moved_head() {
     // Assert
     assert!(outcome.is_err(), "a protection refusal is not a moved head");
 }
+
+#[test]
+fn the_head_ci_run_is_found_even_though_forgejo_ignores_the_head_sha_filter() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/repos/acme/app/actions/runs?event=pull_request&limit=50") => (
+            200,
+            r#"{"workflow_runs":[{"id":4,"status":"success","event":"pull_request","commit_sha":"abc",
+                "created":"2026-12-14T02:58:00Z","workflow_id":"ci.yml"}]}"#
+                .to_owned(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let forge =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
+
+    // Execute
+    let run = forge.latest_ci_run("abc").expect("latest run");
+
+    // Assert
+    assert_eq!(run.and_then(|run| run.conclusion).as_deref(), Some("success"));
+}

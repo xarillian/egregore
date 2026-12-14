@@ -344,13 +344,16 @@ impl ForgejoAdapter {
     }
 
     /// Reads the head CI run for `sha`, if the project ran one.
+    ///
+    /// Forgejo's `head_sha` filter does not match a pull request run's commit, so the runs are filtered here.
     fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
-        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
+        let path = format!("{}/actions/runs?event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
         Ok(self
             .rest_get_optional::<ForgejoActionRuns>(&path)?
             .unwrap_or_default()
             .workflow_runs
             .into_iter()
+            .filter(|run| run.commit_sha.as_deref() == Some(sha))
             .max_by_key(|run| run.created_epoch_secs()))
     }
 

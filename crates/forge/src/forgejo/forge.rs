@@ -467,22 +467,19 @@ impl ForgejoAdapter {
     }
 
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
+        // Forgejo's `head_sha` filter does not match a pull request run's commit, so filter here.
         let runs = self
             .rest_get_optional::<ForgejoActionRuns>(&format!(
-                "{}/actions/runs?head_sha={sha}&event=pull_request&limit={PAGE_SIZE}",
+                "{}/actions/runs?event=pull_request&limit={PAGE_SIZE}",
                 self.encoded_repo()
             ))?
             .unwrap_or_default();
-        let completed = runs
-            .workflow_runs
-            .iter()
-            .filter(|run| run.conclusion().is_some())
-            .max_by_key(|run| run.created_epoch_secs());
-        let unfinished = runs
-            .workflow_runs
-            .iter()
-            .filter(|run| run.conclusion().is_none())
-            .max_by_key(|run| run.created_epoch_secs());
+        let mine: Vec<&ForgejoActionRun> =
+            runs.workflow_runs.iter().filter(|run| run.commit_sha.as_deref() == Some(sha)).collect();
+        let completed =
+            mine.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs()).copied();
+        let unfinished =
+            mine.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs()).copied();
         match completed.and_then(ForgejoActionRun::conclusion) {
             Some("success") => Ok(HeadCi::Passed),
             Some("failure" | "cancelled") => {
