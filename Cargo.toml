@@ -17,6 +17,7 @@ egregore-forge = { path = "crates/forge" }
 egregore-harnesses = { path = "crates/harnesses" }
 egregore-ledger = { path = "crates/ledger" }
 egregore-runtime = { path = "crates/runtime" }
+egregore-test-support = { path = "crates/test-support" }
 
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }

@@ -232,6 +232,7 @@ mod tests {
     use egregore_domain::environment::AgentEnvironment;
     use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, IssueId, RepoId};
+    use egregore_test_support::write_executable;
 
     use crate::environment::{LaunchEnvironment, Machine};
 
@@ -498,13 +499,8 @@ mod tests {
         drop(fs::remove_dir_all(&dir));
         let gh_dir = dir.join("gh");
         let fake_bin = dir.join("fake-egregore");
-        fs::create_dir_all(&dir).expect("temp dir");
-        fs::write(&fake_bin, "#!/bin/sh\nif [ \"$1\" = \"token\" ]; then printf 'ghs_test_app_token\\n'; fi\n")
+        write_executable(&fake_bin, "#!/bin/sh\nif [ \"$1\" = \"token\" ]; then printf 'ghs_test_app_token\\n'; fi\n")
             .expect("fake bin");
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
         let identity = AgentIdentityConfig::Servitor(ServitorLaunch {
             egregore_bin: fake_bin.clone(),
             config_path: None,

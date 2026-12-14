@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use egregore_test_support::write_executable;
+
 /// A git checkout with a change for issue 12 on a feature branch, plus a machine config whose default model is a
 /// `chorus-decide` that always fails, so a run that reached a classifier could not exit 0 or 1.
 static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -37,8 +39,7 @@ impl Checkout {
         checkout.git(&["checkout", "--quiet", "-b", "egregore/12-update-ok"])?;
         checkout.write("repo/src/lib.rs", "pub fn ok() -> u8 { 2 }\n")?;
         checkout.write("model.gguf", "weights")?;
-        checkout.write("chorus-decide", "#!/bin/sh\necho 'no model in tests' >&2\nexit 3\n")?;
-        make_executable(&checkout.root.join("chorus-decide"))?;
+        write_executable(&checkout.root.join("chorus-decide"), "#!/bin/sh\necho 'no model in tests' >&2\nexit 3\n")?;
         let machine = format!(
             "[decision]\ndefault = \"fake\"\n[decision.models.fake]\npath = \"{}\"\ncommand = [\"{}\"]\n",
             checkout.root.join("model.gguf").display(),
@@ -76,7 +77,7 @@ impl Checkout {
 
     /// Runs the dry run with a GitHub token that reaches nothing.
     fn dry_run(&self, extra: &[&str]) -> io::Result<Output> {
-        support::run(self.triage_review()?.arg("--dry-run").args(extra).env("GH_TOKEN", "unused"))
+        self.triage_review()?.arg("--dry-run").args(extra).env("GH_TOKEN", "unused").output()
     }
 
     /// Builds `egregore triage review` on the checkout with no forge credentials, no `gh` login, no Jev key, and the
@@ -104,12 +105,6 @@ impl Drop for Checkout {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.root));
     }
-}
-
-#[cfg(unix)]
-fn make_executable(path: &std::path::Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 fn report(output: &Output) -> String {
@@ -160,8 +155,7 @@ fn change_passing_fixed_rules_exits_zero_when_no_classifier_runs() {
 fn publishing_without_forge_credentials_fails() {
     let checkout = Checkout::new("no-credentials", NO_CLASSIFIER).expect("checkout");
 
-    let output =
-        support::run(checkout.triage_review().expect("command").args(["--pr", "1"])).expect("run triage review");
+    let output = checkout.triage_review().expect("command").args(["--pr", "1"]).output().expect("run triage review");
 
     assert_eq!(output.status.code(), Some(1), "{}", report(&output));
     assert!(
@@ -176,7 +170,7 @@ fn change_naming_no_issue_holds_without_tracker_credentials() {
     let manifest = "default_branch = \"main\"\n[tracker]\nkind = \"linear\"\nteam_key = \"ENG\"\n[classifier]\nbackend = \"local\"\n";
     let checkout = Checkout::new("no-issue-linear", manifest).expect("checkout");
 
-    let output = support::run(checkout.triage_review().expect("command").arg("--dry-run")).expect("run dry run");
+    let output = checkout.triage_review().expect("command").arg("--dry-run").output().expect("run dry run");
 
     assert_eq!(output.status.code(), Some(1), "{}", report(&output));
     assert!(
