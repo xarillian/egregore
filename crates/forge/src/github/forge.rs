@@ -249,6 +249,7 @@ impl CodeForge for GitHubAdapter {
             let unresolved_threads = pr.review_threads.has_unresolved();
             out.push(OpenPullRequest {
                 number: pr.number,
+                approval: egregore_domain::ports::Approval::None,
                 title: pr.title,
                 head_sha: pr.head_ref_oid,
                 head_ref: pr.head_ref_name,

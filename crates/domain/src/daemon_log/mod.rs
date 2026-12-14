@@ -18,6 +18,7 @@ use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::{AgentStatusChange, LabelChange, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
 use crate::labels::Priority;
+use crate::ports::MergeBasis;
 use crate::ports::{
     AgentStage, FailedTriageRun, ForgeComment, HeldMessage, IssueId, IssueTransition, OpenPullRequest, RepoId,
     SpecReviewOutcome, Stage, StatusVerdict,
@@ -150,6 +151,7 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         head_sha: &'a str,
         method: MergeMethod,
+        basis: MergeBasis,
         default_branch: &'a str,
     },
     BranchUpdated {

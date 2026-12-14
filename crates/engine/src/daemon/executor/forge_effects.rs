@@ -6,6 +6,7 @@ use egregore_domain::daemon::comment_handover::{CommentBatch, SkipReason, commen
 use egregore_domain::daemon::effect::{EffectKey, PriorApproval, PullRequestEvent, StageMove};
 use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::daemon_log::{DaemonEvent, QueueStep};
+use egregore_domain::ports::MergeBasis;
 use egregore_domain::ports::{BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, RepoId, Stage};
 
 use super::PassSummary;
@@ -20,12 +21,13 @@ impl Executor<'_> {
         pr_number: u64,
         head_sha: &str,
         method: MergeMethod,
+        basis: MergeBasis,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         match attempt("merge pull request", project.forge.merge_pull_request(pr_number, head_sha, method))? {
             HeadGuarded::Applied => {
                 let default_branch = &project.config.default_branch;
-                self.log(&DaemonEvent::PullRequestMerged { repo, pr_number, head_sha, method, default_branch })?;
+                self.log(&DaemonEvent::PullRequestMerged { repo, pr_number, head_sha, method, basis, default_branch })?;
                 Ok(Applied::Done)
             }
             HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::Merge),

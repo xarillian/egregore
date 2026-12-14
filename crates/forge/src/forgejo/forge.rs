@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use super::ForgejoAdapter;
 use super::types::*;
+use super::{ForgejoAdapter, PAGE_SIZE};
 use egregore_domain::config::MergeMethod;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::LabelSpec;
 use egregore_domain::ports::{
-    AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
+    Approval, AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, Bypasser, CiFailure, CiRun,
     ClosedPullRequest, CodeForge, CommentKind, CommentTarget, CommitStatus, CommitStatusRequest, CreatedPullRequest,
     FailedTriageRun, ForgeComment, HeadCi, HeadGuarded, IssueEvent, Mergeability, OpenPullRequest, PrReview,
     PullRequest, PullRequestBranchState, PullRequestDraft, PullRequestOrigin, RemoteLabel, RepoId, RequiredCheck,
@@ -112,17 +112,21 @@ impl CodeForge for ForgejoAdapter {
 
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = crate::http::encode_path_segment(branch);
-        let path = format!("{}/actions/runs?ref={encoded}", self.encoded_repo());
-        let runs: Vec<ForgejoActionRun> = self.rest_pages(&path)?;
-        let latest =
-            runs.into_iter().filter(|run| run.conclusion().is_some()).max_by_key(ForgejoActionRun::created_epoch_secs);
+        let path = format!("{}/actions/runs?ref={encoded}&limit={PAGE_SIZE}", self.encoded_repo());
+        let runs: ForgejoActionRuns = self.rest_get(&path)?;
+        let latest = runs
+            .workflow_runs
+            .into_iter()
+            .filter(|run| run.conclusion().is_some())
+            .max_by_key(ForgejoActionRun::created_epoch_secs);
         Ok(latest.filter(|run| run.conclusion() != Some("success")).and_then(|run| run.html_url))
     }
 
     fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
-        let path = format!("{}/actions/runs?status=failure", self.encoded_repo());
-        let runs: Vec<ForgejoActionRun> = self.rest_pages(&path)?;
+        let path = format!("{}/actions/runs?status=failure&limit={PAGE_SIZE}", self.encoded_repo());
+        let runs: ForgejoActionRuns = self.rest_get(&path)?;
         Ok(runs
+            .workflow_runs
             .into_iter()
             .filter(ForgejoActionRun::is_triage_run)
             .map(|run| {
@@ -230,6 +234,11 @@ impl CodeForge for ForgejoAdapter {
             let labels = pull.label_names();
             open.push(OpenPullRequest {
                 number: pull.number,
+                approval: if self.maintainer_approved(pull.number, &head_sha_for_ci)? {
+                    Approval::Maintainer
+                } else {
+                    Approval::None
+                },
                 title: pull.title,
                 head_sha,
                 head_ref,
@@ -449,11 +458,20 @@ impl ForgejoAdapter {
     }
 
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
-        let runs: Vec<ForgejoActionRun> =
-            self.rest_pages(&format!("{}/actions/runs?head_sha={sha}&event=pull_request", self.encoded_repo()))?;
-        let completed = runs.iter().filter(|run| run.conclusion().is_some()).max_by_key(|run| run.created_epoch_secs());
-        let unfinished =
-            runs.iter().filter(|run| run.conclusion().is_none()).max_by_key(|run| run.created_epoch_secs());
+        let runs: ForgejoActionRuns = self.rest_get(&format!(
+            "{}/actions/runs?head_sha={sha}&event=pull_request&limit={PAGE_SIZE}",
+            self.encoded_repo()
+        ))?;
+        let completed = runs
+            .workflow_runs
+            .iter()
+            .filter(|run| run.conclusion().is_some())
+            .max_by_key(|run| run.created_epoch_secs());
+        let unfinished = runs
+            .workflow_runs
+            .iter()
+            .filter(|run| run.conclusion().is_none())
+            .max_by_key(|run| run.created_epoch_secs());
         match completed.and_then(ForgejoActionRun::conclusion) {
             Some("success") => Ok(HeadCi::Passed),
             Some("failure" | "cancelled") => {
@@ -472,6 +490,19 @@ impl ForgejoAdapter {
             None if self.has_ci_workflow()? => Ok(HeadCi::Unfinished),
             None => Ok(HeadCi::Passed),
         }
+    }
+
+    /// Returns whether the maintainer approved `head_sha` on pull request `number`, with the review still standing.
+    fn maintainer_approved(&self, number: u64, head_sha: &str) -> Result<bool> {
+        let reviews: Vec<ForgejoReview> =
+            self.rest_pages(&format!("{}/pulls/{number}/reviews", self.encoded_repo()))?;
+        Ok(reviews.into_iter().any(|review| {
+            review.user.as_ref().is_some_and(|user| user.login.eq_ignore_ascii_case(&self.maintainer))
+                && review.state.eq_ignore_ascii_case("APPROVED")
+                && review.dismissed != Some(true)
+                && review.stale != Some(true)
+                && review.commit_id.as_deref() == Some(head_sha)
+        }))
     }
 
     fn has_unresolved_threads(&self, number: u64) -> Result<bool> {

@@ -11,7 +11,7 @@ use crate::daemon::implementing_agent::ImplementingAgent;
 use crate::daemon::reconciler::Reconciler;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{MergeState, Observed, ProjectWorld, WorldView};
-use crate::ports::{BranchUpdate, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
+use crate::ports::{BranchUpdate, HeadCi, MergeBasis, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
 /// Effect kind recording that an agent heard of, or had no agent to hear of, a branch update.
 pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
@@ -23,8 +23,10 @@ pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
 /// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]
 pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> bool {
+    let triaged =
+        pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge, maintainer));
     pr.base_ref == default_branch
-        && pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge, maintainer))
+        && (triaged || pr.approval.is_maintainer())
         && pr.ci == HeadCi::Passed
         && !pr.unresolved_threads
         && pr.mergeable == Mergeability::Clean
@@ -111,7 +113,13 @@ fn next_step(world: &WorldView<'_>, project: &ProjectWorld) -> Option<Intent> {
     let repo = project.repo.clone();
     let head_sha = next.head_sha.clone();
     if merge_state.current.contains(&next.number) {
-        Some(Intent::merge_pull_request(repo, next.number, head_sha, method))
+        let basis = if next.approval.is_maintainer() && !next.review_triage.as_ref().is_some_and(StatusVerdict::passed)
+        {
+            MergeBasis::MaintainerApproval
+        } else {
+            MergeBasis::ReviewTriage
+        };
+        Some(Intent::merge_pull_request(repo, next.number, head_sha, method, basis))
     } else {
         let prior = if next.review_triage.as_ref().is_some_and(StatusVerdict::is_maintainer_approval) {
             PriorApproval::Maintainer
@@ -219,8 +227,8 @@ mod tests {
         WorktreeState, WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::ports::{
-        BranchUpdate, Checkout, CiFailure, HeadCi, Mergeability, OpenPullRequest, PullRequestBranchState, RepoId,
-        StatusVerdict, TerminalActivity, TerminalInfo,
+        Approval, BranchUpdate, Checkout, CiFailure, HeadCi, MergeBasis, Mergeability, OpenPullRequest,
+        PullRequestBranchState, RepoId, StatusVerdict, TerminalActivity, TerminalInfo,
     };
 
     const TIP: &str = "tip-sha";
@@ -238,6 +246,7 @@ mod tests {
     fn candidate(number: u64) -> OpenPullRequest {
         OpenPullRequest {
             number,
+            approval: crate::ports::Approval::None,
             title: format!("Fix {number}"),
             head_sha: format!("sha-{number}"),
             head_ref: format!("egregore/issue-{number}"),
@@ -351,7 +360,13 @@ mod tests {
     }
 
     fn merge(number: u64) -> Intent {
-        Intent::merge_pull_request(repo(), number, format!("sha-{number}"), MergeMethod::Squash)
+        Intent::merge_pull_request(
+            repo(),
+            number,
+            format!("sha-{number}"),
+            MergeMethod::Squash,
+            MergeBasis::ReviewTriage,
+        )
     }
 
     fn update(number: u64) -> Intent {
@@ -365,7 +380,12 @@ mod tests {
         assert_eq!(intents, [merge(7)]);
         assert_eq!(
             intents[0].effect,
-            Effect::MergePullRequest { pr_number: 7, head_sha: "sha-7".to_owned(), method: MergeMethod::Squash }
+            Effect::MergePullRequest {
+                pr_number: 7,
+                head_sha: "sha-7".to_owned(),
+                method: MergeMethod::Squash,
+                basis: MergeBasis::ReviewTriage,
+            }
         );
         let key = intents[0].key.as_ref().expect("a merge is keyed");
         assert_eq!((key.kind, key.event.as_str()), ("merge", "sha-7"));
@@ -690,5 +710,19 @@ mod tests {
             "egregore brought `main` into branch `egregore/issue-7` of acme/app pull request #7, moving its head from \
              sha-old to sha-7. Run `git pull --rebase` on `egregore/issue-7` before you push again."
         );
+    }
+    #[test]
+    fn a_maintainer_approval_merges_without_a_triage_verdict() {
+        // Setup
+        let approved = OpenPullRequest { review_triage: None, approval: Approval::Maintainer, ..candidate(5) };
+        let unapproved = OpenPullRequest { review_triage: None, approval: Approval::None, ..candidate(6) };
+
+        // Execute
+        let approved_merges = super::is_merge_candidate(&approved, "main", ForgeKind::Forgejo, "xarillian");
+        let unapproved_merges = super::is_merge_candidate(&unapproved, "main", ForgeKind::Forgejo, "xarillian");
+
+        // Assert
+        assert!(approved_merges);
+        assert!(!unapproved_merges);
     }
 }

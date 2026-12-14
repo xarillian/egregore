@@ -174,8 +174,8 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::LaunchWaiting { repo: &intent.repo, work, reason })?;
                 Applied::Done
             }
-            Effect::MergePullRequest { pr_number, head_sha, method } => {
-                self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method)?
+            Effect::MergePullRequest { pr_number, head_sha, method, basis } => {
+                self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis)?
             }
             Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip, was_approved } => {
                 let prior = if *was_approved { PriorApproval::Maintainer } else { PriorApproval::None };

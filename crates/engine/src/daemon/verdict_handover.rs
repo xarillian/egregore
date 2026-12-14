@@ -229,6 +229,7 @@ mod tests {
             mergeable: Mergeability::Unknown,
             unresolved_threads: false,
             number: 106,
+            approval: egregore_domain::ports::Approval::None,
             title: "Fix 106".to_owned(),
             head_sha: "abc123".to_owned(),
             head_ref: "egregore/106".to_owned(),

@@ -191,3 +191,32 @@ fn dispatching_triage_asks_for_the_head_on_the_default_branch() {
     assert_eq!(body["inputs"]["pr_number"], serde_json::json!("7"));
     assert_eq!(body["inputs"]["head_sha"], serde_json::json!("abc123"));
 }
+
+#[test]
+fn a_maintainer_approval_on_the_head_reads_as_sign_off() {
+    // Setup
+    let pull = r#"{"number":9,"title":"Nine","body":"","state":"open","merged":false,"mergeable":true,
+"head":{"ref":"egregore/issue-9","sha":"abc","repo_id":1},"base":{"ref":"main","sha":"tip","repo_id":1},
+"labels":[],"user":{"login":"egregore"},"created_at":"2026-12-13T00:00:00Z"}"#;
+    let reviews = r#"[{"id":1,"user":{"login":"xarillian"},"state":"APPROVED","commit_id":"abc"}]"#;
+    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/repos/acme/app/pulls?state=open&limit=50&page=1") => (200, format!("[{pull}]")),
+        ("GET", "/api/v1/repos/acme/app/commits/abc/status") => (200, r#"{"statuses":[]}"#.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/actions/runs?head_sha=abc&event=pull_request&limit=50") => {
+            (200, r#"{"workflow_runs":[]}"#.to_owned())
+        }
+        ("GET", "/api/v1/repos/acme/app/pulls/9/reviews?limit=50&page=1") => (200, reviews.to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let forge =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
+            .with_pickup(egregore_domain::pickup::PickupFilter::default(), "xarillian");
+
+    // Execute
+    let open = forge.list_open_pull_requests().expect("open pull requests");
+
+    // Assert
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].approval, egregore_domain::ports::Approval::Maintainer);
+}

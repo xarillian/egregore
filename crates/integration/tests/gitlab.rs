@@ -315,6 +315,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
         open,
         [OpenPullRequest {
             number: 7,
+            approval: egregore_domain::ports::Approval::None,
             title: "Fix 7".to_owned(),
             head_sha: "sha-7".to_owned(),
             head_ref: "egregore/issue-7".to_owned(),

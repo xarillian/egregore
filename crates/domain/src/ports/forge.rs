@@ -296,9 +296,35 @@ pub struct OpenPullRequest {
     pub body: String,
     pub label_actors: Vec<LabelActor>,
     pub mergeable: Mergeability,
+    /// Whether the maintainer approved the head commit.
+    pub approval: Approval,
     /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
     /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
     pub unresolved_threads: bool,
+}
+
+/// Whether the maintainer signed off on a pull request head, apart from any review triage verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Approval {
+    #[default]
+    None,
+    /// The maintainer approved the head commit, which lets it merge without a triage verdict.
+    Maintainer,
+}
+
+impl Approval {
+    /// Returns whether the maintainer approved the head.
+    #[must_use]
+    pub const fn is_maintainer(self) -> bool {
+        matches!(self, Self::Maintainer)
+    }
+}
+
+/// Why a pull request may merge: a passing triage verdict, or the maintainer's own approval of the head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeBasis {
+    ReviewTriage,
+    MaintainerApproval,
 }
 
 /// Whether a label was applied to or taken off an issue or pull request.

@@ -271,6 +271,12 @@ impl ForgejoReview {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub(super) struct ForgejoActionRuns {
+    #[serde(default)]
+    pub(super) workflow_runs: Vec<ForgejoActionRun>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub(super) struct ForgejoActionRun {
     pub(super) id: u64,
     #[serde(default)]

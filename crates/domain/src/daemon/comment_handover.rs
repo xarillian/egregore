@@ -422,6 +422,7 @@ mod tests {
             mergeable: Mergeability::Unknown,
             unresolved_threads: false,
             number,
+            approval: crate::ports::Approval::None,
             title: format!("Fix {number}"),
             head_sha: format!("sha-{number}"),
             head_ref: head_ref.to_owned(),

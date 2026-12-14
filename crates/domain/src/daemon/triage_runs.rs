@@ -48,6 +48,7 @@ mod tests {
     fn pr(number: u64, head_sha: &str) -> OpenPullRequest {
         OpenPullRequest {
             number,
+            approval: crate::ports::Approval::None,
             title: String::new(),
             head_sha: head_sha.to_owned(),
             head_ref: format!("egregore/issue-{number}"),

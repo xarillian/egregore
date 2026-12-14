@@ -338,8 +338,12 @@ impl ForgejoAdapter {
 
     /// Reads the head CI run for `sha`, if the project ran one.
     fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
-        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request", self.encoded_repo());
-        Ok(self.rest_pages::<ForgejoActionRun>(&path)?.into_iter().max_by_key(|run| run.created_epoch_secs()))
+        let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
+        Ok(self
+            .rest_get::<ForgejoActionRuns>(&path)?
+            .workflow_runs
+            .into_iter()
+            .max_by_key(|run| run.created_epoch_secs()))
     }
 
     fn latest_status_verdict(&self, sha: &str) -> Result<Option<StatusVerdict>> {

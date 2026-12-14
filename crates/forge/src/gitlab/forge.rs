@@ -209,6 +209,7 @@ impl CodeForge for GitLabAdapter {
             let mergeable = mr.mergeability();
             out.push(OpenPullRequest {
                 number: mr.iid,
+                approval: egregore_domain::ports::Approval::None,
                 title: mr.title,
                 head_sha: mr.sha.clone(),
                 head_ref: mr.source_branch,
