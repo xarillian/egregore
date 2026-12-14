@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use egregore_test_support::write_executable;
+
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// Points the forge and tracker at a closed local port so no pass reaches a real network.
@@ -27,9 +29,7 @@ impl Scratch {
         ));
         fs::create_dir_all(path.join("bin"))?;
         fs::create_dir_all(path.join("state"))?;
-        let fake_hc = path.join("bin/hc");
-        fs::write(&fake_hc, "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
-        make_executable(&fake_hc)?;
+        write_executable(&path.join("bin/hc"), "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
         Ok(Self(path))
     }
 
@@ -81,12 +81,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.0));
     }
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 fn git(dir: &Path, args: &[&str]) -> io::Result<()> {

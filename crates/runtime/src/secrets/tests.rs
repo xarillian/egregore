@@ -8,6 +8,7 @@ use std::thread;
 
 use egregore_domain::error::Error;
 use egregore_domain::secrets::{Credential, Secret, SecretsFile};
+use egregore_test_support::write_executable;
 
 use super::broker::{DaemonBuild, Startup, daemon_build, is_serving, request, serve, startup_warnings};
 use super::{Found, Keyring, SecretTools, look_up, read_secrets_file, resolve_file};
@@ -31,8 +32,7 @@ fn quiet(build: &BuildStamp) -> Startup<'_> {
 
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write script");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+    write_executable(&path, &format!("#!/bin/sh\n{body}")).expect("write script");
     path
 }
 

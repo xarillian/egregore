@@ -69,6 +69,8 @@ fn remove_if_present(path: &Path) -> Result<()> {
 mod tests {
     use std::process::Command;
 
+    use egregore_test_support::write_executable;
+
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
@@ -79,20 +81,7 @@ mod tests {
     }
 
     fn executable(path: &Path, body: &str) {
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
-
-    /// Runs `command`, retrying while another test thread's fork still holds a just-written script open (ETXTBSY).
-    fn run(command: &mut Command) -> std::process::Output {
-        for _ in 0..20 {
-            match command.output() {
-                Err(err) if err.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                outcome => return outcome.expect("runs"),
-            }
-        }
-        command.output().expect("runs")
+        write_executable(path, &format!("#!/bin/sh\n{body}\n")).expect("write");
     }
 
     fn servitor(dir: &Path) -> ServitorLaunch {
@@ -122,8 +111,8 @@ mod tests {
         install(&servitor, Some(real_bin.as_os_str())).expect("installs");
 
         // Execute
-        let first = run(Command::new(servitor.tool_dir.join("gh")).args(["pr", "view"]));
-        let second = run(Command::new(servitor.tool_dir.join("gh")).arg("api"));
+        let first = Command::new(servitor.tool_dir.join("gh")).args(["pr", "view"]).output().expect("runs");
+        let second = Command::new(servitor.tool_dir.join("gh")).arg("api").output().expect("runs");
 
         // Assert
         assert_eq!(String::from_utf8_lossy(&first.stdout), "ghs_token_github_1 pr view");
@@ -141,7 +130,7 @@ mod tests {
         install(&servitor, Some(real_bin.as_os_str())).expect("installs");
 
         // Execute
-        let output = run(Command::new(servitor.tool_dir.join("glab")).arg("mr"));
+        let output = Command::new(servitor.tool_dir.join("glab")).arg("mr").output().expect("runs");
 
         // Assert
         assert!(!output.status.success());

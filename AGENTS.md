@@ -15,6 +15,7 @@ A design spec for one change lives in `.agents/specs/`, named `<YYYY-MM-DD>-<slu
 - `crates/runtime` implements local system adapters: Herdr (`hc`) terminal launching and decision panes, Strata server integration, git and worktree management, daemon logging, notifications, sleep inhibition, secret scanning, the secrets file and password-manager reads, and the daemon's credential socket.
 - `crates/cli` parses arguments and wires concrete adapters.
 - `crates/integration` houses walking-skeleton integration tests.
+- `crates/test-support` writes the fixtures more than one crate's tests need, such as a script another test thread's fork must not hold open for writing.
 
 # Engineering rules
 

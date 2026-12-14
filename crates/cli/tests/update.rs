@@ -7,12 +7,9 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
+use std::process::{Command, Output};
 
-// Serialize executable writes against child `fork` + `exec` so a concurrent test thread cannot
-// inherit an open writable fd to a copied binary and trigger `ETXTBSY`.
-static EXEC_LOCK: Mutex<()> = Mutex::new(());
+use egregore_test_support::write_executable;
 
 const HEAD_OF_MAIN: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -44,13 +41,11 @@ impl Install {
             fs::remove_dir_all(&root)?;
         }
         let install = Self { root };
-        let _guard = EXEC_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         fs::create_dir_all(install.root.join("bin"))?;
         fs::create_dir_all(install.root.join("fakes"))?;
-        fs::copy(env!("CARGO_BIN_EXE_egregore"), install.binary())?;
+        copy_binary(Path::new(env!("CARGO_BIN_EXE_egregore")), &install.binary())?;
         install.fake("git", &format!("printf '%s\\trefs/heads/main\\n' {head}"))?;
         install.fake("cargo", &format!("echo \"$@\" >> '{}'\n{cargo}", install.cargo_log().display()))?;
-        drop(_guard);
         Ok(install)
     }
 
@@ -60,9 +55,7 @@ impl Install {
 
     fn update(&self) -> io::Result<Output> {
         let path = format!("{}:/usr/bin:/bin", self.root.join("fakes").display());
-        let mut cmd = isolated::binary(self.binary(), &self.root);
-        cmd.arg("update").env("PATH", path);
-        run_command(&mut cmd)
+        isolated::binary(self.binary(), &self.root).arg("update").env("PATH", path).output()
     }
 
     /// Returns each `cargo` call's arguments, one call per line.
@@ -75,9 +68,7 @@ impl Install {
     }
 
     fn fake(&self, name: &str, body: &str) -> io::Result<()> {
-        let path = self.root.join("fakes").join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
-        make_executable(&path)
+        write_executable(&self.root.join("fakes").join(name), &format!("#!/bin/sh\n{body}\n"))
     }
 }
 
@@ -87,28 +78,21 @@ impl Drop for Install {
     }
 }
 
-#[cfg(unix)]
-fn make_executable(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-}
-
-fn run_command(cmd: &mut Command) -> io::Result<Output> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = {
-        let _guard = EXEC_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cmd.spawn()?
-    };
-    child.wait_with_output()
+/// Copies `source` to `target` from a child `cp`, leaving no descriptor here open for writing on the copy.
+fn copy_binary(source: &Path, target: &Path) -> io::Result<()> {
+    let copied = Command::new("cp").arg(source).arg(target).status()?;
+    if copied.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("could not copy {} to {}", source.display(), target.display())))
+    }
 }
 
 /// Returns `egregore --version` from the binary under test.
 fn version() -> io::Result<String> {
     // `--version` reads and writes nothing under its home, so the home need not exist.
     let home = env::temp_dir().join(format!("egregore-cli-version-{}", std::process::id()));
-    let mut cmd = isolated::egregore(&home);
-    cmd.arg("--version");
-    let output = run_command(&mut cmd)?;
+    let output = isolated::egregore(&home).arg("--version").output()?;
     Ok(text(&output.stdout))
 }
 
@@ -121,9 +105,7 @@ fn built_commit() -> io::Result<String> {
 
 /// Returns the commit of the checkout these tests run in, or `unknown` outside a git checkout.
 fn checkout_commit() -> io::Result<String> {
-    let mut cmd = Command::new("git");
-    cmd.args(["rev-parse", "HEAD"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-    let output = run_command(&mut cmd)?;
+    let output = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(env!("CARGO_MANIFEST_DIR")).output()?;
     Ok(if output.status.success() { text(&output.stdout).trim().to_owned() } else { "unknown".to_owned() })
 }
 

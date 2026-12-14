@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -345,22 +345,8 @@ pub(crate) fn write_standard_classifiers(repo: &TempRepo, set: ClassifierSet) ->
 }
 
 /// Writes `body` to `rel` under `repo_path` as an executable script.
-///
-/// A child shell writes the file, so this process never holds it open for writing. Tests run on parallel threads, and
-/// a process another thread forks keeps a copy of every open file until it execs. Running the script while such a
-/// copy is open for writing fails with "Text file busy".
 pub(crate) fn create_executable_script(repo_path: &Path, rel: &str, body: &str) -> io::Result<()> {
-    let path = repo_path.join(rel);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut writer = Command::new("sh")
-        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(&path)
-        .stdin(Stdio::piped())
-        .spawn()?;
-    writer.stdin.take().ok_or_else(|| io::Error::other("sh took no stdin"))?.write_all(body.as_bytes())?;
-    if writer.wait()?.success() { Ok(()) } else { Err(io::Error::other(format!("could not write {}", path.display()))) }
+    egregore_test_support::write_executable(&repo_path.join(rel), body)
 }
 
 /// Daemon log under `dir` whose console is the file `stdout` and whose log file is `state/egregore/daemon.log`.

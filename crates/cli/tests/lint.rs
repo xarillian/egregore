@@ -10,6 +10,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use egregore_test_support::write_executable;
+
 const LINT: &str =
     "instructions: Does a comment restate the code?\ncriteria:\n  clean: No.\n  restates: Yes.\nmerges_on: [clean]\n";
 
@@ -68,8 +70,7 @@ impl Checkout {
 
     /// Writes an executable `sh` script at `rel` that reads its input, then runs `body`.
     fn script(&self, rel: &str, body: &str) -> io::Result<()> {
-        self.write(rel, &format!("#!/bin/sh\ncat > /dev/null\n{body}\n"))?;
-        make_executable(&self.root.join(rel))
+        write_executable(&self.root.join(rel), &format!("#!/bin/sh\ncat > /dev/null\n{body}\n"))
     }
 
     /// Drops `[decision].default` from the machine config, keeping its models.
@@ -224,12 +225,6 @@ impl Drop for Checkout {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.root));
     }
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 fn answering(clean: f64) -> String {

@@ -123,9 +123,13 @@ fn little_ram() -> Result<u64> {
     Ok(4)
 }
 
-/// Returns the URL of a port nothing listens on yet.
+/// Returns the URL and address of a free port on the loopback address no mock server here binds.
+///
+/// A port asked for on `127.0.0.1:0` and freed is the next port the kernel hands a mock server another test thread
+/// starts, which then answers a probe looking for nothing. Binding `127.0.0.2` keeps the port to the same loopback
+/// interface while leaving it apart from the ports mock servers take.
 fn closed_port() -> TestResult<(String, String)> {
-    let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string();
+    let addr = TcpListener::bind("127.0.0.2:0")?.local_addr()?.to_string();
     Ok((format!("http://{addr}"), addr))
 }
 
