@@ -569,6 +569,7 @@ mod tests {
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::TriageIssue { .. }
+            | Effect::DispatchTriage { .. }
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }

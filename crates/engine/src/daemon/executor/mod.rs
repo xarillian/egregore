@@ -154,6 +154,9 @@ impl Executor<'_> {
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
+            Effect::DispatchTriage { pr_number, head_sha } => {
+                self.dispatch_triage(&intent.repo, *pr_number, head_sha)?
+            }
             Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =

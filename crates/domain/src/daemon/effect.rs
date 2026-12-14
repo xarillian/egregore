@@ -30,6 +30,9 @@ pub const SPEC_REVIEW_REQUEST: &str = "spec-review-request";
 /// Effect kind recording that the daemon logged a failed triage workflow run, or that it cannot read a repository's runs.
 pub const TRIAGE_RUN: &str = "triage-run";
 
+/// Effect kind recording that the daemon dispatched review triage for one pull request head.
+pub const TRIAGE_DISPATCH: &str = "triage-dispatch";
+
 /// Reason spec hand-over went ahead without a demiurge spec review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecReviewBypass {
@@ -212,6 +215,11 @@ pub enum Effect {
     /// Runs issue triage on an offered issue the daemon would launch now.
     TriageIssue {
         issue_id: IssueId,
+    },
+    /// Asks the forge to run review triage on a pull request head whose CI concluded.
+    DispatchTriage {
+        pr_number: u64,
+        head_sha: String,
     },
     RecordPause {
         failed_run_url: String,
@@ -675,6 +683,13 @@ impl Intent {
 
     /// Constructs the unkeyed intent triaging the offered issue `issue_id`.
     ///
+    /// Constructs a review triage dispatch for `pr_number`'s head, keyed by that head.
+    #[must_use]
+    pub fn dispatch_triage(repo: RepoId, pr_number: u64, head_sha: String) -> Self {
+        let key = EffectKey { kind: TRIAGE_DISPATCH, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::DispatchTriage { pr_number, head_sha } }
+    }
+
     /// It carries no key because triage moves the issue on: a pass claims an issue that passes, and a failing one leaves
     /// the daemon's view. An issue offered again is triaged again.
     #[must_use]

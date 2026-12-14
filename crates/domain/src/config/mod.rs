@@ -169,6 +169,13 @@ impl ForgeKind {
         }
     }
 
+    /// Returns whether the daemon must start review triage itself, because the forge cannot trigger a workflow on CI
+    /// completion or on a review.
+    #[must_use]
+    pub const fn dispatches_triage(self) -> bool {
+        matches!(self, Self::Forgejo)
+    }
+
     /// Returns the repository path of the CI file that runs Egregore on this forge.
     #[must_use]
     pub const fn ci_entry_point(self) -> &'static str {

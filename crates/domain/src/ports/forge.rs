@@ -5,7 +5,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::config::{ForgeKind, MergeMethod};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
 use crate::labels::LabelSpec;
 use crate::triage::review_rules::{CheckConclusion, SignOff};
@@ -523,6 +523,17 @@ pub trait CodeForge: Sync {
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>>;
+
+    /// Asks the forge to run review triage for pull request `number` at `head_sha`, from `default_branch`.
+    ///
+    /// Forges that start review triage from their own events refuse this.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn dispatch_review_triage(&self, _number: u64, _head_sha: &str, _default_branch: &str) -> Result<()> {
+        Err(Error::Forge("this forge starts review triage from its own events".to_owned()))
+    }
 
     /// Lists reviews on pull request `number`.
     ///

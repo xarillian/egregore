@@ -206,6 +206,14 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
+    /// Asks the forge to run review triage for a pull request head whose CI concluded.
+    pub(super) fn dispatch_triage(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let dispatched = project.forge.dispatch_review_triage(pr_number, head_sha, &project.config.default_branch);
+        attempt("dispatch review triage", dispatched)?;
+        Ok(Applied::Done)
+    }
+
     /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and a failing one leaves the
     /// queue, since triage moved it to Backlog.
     pub(super) fn triage_issue(

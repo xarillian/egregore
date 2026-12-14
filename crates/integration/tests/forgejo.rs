@@ -169,3 +169,25 @@ fn closing_as_solved_applies_the_duplicate_label_the_project_renamed() {
     let body: serde_json::Value = serde_json::from_str(&labelled.body).expect("label payload");
     assert_eq!(body["labels"], serde_json::json!([9]));
 }
+
+#[test]
+fn dispatching_triage_asks_for_the_head_on_the_default_branch() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/v1/repos/acme/app/actions/workflows/egregore.yml/dispatches") => (204, String::new()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let forge =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
+
+    // Execute
+    forge.dispatch_review_triage(7, "abc123", "main").expect("dispatch");
+
+    // Assert
+    let request = server.requests().into_iter().find(|req| req.method == "POST").expect("dispatch request");
+    let body: serde_json::Value = serde_json::from_str(&request.body).expect("dispatch payload");
+    assert_eq!(body["ref"], serde_json::json!("main"));
+    assert_eq!(body["inputs"]["pr_number"], serde_json::json!("7"));
+    assert_eq!(body["inputs"]["head_sha"], serde_json::json!("abc123"));
+}

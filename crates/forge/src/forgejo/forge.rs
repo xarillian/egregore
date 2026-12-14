@@ -63,6 +63,23 @@ impl CodeForge for ForgejoAdapter {
         Ok(self.open_pull_requests()?.into_iter().find(|pull| pull.head.sha == sha).map(|pull| pull.number))
     }
 
+    fn dispatch_review_triage(&self, number: u64, head_sha: &str, default_branch: &str) -> Result<()> {
+        let path = format!("{}/actions/workflows/{}/dispatches", self.encoded_repo(), super::TRIAGE_WORKFLOW);
+        let payload = serde_json::json!({
+            "ref": default_branch,
+            "inputs": {
+                "pr_number": number.to_string(),
+                "head_sha": head_sha,
+                "event_name": "workflow_dispatch",
+                "run_url": self.web_page("pulls", number),
+            },
+        });
+        match self.post_status(&path, &payload)? {
+            200..=299 => Ok(()),
+            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}"))),
+        }
+    }
+
     fn list_pr_reviews(&self, number: u64) -> Result<Vec<PrReview>> {
         let path = format!("{}/pulls/{number}/reviews", self.encoded_repo());
         let reviews: Vec<ForgejoReview> = self.rest_pages(&path)?;
