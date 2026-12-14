@@ -71,6 +71,7 @@ fn authorization(credential: Credential, value: String) -> String {
     match credential {
         Credential::Linear => value,
         Credential::GitHub | Credential::GitLab => format!("Bearer {value}"),
+        Credential::Forgejo => format!("token {value}"),
     }
 }
 

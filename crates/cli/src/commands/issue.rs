@@ -24,7 +24,7 @@ pub(crate) enum IssueAction {
     /// File a structured issue in the configured tracker.
     Create(CreateArgs),
     /// Close an issue the default branch already solves: comment where each criterion is met, label it
-    /// `egregore:duplicate`, and close it.
+    /// `duplicate`, and close it.
     Resolve(ResolveArgs),
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn handle_issue(action: IssueAction) -> Result<ExitCode> {
 fn handle_create(args: CreateArgs) -> Result<ExitCode> {
     let repo_id = RepoId::parse(&args.repo)?;
     let config = ProjectConfig::load_from_repo(&args.repo_path)?;
-    let tracker = build_tracker(&repo_id, &config)?;
+    let tracker = build_tracker(&repo_id, &config, None)?;
     let body = fs::read_to_string(&args.body_file)?;
     let parsed_priority = match args.priority.as_deref() {
         Some(p) => Priority::from_name(p)

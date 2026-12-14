@@ -57,7 +57,7 @@ fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_lab
     assert!(report.unchanged_labels.is_empty(), "{:?}", report.unchanged_labels);
     assert_eq!(report.updated_labels, vec!["p0"]);
     assert_eq!(report.created_labels.len(), 6);
-    assert!(report.created_labels.iter().any(|name| name == "egregore:duplicate"), "{:?}", report.created_labels);
+    assert!(report.created_labels.iter().any(|name| name == "duplicate"), "{:?}", report.created_labels);
     let touched: Vec<String> =
         server.requests().into_iter().filter(|req| req.method != "GET").map(|req| req.body).collect();
     for retired in ["egregore:triage", "egregore:implementation", "egregore:in-progress", "egregore:awaiting-decision"]
@@ -71,7 +71,7 @@ fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_lab
         .filter_map(|req| serde_json::from_str(&req.body).ok())
         .collect();
     let duplicate = serde_json::json!({
-        "name": "egregore:duplicate",
+        "name": "duplicate",
         "color": "cfd3d7",
         "description": "Issue was already solved on the default branch and closed without new work."
     });

@@ -17,6 +17,8 @@ const NOBODY: &str = "@none";
 const GITHUB_RESERVED_QUALIFIERS: [&str; 4] = ["repo:", "org:", "user:", "is:"];
 
 /// GitLab issue query parameters the adapter sets itself for each listing.
+const FORGEJO_RESERVED_PARAMETERS: [&str; 7] = ["state", "labels", "type", "q", "page", "limit", "sort"];
+
 const GITLAB_RESERVED_PARAMETERS: [&str; 9] = [
     "state",
     "labels",
@@ -310,6 +312,7 @@ fn check_for_tracker(filter: &PickupFilter, kind: TrackerKind) -> Result<()> {
     match kind {
         TrackerKind::GitHub => check_github_raw(raw),
         TrackerKind::GitLab => check_gitlab_raw(raw),
+        TrackerKind::Forgejo => check_forgejo_raw(raw),
         TrackerKind::Linear => linear_raw_filter(raw).map(drop),
     }
 }
@@ -357,6 +360,23 @@ fn check_github_raw(raw: &str) -> Result<()> {
         ))),
         None => Ok(()),
     }
+}
+
+fn check_forgejo_raw(raw: &str) -> Result<()> {
+    for pair in raw.split('&') {
+        let Some((key, _)) = pair.split_once('=').filter(|(key, value)| well_formed_gitlab_pair(key, value)) else {
+            return Err(Error::Config(format!(
+                "pickup.raw on Forgejo must be key=value pairs joined by &, with plain keys and URL-safe values, not \
+                 `{raw}`"
+            )));
+        };
+        if FORGEJO_RESERVED_PARAMETERS.contains(&key.trim_end_matches("[]")) {
+            return Err(Error::Config(format!(
+                "pickup.raw may not set `{key}`, which egregore sets itself; use the named [pickup] settings instead"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_gitlab_raw(raw: &str) -> Result<()> {

@@ -205,6 +205,9 @@ impl GitHubAdapter {
             IssueId::Linear(ident) => Err(Error::Tracker(format!(
                 "GitHub tracker expected numeric issue ID, got Linear identifier `{ident}`"
             ))),
+            IssueId::Forgejo(n) => {
+                Err(Error::Tracker(format!("GitHub tracker expected a GitHub issue ID, got Forgejo issue `#{n}`")))
+            }
         }
     }
 

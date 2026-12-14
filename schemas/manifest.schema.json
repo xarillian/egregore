@@ -587,7 +587,7 @@
       "description": "Where the repository and its pull requests live.",
       "properties": {
         "host": {
-          "description": "GitLab host URL. For GitLab, defaults to `https://gitlab.com`.",
+          "description": "GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`.",
           "type": [
             "string",
             "null"
@@ -599,6 +599,7 @@
           "enum": [
             "github",
             "gitlab",
+            "forgejo",
             null
           ],
           "type": [
@@ -980,6 +981,13 @@
             "null"
           ]
         },
+        "host": {
+          "description": "Forgejo host URL. Defaults to the `[forge]` host when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "default": "github",
           "description": "The tracker.",
@@ -987,6 +995,7 @@
             "github",
             "gitlab",
             "linear",
+            "forgejo",
             null
           ],
           "type": [

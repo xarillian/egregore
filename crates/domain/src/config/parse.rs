@@ -67,7 +67,7 @@ struct RawForgeConfig {
     /// The forge.
     #[schemars(extend("default" = "github"))]
     kind: Option<ForgeKind>,
-    /// GitLab host URL. For GitLab, defaults to `https://gitlab.com`.
+    /// GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`.
     host: Option<String>,
 }
 
@@ -77,6 +77,8 @@ struct RawTrackerConfig {
     /// The tracker.
     #[schemars(extend("default" = "github"))]
     kind: Option<TrackerKind>,
+    /// Forgejo host URL. Defaults to the `[forge]` host when unset.
+    host: Option<String>,
     /// Linear team key, such as `ENG`.
     team_key: Option<String>,
     /// Linear state offered for issue triage. For Linear, defaults to `Queued`.
@@ -288,6 +290,14 @@ impl ProjectConfig {
 
         let forge = parse_forge(raw.forge)?;
         let tracker = parse_tracker(raw.tracker)?;
+        if (matches!(forge.kind, ForgeKind::Forgejo) || matches!(tracker.kind, TrackerKind::Forgejo))
+            && forge.host.is_none()
+            && tracker.host.is_none()
+        {
+            return Err(Error::Config(
+                "host is required when kind = \"forgejo\": set [forge] host or [tracker] host".to_owned(),
+            ));
+        }
         let classifier = parse_classifier(raw.classifier)?;
         let review = parse_review(raw.review)?;
         let lint = parse_lint(raw.lint)?;
@@ -396,6 +406,13 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         return Ok(TrackerConfig::default());
     };
     let kind = t.kind.unwrap_or(TrackerKind::GitHub);
+    let host = match t.host {
+        Some(h) if h.trim().is_empty() => {
+            return Err(Error::Config("tracker.host must not be empty".to_owned()));
+        }
+        Some(h) => Some(h.trim().to_owned()),
+        None => None,
+    };
     let team_key = t.team_key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     if kind == TrackerKind::Linear && team_key.is_none() {
         return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
@@ -422,7 +439,7 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         ));
     }
 
-    Ok(TrackerConfig { kind, team_key, maintainer, states })
+    Ok(TrackerConfig { kind, host, team_key, maintainer, states })
 }
 
 fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &str, name: &str) -> Result<String> {

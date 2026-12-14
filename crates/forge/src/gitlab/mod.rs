@@ -107,6 +107,9 @@ impl GitLabAdapter {
             IssueId::Linear(ident) => Err(Error::Tracker(format!(
                 "GitLab tracker expected a numeric issue IID, got Linear identifier `{ident}`"
             ))),
+            IssueId::Forgejo(n) => {
+                Err(Error::Tracker(format!("GitLab tracker expected a GitLab issue IID, got Forgejo issue `#{n}`")))
+            }
         }
     }
 

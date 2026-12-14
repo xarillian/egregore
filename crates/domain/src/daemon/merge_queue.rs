@@ -22,9 +22,9 @@ pub const BRANCH_UPDATE_NOTICE: &str = "branch-update-notice";
 ///
 /// CI is checked apart from review triage because maintainer approval passes review triage without checking CI.
 #[must_use]
-pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind) -> bool {
+pub fn is_merge_candidate(pr: &OpenPullRequest, default_branch: &str, forge: ForgeKind, maintainer: &str) -> bool {
     pr.base_ref == default_branch
-        && pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge))
+        && pr.review_triage.as_ref().is_some_and(|v| v.passed() && v.is_trusted_review_triage(forge, maintainer))
         && pr.ci == HeadCi::Passed
         && !pr.unresolved_threads
         && pr.mergeable == Mergeability::Clean
@@ -62,7 +62,7 @@ pub struct BranchUpdateNotice {
 pub fn format_branch_update_message(notice: &BranchUpdateNotice) -> String {
     let BranchUpdateNotice { repo, forge, pr_number, head_ref, default_branch, old_head_sha, new_head_sha } = notice;
     let pull = match forge {
-        ForgeKind::GitHub => "git pull --no-rebase",
+        ForgeKind::GitHub | ForgeKind::Forgejo => "git pull --no-rebase",
         ForgeKind::GitLab => "git pull --rebase",
     };
     BRANCH_UPDATE_MESSAGE
@@ -140,7 +140,7 @@ fn oldest_actionable<'a>(
     let updatable = |pr: &OpenPullRequest| factory.iter().any(|owned| owned.number == pr.number);
     open_prs
         .iter()
-        .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge))
+        .filter(|pr| is_merge_candidate(pr, &project.default_branch, project.forge, &project.maintainer))
         .filter(|pr| merge_state.current.contains(&pr.number) || updatable(pr))
         .filter(|pr| !awaits_update(pr, &merge_state.default_tip, in_flight))
         .min_by_key(|pr| pr.number)

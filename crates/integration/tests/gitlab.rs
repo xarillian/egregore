@@ -257,11 +257,7 @@ backend = "none"
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
     assert_eq!(sync_report.created_labels.len(), 8);
-    assert!(
-        sync_report.created_labels.iter().any(|name| name == "egregore:duplicate"),
-        "{:?}",
-        sync_report.created_labels
-    );
+    assert!(sync_report.created_labels.iter().any(|name| name == "duplicate"), "{:?}", sync_report.created_labels);
 }
 
 #[test]

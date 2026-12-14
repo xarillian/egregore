@@ -379,7 +379,7 @@ fn a_resolution_names_the_issue_its_label_and_its_episode() {
     let resolved =
         describe(&DaemonEvent::IssueResolved { repo: &repo("acme/app"), issue_id: &IssueId::GitHub(12), episode: 0 });
 
-    assert_eq!(resolved, "Closed acme/app#12 as already solved (egregore:duplicate) in claim episode 0.");
+    assert_eq!(resolved, "Closed acme/app#12 as already solved (duplicate) in claim episode 0.");
 }
 
 #[test]

@@ -316,14 +316,14 @@ pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, is
                 }
             }
         }
-        tracker @ (TrackerKind::GitHub | TrackerKind::GitLab) => {
+        tracker @ (TrackerKind::GitHub | TrackerKind::GitLab | TrackerKind::Forgejo) => {
             repo_web_url(&config.forge, origin, repo).and_then(|base| issue_url(tracker, &base, issue))
         }
     }
 }
 
 fn issue_title(config: &ProjectConfig, repo: &RepoId, issue: &IssueId) -> Option<String> {
-    match build_tracker(repo, config).and_then(|tracker| tracker.get_issue(issue)) {
+    match build_tracker(repo, config, None).and_then(|tracker| tracker.get_issue(issue)) {
         Ok(found) => Some(found.title),
         Err(err) => {
             drop(writeln!(io::stderr().lock(), "Warning: no title for {issue}: {err}"));

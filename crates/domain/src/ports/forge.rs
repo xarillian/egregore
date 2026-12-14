@@ -249,10 +249,12 @@ impl StatusVerdict {
     ///
     /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.
     #[must_use]
-    pub fn is_trusted_review_triage(&self, forge: ForgeKind) -> bool {
+    pub fn is_trusted_review_triage(&self, forge: ForgeKind, maintainer: &str) -> bool {
         match forge {
             ForgeKind::GitHub => self.creator.as_deref() == Some(REVIEW_TRIAGE_LOGIN),
             ForgeKind::GitLab => true,
+            // The daemon writes the status with the maintainer's token, so any other creator is untrusted.
+            ForgeKind::Forgejo => self.creator.as_deref() == Some(maintainer),
         }
     }
 

@@ -93,7 +93,7 @@ fn listed(tracker: Tracker, pickup: Option<&str>, issues: Vec<FakeIssue>) -> Tes
 
 fn number(id: &IssueId) -> TestResult<u64> {
     match id {
-        IssueId::GitHub(n) | IssueId::GitLab(n) => Ok(*n),
+        IssueId::GitHub(n) | IssueId::GitLab(n) | IssueId::Forgejo(n) => Ok(*n),
         IssueId::Linear(identifier) => Ok(identifier.trim_start_matches("OPS-").parse()?),
     }
 }

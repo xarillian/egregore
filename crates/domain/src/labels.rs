@@ -22,7 +22,7 @@ pub enum EgregoreLabel {
 }
 
 impl EgregoreLabel {
-    /// All standardized `egregore:*` labels in canonical order.
+    /// All standardized factory labels in canonical order. `duplicate` carries no prefix, since it also marks solved issues on a forge that uses no stage labels.
     pub const ALL: [Self; 6] =
         [Self::Triage, Self::UnderSpecified, Self::Implementation, Self::InProgress, Self::Review, Self::Duplicate];
 
@@ -41,7 +41,7 @@ impl EgregoreLabel {
             Self::Implementation => "egregore:implementation",
             Self::InProgress => "egregore:in-progress",
             Self::Review => "egregore:review",
-            Self::Duplicate => "egregore:duplicate",
+            Self::Duplicate => "duplicate",
         }
     }
 
@@ -162,8 +162,12 @@ impl Priority {
 /// Returns the canonical labels that `egregore sync` manages on a repository whose issues `tracker` holds.
 #[must_use]
 pub fn canonical_labels(tracker: TrackerKind) -> Vec<LabelSpec> {
-    let retired =
-        |label: &EgregoreLabel| tracker == TrackerKind::GitHub && EgregoreLabel::RETIRED_ON_GITHUB.contains(label);
+    let retired = |label: &EgregoreLabel| {
+        let on_github = tracker == TrackerKind::GitHub && EgregoreLabel::RETIRED_ON_GITHUB.contains(label);
+        // Forgejo holds every stage in the ledger, so no label carries workflow state there.
+        let staged = tracker == TrackerKind::Forgejo && label.name().starts_with("egregore:");
+        on_github || staged
+    };
     let mut specs: Vec<LabelSpec> =
         EgregoreLabel::ALL.into_iter().filter(|label| !retired(label)).map(EgregoreLabel::spec).collect();
     specs.extend(Priority::EXPLICIT.into_iter().filter_map(Priority::spec));

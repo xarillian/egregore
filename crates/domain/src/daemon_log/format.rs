@@ -54,7 +54,7 @@ impl DaemonEvent<'_> {
                 format!("Spec agent sent {} back to under-specified: {reason}", issue_ref(repo, issue_id))
             }
             Self::IssueResolved { repo, issue_id, episode } => format!(
-                "Closed {} as already solved (egregore:duplicate) in claim episode {episode}.",
+                "Closed {} as already solved (duplicate) in claim episode {episode}.",
                 issue_ref(repo, issue_id)
             ),
             Self::RepairLaunched { repo, pr_number, failed_run_url, agent } => format!(

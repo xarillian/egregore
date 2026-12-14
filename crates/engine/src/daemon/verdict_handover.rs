@@ -112,7 +112,10 @@ fn hand_over_review_verdict(
     else {
         return Ok(None);
     };
-    if !status.verdict.is_trusted_review_triage(project.config.forge.kind) {
+    if !status
+        .verdict
+        .is_trusted_review_triage(project.config.forge.kind, project.config.tracker.effective_maintainer(&project.repo))
+    {
         return Ok(None);
     }
     if last.as_ref() == Some(&status.verdict) {

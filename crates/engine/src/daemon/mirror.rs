@@ -338,7 +338,15 @@ fn read_merge_state(
     let merging = project.config.review.auto_merge.merge_method().is_some();
     let candidates: Vec<&OpenPullRequest> = open_prs
         .iter()
-        .filter(|pr| merging && is_merge_candidate(pr, default_branch, project.config.forge.kind))
+        .filter(|pr| {
+            merging
+                && is_merge_candidate(
+                    pr,
+                    default_branch,
+                    project.config.forge.kind,
+                    project.config.tracker.effective_maintainer(&project.repo),
+                )
+        })
         .collect();
     let conflicting = open_prs.iter().any(|pr| conflicts_with_default_branch(pr, default_branch));
     if candidates.is_empty() && !conflicting {

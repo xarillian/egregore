@@ -34,7 +34,7 @@ pub(crate) struct GraphArgs {
 
 pub(crate) fn handle_graph(args: &GraphArgs) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(args.config.as_deref())?;
-    let owned = open_projects(&chosen_projects(&daemon_cfg, &args.scope.scope()?)?, &daemon_cfg)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, &args.scope.scope()?)?, &daemon_cfg, None)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let dir = match &args.dir {
         Some(dir) => dir.clone(),

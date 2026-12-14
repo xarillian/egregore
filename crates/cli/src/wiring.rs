@@ -18,20 +18,21 @@ use egregore_domain::config::{
 use egregore_domain::daemon::{DaemonConfig, Identity, ProjectEntry};
 use egregore_domain::decision::{DecisionChoice, choose_decision_model, choose_lint_fallback};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueTracker, RepoId};
+use egregore_domain::ports::{ClassifierBackend, CodeForge, IssueTracker, RepoId, StageStore};
 use egregore_domain::secrets::Secret;
 use egregore_engine::daemon::OwnedProject;
 use egregore_engine::digest::DigestDelivery;
+use egregore_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
 use egregore_forge::github::{GitHubAdapter, GitHubAppTokenProvider, GitHubAuth};
 use egregore_forge::gitlab::GitLabAdapter;
 use egregore_forge::linear::LinearAdapter;
 use egregore_harnesses::identity::{IdentityPreflight, ServitorLaunch, default_tool_dir};
-use egregore_ledger::SqliteLedger;
+use egregore_ledger::{SqliteLedger, SqliteStageStore};
 use egregore_runtime::email::ResendEmailAdapter;
 use egregore_runtime::git::{LocalGit, egregore_credential_helper};
 use egregore_runtime::herdr::{AgentIdentityConfig, HerdrAdapter, default_gh_config_dir};
 
-use crate::credentials::{github_auth, gitlab_token, linear_auth, require_secret, secret};
+use crate::credentials::{forgejo_token, github_auth, gitlab_token, linear_auth, require_secret, secret};
 use crate::projects::{ProjectScope, chosen_projects};
 
 /// Exit code for a lint or dry run that could not run, so CI can tell a broken setup from a change that failed.
@@ -96,8 +97,12 @@ pub(crate) struct LoadedProject {
     pub(crate) config: ProjectConfig,
 }
 
-pub(crate) fn open_projects(entries: &[ProjectEntry], daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
-    connect_projects(load_projects(entries)?, daemon_cfg)
+pub(crate) fn open_projects(
+    entries: &[ProjectEntry],
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<Vec<OwnedProject>> {
+    connect_projects(load_projects(entries)?, daemon_cfg, ledger_path)
 }
 
 fn load_projects(entries: &[ProjectEntry]) -> Result<Vec<LoadedProject>> {
@@ -113,21 +118,26 @@ fn load_projects(entries: &[ProjectEntry]) -> Result<Vec<LoadedProject>> {
         .collect()
 }
 
-pub(crate) fn connect_projects(loaded: Vec<LoadedProject>, daemon_cfg: &DaemonConfig) -> Result<Vec<OwnedProject>> {
+pub(crate) fn connect_projects(
+    loaded: Vec<LoadedProject>,
+    daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
+) -> Result<Vec<OwnedProject>> {
     let needs_github = loaded.iter().any(|project| {
         project.config.forge.kind == ForgeKind::GitHub || project.config.tracker.kind == TrackerKind::GitHub
     });
     let github_auth = if needs_github { Some(github_auth(Some(daemon_cfg))?) } else { None };
-    loaded.into_iter().map(|project| connect_project(project, github_auth.as_ref(), daemon_cfg)).collect()
+    loaded.into_iter().map(|project| connect_project(project, github_auth.as_ref(), daemon_cfg, ledger_path)).collect()
 }
 
 fn connect_project(
     LoadedProject { repo, path, config }: LoadedProject,
     github: Option<&GitHubAuth>,
     daemon_cfg: &DaemonConfig,
+    ledger_path: Option<&Path>,
 ) -> Result<OwnedProject> {
     let forge = build_forge_with_auth(&repo, &config, github, Some(daemon_cfg))?;
-    let tracker = build_tracker_with_auth(&repo, &config, github, Some(daemon_cfg))?;
+    let tracker = build_tracker_with_auth(&repo, &config, github, Some(daemon_cfg), ledger_path)?;
     Ok(OwnedProject { repo, path, config, tracker, forge })
 }
 
@@ -137,10 +147,11 @@ pub(crate) fn reconnect_project(
     repo: &RepoId,
     path: &Path,
     config: ProjectConfig,
+    ledger_path: Option<&Path>,
 ) -> Result<OwnedProject> {
     let project = LoadedProject { repo: repo.clone(), path: path.to_path_buf(), config };
     require_runnable(slice::from_ref(&project))?;
-    connect_project(project, None, daemon_cfg)
+    connect_project(project, None, daemon_cfg, ledger_path)
 }
 
 /// Loads the projects `egregore daemon run` would poll in `scope`, refusing them all when any manifest is not fit to
@@ -235,7 +246,7 @@ pub(crate) fn build_forge_with_machine(
 ) -> Result<Box<dyn CodeForge>> {
     match config.forge.kind {
         ForgeKind::GitHub => Ok(Box::new(github_adapter(repo_id, machine)?)),
-        ForgeKind::GitLab => build_forge_with_auth(repo_id, config, None, machine),
+        ForgeKind::GitLab | ForgeKind::Forgejo => build_forge_with_auth(repo_id, config, None, machine),
     }
 }
 
@@ -256,12 +267,35 @@ fn build_forge_with_auth(
         ForgeKind::GitLab => {
             Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)))
         }
+        ForgeKind::Forgejo => {
+            Ok(Box::new(ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)))
+        }
     }
 }
 
-pub(crate) fn build_tracker(repo_id: &RepoId, config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
+pub(crate) fn build_tracker(
+    repo_id: &RepoId,
+    config: &ProjectConfig,
+    ledger_path: Option<&Path>,
+) -> Result<Box<dyn IssueTracker>> {
     let machine = load_optional_daemon_config(None).ok().flatten();
-    build_tracker_with_auth(repo_id, config, None, machine.as_ref())
+    build_tracker_with_auth(repo_id, config, None, machine.as_ref(), ledger_path)
+}
+
+/// Opens the ledger's stage store, which a Forgejo tracker keeps its issue stages in.
+fn stage_store(ledger_path: Option<&Path>) -> Result<Arc<dyn StageStore>> {
+    Ok(Arc::new(SqliteStageStore::open(&resolve_ledger_path(ledger_path)?)?))
+}
+
+/// Returns the Forgejo API base URL a project names, requiring `host` in `[forge]` or `[tracker]`.
+fn forgejo_api_base(config: &ProjectConfig) -> Result<String> {
+    config
+        .forge
+        .host
+        .as_deref()
+        .or(config.tracker.host.as_deref())
+        .map(egregore_domain::config::ForgeConfig::forgejo_api_base)
+        .ok_or_else(|| Error::Config("Forgejo requires host in [forge] or [tracker]".to_owned()))
 }
 
 fn build_tracker_with_auth(
@@ -269,6 +303,7 @@ fn build_tracker_with_auth(
     config: &ProjectConfig,
     github: Option<&GitHubAuth>,
     machine: Option<&DaemonConfig>,
+    ledger_path: Option<&Path>,
 ) -> Result<Box<dyn IssueTracker>> {
     match config.tracker.kind {
         TrackerKind::GitHub => {
@@ -284,6 +319,11 @@ fn build_tracker_with_auth(
         }
         TrackerKind::Linear => {
             Ok(Box::new(linear_adapter(&config.tracker, machine)?.with_pickup(config.pickup_filter())))
+        }
+        TrackerKind::Forgejo => {
+            let adapter = ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
+                .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id));
+            Ok(Box::new(StagedForgejoTracker::new(adapter, stage_store(ledger_path)?)))
         }
     }
 }
@@ -422,7 +462,7 @@ mod tests {
         let without_pickup = ProjectConfig::parse("default_branch = \"main\"\n").expect("manifest");
 
         // Execute
-        let refused = reconnect_project(&machine, &repo, Path::new("/src/widgets"), without_pickup);
+        let refused = reconnect_project(&machine, &repo, Path::new("/src/widgets"), without_pickup, None);
 
         // Assert
         let message = refused.expect_err("no [pickup]").to_string();

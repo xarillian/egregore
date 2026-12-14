@@ -196,7 +196,7 @@ impl LinearAdapter {
     fn require_identifier(id: &IssueId) -> Result<&str> {
         match id {
             IssueId::Linear(ident) => Ok(ident.as_str()),
-            IssueId::GitHub(n) | IssueId::GitLab(n) => {
+            IssueId::GitHub(n) | IssueId::GitLab(n) | IssueId::Forgejo(n) => {
                 Err(Error::Tracker(format!("Linear tracker expected `TEAM-123` identifier, got numeric issue `#{n}`")))
             }
         }
