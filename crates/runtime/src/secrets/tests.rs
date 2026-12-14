@@ -64,7 +64,7 @@ fn fake_bw(dir: &Path) -> PathBuf {
 }
 
 fn tools(dir: &Path) -> SecretTools {
-    SecretTools { op: fake_op(dir), bw: fake_bw(dir), keyring: Keyring::Absent }
+    SecretTools { op: fake_op(dir), bw: fake_bw(dir), keyring: Keyring::Absent, session: None }
 }
 
 #[test]
