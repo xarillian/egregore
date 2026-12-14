@@ -7,7 +7,7 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{FinishedIssues, IssueTracker, Membership, Progress, RelatedIssue, RepoId};
 use egregore_engine::daemon::ProjectHandle;
-use egregore_engine::dependency_graph::{GraphFiles, Publication, publish_graph};
+use egregore_engine::dependency_graph::{Publication, drawing_path, publish_graph};
 use egregore_forge::github::GitHubAdapter;
 use egregore_forge::gitlab::GitLabAdapter;
 use egregore_forge::linear::{LinearAdapter, LinearAuth};
@@ -368,13 +368,13 @@ fn linear_asks_for_finished_issues_only_when_the_graph_lists_every_finished_issu
 // Publishing
 
 #[test]
-fn publishing_writes_the_page_and_drawing_then_leaves_them_while_the_tracker_holds_the_same_issues() {
+fn publishing_writes_the_drawing_then_leaves_it_while_the_tracker_holds_the_same_issues() {
     // Setup
     let server = MockServer::start(github_reply).expect("github mock");
     let tracker = github(&server).expect("adapter");
     let checkout = TempRepo::new("graph-checkout").expect("checkout");
     let graphs = TempRepo::new("graph-files").expect("graph dir");
-    let files = GraphFiles::under(&graphs.path, &acme_app().expect("repo"));
+    let drawing_file = drawing_path(&graphs.path, &acme_app().expect("repo"));
     let project = ProjectHandle {
         repo: acme_app().expect("repo"),
         path: checkout.path.clone(),
@@ -384,15 +384,12 @@ fn publishing_writes_the_page_and_drawing_then_leaves_them_while_the_tracker_hol
     };
 
     // Execute
-    let first = publish_graph(&project, &files).expect("first publication");
-    let second = publish_graph(&project, &files).expect("second publication");
+    let first = publish_graph(&project, &drawing_file).expect("first publication");
+    let second = publish_graph(&project, &drawing_file).expect("second publication");
 
     // Assert
     assert_eq!(first, Publication::Written);
     assert_eq!(second, Publication::Unchanged);
-    let page = std::fs::read_to_string(&files.page).expect("page");
-    assert!(page.contains("acme/lib#4"), "the page draws the outside blocker");
-    let drawing: Value =
-        serde_json::from_str(&std::fs::read_to_string(&files.drawing).expect("drawing")).expect("JSON");
+    let drawing: Value = serde_json::from_str(&std::fs::read_to_string(&drawing_file).expect("drawing")).expect("JSON");
     assert!(drawing.to_string().contains("acme/lib#4"), "the drawing holds the outside blocker: {drawing}");
 }

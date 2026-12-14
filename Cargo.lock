@@ -328,7 +328,6 @@ dependencies = [
 name = "egregore-domain"
 version = "0.1.0"
 dependencies = [
- "base64",
  "proptest",
  "schemars",
  "serde",

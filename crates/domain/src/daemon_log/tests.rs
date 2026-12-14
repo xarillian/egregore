@@ -589,10 +589,10 @@ fn a_rebuilt_dependency_graph_names_its_project_and_page() {
 
     let line = describe(&DaemonEvent::DependencyGraphRebuilt {
         repo: &project,
-        page: Path::new("/state/graphs/acme/app.html"),
+        drawing: Path::new("/state/graphs/acme/app.json"),
     });
 
-    assert_eq!(line, "Rebuilt the acme/app dependency graph at /state/graphs/acme/app.html.");
+    assert_eq!(line, "Rebuilt the acme/app dependency graph at /state/graphs/acme/app.json.");
 }
 
 #[test]

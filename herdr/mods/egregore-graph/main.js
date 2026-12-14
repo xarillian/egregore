@@ -1,7 +1,7 @@
-// Draws one project's dependency graph natively, in the Bauhaus style of its HTML page, from the JSON drawing egregore
-// keeps current beside that page. Egregore opens the tab with the `drawing` prop, that file's path, and the tab reads
-// the file again whenever its folder changes, so the graph follows the daemon's rebuilds. Pointing at an issue traces
-// everything it waits on and everything that waits on it; clicking an issue opens it in the tracker.
+// Draws one project's dependency graph natively, coloured by the Herdr theme, from the JSON drawing egregore keeps
+// current. Egregore opens the tab with the `drawing` prop, that file's path, and the tab reads the file again whenever
+// its folder changes, so the graph follows the daemon's rebuilds. Pointing at an issue traces everything it waits on and
+// everything that waits on it; clicking an issue opens it in the tracker.
 
 import { View, div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -70,7 +70,7 @@ export default class GraphPane extends View {
       return div().id("egregore-graph").size_full().p(24).bg(t.background).text_color(t.muted)
         .child(this.error ?? "Loading…");
     }
-    const c = colours(this.drawing.palette);
+    const c = colours();
     return div().id("egregore-graph").relative().size_full().overflow_hidden().bg(c.ground).text_color(c.ink)
       .font_family(FONT).when(Boolean(this.drag), (el) => el.cursor_grabbing()).when(!this.drag, (el) => el.cursor_grab())
       .on_scroll_wheel((event, cx) => this.wheel(event, cx))
@@ -95,8 +95,8 @@ export default class GraphPane extends View {
     const legend = [["not-started", "Not started"], ["started", "Started"], ["finished", "Finished"]]
       .map(([progress, name]) => entry(glyph(progress, c, 1), name)
         .when(progress === "finished", (el) => el.id("legend-finished").tooltip(this.drawing.finished_note)))
-      .concat([entry(div().size(14).border_2().border_dashed().border_color(c.red), "Outside the project")])
-      .concat(this.drawing.cycles ? [entry(div().w(22).h(2).bg(c.red), "Cycle")] : []);
+      .concat([entry(div().size(14).border_2().border_dashed().border_color(c.trouble), "Outside the project")])
+      .concat(this.drawing.cycles ? [entry(div().w(22).h(2).bg(c.trouble), "Cycle")] : []);
     return v_flex().flex_none().gap(14)
       .child(h_flex().gap(14).items_center()
         .child(div().text_size(38).font_weight(700).child(this.drawing.project))
@@ -115,7 +115,7 @@ export default class GraphPane extends View {
       .children(d.stages.map((x, column) => stage(x * z, column + 1, (d.boxes[0]?.width ?? 0) * z, z, c)))
       .children(d.arrows.map((arrow) => this.arrow(arrow, lit, z, c)))
       .when(d.shelf_rule != null, (el) => el.child(div().absolute().left(0).top((d.shelf_rule - 3) * z).w(d.width * z)
-        .h(Math.max(1, 6 * z)).bg(c.concrete)))
+        .h(Math.max(1, 6 * z)).bg(c.rule)))
       .children(d.boxes.map((box) => this.box(box, lit, z, c)));
   }
 
@@ -172,8 +172,8 @@ export default class GraphPane extends View {
 
   arrow(arrow, lit, z, c) {
     const on = !lit || lit.arrows.has(arrow);
-    const base = arrow.cycle ? c.red : c.ink;
-    const colour = !lit ? base : on ? c.gold : `${base}18`;
+    const base = arrow.cycle ? c.trouble : c.ink;
+    const colour = !lit ? base : on ? c.traced : `${base.slice(0, 7)}18`;
     const points = arrow.points.map(([x, y]) => [x * z, y * z]);
     const [tipX, tipY] = points.pop();
     const [fromX, fromY] = points.at(-1);
@@ -199,14 +199,14 @@ export default class GraphPane extends View {
     const dim = lit && !lit.issues.has(box.key);
     const top = !this.hovered && lit?.top?.has(box.key);
     const pointed = this.hovered === box.key || top;
-    const frame = box.outside ? c.red : c.ink;
-    const bar = box.outside ? c.red : barColour(box.progress, c);
-    const onBar = box.progress === "started" && !box.outside ? c.black : bar === c.ink ? c.ground : c.studio_white;
+    const frame = box.outside ? c.trouble : c.ink;
+    const bar = box.outside ? c.trouble : barColour(box.progress, c);
+    const onBar = readable(bar, c);
     const status = box.outside ? `outside · ${box.status}` : box.status;
     const trouble = box.hold === "outside" || box.hold === "cycle";
     const barHeight = this.drawing.bar_height * z;
     return div().id(`issue-${box.key}`).absolute().left(box.x * z).top(box.y * z).w(box.width * z).h(box.height * z)
-      .overflow_hidden().bg(c.ground).border_2().border_color(pointed ? c.gold : frame)
+      .overflow_hidden().bg(c.ground).border_2().border_color(pointed ? c.traced : frame)
       .when(box.outside, (el) => el.border_dashed())
       .opacity(dim ? 0.14 : box.progress === "finished" ? 0.5 : 1)
       .tooltip(`${box.key} ${box.title}\n${status}`)
@@ -226,16 +226,16 @@ export default class GraphPane extends View {
         .child(v_flex().pl(8 * z).pr(30 * z).pt(6 * z).gap(2 * z)
           .child(div().text_size(14 * z).font_weight(500).truncate().child(box.title.toLowerCase()))
           .child(div().text_size(11.5 * z).truncate()
-            .text_color(trouble ? c.red : c.ink)
+            .text_color(trouble ? c.trouble : c.ink)
             .when(!trouble, (el) => el.opacity(0.75))
             .child(box.mark))))
       .child(div().absolute().right(8 * z).bottom(8 * z).child(glyph(box.progress, c, z)));
   }
 }
 
-// Returns the colour of the bar a box's key sits on: ink before work starts, yellow while it runs, blue once done.
+// Returns the colour of the bar a box's key sits on: ink before work starts, then the started or finished colour.
 function barColour(progress, c) {
-  return { "not-started": c.ink, started: c.yellow, finished: c.blue }[progress];
+  return { "not-started": c.ink, started: c.started, finished: c.finished }[progress];
 }
 
 // Returns where `event` fell inside the view, in the pixels the view is drawn in.
@@ -244,30 +244,57 @@ function local(event) {
   return event.local_position ? { x: event.local_position.x / scale, y: event.local_position.y / scale } : null;
 }
 
-// Returns the palette with ground and ink set for the window: studio white and black by day, swapped by night.
-function colours(palette) {
-  const dark = globalThis.window.appearance() === "dark";
-  return { ...palette, ground: dark ? palette.black : palette.studio_white, ink: dark ? palette.studio_white : palette.black };
+// Returns the graph's colours from the Herdr theme. Started, finished, and trouble take the colours Herdr gives a
+// working, done, and blocked agent, so the graph reads the way the rest of the window does.
+function colours() {
+  const t = theme();
+  return {
+    ground: t.background,
+    ink: t.foreground,
+    started: t.working,
+    finished: t.done,
+    trouble: t.blocked,
+    traced: t.accent,
+    rule: t.border,
+  };
+}
+
+// Returns ground or ink, whichever has more contrast against `colour`, for text on a coloured bar.
+function readable(colour, c) {
+  return contrast(colour, c.ground) >= contrast(colour, c.ink) ? c.ground : c.ink;
+}
+
+function contrast(a, b) {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+// Returns the WCAG relative luminance of a `#rrggbb` or `#rrggbbaa` colour.
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 function stage(x, number, width, z, c) {
   const digits = String(number).length;
   return div().absolute().left(x).top(0).w(width).h(40 * z)
     .child(div().absolute().left(0).top(0).text_size(34 * z).font_weight(700).child(String(number)))
-    .child(div().absolute().left((22 * digits + 10) * z).right(0).top(23 * z).h(Math.max(1, 2 * z)).bg(c.concrete));
+    .child(div().absolute().left((22 * digits + 10) * z).right(0).top(23 * z).h(Math.max(1, 2 * z)).bg(c.rule));
 }
 
 function entry(mark, name) {
   return h_flex().gap(8).items_center().child(mark).child(name);
 }
 
-// Draws the mark of `progress` at scale `z`: an open square, a yellow triangle, a blue circle, each outlined in ink.
+// Draws the mark of `progress` at scale `z`: an open square, a triangle in the started colour, or a circle in the
+// finished colour, each outlined in ink.
 function glyph(progress, c, z) {
-  if (progress === "finished") return div().size(13 * z).rounded(7 * z).bg(c.blue).border_1().border_color(c.ink);
+  if (progress === "finished") return div().size(13 * z).rounded(7 * z).bg(c.finished).border_1().border_color(c.ink);
   if (progress === "not-started") return div().size(12 * z).border_2().border_color(c.ink);
   const triangle = [[0.75, 12.25], [7, 0.75], [13.25, 12.25]].map(([x, y]) => [x * z, y * z]);
   return div().relative().w(14 * z).h(13 * z)
-    .child(paint(PathBuilder.fill().add_polygon(triangle, true).build(), c.yellow))
+    .child(paint(PathBuilder.fill().add_polygon(triangle, true).build(), c.started))
     .child(paint(PathBuilder.stroke(1.5).add_polygon(triangle, true).build(), c.ink));
 }
 
