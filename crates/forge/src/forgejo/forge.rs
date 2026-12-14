@@ -74,9 +74,10 @@ impl CodeForge for ForgejoAdapter {
                 "run_url": self.web_page("pulls", number),
             },
         });
-        match self.post_status(&path, &payload)? {
+        let (status, body) = self.post_with_body(&path, &payload)?;
+        match status {
             200..=299 => Ok(()),
-            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}"))),
+            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}"))),
         }
     }
 
@@ -204,20 +205,22 @@ impl CodeForge for ForgejoAdapter {
             "Do": merge_method(method),
             "head_commit_id": head_sha,
         });
-        match self.post_status(&path, &payload)? {
+        let (status, body) = self.post_with_body(&path, &payload)?;
+        match status {
             200..=299 => Ok(HeadGuarded::Applied),
-            // Forgejo refuses the merge when the head moved after the daemon read it.
-            405 | 409 => Ok(HeadGuarded::HeadMoved),
-            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}"))),
+            // Forgejo refuses a merge whose named head is no longer the pull request's head.
+            409 => Ok(HeadGuarded::HeadMoved),
+            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}"))),
         }
     }
 
     fn update_pull_request_branch(&self, number: u64, _expected_head_sha: &str) -> Result<HeadGuarded> {
         let path = format!("{}/pulls/{number}/update", self.encoded_repo());
-        match self.post_status(&path, &serde_json::json!({}))? {
+        let (status, body) = self.post_with_body(&path, &serde_json::json!({}))?;
+        match status {
             200..=299 => Ok(HeadGuarded::Applied),
-            405 | 409 => Ok(HeadGuarded::HeadMoved),
-            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}"))),
+            409 => Ok(HeadGuarded::HeadMoved),
+            status => Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}"))),
         }
     }
 
@@ -323,6 +326,11 @@ impl CodeForge for ForgejoAdapter {
             "base": draft.base_branch,
         });
         let created: ForgejoCreatedPullRequest = self.rest_post(&path, &payload)?;
+        if !self.current_user()?.eq_ignore_ascii_case(&self.maintainer) {
+            let reviewers = format!("{}/pulls/{}/requested_reviewers", self.encoded_repo(), created.number);
+            let _: serde_json::Value =
+                self.rest_post(&reviewers, &serde_json::json!({ "reviewers": [self.maintainer] }))?;
+        }
         Ok(CreatedPullRequest { number: created.number, url: created.html_url })
     }
 
@@ -440,16 +448,13 @@ impl CodeForge for ForgejoAdapter {
 }
 
 impl ForgejoAdapter {
-    fn post_status(&self, path: &str, payload: &serde_json::Value) -> Result<u16> {
+    fn post_with_body(&self, path: &str, payload: &serde_json::Value) -> Result<(u16, String)> {
         let url = format!("{}{path}", self.api_base_url);
         let mut response =
             self.apply_headers(self.agent.post(&url)).send_json(payload).map_err(|err| Error::Http(err.to_string()))?;
         let status = response.status().as_u16();
-        if (200..300).contains(&status) || status == 405 || status == 409 {
-            return Ok(status);
-        }
         let body = super::read_body(response.body_mut())?;
-        Err(Error::Forge(format!("POST {path} failed with HTTP {status}: {body}")))
+        Ok((status, body))
     }
 
     fn open_pull_requests(&self) -> Result<Vec<ForgejoPullRequest>> {

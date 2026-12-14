@@ -270,7 +270,8 @@ fn build_forge_with_auth(
         )),
         ForgeKind::Forgejo => Ok(Box::new(
             ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
-                .with_labels(config.labels.clone()),
+                .with_labels(config.labels.clone())
+                .with_maintainer(config.tracker.effective_maintainer(repo_id)),
         )),
     }
 }

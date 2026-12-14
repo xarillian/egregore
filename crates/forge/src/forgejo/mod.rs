@@ -104,6 +104,13 @@ impl ForgejoAdapter {
         self
     }
 
+    /// Sets the maintainer whose review a new pull request requests.
+    #[must_use]
+    pub fn with_maintainer(mut self, maintainer: impl Into<String>) -> Self {
+        self.maintainer = maintainer.into();
+        self
+    }
+
     fn require_number(id: &IssueId) -> Result<u64> {
         match id {
             IssueId::Forgejo(number) => Ok(*number),

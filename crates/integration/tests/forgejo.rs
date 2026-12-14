@@ -220,3 +220,57 @@ fn a_maintainer_approval_on_the_head_reads_as_sign_off() {
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].approval, egregore_domain::ports::Approval::Maintainer);
 }
+
+#[test]
+fn opening_a_pull_request_asks_the_maintainer_to_review_it() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/user") => (200, r#"{"login":"egregore"}"#.to_owned()),
+        ("POST", "/api/v1/repos/acme/app/pulls") => {
+            (201, r#"{"number":9,"html_url":"http://forge/acme/app/pulls/9"}"#.to_owned())
+        }
+        ("POST", "/api/v1/repos/acme/app/pulls/9/requested_reviewers") => (201, "{}".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let forge =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
+            .with_maintainer("austin");
+
+    // Execute
+    forge
+        .create_pull_request(&egregore_domain::ports::PullRequestDraft {
+            title: "Fix".to_owned(),
+            body: "Closes #7".to_owned(),
+            head_branch: "egregore/issue-7".to_owned(),
+            base_branch: "main".to_owned(),
+        })
+        .expect("create pull request");
+
+    // Assert
+    let request =
+        server.requests().into_iter().find(|req| req.path.ends_with("/requested_reviewers")).expect("reviewer request");
+    let body: serde_json::Value = serde_json::from_str(&request.body).expect("reviewer payload");
+    assert_eq!(body["reviewers"], serde_json::json!(["austin"]));
+}
+
+#[test]
+fn a_branch_protection_refusal_is_an_error_not_a_moved_head() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/v1/repos/acme/app/pulls/9/merge") => (
+            405,
+            r#"{"message":"not allowed to merge [reason: Not all required status checks successful]"}"#.to_owned(),
+        ),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let forge =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
+
+    // Execute
+    let outcome = forge.merge_pull_request(9, "abc123", MergeMethod::Squash);
+
+    // Assert
+    assert!(outcome.is_err(), "a protection refusal is not a moved head");
+}
