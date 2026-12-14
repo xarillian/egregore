@@ -16,13 +16,12 @@ const ISSUE: &str = r#"{"number":7,"title":"Seven","body":"","state":"open","lab
 "user":{"login":"xarillian"},"created_at":"2026-12-13T00:00:00Z","html_url":"http://forge/acme/app/issues/7",
 "repository":{"full_name":"acme/app"}}"#;
 
-fn tracker(server: &MockServer) -> StagedForgejoTracker {
-    let adapter =
-        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
-    StagedForgejoTracker::new(adapter, Arc::new(SqliteStageStore::open_in_memory().expect("stage store")))
+fn tracker(server: &MockServer) -> Result<StagedForgejoTracker, egregore_domain::error::Error> {
+    let adapter = ForgejoAdapter::new(RepoId::parse("acme/app")?, format!("{}/api/v1", server.base_url), "token");
+    Ok(StagedForgejoTracker::new(adapter, Arc::new(SqliteStageStore::open_in_memory()?)))
 }
 
-fn issue_server() -> MockServer {
+fn issue_server() -> std::io::Result<MockServer> {
     MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
         ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => (200, format!("[{ISSUE}]")),
@@ -31,14 +30,13 @@ fn issue_server() -> MockServer {
         ("PATCH", "/api/v1/repos/acme/app/issues/7") => (200, ISSUE.to_owned()),
         _ => (404, "{}".to_owned()),
     })
-    .expect("mock forgejo")
 }
 
 #[test]
 fn an_issue_queues_at_triage_then_reads_as_in_progress_once_claimed() {
     // Setup
-    let server = issue_server();
-    let tracker = tracker(&server);
+    let server = issue_server().expect("mock forgejo");
+    let tracker = tracker(&server).expect("tracker");
 
     // Execute
     let queued = tracker.list_open_issues().expect("queued issues");
