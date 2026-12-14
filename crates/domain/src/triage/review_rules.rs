@@ -58,6 +58,7 @@ pub fn extract_issue_id(body: &str, head_ref: &str, tracker: &TrackerConfig) -> 
     match tracker.kind {
         TrackerKind::GitHub => linked_issue_number(body, head_ref).map(IssueId::GitHub),
         TrackerKind::GitLab => linked_issue_number(body, head_ref).map(IssueId::GitLab),
+        TrackerKind::Forgejo => linked_issue_number(body, head_ref).map(IssueId::Forgejo),
         TrackerKind::Linear => {
             let team_key = tracker.team_key.as_deref()?;
             extract_linear_issue_id(body, head_ref, team_key).map(IssueId::Linear)

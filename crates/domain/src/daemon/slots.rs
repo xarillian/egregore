@@ -454,6 +454,7 @@ mod tests {
     fn pull_request(ci: HeadCi, triage: Option<&str>) -> OpenPullRequest {
         OpenPullRequest {
             number: 50,
+            approval: crate::ports::Approval::None,
             title: "Fix 5".to_owned(),
             head_sha: "sha-50".to_owned(),
             head_ref: BRANCH.to_owned(),

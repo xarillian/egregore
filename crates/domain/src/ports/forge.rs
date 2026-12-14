@@ -5,7 +5,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::config::{ForgeKind, MergeMethod};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
 use crate::labels::LabelSpec;
 use crate::triage::review_rules::{CheckConclusion, SignOff};
@@ -249,10 +249,12 @@ impl StatusVerdict {
     ///
     /// On GitHub, only `github-actions[bot]` is trusted so a status posted by any other token is ignored.
     #[must_use]
-    pub fn is_trusted_review_triage(&self, forge: ForgeKind) -> bool {
+    pub fn is_trusted_review_triage(&self, forge: ForgeKind, maintainer: &str) -> bool {
         match forge {
             ForgeKind::GitHub => self.creator.as_deref() == Some(REVIEW_TRIAGE_LOGIN),
             ForgeKind::GitLab => true,
+            // The daemon writes the status with the maintainer's token, so any other creator is untrusted.
+            ForgeKind::Forgejo => self.creator.as_deref() == Some(maintainer),
         }
     }
 
@@ -294,9 +296,35 @@ pub struct OpenPullRequest {
     pub body: String,
     pub label_actors: Vec<LabelActor>,
     pub mergeable: Mergeability,
+    /// Whether the maintainer approved the head commit.
+    pub approval: Approval,
     /// Whether a review thread on the pull request is unresolved. GitLab reads threads only on a merge request whose
     /// `Review triage` passed, since no other can merge, and reports `false` for the rest.
     pub unresolved_threads: bool,
+}
+
+/// Whether the maintainer signed off on a pull request head, apart from any review triage verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Approval {
+    #[default]
+    None,
+    /// The maintainer approved the head commit, which lets it merge without a triage verdict.
+    Maintainer,
+}
+
+impl Approval {
+    /// Returns whether the maintainer approved the head.
+    #[must_use]
+    pub const fn is_maintainer(self) -> bool {
+        matches!(self, Self::Maintainer)
+    }
+}
+
+/// Why a pull request may merge: a passing triage verdict, or the maintainer's own approval of the head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeBasis {
+    ReviewTriage,
+    MaintainerApproval,
 }
 
 /// Whether a label was applied to or taken off an issue or pull request.
@@ -522,6 +550,17 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn find_open_pr_for_commit(&self, sha: &str) -> Result<Option<u64>>;
 
+    /// Asks the forge to run review triage for pull request `number` at `head_sha`, from `default_branch`.
+    ///
+    /// Forges that start review triage from their own events refuse this.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
+    fn dispatch_review_triage(&self, _number: u64, _head_sha: &str, _default_branch: &str) -> Result<()> {
+        Err(Error::Forge("this forge starts review triage from its own events".to_owned()))
+    }
+
     /// Lists reviews on pull request `number`.
     ///
     /// # Errors
@@ -677,12 +716,12 @@ pub trait CodeForge: Sync {
     fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()>;
 
     /// Creates a ruleset named `name` on `branch` that requires `check` and that only the repository admin role can
-    /// bypass.
+    /// bypass, and returns the name the forge gave it.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
-    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()>;
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<String>;
 
     /// Lists the secret names in deployment environment `environment`, or `None` when the environment does not exist.
     /// Never returns secret values.

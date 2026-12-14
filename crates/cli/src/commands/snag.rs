@@ -137,7 +137,7 @@ impl SnagProject {
             return SnagFiling::reach(destination, build_linear_tracker(config));
         }
         match &self.origin {
-            Some(repo) => SnagFiling::reach(repo.to_string(), build_tracker(repo, config)),
+            Some(repo) => SnagFiling::reach(repo.to_string(), build_tracker(repo, config, None)),
             None => SnagFiling::Unavailable {
                 destination: "the project's tracker".to_owned(),
                 reason: "the checkout has no origin remote that names its repository".to_owned(),

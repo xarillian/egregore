@@ -4,7 +4,9 @@ use crate::daemon::effect::{Intent, LaunchIntent};
 use crate::daemon::roles::Role;
 use crate::daemon::slots::Slots;
 use crate::daemon::world::{ProjectWorld, WorldView};
-use crate::daemon::{DispatchForecast, QueuedIssue, WaitReason, WaitingIssue, select_next_dispatch, waiting_issues};
+use crate::daemon::{
+    DispatchForecast, QueuedIssue, Stage, WaitReason, WaitingIssue, select_next_dispatch, waiting_issues,
+};
 use crate::fingerprint::Fingerprint;
 use crate::ports::RepoId;
 
@@ -32,7 +34,9 @@ impl Reconciler for Dispatch {
             .collect();
 
         let triaged = |project: &ProjectWorld, issue: &QueuedIssue| {
-            !project.tracker.triages_at_pickup() || world.passed_triage(&project.repo, &issue.issue_id)
+            !project.tracker.triages_at_pickup()
+                || issue.stage == Stage::Ready
+                || world.passed_triage(&project.repo, &issue.issue_id)
         };
         for plan in forecast(world, triaged).dispatched {
             let repo = plan.issue.repo.clone();
@@ -60,7 +64,7 @@ pub fn forecast_dispatch(world: &WorldView<'_>) -> DispatchForecast {
 /// by an untrusted actor, and neither reverted, sent back by issue triage, nor claimed earlier in this pass.
 #[must_use]
 fn is_pickup_candidate(world: &WorldView<'_>, project: &ProjectWorld, issue: &QueuedIssue) -> bool {
-    issue.stage == project.tracker.pickup_stage()
+    project.tracker.pickup_stages().contains(&issue.stage)
         && issue.untrusted_ready_marker(&project.maintainer).is_none()
         && !world.is_issue_reverted(&project.repo, &issue.issue_id)
         && !world.was_sent_back(&project.repo, &issue.issue_id)

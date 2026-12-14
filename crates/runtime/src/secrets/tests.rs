@@ -64,7 +64,7 @@ fn fake_bw(dir: &Path) -> PathBuf {
 }
 
 fn tools(dir: &Path) -> SecretTools {
-    SecretTools { op: fake_op(dir), bw: fake_bw(dir), keyring: Keyring::Absent }
+    SecretTools { op: fake_op(dir), bw: fake_bw(dir), keyring: Keyring::Absent, session: None }
 }
 
 #[test]
@@ -197,7 +197,9 @@ fn the_daemon_answers_each_credential_and_says_why_it_cannot() {
         &path,
         Box::new(|credential| match credential {
             Credential::GitHub => Ok("ghs_minted".to_owned()),
-            Credential::Linear | Credential::GitLab => Err(Error::Config("no GitLab token\nis configured".to_owned())),
+            Credential::Linear | Credential::GitLab | Credential::Forgejo => {
+                Err(Error::Config("no GitLab token\nis configured".to_owned()))
+            }
         }),
         &Startup { warnings: &warnings, build: &build },
     )

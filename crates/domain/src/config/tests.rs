@@ -8,10 +8,38 @@ use super::{
     TrackerKind,
 };
 use crate::error::Error;
+use crate::labels::Priority;
 use crate::migration::ConfigFile;
 use crate::pickup::PickupFilter;
 use crate::ports::{FinishedIssues, RepoId, Stage};
 use crate::schema::explain;
+
+#[test]
+fn a_project_names_its_priority_and_duplicate_labels() {
+    // Setup
+    let toml = "[labels]\nduplicate = \"already-solved\"\npriority_0 = \"urgent\"\npriority_1 = \"high\"\npriority_2 = \"normal\"\npriority_3 = \"low\"\n";
+
+    // Execute
+    let config = ProjectConfig::parse(toml).expect("labels");
+
+    // Assert
+    assert_eq!(config.labels.duplicate(), "already-solved");
+    assert_eq!(config.labels.priority(Priority::P0), Some("urgent"));
+    assert_eq!(config.labels.from_name("low"), Some(Priority::P3));
+    assert_eq!(config.labels.from_labels(["normal", "urgent"]), Priority::P0);
+}
+
+#[test]
+fn two_labels_with_the_same_name_are_refused() {
+    // Setup
+    let toml = "[labels]\nduplicate = \"p0\"\n";
+
+    // Execute
+    let parsed = ProjectConfig::parse(toml);
+
+    // Assert
+    assert!(parsed.is_err());
+}
 
 #[test]
 fn github_holds_a_review_stage_but_no_ready_stage_so_it_triages_at_pickup() {

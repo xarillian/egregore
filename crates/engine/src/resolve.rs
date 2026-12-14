@@ -22,7 +22,7 @@ impl fmt::Debug for ResolveDesk<'_> {
 }
 
 impl ResolveDesk<'_> {
-    /// Posts `comment` on the issue, labels it `egregore:duplicate`, and closes it, then records the resolution
+    /// Posts `comment` on the issue, labels it `duplicate`, and closes it, then records the resolution
     /// against the issue's current claim episode and `branch`, the worktree branch the agent ran on. Returns the
     /// episode.
     ///

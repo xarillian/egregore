@@ -7,6 +7,7 @@ mod decisions;
 mod runs;
 mod schema;
 mod snags;
+mod stage_store;
 mod triage;
 
 #[cfg(test)]
@@ -29,6 +30,8 @@ use egregore_domain::ports::{
     ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecReviewOutcome, SpecSubmission,
     StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
 };
+
+pub use stage_store::SqliteStageStore;
 
 /// Persistent SQLite ledger backing Egregore telemetry and factory tuning.
 pub struct SqliteLedger {

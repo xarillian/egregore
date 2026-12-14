@@ -2,6 +2,7 @@
 
 //! Issue tracker and code forge adapters for GitHub, GitLab, and Linear.
 
+pub mod forgejo;
 pub mod github;
 pub mod gitlab;
 mod http;

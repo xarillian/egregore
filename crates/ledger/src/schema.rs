@@ -235,6 +235,15 @@ CREATE TABLE IF NOT EXISTS notification_cursors (
     PRIMARY KEY (channel, external_channel_id)
 );
 
+CREATE TABLE IF NOT EXISTS issue_stages (
+    repo TEXT NOT NULL,
+    tracker_kind TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (repo, tracker_kind, issue)
+);
+
 CREATE TABLE IF NOT EXISTS daemon_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     polling INTEGER NOT NULL DEFAULT 1,

@@ -23,6 +23,7 @@ pub fn issue_url(tracker: TrackerKind, repo_web_url: &str, issue: &IssueId) -> O
     match (tracker, issue) {
         (TrackerKind::GitHub, IssueId::GitHub(number)) => Some(format!("{repo_web_url}/issues/{number}")),
         (TrackerKind::GitLab, IssueId::GitLab(number)) => Some(format!("{repo_web_url}/-/issues/{number}")),
+        (TrackerKind::Forgejo, IssueId::Forgejo(number)) => Some(format!("{repo_web_url}/issues/{number}")),
         _ => None,
     }
 }
@@ -33,6 +34,7 @@ pub fn pull_request_url(forge: ForgeKind, repo_web_url: &str, number: u64) -> St
     match forge {
         ForgeKind::GitHub => format!("{repo_web_url}/pull/{number}"),
         ForgeKind::GitLab => format!("{repo_web_url}/-/merge_requests/{number}"),
+        ForgeKind::Forgejo => format!("{repo_web_url}/pulls/{number}"),
     }
 }
 
