@@ -652,28 +652,28 @@
             "null"
           ]
         },
-        "priority_1": {
+        "priority_0": {
           "description": "Label for the highest priority. Defaults to `p0`.",
           "type": [
             "string",
             "null"
           ]
         },
-        "priority_2": {
+        "priority_1": {
           "description": "Label for the second priority. Defaults to `p1`.",
           "type": [
             "string",
             "null"
           ]
         },
-        "priority_3": {
+        "priority_2": {
           "description": "Label for the third priority. Defaults to `p2`.",
           "type": [
             "string",
             "null"
           ]
         },
-        "priority_4": {
+        "priority_3": {
           "description": "Label for the lowest priority. Defaults to `p3`.",
           "type": [
             "string",
