@@ -1,0 +1,100 @@
+//! Forgejo adapter against a fake Forgejo HTTP server.
+
+mod support;
+
+use std::sync::Arc;
+
+use egregore_domain::config::MergeMethod;
+use egregore_domain::config::TrackerKind;
+use egregore_domain::daemon::Stage;
+use egregore_domain::ports::{CodeForge, HeadGuarded, IssueId, IssueTracker, RepoId};
+use egregore_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
+use egregore_ledger::SqliteStageStore;
+use support::MockServer;
+
+const ISSUE: &str = r#"{"number":7,"title":"Seven","body":"","state":"open","labels":[],"assignees":null,
+"user":{"login":"xarillian"},"created_at":"2026-12-13T00:00:00Z","html_url":"http://forge/acme/app/issues/7",
+"repository":{"full_name":"acme/app"}}"#;
+
+fn tracker(server: &MockServer) -> StagedForgejoTracker {
+    let adapter =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
+    StagedForgejoTracker::new(adapter, Arc::new(SqliteStageStore::open_in_memory().expect("stage store")))
+}
+
+fn issue_server() -> MockServer {
+    MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => (200, format!("[{ISSUE}]")),
+        ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => (200, "[]".to_owned()),
+        ("PATCH", "/api/v1/repos/acme/app/issues/7") => (200, ISSUE.to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo")
+}
+
+#[test]
+fn an_issue_queues_at_triage_then_reads_as_in_progress_once_claimed() {
+    // Setup
+    let server = issue_server();
+    let tracker = tracker(&server);
+
+    // Execute
+    let queued = tracker.list_open_issues().expect("queued issues");
+    tracker.claim_issue(&IssueId::Forgejo(7)).expect("claim");
+    let claimed = tracker.list_open_issues().expect("claimed issues");
+
+    // Assert
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].stage, Stage::Triage);
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].stage, Stage::InProgress);
+    let requests = server.requests();
+    let assigned = requests.iter().filter(|req| req.method == "PATCH").any(|req| {
+        serde_json::from_str::<serde_json::Value>(&req.body).ok().and_then(|body| body.get("assignees").cloned())
+            == Some(serde_json::json!(["servitor"]))
+    });
+    assert!(assigned, "claiming assigns the servitor: {requests:?}");
+}
+
+#[test]
+fn sync_creates_only_priority_and_duplicate_labels_on_forgejo() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/repos/acme/app/labels?limit=50&page=1") => (200, "[]".to_owned()),
+        ("POST", "/api/v1/repos/acme/app/labels") => (201, r#"{"id":1,"name":"created"}"#.to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let adapter =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
+
+    // Execute
+    let report = egregore_engine::sync::sync_labels(&adapter, TrackerKind::Forgejo).expect("sync labels");
+
+    // Assert
+    assert_eq!(report.created_labels, ["duplicate", "p0", "p1", "p2", "p3"]);
+}
+
+#[test]
+fn a_merge_names_the_head_it_expected_and_reads_a_moved_head_as_moved() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/v1/repos/acme/app/pulls/9/merge") => (409, r#"{"message":"head out of date"}"#.to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let forge =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
+
+    // Execute
+    let outcome = forge.merge_pull_request(9, "abc123", MergeMethod::Squash).expect("merge");
+
+    // Assert
+    assert_eq!(outcome, HeadGuarded::HeadMoved);
+    let request = server.requests().into_iter().find(|req| req.method == "POST").expect("merge request");
+    let body: serde_json::Value = serde_json::from_str(&request.body).expect("merge payload");
+    assert_eq!(body["head_commit_id"], serde_json::json!("abc123"));
+    assert_eq!(body["Do"], serde_json::json!("squash"));
+}
