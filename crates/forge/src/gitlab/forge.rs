@@ -311,7 +311,7 @@ impl CodeForge for GitLabAdapter {
         Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
     }
 
-    fn create_merge_rule(&self, _name: &str, _branch: &str, _check: &RequiredCheck) -> Result<()> {
+    fn create_merge_rule(&self, _name: &str, _branch: &str, _check: &RequiredCheck) -> Result<String> {
         Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
     }
 

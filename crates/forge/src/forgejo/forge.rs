@@ -347,18 +347,19 @@ impl CodeForge for ForgejoAdapter {
         Ok(())
     }
 
-    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()> {
+    fn create_merge_rule(&self, _name: &str, branch: &str, check: &RequiredCheck) -> Result<String> {
         let path = format!("{}/branch_protections", self.encoded_repo());
+        // Forgejo names a protection by the branch pattern it applies to; it has no separate display name.
         let payload = serde_json::json!({
             "branch_name": branch,
-            "rule_name": name,
+            "rule_name": branch,
             "enable_status_check": true,
             "status_check_contexts": [check.context],
             "enable_push": false,
             "apply_to_admins": false,
         });
         let _: ForgejoBranchProtection = self.rest_post(&path, &payload)?;
-        Ok(())
+        Ok(branch.to_owned())
     }
 
     fn environment_secret_names(&self, _environment: &str) -> Result<Option<Vec<String>>> {

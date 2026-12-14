@@ -679,12 +679,12 @@ pub trait CodeForge: Sync {
     fn add_merge_rule(&self, ruleset_id: u64, check: &RequiredCheck) -> Result<()>;
 
     /// Creates a ruleset named `name` on `branch` that requires `check` and that only the repository admin role can
-    /// bypass.
+    /// bypass, and returns the name the forge gave it.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
-    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()>;
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<String>;
 
     /// Lists the secret names in deployment environment `environment`, or `None` when the environment does not exist.
     /// Never returns secret values.

@@ -369,7 +369,7 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
-    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()> {
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<String> {
         let mut rules = Vec::new();
         require_check(&mut rules, check)?;
         let path = format!("/repos/{}/{}/rulesets", self.repo.owner, self.repo.name);
@@ -382,7 +382,7 @@ impl CodeForge for GitHubAdapter {
             "bypass_actors": [RestBypassActor::repository_admin()],
         });
         let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
-        Ok(())
+        Ok(name.to_owned())
     }
 
     fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>> {
