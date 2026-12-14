@@ -6,7 +6,7 @@ tags: [egregore/forge]
 
 `egregore sync` creates and reconciles the following labels on every managed repository. On GitHub, an issue's stage is its native status, so no label carries a stage (see [[Forge and tracker contract#Stage]]). `egregore sync` on GitHub also retires the old stage labels (see [[sync, diagnose, brief, tally]]). The labels below are markers.
 
-Every name below is a default. A project renames `duplicate` and the four priority labels in `[labels]` (see [[Project manifest]]), and `egregore sync` creates whatever the project names.
+Every name below is a default. A project renames `duplicate` and the four priority labels in `[labels]`, as `priority_1` (highest) to `priority_4` (see [[Project manifest]]), and `egregore sync` creates whatever the project names.
 
 | Label | Scope | Meaning |
 |---|---|---|

@@ -652,29 +652,29 @@
             "null"
           ]
         },
-        "p0": {
-          "description": "Label for the urgent priority. Defaults to `p0`.",
+        "priority_1": {
+          "description": "Label for the highest priority. Defaults to `p0`.",
           "type": [
             "string",
             "null"
           ]
         },
-        "p1": {
-          "description": "Label for the high priority. Defaults to `p1`.",
+        "priority_2": {
+          "description": "Label for the second priority. Defaults to `p1`.",
           "type": [
             "string",
             "null"
           ]
         },
-        "p2": {
-          "description": "Label for the medium priority. Defaults to `p2`.",
+        "priority_3": {
+          "description": "Label for the third priority. Defaults to `p2`.",
           "type": [
             "string",
             "null"
           ]
         },
-        "p3": {
-          "description": "Label for the low priority. Defaults to `p3`.",
+        "priority_4": {
+          "description": "Label for the lowest priority. Defaults to `p3`.",
           "type": [
             "string",
             "null"

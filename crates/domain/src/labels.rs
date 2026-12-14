@@ -82,9 +82,7 @@ impl EgregoreLabel {
             Self::Duplicate => {
                 LabelSpec { name: names.duplicate().to_owned(), color: self.color(), description: self.description() }
             }
-            Self::Triage | Self::UnderSpecified | Self::Implementation | Self::InProgress | Self::Review => {
-                self.spec()
-            }
+            Self::Triage | Self::UnderSpecified | Self::Implementation | Self::InProgress | Self::Review => self.spec(),
         }
     }
 

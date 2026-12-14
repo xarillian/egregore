@@ -18,7 +18,7 @@ use crate::schema::explain;
 fn a_project_names_its_priority_and_duplicate_labels() {
     // Setup
     let toml =
-        "[labels]\nduplicate = \"already-solved\"\np0 = \"urgent\"\np1 = \"high\"\np2 = \"normal\"\np3 = \"low\"\n";
+        "[labels]\nduplicate = \"already-solved\"\npriority_1 = \"urgent\"\npriority_2 = \"high\"\npriority_3 = \"normal\"\npriority_4 = \"low\"\n";
 
     // Execute
     let config = ProjectConfig::parse(toml).expect("labels");

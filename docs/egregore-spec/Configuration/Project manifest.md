@@ -218,10 +218,10 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `guard_cmd` | list of strings |  | Fast check the `guard` hook runs before each agent edit. |
 | `labels` | table |  | The names the project gives the priority and duplicate labels. |
 | `labels.duplicate` | string |  | Label marking an issue the default branch already solves. Defaults to `duplicate`. |
-| `labels.p0` | string |  | Label for the urgent priority. Defaults to `p0`. |
-| `labels.p1` | string |  | Label for the high priority. Defaults to `p1`. |
-| `labels.p2` | string |  | Label for the medium priority. Defaults to `p2`. |
-| `labels.p3` | string |  | Label for the low priority. Defaults to `p3`. |
+| `labels.priority_1` | string |  | Label for the highest priority. Defaults to `p0`. |
+| `labels.priority_2` | string |  | Label for the second priority. Defaults to `p1`. |
+| `labels.priority_3` | string |  | Label for the third priority. Defaults to `p2`. |
+| `labels.priority_4` | string |  | Label for the lowest priority. Defaults to `p3`. |
 | `lint` | table |  | How the decision model judges `.agents/lints/`. |
 | `lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |
 | `lint.min_probability` | float | `0.8` | Lowest decision model probability a lint verdict needs. |

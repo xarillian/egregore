@@ -79,14 +79,14 @@ struct RawForgeConfig {
 struct RawLabelNames {
     /// Label marking an issue the default branch already solves. Defaults to `duplicate`.
     duplicate: Option<String>,
-    /// Label for the urgent priority. Defaults to `p0`.
-    p0: Option<String>,
-    /// Label for the high priority. Defaults to `p1`.
-    p1: Option<String>,
-    /// Label for the medium priority. Defaults to `p2`.
-    p2: Option<String>,
-    /// Label for the low priority. Defaults to `p3`.
-    p3: Option<String>,
+    /// Label for the highest priority. Defaults to `p0`.
+    priority_1: Option<String>,
+    /// Label for the second priority. Defaults to `p1`.
+    priority_2: Option<String>,
+    /// Label for the third priority. Defaults to `p2`.
+    priority_3: Option<String>,
+    /// Label for the lowest priority. Defaults to `p3`.
+    priority_4: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -427,10 +427,10 @@ fn parse_labels(raw: Option<RawLabelNames>) -> Result<LabelNames> {
     };
     let duplicate = trimmed_label(raw.duplicate, "labels.duplicate")?.unwrap_or_else(|| "duplicate".to_owned());
     let mut priorities = [
-        trimmed_label(raw.p0, "labels.p0")?.unwrap_or_else(|| "p0".to_owned()),
-        trimmed_label(raw.p1, "labels.p1")?.unwrap_or_else(|| "p1".to_owned()),
-        trimmed_label(raw.p2, "labels.p2")?.unwrap_or_else(|| "p2".to_owned()),
-        trimmed_label(raw.p3, "labels.p3")?.unwrap_or_else(|| "p3".to_owned()),
+        trimmed_label(raw.priority_1, "labels.priority_1")?.unwrap_or_else(|| "p0".to_owned()),
+        trimmed_label(raw.priority_2, "labels.priority_2")?.unwrap_or_else(|| "p1".to_owned()),
+        trimmed_label(raw.priority_3, "labels.priority_3")?.unwrap_or_else(|| "p2".to_owned()),
+        trimmed_label(raw.priority_4, "labels.priority_4")?.unwrap_or_else(|| "p3".to_owned()),
     ];
     let mut seen = vec![duplicate.clone()];
     for name in &priorities {
