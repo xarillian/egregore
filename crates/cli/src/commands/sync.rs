@@ -81,23 +81,41 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
             report.updated_labels.len(),
             report.unchanged_labels.len()
         )?;
-        if scope == SyncScope::All && config.forge.kind == ForgeKind::GitHub {
-            if let Some(var_name) = args.admin_token_env.as_deref() {
-                let admin_token = read_explicit_token_env(var_name)?;
-                let admin_forge = GitHubAdapter::new(repo_id.clone(), admin_token);
-                let outcome = sync_merge_rule(&admin_forge, &config.default_branch)?;
-                writeln!(out, "Merge rule on {repo_id}: {}", describe_merge_rule(&outcome, &config.default_branch))?;
-            } else {
-                writeln!(
-                    out,
-                    "Merge rule on {repo_id}: skipped (pass --admin-token-env <VAR> with an admin token to create or \
-                     update rulesets)."
-                )?;
+        if scope == SyncScope::All {
+            match config.forge.kind {
+                ForgeKind::GitHub => {
+                    if let Some(var_name) = args.admin_token_env.as_deref() {
+                        let admin_token = read_explicit_token_env(var_name)?;
+                        let admin_forge = GitHubAdapter::new(repo_id.clone(), admin_token);
+                        let outcome = sync_merge_rule(&admin_forge, &config.default_branch)?;
+                        writeln!(
+                            out,
+                            "Merge rule on {repo_id}: {}",
+                            describe_merge_rule(&outcome, &config.default_branch)
+                        )?;
+                    } else {
+                        writeln!(
+                            out,
+                            "Merge rule on {repo_id}: skipped (pass --admin-token-env <VAR> with an admin token to \
+                             create or update rulesets)."
+                        )?;
+                    }
+                }
+                ForgeKind::Forgejo => {
+                    let outcome = sync_merge_rule(forge.as_ref(), &config.default_branch)?;
+                    writeln!(
+                        out,
+                        "Merge rule on {repo_id}: {}",
+                        describe_merge_rule(&outcome, &config.default_branch)
+                    )?;
+                }
+                ForgeKind::GitLab => {}
             }
         }
     }
     if scope != SyncScope::LabelsOnly {
-        let files = write_workflow_stubs(&args.repo_path, &args.egregore_ref, &config.triage.environment)?;
+        let files =
+            write_workflow_stubs(&args.repo_path, config.forge.kind, &args.egregore_ref, &config.triage.environment)?;
         for path in files {
             writeln!(out, "Wrote {}", path.display())?;
         }

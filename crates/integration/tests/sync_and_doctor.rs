@@ -4,6 +4,7 @@ use std::io;
 
 use std::path::{Path, PathBuf};
 
+use egregore_domain::config::ForgeKind;
 use egregore_domain::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::{DaemonConfig, Identity};
 use egregore_domain::decision::DecisionConfig;
@@ -81,7 +82,7 @@ fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_lab
 #[test]
 fn write_workflow_stubs_generates_reusable_workflow_callers() {
     let repo = TempRepo::new("sync-stubs").expect("temp repo");
-    let written = write_workflow_stubs(&repo.path, "v0.1.0", "Triage").expect("write stubs");
+    let written = write_workflow_stubs(&repo.path, ForgeKind::GitHub, "v0.1.0", "Triage").expect("write stubs");
     assert_eq!(written.len(), 1);
     assert!(written[0].ends_with(".github/workflows/egregore.yml"));
 
@@ -102,7 +103,7 @@ fn stub_triage_environments(manifest: &str) -> Result<Vec<serde_yaml_ng::Value>,
     repo.write(".agents/egregore.toml", manifest)?;
     let config = ProjectConfig::load_from_repo(&repo.path)?;
 
-    write_workflow_stubs(&repo.path, "main", &config.triage.environment)?;
+    write_workflow_stubs(&repo.path, ForgeKind::GitHub, "main", &config.triage.environment)?;
 
     let stub = std::fs::read_to_string(repo.path.join(".github/workflows/egregore.yml"))?;
     let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stub)?;
