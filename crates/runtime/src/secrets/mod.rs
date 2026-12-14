@@ -86,11 +86,14 @@ pub struct SecretTools {
     pub op: PathBuf,
     pub bw: PathBuf,
     pub keyring: Keyring,
+    /// A Bitwarden session key to read with instead of unlocking the vault, normally taken from `BW_SESSION`.
+    pub session: Option<String>,
 }
 
 impl Default for SecretTools {
     fn default() -> Self {
-        Self { op: PathBuf::from("op"), bw: PathBuf::from("bw"), keyring: Keyring::System }
+        let session = std::env::var("BW_SESSION").ok().filter(|session| !session.trim().is_empty());
+        Self { op: PathBuf::from("op"), bw: PathBuf::from("bw"), keyring: Keyring::System, session }
     }
 }
 
@@ -107,7 +110,7 @@ pub fn resolve_file(file: &SecretsFile, tools: &SecretTools) -> Resolved {
         Ok(read) => values.extend(read),
         Err(err) => unread.push(left_unset(&err, &one_password)),
     }
-    match bitwarden::read_all(&tools.bw, &bitwarden) {
+    match bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden) {
         Ok(read) => values.extend(read),
         Err(err) => unread.push(left_unset(&err, &bitwarden)),
     }
@@ -126,7 +129,7 @@ pub struct Resolved {
 fn resolve_from_file(file: &SecretsFile, wanted: &[Secret], tools: &SecretTools) -> Result<SecretValues> {
     let Sorted { mut values, one_password, bitwarden } = Sorted::of(file, wanted);
     values.extend(onepassword::read_all(&tools.op, &one_password)?);
-    values.extend(bitwarden::read_all(&tools.bw, &bitwarden)?);
+    values.extend(bitwarden::read_all(&tools.bw, tools.session.as_deref(), &bitwarden)?);
     Ok(values)
 }
 

@@ -47,6 +47,16 @@ pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, 
     Ok(path.join("egregore").join(leaf))
 }
 
+/// Returns the folder dependency graph pages go in: `$XDG_STATE_HOME/egregore/graphs`, or
+/// `~/.local/state/egregore/graphs` when it is unset.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] if neither `XDG_STATE_HOME` nor `HOME` is set.
+pub fn dependency_graph_dir() -> Result<PathBuf> {
+    xdg_path("XDG_STATE_HOME", &[".local", "state"], "graphs", "dependency graph pages")
+}
+
 /// Percent-encodes a single URL path segment, leaving unreserved URI characters untouched.
 pub(crate) fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());

@@ -12,6 +12,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use egregore_test_support::write_executable;
+
 const MODEL: &str = "local/qwen";
 
 struct ScratchDir(PathBuf);
@@ -25,15 +27,7 @@ impl ScratchDir {
     }
 
     fn write_script(&self, name: &str, body: &str) -> io::Result<()> {
-        // A child shell writes the script, so no forked test process holds it open for writing when it runs.
-        let path = self.0.join("bin").join(name);
-        let mut writer = Command::new("sh")
-            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-            .arg(&path)
-            .stdin(Stdio::piped())
-            .spawn()?;
-        writer.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?.write_all(body.as_bytes())?;
-        writer.wait()?.success().then_some(()).ok_or_else(|| io::Error::other("could not write script"))
+        write_executable(&self.0.join("bin").join(name), body)
     }
 
     fn marker(&self) -> PathBuf {

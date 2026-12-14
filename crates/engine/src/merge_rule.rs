@@ -39,8 +39,8 @@ pub fn sync_merge_rule(forge: &dyn CodeForge, branch: &str) -> Result<MergeRuleS
         forge.add_merge_rule(first.id, &check)?;
         return Ok(MergeRuleSync::AddedTo { ruleset: first.name.clone() });
     }
-    forge.create_merge_rule(NEW_RULESET, branch, &check)?;
-    Ok(MergeRuleSync::Created { ruleset: NEW_RULESET.to_owned() })
+    let created = forge.create_merge_rule(NEW_RULESET, branch, &check)?;
+    Ok(MergeRuleSync::Created { ruleset: created })
 }
 
 /// Checks that `branch` requires `Review triage` from CI and that no one but the repository admin role can bypass it.

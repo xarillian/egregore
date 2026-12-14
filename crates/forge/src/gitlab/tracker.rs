@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use egregore_domain::config::TriageOnFail;
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels::{EgregoreLabel, Priority};
+use egregore_domain::labels::EgregoreLabel;
 
 use egregore_domain::ports::{
-    ClosedIssue, CommentAuthorKind, IssueComment, IssueDraft, IssueId, IssueReadinessState, IssueTracker,
-    IssueTransition, SentBackBy, TrackerIssue,
+    ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
+    IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
 };
 use egregore_domain::spec::{Collapsible, with_spec};
 
@@ -73,7 +73,7 @@ impl IssueTracker for GitLabAdapter {
                 let Some(parsed_stage) = Stage::from_labels(issue.labels.iter().map(String::as_str)) else {
                     continue;
                 };
-                let priority = Priority::from_labels(issue.labels.iter().map(String::as_str));
+                let priority = self.labels.from_labels(issue.labels.iter().map(String::as_str));
                 let issue_type = infer_issue_type(&issue.labels, issue.issue_type.as_deref());
                 let open_blockers = self.list_open_blockers(issue.iid)?;
                 let (stage_actor, previous_stage) = if parsed_stage == Stage::Ready {
@@ -191,7 +191,7 @@ impl IssueTracker for GitLabAdapter {
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
         let iid = Self::require_gitlab_iid(id)?;
         self.post_note(iid, comment)?;
-        let close = serde_json::json!({ "add_labels": EgregoreLabel::Duplicate.name(), "state_event": "close" });
+        let close = serde_json::json!({ "add_labels": self.labels.duplicate(), "state_event": "close" });
         self.update_issue(iid, &close)
     }
 
@@ -246,7 +246,7 @@ impl IssueTracker for GitLabAdapter {
         let project = self.encoded_project();
         let path = format!("/projects/{project}/issues");
         let mut labels = draft.labels.clone();
-        if let Some(priority_label) = draft.priority.name() {
+        if let Some(priority_label) = self.labels.priority(draft.priority) {
             labels.push(priority_label.to_owned());
         }
         if draft.ready_for_triage {
@@ -262,5 +262,9 @@ impl IssueTracker for GitLabAdapter {
         });
         let created: GitLabCreatedIssue = self.rest_post(&path, &payload)?;
         Ok(IssueId::GitLab(created.iid))
+    }
+
+    fn list_blocking_relations(&self, finished: FinishedIssues) -> Result<Vec<RelatedIssue>> {
+        self.blocking_relations(finished)
     }
 }

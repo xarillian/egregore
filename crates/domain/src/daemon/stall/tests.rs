@@ -210,6 +210,7 @@ impl Scene {
 fn pull_request(ci: HeadCi) -> OpenPullRequest {
     OpenPullRequest {
         number: 47,
+        approval: crate::ports::Approval::None,
         title: "Add a flag".to_owned(),
         head_sha: "sha-47".to_owned(),
         head_ref: BRANCH.to_owned(),

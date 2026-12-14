@@ -209,6 +209,7 @@ impl CodeForge for GitLabAdapter {
             let mergeable = mr.mergeability();
             out.push(OpenPullRequest {
                 number: mr.iid,
+                approval: egregore_domain::ports::Approval::None,
                 title: mr.title,
                 head_sha: mr.sha.clone(),
                 head_ref: mr.source_branch,
@@ -311,7 +312,7 @@ impl CodeForge for GitLabAdapter {
         Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
     }
 
-    fn create_merge_rule(&self, _name: &str, _branch: &str, _check: &RequiredCheck) -> Result<()> {
+    fn create_merge_rule(&self, _name: &str, _branch: &str, _check: &RequiredCheck) -> Result<String> {
         Err(Error::Forge(RULESETS_UNSUPPORTED.to_owned()))
     }
 
@@ -354,7 +355,7 @@ impl CodeForge for GitLabAdapter {
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
         let project = self.encoded_project();
-        let encoded_name = crate::http::encode_path_segment(spec.name);
+        let encoded_name = crate::http::encode_path_segment(&spec.name);
         let path = format!("/projects/{project}/labels/{encoded_name}");
         let payload = serde_json::json!({
             "color": format!("#{}", spec.color),

@@ -136,6 +136,7 @@ mod tests {
     fn conflicting() -> OpenPullRequest {
         OpenPullRequest {
             number: 7,
+            approval: crate::ports::Approval::None,
             title: "Fix 7".to_owned(),
             head_sha: "sha-7".to_owned(),
             head_ref: BRANCH.to_owned(),

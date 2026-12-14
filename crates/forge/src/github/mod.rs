@@ -4,6 +4,7 @@ pub mod app_auth;
 mod forge;
 mod job_log;
 mod pickup;
+mod relations;
 mod retire;
 mod status;
 mod tracker;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use egregore_domain::daemon::QueuedIssue;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::issue_status::IssueStatus;
-use egregore_domain::labels::Priority;
+use egregore_domain::labels::LabelNames;
 use egregore_domain::pickup::{Assignee, AssigneeTerm, PickupFilter};
 use egregore_domain::ports::{
     CodeForge, CodeLocation, CommentKind, CommentTarget, ForgeComment, HeadGuarded, IssueId, RepoId, RequiredCheck,
@@ -80,6 +81,7 @@ pub struct GitHubAdapter {
     statuses: OnceLock<Vec<status::PlanningStatus>>,
     pickup: PickupFilter,
     maintainer: String,
+    labels: LabelNames,
     /// The login `@daemon` searches for, or `None` for an App bot, which GitHub never lets anyone assign an issue to.
     daemon_login: OnceLock<Option<String>>,
 }
@@ -140,6 +142,7 @@ impl GitHubAdapter {
             agent: config.into(),
             statuses: OnceLock::new(),
             pickup: PickupFilter::default(),
+            labels: LabelNames::default(),
             daemon_login: OnceLock::new(),
         }
     }
@@ -149,6 +152,13 @@ impl GitHubAdapter {
     pub fn with_pickup(mut self, pickup: PickupFilter, maintainer: impl Into<String>) -> Self {
         self.pickup = pickup;
         self.maintainer = maintainer.into();
+        self
+    }
+
+    /// Uses the project's own names for the priority and duplicate labels.
+    #[must_use]
+    pub fn with_labels(mut self, labels: LabelNames) -> Self {
+        self.labels = labels;
         self
     }
 
@@ -204,6 +214,9 @@ impl GitHubAdapter {
             IssueId::Linear(ident) => Err(Error::Tracker(format!(
                 "GitHub tracker expected numeric issue ID, got Linear identifier `{ident}`"
             ))),
+            IssueId::Forgejo(n) => {
+                Err(Error::Tracker(format!("GitHub tracker expected a GitHub issue ID, got Forgejo issue `#{n}`")))
+            }
         }
     }
 
@@ -258,7 +271,7 @@ impl GitHubAdapter {
             return Ok(None);
         };
         let labels: Vec<String> = node.labels.nodes.into_iter().map(|l| l.name).collect();
-        let priority = Priority::from_labels(labels.iter().map(String::as_str));
+        let priority = self.labels.from_labels(labels.iter().map(String::as_str));
         let open_blockers = self.open_blocker_names(node.blocked_by);
         let label_actors = latest_label_actors(node.labeled.nodes, node.unlabeled.nodes)?;
         Ok(Some(QueuedIssue {

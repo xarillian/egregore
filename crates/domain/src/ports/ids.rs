@@ -62,6 +62,7 @@ pub enum IssueId {
     GitHub(u64),
     GitLab(u64),
     Linear(String),
+    Forgejo(u64),
 }
 
 impl IssueId {
@@ -75,6 +76,7 @@ impl IssueId {
         match tracker_kind {
             TrackerKind::GitHub => parse_numeric_issue(trimmed, raw).map(Self::GitHub),
             TrackerKind::GitLab => parse_numeric_issue(trimmed, raw).map(Self::GitLab),
+            TrackerKind::Forgejo => parse_numeric_issue(trimmed, raw).map(Self::Forgejo),
             TrackerKind::Linear => {
                 let Some((team, num)) = trimmed.split_once('-') else {
                     return Err(Error::Validation(format!("expected Linear identifier like `ENG-123`, got `{raw}`")));
@@ -95,7 +97,7 @@ impl IssueId {
     #[must_use]
     pub fn telemetry_number(&self) -> u64 {
         match self {
-            Self::GitHub(n) | Self::GitLab(n) => *n,
+            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => *n,
             Self::Linear(ident) => {
                 ident.split_once('-').and_then(|(_, digits)| digits.parse::<u64>().ok()).unwrap_or(0)
             }
@@ -106,7 +108,7 @@ impl IssueId {
     #[must_use]
     pub fn worktree_slug(&self) -> String {
         match self {
-            Self::GitHub(n) | Self::GitLab(n) => format!("issue-{n}"),
+            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => format!("issue-{n}"),
             Self::Linear(ident) => ident.to_ascii_lowercase(),
         }
     }
@@ -120,7 +122,7 @@ fn parse_numeric_issue(trimmed: &str, raw: &str) -> Result<u64> {
 impl fmt::Display for IssueId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GitHub(n) | Self::GitLab(n) => write!(f, "#{n}"),
+            Self::GitHub(n) | Self::GitLab(n) | Self::Forgejo(n) => write!(f, "#{n}"),
             Self::Linear(ident) => f.write_str(ident),
         }
     }
@@ -157,6 +159,12 @@ impl Stage {
             Self::InProgress => Some(EgregoreLabel::InProgress),
             Self::InReview | Self::Closed => None,
         }
+    }
+
+    /// Parses a stored stage name.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.as_str() == raw)
     }
 
     /// Returns the canonical lowercase stage name for logs and comments.

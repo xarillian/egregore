@@ -12,7 +12,7 @@ use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, USAGE_LIMIT, U
 use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
 use crate::daemon_log::{CleanupReason, ClosedTerminal};
 use crate::ports::{
-    ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, RepoId, Stage,
+    ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, MergeBasis, RepoId, Stage,
 };
 
 /// Effect kind used to count launch/claim episodes per issue.
@@ -29,6 +29,9 @@ pub const SPEC_REVIEW_REQUEST: &str = "spec-review-request";
 
 /// Effect kind recording that the daemon logged a failed triage workflow run, or that it cannot read a repository's runs.
 pub const TRIAGE_RUN: &str = "triage-run";
+
+/// Effect kind recording that the daemon dispatched review triage for one pull request head.
+pub const TRIAGE_DISPATCH: &str = "triage-dispatch";
 
 /// Reason spec hand-over went ahead without a demiurge spec review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +216,11 @@ pub enum Effect {
     TriageIssue {
         issue_id: IssueId,
     },
+    /// Asks the forge to run review triage on a pull request head whose CI concluded.
+    DispatchTriage {
+        pr_number: u64,
+        head_sha: String,
+    },
     RecordPause {
         failed_run_url: String,
     },
@@ -236,6 +244,7 @@ pub enum Effect {
         pr_number: u64,
         head_sha: String,
         method: MergeMethod,
+        basis: MergeBasis,
     },
     UpdatePullRequestBranch {
         pr_number: u64,
@@ -485,9 +494,15 @@ impl Intent {
     /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
     /// lists the merged pull request as open on the next pass is not asked twice.
     #[must_use]
-    pub fn merge_pull_request(repo: RepoId, pr_number: u64, head_sha: String, method: MergeMethod) -> Self {
+    pub fn merge_pull_request(
+        repo: RepoId,
+        pr_number: u64,
+        head_sha: String,
+        method: MergeMethod,
+        basis: MergeBasis,
+    ) -> Self {
         let key = EffectKey { kind: "merge", subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
-        Self { repo, key: Some(key), effect: Effect::MergePullRequest { pr_number, head_sha, method } }
+        Self { repo, key: Some(key), effect: Effect::MergePullRequest { pr_number, head_sha, method, basis } }
     }
 
     /// Constructs the intent bringing the default branch at `default_tip` into `pr_number` at `head_sha`, keyed by
@@ -675,6 +690,13 @@ impl Intent {
 
     /// Constructs the unkeyed intent triaging the offered issue `issue_id`.
     ///
+    /// Constructs a review triage dispatch for `pr_number`'s head, keyed by that head.
+    #[must_use]
+    pub fn dispatch_triage(repo: RepoId, pr_number: u64, head_sha: String) -> Self {
+        let key = EffectKey { kind: TRIAGE_DISPATCH, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::DispatchTriage { pr_number, head_sha } }
+    }
+
     /// It carries no key because triage moves the issue on: a pass claims an issue that passes, and a failing one leaves
     /// the daemon's view. An issue offered again is triaged again.
     #[must_use]

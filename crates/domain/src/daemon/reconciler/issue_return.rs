@@ -97,7 +97,7 @@ fn reclaim_intents(
         let Some(issue) = linked_issue(issues, &pr.body, &pr.head_ref) else {
             continue;
         };
-        if issue.stage != project.tracker.pickup_stage()
+        if !project.tracker.pickup_stages().contains(&issue.stage)
             || world.is_issue_claimed(repo, &issue.issue_id)
             || !moved.insert(issue.issue_id.clone())
         {

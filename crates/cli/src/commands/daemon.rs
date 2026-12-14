@@ -22,6 +22,7 @@ use egregore_engine::daemon::{
 };
 use egregore_runtime::build_stamp::BuildStamp;
 use egregore_runtime::daemon_log::{self, DaemonLogWriter};
+use egregore_runtime::dependency_graph_dir;
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::notify::discord::DiscordNotifier;
 use egregore_runtime::secrets::broker::Startup;
@@ -180,7 +181,7 @@ fn run_foreground(
     let mut warnings = hold_secrets()?;
     let loaded = load_runnable_projects(&daemon_cfg, scope)?;
     warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
-    let owned = connect_projects(loaded, &daemon_cfg)?;
+    let owned = connect_projects(loaded, &daemon_cfg, ledger_path)?;
     for warning in &warnings {
         writeln!(io::stderr().lock(), "warning: {warning}")?;
     }
@@ -197,7 +198,8 @@ fn run_foreground(
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
-    let reconnect = |repo: &RepoId, path: &Path, config| reconnect_project(&daemon_cfg, repo, path, config);
+    let reconnect =
+        |repo: &RepoId, path: &Path, config| reconnect_project(&daemon_cfg, repo, path, config, ledger_path);
     let mut projects = ManifestRoster::new(owned, &reconnect);
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
@@ -212,8 +214,14 @@ fn run_foreground(
         Some(d) => Some(d),
         None => None,
     };
-    let context =
-        PassContext { daemon_cwd: Some(&start_dir), reply_reader, cli_help: Some(&cli_help), ..PassContext::default() };
+    let graph_dir = dependency_graph_dir()?;
+    let context = PassContext {
+        daemon_cwd: Some(&start_dir),
+        reply_reader,
+        cli_help: Some(&cli_help),
+        graph_dir: Some(&graph_dir),
+        ..PassContext::default()
+    };
 
     let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
     let keeper = StrataKeeper::new(&strata, &daemon_cfg.strata, &herdr, &log);

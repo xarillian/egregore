@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ use egregore_domain::daemon::world::{HARNESS_LABEL, is_busy_status};
 use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming,
+    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, RepoId, TabNaming,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
 
@@ -29,7 +29,7 @@ mod mods;
 
 pub use child::ChildSpec;
 pub use egregore_harnesses::identity::{AgentIdentityConfig, ServitorLaunch, default_gh_config_dir};
-pub use mods::{MOD_NAME, app_home, install_mod};
+pub use mods::{FontInstall, GRAPH_MOD_NAME, MOD_NAME, app_home, font_dir, install_fonts, install_mods};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -127,6 +127,16 @@ impl HerdrAdapter {
         let rested_at = terminal.activity.status_since_epoch_secs?;
         let screen = self.read_screen(&terminal.address)?;
         usage_limit_on_screen(&screen, rested_at, &self.zone)
+    }
+
+    /// Opens a tab in the Herdr window that draws `repo`'s dependency graph from the JSON drawing at `drawing`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when no Herdr window is open or it refuses the tab.
+    pub fn show_dependency_graph(&self, repo: &RepoId, drawing: &Path) -> Result<()> {
+        let props = serde_json::json!({ "drawing": drawing.display().to_string() });
+        self.app.open_mod_tab(&format!("{repo} graph"), GRAPH_MOD_NAME, &props)
     }
 
     /// Returns what terminal `id` last showed, finished terminals included, or `None` when `hc` cannot read it.

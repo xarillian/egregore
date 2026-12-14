@@ -10,6 +10,7 @@ pub mod decision;
 pub mod decision_panes;
 pub mod decision_scheme;
 pub mod demiurge;
+pub mod dependency_graph;
 pub mod diff;
 pub mod environment;
 pub mod error;

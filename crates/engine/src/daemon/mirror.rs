@@ -338,7 +338,15 @@ fn read_merge_state(
     let merging = project.config.review.auto_merge.merge_method().is_some();
     let candidates: Vec<&OpenPullRequest> = open_prs
         .iter()
-        .filter(|pr| merging && is_merge_candidate(pr, default_branch, project.config.forge.kind))
+        .filter(|pr| {
+            merging
+                && is_merge_candidate(
+                    pr,
+                    default_branch,
+                    project.config.forge.kind,
+                    project.config.tracker.effective_maintainer(&project.repo),
+                )
+        })
         .collect();
     let conflicting = open_prs.iter().any(|pr| conflicts_with_default_branch(pr, default_branch));
     if candidates.is_empty() && !conflicting {
@@ -529,7 +537,7 @@ fn load_ledger_snapshot(
             }
         }
         if let Some(issues) = project.issues.as_ref() {
-            for issue in issues.iter().filter(|issue| issue.stage == project.tracker.pickup_stage()) {
+            for issue in issues.iter().filter(|issue| project.tracker.pickup_stages().contains(&issue.stage)) {
                 let count = deps.check(
                     Some(&project.repo),
                     "count claim effects",

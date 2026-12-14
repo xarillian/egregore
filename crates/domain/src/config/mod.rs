@@ -8,6 +8,7 @@ mod review_passes;
 #[cfg(test)]
 mod tests;
 
+use crate::labels::LabelNames;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
 use crate::pickup::PickupFilter;
-use crate::ports::{RepoId, Stage};
+use crate::ports::{FinishedIssues, RepoId, Stage};
 
 pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
@@ -143,6 +144,7 @@ pub enum ForgeKind {
     #[default]
     GitHub,
     GitLab,
+    Forgejo,
 }
 
 impl ForgeKind {
@@ -152,6 +154,7 @@ impl ForgeKind {
         match self {
             Self::GitHub => "github",
             Self::GitLab => "gitlab",
+            Self::Forgejo => "forgejo",
         }
     }
 
@@ -161,8 +164,16 @@ impl ForgeKind {
         match raw {
             "github" => Some(Self::GitHub),
             "gitlab" => Some(Self::GitLab),
+            "forgejo" => Some(Self::Forgejo),
             _ => None,
         }
+    }
+
+    /// Returns whether the daemon must start review triage itself, because the forge cannot trigger a workflow on CI
+    /// completion or on a review.
+    #[must_use]
+    pub const fn dispatches_triage(self) -> bool {
+        matches!(self, Self::Forgejo)
     }
 
     /// Returns the repository path of the CI file that runs Egregore on this forge.
@@ -171,6 +182,7 @@ impl ForgeKind {
         match self {
             Self::GitHub => ".github/workflows/egregore.yml",
             Self::GitLab => ".gitlab-ci.yml",
+            Self::Forgejo => ".forgejo/workflows/egregore.yml",
         }
     }
 }
@@ -194,6 +206,13 @@ impl ForgeConfig {
             }
         }
     }
+
+    /// Returns the Forgejo `/api/v1` REST API base URL for `host`, appending the suffix when it is missing.
+    #[must_use]
+    pub fn forgejo_api_base(host: &str) -> String {
+        let trimmed = host.trim_end_matches('/');
+        if trimmed.ends_with("/api/v1") { trimmed.to_owned() } else { format!("{trimmed}/api/v1") }
+    }
 }
 
 /// Issue tracker backend configured for a repository.
@@ -204,6 +223,7 @@ pub enum TrackerKind {
     GitHub,
     GitLab,
     Linear,
+    Forgejo,
 }
 
 impl TrackerKind {
@@ -214,24 +234,36 @@ impl TrackerKind {
             Self::GitHub => "github",
             Self::GitLab => "gitlab",
             Self::Linear => "linear",
+            Self::Forgejo => "forgejo",
         }
     }
 
     /// Returns whether the tracker can hold an issue at `stage`. GitHub's statuses hold no ready stage, and only GitHub
-    /// has a review status.
+    /// has a review status. Forgejo holds its stages in the ledger, so it holds `Ready` while triaging at pickup.
     #[must_use]
     pub const fn holds(self, stage: Stage) -> bool {
         match self {
             Self::GitHub => !matches!(stage, Stage::Ready),
-            Self::GitLab | Self::Linear => !matches!(stage, Stage::InReview),
+            Self::GitLab | Self::Linear | Self::Forgejo => !matches!(stage, Stage::InReview),
         }
     }
 
     /// Returns whether the daemon triages the tracker's offered issues itself when it picks them up, which it must where
-    /// no ready stage exists between triage and claim.
+    /// no triage runs in CI. Forgejo runs review triage in CI but issue triage in the daemon.
     #[must_use]
     pub const fn triages_at_pickup(self) -> bool {
-        !self.holds(Stage::Ready)
+        matches!(self, Self::GitHub | Self::Forgejo)
+    }
+
+    /// Returns the stages the daemon picks an issue up at. A `Ready` issue is claimed without triage, which lets the
+    /// maintainer move an issue straight into work.
+    #[must_use]
+    pub const fn pickup_stages(self) -> &'static [Stage] {
+        match self {
+            Self::GitHub => &[Stage::Triage],
+            Self::Forgejo => &[Stage::Triage, Stage::Ready],
+            Self::GitLab | Self::Linear => &[Stage::Ready],
+        }
     }
 
     /// Returns the stage at which the daemon picks an issue up: `Triage` where it triages at pickup, `Ready` elsewhere.
@@ -240,13 +272,14 @@ impl TrackerKind {
         if self.triages_at_pickup() { Stage::Triage } else { Stage::Ready }
     }
 
-    /// Parses a tracker kind string (`github`, `gitlab`, `linear`).
+    /// Parses a tracker kind string (`github`, `gitlab`, `linear`, `forgejo`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "github" => Some(Self::GitHub),
             "gitlab" => Some(Self::GitLab),
             "linear" => Some(Self::Linear),
+            "forgejo" => Some(Self::Forgejo),
             _ => None,
         }
     }
@@ -288,6 +321,8 @@ pub const MISSING_LINEAR_MAINTAINER: &str = "tracker.maintainer is required when
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackerConfig {
     pub kind: TrackerKind,
+    /// Forgejo host URL. Defaults to the `[forge]` host when unset.
+    pub host: Option<String>,
     pub team_key: Option<String>,
     /// Maintainer account name, email, or login on trackers where `repo.owner` does not identify the maintainer
     /// (such as Linear workspaces or GitLab groups). Required on Linear; defaults to `repo.owner` elsewhere.
@@ -437,6 +472,12 @@ pub enum LintFallback {
     None,
     /// Falls back to the machine's `[decision].default` local model, when the machine names one.
     Local,
+}
+
+/// Dependency graph configuration from `[graph]` in `.agents/egregore.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GraphConfig {
+    pub finished: FinishedIssues,
 }
 
 /// Worktree configuration from `[worktree]` in `.agents/egregore.toml`.
@@ -601,8 +642,11 @@ pub struct ProjectConfig {
     pub snags: SnagTarget,
     pub spec: SpecConfig,
     pub ci: CiConfig,
+    pub graph: GraphConfig,
     /// What each agent role receives on top of the baseline.
     pub agents: AgentsConfig,
+    /// The names the project gives the priority and duplicate labels.
+    pub labels: LabelNames,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
     pub pickup: Option<PickupFilter>,
 }

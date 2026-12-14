@@ -732,6 +732,7 @@ mod tests {
         ];
         full.pull_requests = vec![OpenPullRequest {
             number: 9,
+            approval: egregore_domain::ports::Approval::None,
             title: "Fix".to_owned(),
             head_sha: "sha".to_owned(),
             head_ref: "egregore/issue-8".to_owned(),

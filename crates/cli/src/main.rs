@@ -54,6 +54,8 @@ enum Commands {
     },
     /// Show factory status, active runs, and daemon state.
     Status(commands::status::StatusArgs),
+    /// Draw each project's dependency graph from its tracker as a local HTML page, and open it in Herdr with --herdr.
+    Graph(commands::graph::GraphArgs),
     /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
     /// schema, explain).
     Config {
@@ -132,6 +134,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     match command {
         Commands::Daemon { action } => commands::daemon::handle_daemon(action),
         Commands::Status(args) => commands::status::handle_status(&args),
+        Commands::Graph(args) => commands::graph::handle_graph(&args),
         Commands::Config { action } => commands::config::handle_config(action),
         Commands::Decision { action } => commands::decision::handle_decision(action),
         Commands::Issue { action } => commands::issue::handle_issue(action),
@@ -174,6 +177,7 @@ mod tests {
     #[test]
     fn noun_verb_subcommands_parse() {
         assert!(Cli::try_parse_from(["egregore", "status"]).is_ok());
+        assert!(Cli::try_parse_from(["egregore", "graph", "--all", "--herdr", "--dir", "/tmp/graphs"]).is_ok());
         assert!(Cli::try_parse_from(["egregore", "decision", "list"]).is_ok());
         assert!(
             Cli::try_parse_from([

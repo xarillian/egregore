@@ -16,5 +16,8 @@ egregore-runtime = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+egregore-test-support = { workspace = true }
+
 [lints]
 workspace = true

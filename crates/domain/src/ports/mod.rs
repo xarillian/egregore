@@ -9,6 +9,7 @@ mod ids;
 mod ledger;
 mod notify;
 mod runtime;
+mod stage;
 mod tracker;
 mod worktree;
 
@@ -21,5 +22,6 @@ pub use ids::*;
 pub use ledger::*;
 pub use notify::*;
 pub use runtime::*;
+pub use stage::*;
 pub use tracker::*;
 pub use worktree::*;
