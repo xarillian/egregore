@@ -31,7 +31,7 @@ impl IssueCommand {
         let repo = RepoId::from_remote_url(&origin_url(&root)?)?;
         let config = ProjectConfig::load_from_repo(&main_checkout_root(&root)?)?;
         let issue = IssueId::parse_for_tracker(issue, config.tracker.kind)?;
-        let tracker = build_tracker(&repo, &config)?;
+        let tracker = build_tracker(&repo, &config, ledger)?;
         let ledger = open_ledger(ledger)?;
         let log = DaemonLogWriter::stdout(daemon_log::default_path()?)?;
         Ok(Self { root, repo, config, issue, tracker, ledger, log })

@@ -253,15 +253,12 @@ backend = "none"
     .expect("create mr");
     assert_eq!(mr.pull_request.number, 9);
 
-    let sync_report = sync_labels(&adapter, TrackerKind::GitLab).expect("sync labels");
+    let sync_report = sync_labels(&adapter, TrackerKind::GitLab, &egregore_domain::labels::LabelNames::default())
+        .expect("sync labels");
     assert_eq!(sync_report.unchanged_labels, vec!["egregore:triage"]);
     assert_eq!(sync_report.updated_labels, vec!["p0"]);
     assert_eq!(sync_report.created_labels.len(), 8);
-    assert!(
-        sync_report.created_labels.iter().any(|name| name == "egregore:duplicate"),
-        "{:?}",
-        sync_report.created_labels
-    );
+    assert!(sync_report.created_labels.iter().any(|name| name == "duplicate"), "{:?}", sync_report.created_labels);
 }
 
 #[test]
@@ -318,6 +315,7 @@ fn gitlab_reads_open_merge_requests_and_the_latest_review_triage_status_on_a_hea
         open,
         [OpenPullRequest {
             number: 7,
+            approval: egregore_domain::ports::Approval::None,
             title: "Fix 7".to_owned(),
             head_sha: "sha-7".to_owned(),
             head_ref: "egregore/issue-7".to_owned(),

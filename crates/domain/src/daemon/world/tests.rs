@@ -47,6 +47,7 @@ fn queued(number: u64, labels: &[&str], label_actors: Vec<LabelActor>) -> Queued
 fn open_pr(number: u64, labels: &[&str]) -> OpenPullRequest {
     OpenPullRequest {
         number,
+        approval: crate::ports::Approval::None,
         title: "Work".to_owned(),
         head_sha: "sha".to_owned(),
         head_ref: format!("egregore/issue-{number}"),
@@ -305,6 +306,7 @@ fn world_diff_detects_ci_triage_and_closed_pr_transitions() {
                 mergeable: Mergeability::Unknown,
                 unresolved_threads: false,
                 number: 7,
+                approval: crate::ports::Approval::None,
                 title: "Add feature".to_owned(),
                 head_sha: "sha-1".to_owned(),
                 head_ref: "feat/x".to_owned(),
@@ -651,6 +653,7 @@ fn ledger_with(issue: u64, raw: &str) -> LedgerSnapshot {
 fn marked(body: &str) -> OpenPullRequest {
     OpenPullRequest {
         number: 3,
+        approval: crate::ports::Approval::None,
         title: "Fix".to_owned(),
         head_sha: "sha".to_owned(),
         head_ref: "egregore/7".to_owned(),

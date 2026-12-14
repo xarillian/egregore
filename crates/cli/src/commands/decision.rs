@@ -307,7 +307,7 @@ pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, is
     match config.tracker.kind {
         TrackerKind::Linear => {
             match linear_adapter(&config.tracker, load_optional_daemon_config(None).ok().flatten().as_ref())
-                .and_then(|linear| linear.issue_url(issue))
+                .and_then(|linear| linear.with_labels(config.labels.clone()).issue_url(issue))
             {
                 Ok(url) => Some(url),
                 Err(err) => {
@@ -316,14 +316,14 @@ pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, is
                 }
             }
         }
-        tracker @ (TrackerKind::GitHub | TrackerKind::GitLab) => {
+        tracker @ (TrackerKind::GitHub | TrackerKind::GitLab | TrackerKind::Forgejo) => {
             repo_web_url(&config.forge, origin, repo).and_then(|base| issue_url(tracker, &base, issue))
         }
     }
 }
 
 fn issue_title(config: &ProjectConfig, repo: &RepoId, issue: &IssueId) -> Option<String> {
-    match build_tracker(repo, config).and_then(|tracker| tracker.get_issue(issue)) {
+    match build_tracker(repo, config, None).and_then(|tracker| tracker.get_issue(issue)) {
         Ok(found) => Some(found.title),
         Err(err) => {
             drop(writeln!(io::stderr().lock(), "Warning: no title for {issue}: {err}"));

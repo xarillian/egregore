@@ -301,6 +301,7 @@ dependencies = [
  "egregore-harnesses",
  "egregore-ledger",
  "egregore-runtime",
+ "egregore-test-support",
  "serde",
  "serde_json",
 ]
@@ -362,6 +363,7 @@ name = "egregore-harnesses"
 version = "0.1.0"
 dependencies = [
  "egregore-domain",
+ "egregore-test-support",
  "jiff",
  "ring",
  "serde_json",
@@ -378,6 +380,7 @@ dependencies = [
  "egregore-harnesses",
  "egregore-ledger",
  "egregore-runtime",
+ "egregore-test-support",
  "jiff",
  "serde_json",
  "serde_yaml_ng",
@@ -400,12 +403,17 @@ dependencies = [
  "egregore-betterleaks",
  "egregore-domain",
  "egregore-harnesses",
+ "egregore-test-support",
  "jiff",
  "serde",
  "serde_json",
  "signal-hook",
  "ureq",
 ]
+
+[[package]]
+name = "egregore-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "equivalent"
