@@ -340,7 +340,8 @@ impl ForgejoAdapter {
     fn head_ci_run(&self, sha: &str) -> Result<Option<ForgejoActionRun>> {
         let path = format!("{}/actions/runs?head_sha={sha}&event=pull_request&limit={PAGE_SIZE}", self.encoded_repo());
         Ok(self
-            .rest_get::<ForgejoActionRuns>(&path)?
+            .rest_get_optional::<ForgejoActionRuns>(&path)?
+            .unwrap_or_default()
             .workflow_runs
             .into_iter()
             .max_by_key(|run| run.created_epoch_secs()))

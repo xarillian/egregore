@@ -537,7 +537,7 @@ fn load_ledger_snapshot(
             }
         }
         if let Some(issues) = project.issues.as_ref() {
-            for issue in issues.iter().filter(|issue| issue.stage == project.tracker.pickup_stage()) {
+            for issue in issues.iter().filter(|issue| project.tracker.pickup_stages().contains(&issue.stage)) {
                 let count = deps.check(
                     Some(&project.repo),
                     "count claim effects",

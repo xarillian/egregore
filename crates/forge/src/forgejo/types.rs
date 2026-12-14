@@ -270,7 +270,7 @@ impl ForgejoReview {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct ForgejoActionRuns {
     #[serde(default)]
     pub(super) workflow_runs: Vec<ForgejoActionRun>,

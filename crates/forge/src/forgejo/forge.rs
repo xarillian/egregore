@@ -113,7 +113,9 @@ impl CodeForge for ForgejoAdapter {
     fn default_branch_failure(&self, branch: &str) -> Result<Option<String>> {
         let encoded = crate::http::encode_path_segment(branch);
         let path = format!("{}/actions/runs?ref={encoded}&limit={PAGE_SIZE}", self.encoded_repo());
-        let runs: ForgejoActionRuns = self.rest_get(&path)?;
+        let Some(runs) = self.rest_get_optional::<ForgejoActionRuns>(&path)? else {
+            return Ok(None);
+        };
         let latest = runs
             .workflow_runs
             .into_iter()
@@ -124,7 +126,9 @@ impl CodeForge for ForgejoAdapter {
 
     fn list_failed_triage_runs(&self) -> Result<Vec<FailedTriageRun>> {
         let path = format!("{}/actions/runs?status=failure&limit={PAGE_SIZE}", self.encoded_repo());
-        let runs: ForgejoActionRuns = self.rest_get(&path)?;
+        let Some(runs) = self.rest_get_optional::<ForgejoActionRuns>(&path)? else {
+            return Ok(Vec::new());
+        };
         Ok(runs
             .workflow_runs
             .into_iter()
@@ -458,10 +462,12 @@ impl ForgejoAdapter {
     }
 
     fn head_ci(&self, sha: &str) -> Result<HeadCi> {
-        let runs: ForgejoActionRuns = self.rest_get(&format!(
-            "{}/actions/runs?head_sha={sha}&event=pull_request&limit={PAGE_SIZE}",
-            self.encoded_repo()
-        ))?;
+        let runs = self
+            .rest_get_optional::<ForgejoActionRuns>(&format!(
+                "{}/actions/runs?head_sha={sha}&event=pull_request&limit={PAGE_SIZE}",
+                self.encoded_repo()
+            ))?
+            .unwrap_or_default();
         let completed = runs
             .workflow_runs
             .iter()

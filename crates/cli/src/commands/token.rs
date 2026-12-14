@@ -33,6 +33,7 @@ enum CredentialArg {
     Github,
     Linear,
     Gitlab,
+    Forgejo,
 }
 
 impl From<CredentialArg> for Credential {
@@ -41,6 +42,7 @@ impl From<CredentialArg> for Credential {
             CredentialArg::Github => Self::GitHub,
             CredentialArg::Linear => Self::Linear,
             CredentialArg::Gitlab => Self::GitLab,
+            CredentialArg::Forgejo => Self::Forgejo,
         }
     }
 }
