@@ -20,6 +20,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use egregore_domain::error::{Error, Result};
+use egregore_domain::labels::LabelNames;
 use egregore_domain::pickup::PickupFilter;
 use egregore_domain::ports::{IssueId, RepoId, StatusVerdict};
 use egregore_domain::triage::review_rules::REVIEW_TRIAGE;
@@ -44,7 +45,8 @@ pub struct ForgejoAdapter {
     agent: ureq::Agent,
     pickup: PickupFilter,
     maintainer: String,
-    labels: Mutex<BTreeMap<String, u64>>,
+    label_ids: Mutex<BTreeMap<String, u64>>,
+    labels: LabelNames,
     user: Mutex<Option<String>>,
     has_ci: Mutex<Option<bool>>,
 }
@@ -80,10 +82,18 @@ impl ForgejoAdapter {
             token: token.into(),
             agent,
             pickup: PickupFilter::default(),
-            labels: Mutex::new(BTreeMap::new()),
+            label_ids: Mutex::new(BTreeMap::new()),
+            labels: LabelNames::default(),
             user: Mutex::new(None),
             has_ci: Mutex::new(None),
         }
+    }
+
+    /// Uses the project's own names for the priority and duplicate labels.
+    #[must_use]
+    pub fn with_labels(mut self, labels: LabelNames) -> Self {
+        self.labels = labels;
+        self
     }
 
     /// Lists unclaimed issues only when they pass `pickup`, resolving `@maintainer` to the `maintainer` login.
@@ -187,7 +197,7 @@ impl ForgejoAdapter {
 
     /// Resolves `names` to their label IDs, loading the repository's labels once.
     fn label_ids(&self, names: &[&str]) -> Result<Vec<u64>> {
-        let mut cache = self.lock(&self.labels)?;
+        let mut cache = self.lock(&self.label_ids)?;
         if cache.is_empty() {
             let labels: Vec<ForgejoLabel> = self.rest_pages(&format!("{}/labels", self.encoded_repo()))?;
             for label in labels {

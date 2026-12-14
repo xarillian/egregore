@@ -307,7 +307,7 @@ pub(crate) fn issue_link(config: &ProjectConfig, origin: &str, repo: &RepoId, is
     match config.tracker.kind {
         TrackerKind::Linear => {
             match linear_adapter(&config.tracker, load_optional_daemon_config(None).ok().flatten().as_ref())
-                .and_then(|linear| linear.issue_url(issue))
+                .and_then(|linear| linear.with_labels(config.labels.clone()).issue_url(issue))
             {
                 Ok(url) => Some(url),
                 Err(err) => {

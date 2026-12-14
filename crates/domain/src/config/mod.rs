@@ -8,6 +8,7 @@ mod review_passes;
 #[cfg(test)]
 mod tests;
 
+use crate::labels::LabelNames;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -637,6 +638,8 @@ pub struct ProjectConfig {
     pub graph: GraphConfig,
     /// What each agent role receives on top of the baseline.
     pub agents: AgentsConfig,
+    /// The names the project gives the priority and duplicate labels.
+    pub labels: LabelNames,
     /// The `[pickup]` section, or `None` when the manifest has none and the daemon will not run the project.
     pub pickup: Option<PickupFilter>,
 }

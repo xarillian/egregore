@@ -3,9 +3,9 @@
 use crate::config::TrackerKind;
 
 /// Metadata required to create or reconcile a GitHub label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelSpec {
-    pub name: &'static str,
+    pub name: String,
     pub color: &'static str,
     pub description: &'static str,
 }
@@ -69,10 +69,23 @@ impl EgregoreLabel {
         }
     }
 
-    /// Returns the label specification for GitHub synchronization.
+    /// Returns the label specification with its default name.
     #[must_use]
-    pub const fn spec(self) -> LabelSpec {
-        LabelSpec { name: self.name(), color: self.color(), description: self.description() }
+    pub fn spec(self) -> LabelSpec {
+        LabelSpec { name: self.name().to_owned(), color: self.color(), description: self.description() }
+    }
+
+    /// Returns the label specification with the name `names` gives it.
+    #[must_use]
+    pub fn spec_with(self, names: &LabelNames) -> LabelSpec {
+        match self {
+            Self::Duplicate => {
+                LabelSpec { name: names.duplicate().to_owned(), color: self.color(), description: self.description() }
+            }
+            Self::Triage | Self::UnderSpecified | Self::Implementation | Self::InProgress | Self::Review => {
+                self.spec()
+            }
+        }
     }
 
     /// Parses a GitHub label name into an `EgregoreLabel`, returning `None` for non-factory labels.
@@ -148,20 +161,78 @@ impl Priority {
             Self::Unset => None,
         }
     }
+}
 
-    /// Returns the GitHub label specification, or `None` for `Unset`.
-    #[must_use]
-    pub const fn spec(self) -> Option<LabelSpec> {
-        match (self.name(), self.color(), self.description()) {
-            (Some(name), Some(color), Some(description)) => Some(LabelSpec { name, color, description }),
-            _ => None,
+/// The label names a project gives the priority and duplicate labels, which the manifest may rename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelNames {
+    duplicate: String,
+    priorities: [String; 4],
+}
+
+impl Default for LabelNames {
+    fn default() -> Self {
+        Self {
+            duplicate: "duplicate".to_owned(),
+            priorities: ["p0".to_owned(), "p1".to_owned(), "p2".to_owned(), "p3".to_owned()],
         }
+    }
+}
+
+impl LabelNames {
+    /// Builds the names from a project's `[labels]` table.
+    #[must_use]
+    pub fn new(duplicate: String, priorities: [String; 4]) -> Self {
+        Self { duplicate, priorities }
+    }
+
+    /// Returns the name of the label marking an already-solved issue.
+    #[must_use]
+    pub fn duplicate(&self) -> &str {
+        &self.duplicate
+    }
+
+    /// Returns the name of `priority`'s label, or `None` for `Unset`.
+    #[must_use]
+    pub fn priority(&self, priority: Priority) -> Option<&str> {
+        match priority {
+            Priority::P0 => self.priorities.first().map(String::as_str),
+            Priority::P1 => self.priorities.get(1).map(String::as_str),
+            Priority::P2 => self.priorities.get(2).map(String::as_str),
+            Priority::P3 => self.priorities.get(3).map(String::as_str),
+            Priority::Unset => None,
+        }
+    }
+
+    /// Parses one of the project's priority labels.
+    #[must_use]
+    pub fn from_name(&self, name: &str) -> Option<Priority> {
+        Priority::EXPLICIT.into_iter().find(|priority| self.priority(*priority) == Some(name))
+    }
+
+    /// Resolves the highest priority present across an issue's labels, defaulting to `Unset`.
+    pub fn from_labels<'a>(&self, labels: impl IntoIterator<Item = &'a str>) -> Priority {
+        labels.into_iter().filter_map(|name| self.from_name(name)).min().unwrap_or(Priority::Unset)
+    }
+
+    /// Returns the label specifications for the duplicate label and every priority.
+    #[must_use]
+    pub fn specs(&self) -> Vec<LabelSpec> {
+        let mut specs = vec![EgregoreLabel::Duplicate.spec_with(self)];
+        specs.extend(Priority::EXPLICIT.into_iter().filter_map(|priority| {
+            Some(LabelSpec {
+                name: self.priority(priority)?.to_owned(),
+                color: priority.color()?,
+                description: priority.description()?,
+            })
+        }));
+        specs
     }
 }
 
 /// Returns the canonical labels that `egregore sync` manages on a repository whose issues `tracker` holds.
 #[must_use]
-pub fn canonical_labels(tracker: TrackerKind) -> Vec<LabelSpec> {
+pub fn canonical_labels(tracker: TrackerKind, names: &LabelNames) -> Vec<LabelSpec> {
     let retired = |label: &EgregoreLabel| {
         let on_github = tracker == TrackerKind::GitHub && EgregoreLabel::RETIRED_ON_GITHUB.contains(label);
         // Forgejo holds every stage in the ledger, so no label carries workflow state there.
@@ -169,8 +240,14 @@ pub fn canonical_labels(tracker: TrackerKind) -> Vec<LabelSpec> {
         on_github || staged
     };
     let mut specs: Vec<LabelSpec> =
-        EgregoreLabel::ALL.into_iter().filter(|label| !retired(label)).map(EgregoreLabel::spec).collect();
-    specs.extend(Priority::EXPLICIT.into_iter().filter_map(Priority::spec));
+        EgregoreLabel::ALL.into_iter().filter(|label| !retired(label)).map(|label| label.spec_with(names)).collect();
+    specs.extend(Priority::EXPLICIT.into_iter().filter_map(|priority| {
+        Some(LabelSpec {
+            name: names.priority(priority)?.to_owned(),
+            color: priority.color()?,
+            description: priority.description()?,
+        })
+    }));
     specs
 }
 
@@ -178,11 +255,11 @@ pub fn canonical_labels(tracker: TrackerKind) -> Vec<LabelSpec> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{EgregoreLabel, Priority, canonical_labels};
+    use super::{EgregoreLabel, LabelNames, Priority, canonical_labels};
     use crate::config::TrackerKind;
 
-    fn names(tracker: TrackerKind) -> Vec<&'static str> {
-        canonical_labels(tracker).into_iter().map(|spec| spec.name).collect()
+    fn names(tracker: TrackerKind) -> Vec<String> {
+        canonical_labels(tracker, &LabelNames::default()).into_iter().map(|spec| spec.name).collect()
     }
 
     #[test]
@@ -214,19 +291,36 @@ mod tests {
         let github = names(TrackerKind::GitHub);
         let gitlab = names(TrackerKind::GitLab);
 
-        assert!(stage_labels.iter().all(|label| !github.contains(label)), "{github:?}");
-        assert!(github.contains(&"egregore:under-specified"), "{github:?}");
-        assert!(stage_labels.iter().all(|label| gitlab.contains(label)), "{gitlab:?}");
-        assert!(!github.contains(&"egregore:awaiting-decision") && !gitlab.contains(&"egregore:awaiting-decision"));
+        assert!(stage_labels.iter().all(|label| !github.iter().any(|name| name == label)), "{github:?}");
+        assert!(github.iter().any(|name| name == "egregore:under-specified"), "{github:?}");
+        assert!(stage_labels.iter().all(|label| gitlab.iter().any(|name| name == label)), "{gitlab:?}");
+        assert!(!github.iter().any(|name| name == "egregore:awaiting-decision"));
+        assert!(!gitlab.iter().any(|name| name == "egregore:awaiting-decision"));
+    }
+
+    #[test]
+    fn canonical_labels_take_the_names_the_project_chose() {
+        // Setup
+        let names = LabelNames::new(
+            "already-solved".to_owned(),
+            ["u0".to_owned(), "u1".to_owned(), "u2".to_owned(), "u3".to_owned()],
+        );
+
+        // Execute
+        let specs = canonical_labels(TrackerKind::Forgejo, &names);
+        let listed: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+
+        // Assert
+        assert_eq!(listed, ["already-solved", "u0", "u1", "u2", "u3"]);
     }
 
     #[test]
     fn canonical_labels_have_unique_names_and_valid_colors() {
-        let specs = canonical_labels(TrackerKind::GitLab);
+        let specs = canonical_labels(TrackerKind::GitLab, &LabelNames::default());
         assert_eq!(specs.len(), 10);
         assert_eq!(EgregoreLabel::from_name("egregore:bypass"), None);
 
-        let names: HashSet<&str> = specs.iter().map(|spec| spec.name).collect();
+        let names: HashSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
         assert_eq!(names.len(), specs.len());
 
         for spec in specs {

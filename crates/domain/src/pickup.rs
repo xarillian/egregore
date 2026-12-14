@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::config::TrackerKind;
 use crate::error::{Error, Result};
-use crate::labels::Priority;
+use crate::labels::{LabelNames, Priority};
 
 const DAEMON: &str = "@daemon";
 const MAINTAINER: &str = "@maintainer";
@@ -105,7 +105,7 @@ pub(crate) struct RawPickupConfig {
 
 impl PickupFilter {
     /// Validates `[pickup]` for a tracker of `kind`.
-    pub(crate) fn parse(raw: RawPickupConfig, kind: TrackerKind) -> Result<Self> {
+    pub(crate) fn parse(raw: RawPickupConfig, kind: TrackerKind, labels: &LabelNames) -> Result<Self> {
         require_some_filter(&raw)?;
         let filter = Self {
             assignees: raw
@@ -118,7 +118,7 @@ impl PickupFilter {
             project: raw.project.map(|p| name(&p, "project")).transpose()?,
             priorities: optional_names(raw.priority.as_deref(), "priority")?
                 .iter()
-                .map(|p| priority(p))
+                .map(|p| priority(p, labels))
                 .collect::<Result<_>>()?,
             creator: raw.creator.map(|c| name(&c, "creator")).transpose()?,
             raw: raw.raw.map(|r| name(&r, "raw")).transpose()?,
@@ -428,9 +428,11 @@ fn assignee(entry: String) -> Result<Assignee> {
     }
 }
 
-fn priority(name: &str) -> Result<Priority> {
-    Priority::from_name(name)
-        .ok_or_else(|| Error::Config(format!("pickup.priority entry `{name}` is not one of p0, p1, p2 or p3")))
+fn priority(name: &str, labels: &LabelNames) -> Result<Priority> {
+    labels.from_name(name).ok_or_else(|| {
+        let allowed: Vec<&str> = Priority::EXPLICIT.into_iter().filter_map(|p| labels.priority(p)).collect();
+        Error::Config(format!("pickup.priority entry `{name}` is not one of {}", allowed.join(", ")))
+    })
 }
 
 fn optional_names(values: Option<&[String]>, field: &str) -> Result<Vec<String>> {
@@ -458,11 +460,11 @@ mod tests {
     use super::{Assignee, AssigneeTerm, PickupFilter, RawPickupConfig};
     use crate::config::TrackerKind;
     use crate::error::{Error, Result};
-    use crate::labels::Priority;
+    use crate::labels::{LabelNames, Priority};
 
     fn parse(toml: &str, kind: TrackerKind) -> Result<PickupFilter> {
         let raw: RawPickupConfig = toml::from_str(toml).map_err(|err| Error::Config(err.to_string()))?;
-        PickupFilter::parse(raw, kind)
+        PickupFilter::parse(raw, kind, &LabelNames::default())
     }
 
     fn refusal(toml: &str, kind: TrackerKind) -> String {
@@ -543,7 +545,8 @@ mod tests {
             "colour = \"red\"",
         ] {
             let raw: std::result::Result<RawPickupConfig, _> = toml::from_str(toml);
-            let refused = raw.map_or(true, |raw| PickupFilter::parse(raw, TrackerKind::GitHub).is_err());
+            let refused =
+                raw.map_or(true, |raw| PickupFilter::parse(raw, TrackerKind::GitHub, &LabelNames::default()).is_err());
             assert!(refused, "{toml}");
         }
     }

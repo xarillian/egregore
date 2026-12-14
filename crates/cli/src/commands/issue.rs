@@ -84,7 +84,9 @@ fn handle_create(args: CreateArgs) -> Result<ExitCode> {
     let tracker = build_tracker(&repo_id, &config, None)?;
     let body = fs::read_to_string(&args.body_file)?;
     let parsed_priority = match args.priority.as_deref() {
-        Some(p) => Priority::from_name(p)
+        Some(p) => config
+            .labels
+            .from_name(p)
             .ok_or_else(|| Error::Validation(format!("invalid priority `{p}`; expected p0..p3")))?,
         None => Priority::Unset,
     };

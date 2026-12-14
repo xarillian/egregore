@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use egregore_domain::config::{ForgeKind, TrackerKind};
 use egregore_domain::error::Result;
-use egregore_domain::labels::canonical_labels;
+use egregore_domain::labels::{LabelNames, canonical_labels};
 use egregore_domain::ports::CodeForge;
 
 /// Outcome of synchronizing labels and workflow stubs for a repository.
@@ -23,17 +23,18 @@ pub struct SyncReport {
 /// # Errors
 ///
 /// Returns [`egregore_domain::error::Error::Forge`] or [`egregore_domain::error::Error::Http`] on API failure.
-pub fn sync_labels(forge: &dyn CodeForge, tracker: TrackerKind) -> Result<SyncReport> {
+pub fn sync_labels(forge: &dyn CodeForge, tracker: TrackerKind, names: &LabelNames) -> Result<SyncReport> {
     let existing = forge.list_labels()?;
     let by_name: BTreeMap<String, _> =
         existing.into_iter().map(|label| (label.name.to_ascii_lowercase(), label)).collect();
 
     let mut report = SyncReport::default();
-    for spec in canonical_labels(tracker) {
+    for spec in canonical_labels(tracker, names) {
         match by_name.get(&spec.name.to_ascii_lowercase()) {
             None => {
+                let name = spec.name.clone();
                 forge.create_label(spec)?;
-                report.created_labels.push(spec.name.to_owned());
+                report.created_labels.push(name);
             }
             Some(remote) => {
                 let same_name = remote.name == spec.name;
@@ -42,8 +43,9 @@ pub fn sync_labels(forge: &dyn CodeForge, tracker: TrackerKind) -> Result<SyncRe
                 if same_name && same_color && same_desc {
                     report.unchanged_labels.push(spec.name.to_owned());
                 } else {
+                    let name = spec.name.clone();
                     forge.update_label(spec)?;
-                    report.updated_labels.push(spec.name.to_owned());
+                    report.updated_labels.push(name);
                 }
             }
         }

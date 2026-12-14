@@ -354,7 +354,7 @@ impl CodeForge for GitLabAdapter {
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
         let project = self.encoded_project();
-        let encoded_name = crate::http::encode_path_segment(spec.name);
+        let encoded_name = crate::http::encode_path_segment(&spec.name);
         let path = format!("/projects/{project}/labels/{encoded_name}");
         let payload = serde_json::json!({
             "color": format!("#{}", spec.color),

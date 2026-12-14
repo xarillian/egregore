@@ -73,7 +73,7 @@ pub(crate) fn handle_sync(args: &SyncArgs) -> Result<ExitCode> {
             let retired = github_adapter(&repo_id, machine_cfg.as_ref())?.retire_stage_labels()?;
             writeln!(out, "Stage labels retired on {repo_id}: {}.", describe_retirement(&retired))?;
         }
-        let report = sync_labels(forge.as_ref(), config.tracker.kind)?;
+        let report = sync_labels(forge.as_ref(), config.tracker.kind, &config.labels)?;
         writeln!(
             out,
             "Labels synced on {repo_id}: {} created, {} updated, {} unchanged.",

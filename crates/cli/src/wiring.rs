@@ -245,7 +245,7 @@ pub(crate) fn build_forge_with_machine(
     machine: Option<&DaemonConfig>,
 ) -> Result<Box<dyn CodeForge>> {
     match config.forge.kind {
-        ForgeKind::GitHub => Ok(Box::new(github_adapter(repo_id, machine)?)),
+        ForgeKind::GitHub => Ok(Box::new(github_adapter(repo_id, machine)?.with_labels(config.labels.clone()))),
         ForgeKind::GitLab | ForgeKind::Forgejo => build_forge_with_auth(repo_id, config, None, machine),
     }
 }
@@ -262,14 +262,16 @@ fn build_forge_with_auth(
                 Some(auth) => auth.clone(),
                 None => github_auth(machine)?,
             };
-            Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth)))
+            Ok(Box::new(GitHubAdapter::with_auth(repo_id.clone(), auth).with_labels(config.labels.clone())))
         }
-        ForgeKind::GitLab => {
-            Ok(Box::new(GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)))
-        }
-        ForgeKind::Forgejo => {
-            Ok(Box::new(ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)))
-        }
+        ForgeKind::GitLab => Ok(Box::new(
+            GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
+                .with_labels(config.labels.clone()),
+        )),
+        ForgeKind::Forgejo => Ok(Box::new(
+            ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
+                .with_labels(config.labels.clone()),
+        )),
     }
 }
 
@@ -314,14 +316,18 @@ fn build_tracker_with_auth(
             Ok(Box::new(github_tracker(GitHubAdapter::with_auth(repo_id.clone(), auth), repo_id, config)))
         }
         TrackerKind::GitLab => {
-            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?);
+            let gitlab = GitLabAdapter::new(repo_id.clone(), config.forge.host.as_deref(), gitlab_token()?)
+                .with_labels(config.labels.clone());
             Ok(Box::new(gitlab.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))))
         }
-        TrackerKind::Linear => {
-            Ok(Box::new(linear_adapter(&config.tracker, machine)?.with_pickup(config.pickup_filter())))
-        }
+        TrackerKind::Linear => Ok(Box::new(
+            linear_adapter(&config.tracker, machine)?
+                .with_labels(config.labels.clone())
+                .with_pickup(config.pickup_filter()),
+        )),
         TrackerKind::Forgejo => {
             let adapter = ForgejoAdapter::new(repo_id.clone(), forgejo_api_base(config)?, forgejo_token()?)
+                .with_labels(config.labels.clone())
                 .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id));
             Ok(Box::new(StagedForgejoTracker::new(adapter, stage_store(ledger_path)?)))
         }
@@ -329,13 +335,19 @@ fn build_tracker_with_auth(
 }
 
 fn github_tracker(github: GitHubAdapter, repo_id: &RepoId, config: &ProjectConfig) -> GitHubAdapter {
-    github.with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))
+    github
+        .with_labels(config.labels.clone())
+        .with_pickup(config.pickup_filter(), config.tracker.effective_maintainer(repo_id))
 }
 
 /// Builds the Linear tracker of `config`, acting as this machine's identity.
 pub(crate) fn build_linear_tracker(config: &ProjectConfig) -> Result<Box<dyn IssueTracker>> {
     let machine = load_optional_daemon_config(None).ok().flatten();
-    Ok(Box::new(linear_adapter(&config.tracker, machine.as_ref())?.with_pickup(config.pickup_filter())))
+    Ok(Box::new(
+        linear_adapter(&config.tracker, machine.as_ref())?
+            .with_labels(config.labels.clone())
+            .with_pickup(config.pickup_filter()),
+    ))
 }
 
 /// Builds the Linear adapter for `tracker`, acting as `machine`'s identity.

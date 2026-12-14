@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use egregore_domain::config::{LinearStates, TrackerConfig};
 use egregore_domain::daemon::Stage;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels::LabelSpec;
+use egregore_domain::labels::{LabelNames, LabelSpec};
 use egregore_domain::pickup::PickupFilter;
 use egregore_domain::ports::IssueId;
 
@@ -77,6 +77,7 @@ pub struct LinearAdapter {
     pickup: PickupFilter,
     maintainer: Option<String>,
     states: LinearStates,
+    labels: LabelNames,
     oauth_cache_path: Option<PathBuf>,
     cached_oauth_token: Mutex<Option<String>>,
     agent: ureq::Agent,
@@ -127,6 +128,7 @@ impl LinearAdapter {
             pickup: PickupFilter::default(),
             maintainer: None,
             states,
+            labels: LabelNames::default(),
             oauth_cache_path: None,
             cached_oauth_token: Mutex::new(None),
             agent: config.into(),
@@ -147,6 +149,13 @@ impl LinearAdapter {
     pub fn with_pickup(mut self, pickup: PickupFilter) -> Self {
         self.project = pickup.project().map(str::to_owned);
         self.pickup = pickup;
+        self
+    }
+
+    /// Uses the project's own name for the duplicate label.
+    #[must_use]
+    pub fn with_labels(mut self, labels: LabelNames) -> Self {
+        self.labels = labels;
         self
     }
 
@@ -364,14 +373,14 @@ impl LinearAdapter {
     /// Returns the id of `spec`'s label on the issue's team or the workspace, creating it on the team when neither has it.
     ///
     /// `egregore sync` reaches only the forge, so a Linear workspace gets the label the first time it is needed.
-    fn team_label_id(&self, raw: &RawLinearIssue, spec: LabelSpec) -> Result<String> {
-        match self.find_team_label_id(raw, spec.name)? {
+    fn team_label_id(&self, raw: &RawLinearIssue, spec: &LabelSpec) -> Result<String> {
+        match self.find_team_label_id(raw, &spec.name)? {
             Some(id) => Ok(id),
             None => self.create_team_label(raw, spec),
         }
     }
 
-    fn create_team_label(&self, raw: &RawLinearIssue, spec: LabelSpec) -> Result<String> {
+    fn create_team_label(&self, raw: &RawLinearIssue, spec: &LabelSpec) -> Result<String> {
         let mutation = r"
             mutation($input: IssueLabelCreateInput!) {
               issueLabelCreate(input: $input) { success issueLabel { id } }

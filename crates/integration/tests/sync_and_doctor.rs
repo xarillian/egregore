@@ -53,7 +53,8 @@ fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_lab
         format!("{}/graphql", server.base_url),
         "tok",
     );
-    let report = sync_labels(&forge, TrackerKind::GitHub).expect("sync");
+    let report =
+        sync_labels(&forge, TrackerKind::GitHub, &egregore_domain::labels::LabelNames::default()).expect("sync");
 
     assert!(report.unchanged_labels.is_empty(), "{:?}", report.unchanged_labels);
     assert_eq!(report.updated_labels, vec!["p0"]);

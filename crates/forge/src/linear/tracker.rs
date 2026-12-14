@@ -112,7 +112,8 @@ impl IssueTracker for LinearAdapter {
         let identifier = Self::require_identifier(id)?;
         let raw = self.fetch_raw_issue(identifier)?;
         let completed = Self::completed_state(&raw)?;
-        let label = self.team_label_id(&raw, EgregoreLabel::Duplicate.spec())?;
+        let spec = EgregoreLabel::Duplicate.spec_with(&self.labels);
+        let label = self.team_label_id(&raw, &spec)?;
         self.create_comment(&raw, comment)?;
         let mut input = serde_json::Map::new();
         input.insert("stateId".to_owned(), completed.into());

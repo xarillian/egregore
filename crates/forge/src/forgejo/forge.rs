@@ -396,7 +396,7 @@ impl CodeForge for ForgejoAdapter {
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
         let id =
-            self.label_ids(&[spec.name])?.into_iter().next().ok_or_else(|| {
+            self.label_ids(&[spec.name.as_str()])?.into_iter().next().ok_or_else(|| {
                 Error::Tracker(format!("Forgejo repository {} has no label `{}`", self.repo, spec.name))
             })?;
         let path = format!("{}/labels/{id}", self.encoded_repo());

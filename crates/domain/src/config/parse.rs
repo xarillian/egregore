@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
+use crate::labels::LabelNames;
 use crate::migration::{ConfigFile, reject_removed};
 use crate::pickup::{PickupFilter, RawPickupConfig};
 use crate::ports::RepoId;
@@ -46,6 +47,8 @@ struct RawProjectConfig {
     worktree: Option<RawWorktreeConfig>,
     /// The triage workflow and what a failed issue verdict does.
     triage: Option<RawTriageConfig>,
+    /// The names the project gives the priority and duplicate labels.
+    labels: Option<RawLabelNames>,
     /// Where `egregore snag` files issues met in this repository.
     snags: Option<RawSnagsConfig>,
     /// The spec stage that runs before an implementing agent starts.
@@ -69,6 +72,21 @@ struct RawForgeConfig {
     kind: Option<ForgeKind>,
     /// GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`.
     host: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawLabelNames {
+    /// Label marking an issue the default branch already solves. Defaults to `duplicate`.
+    duplicate: Option<String>,
+    /// Label for the urgent priority. Defaults to `p0`.
+    p0: Option<String>,
+    /// Label for the high priority. Defaults to `p1`.
+    p1: Option<String>,
+    /// Label for the medium priority. Defaults to `p2`.
+    p2: Option<String>,
+    /// Label for the low priority. Defaults to `p3`.
+    p3: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -290,6 +308,7 @@ impl ProjectConfig {
 
         let forge = parse_forge(raw.forge)?;
         let tracker = parse_tracker(raw.tracker)?;
+        let labels = parse_labels(raw.labels)?;
         if (matches!(forge.kind, ForgeKind::Forgejo) || matches!(tracker.kind, TrackerKind::Forgejo))
             && forge.host.is_none()
             && tracker.host.is_none()
@@ -319,7 +338,7 @@ impl ProjectConfig {
                 FinishedIssues::Blocking
             },
         };
-        let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind)).transpose()?;
+        let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind, &labels)).transpose()?;
 
         Ok(Self {
             default_branch,
@@ -338,6 +357,7 @@ impl ProjectConfig {
             ci,
             graph,
             agents: raw.agents,
+            labels,
             pickup,
         })
     }
@@ -399,6 +419,37 @@ fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
         None => None,
     };
     Ok(ForgeConfig { kind: f.kind.unwrap_or(ForgeKind::GitHub), host })
+}
+
+fn parse_labels(raw: Option<RawLabelNames>) -> Result<LabelNames> {
+    let Some(raw) = raw else {
+        return Ok(LabelNames::default());
+    };
+    let duplicate = trimmed_label(raw.duplicate, "labels.duplicate")?.unwrap_or_else(|| "duplicate".to_owned());
+    let mut priorities = [
+        trimmed_label(raw.p0, "labels.p0")?.unwrap_or_else(|| "p0".to_owned()),
+        trimmed_label(raw.p1, "labels.p1")?.unwrap_or_else(|| "p1".to_owned()),
+        trimmed_label(raw.p2, "labels.p2")?.unwrap_or_else(|| "p2".to_owned()),
+        trimmed_label(raw.p3, "labels.p3")?.unwrap_or_else(|| "p3".to_owned()),
+    ];
+    let mut seen = vec![duplicate.clone()];
+    for name in &priorities {
+        if seen.contains(name) {
+            return Err(Error::Config(format!("labels must name five different labels; `{name}` is named twice")));
+        }
+        seen.push(name.clone());
+    }
+    // A default name that the project reassigned must not linger in the set.
+    priorities = priorities.map(|name| name.trim().to_owned());
+    Ok(LabelNames::new(duplicate, priorities))
+}
+
+fn trimmed_label(value: Option<String>, key: &str) -> Result<Option<String>> {
+    match value {
+        Some(value) if value.trim().is_empty() => Err(Error::Config(format!("{key} must not be empty"))),
+        Some(value) => Ok(Some(value.trim().to_owned())),
+        None => Ok(None),
+    }
 }
 
 fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {

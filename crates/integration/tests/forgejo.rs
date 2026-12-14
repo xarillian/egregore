@@ -7,6 +7,7 @@ use std::sync::Arc;
 use egregore_domain::config::MergeMethod;
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::Stage;
+use egregore_domain::labels::{LabelNames, Priority};
 use egregore_domain::ports::{CodeForge, HeadGuarded, IssueId, IssueTracker, RepoId};
 use egregore_forge::forgejo::{ForgejoAdapter, StagedForgejoTracker};
 use egregore_ledger::SqliteStageStore;
@@ -69,7 +70,12 @@ fn sync_creates_only_priority_and_duplicate_labels_on_forgejo() {
         ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token");
 
     // Execute
-    let report = egregore_engine::sync::sync_labels(&adapter, TrackerKind::Forgejo).expect("sync labels");
+    let report = egregore_engine::sync::sync_labels(
+        &adapter,
+        TrackerKind::Forgejo,
+        &egregore_domain::labels::LabelNames::default(),
+    )
+    .expect("sync labels");
 
     // Assert
     assert_eq!(report.created_labels, ["duplicate", "p0", "p1", "p2", "p3"]);
@@ -95,4 +101,71 @@ fn a_merge_names_the_head_it_expected_and_reads_a_moved_head_as_moved() {
     let body: serde_json::Value = serde_json::from_str(&request.body).expect("merge payload");
     assert_eq!(body["head_commit_id"], serde_json::json!("abc123"));
     assert_eq!(body["Do"], serde_json::json!("squash"));
+}
+
+#[test]
+fn an_issue_reads_a_priority_label_the_project_renamed() {
+    // Setup
+    let labelled = ISSUE.replace(r#""labels":[]"#, r#""labels":[{"id":3,"name":"urgent"}]"#);
+    let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/user") => (200, r#"{"login":"servitor"}"#.to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues?state=open&type=issues&limit=50&page=1") => {
+            (200, format!("[{labelled}]"))
+        }
+        ("GET", "/api/v1/repos/acme/app/issues/7/comments?limit=50&page=1") => (200, "[]".to_owned()),
+        ("GET", "/api/v1/repos/acme/app/issues/7/dependencies?limit=50") => (200, "[]".to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let names = LabelNames::new(
+        "already-solved".to_owned(),
+        ["urgent".to_owned(), "high".to_owned(), "normal".to_owned(), "low".to_owned()],
+    );
+    let adapter =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
+            .with_labels(names);
+    let tracker =
+        StagedForgejoTracker::new(adapter, Arc::new(SqliteStageStore::open_in_memory().expect("stage store")));
+
+    // Execute
+    let queued = tracker.list_open_issues().expect("queued issues");
+
+    // Assert
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].priority, Priority::P0);
+}
+
+#[test]
+fn closing_as_solved_applies_the_duplicate_label_the_project_renamed() {
+    // Setup
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/v1/repos/acme/app/labels?limit=50&page=1") => {
+            (200, r#"[{"id":9,"name":"already-solved"}]"#.to_owned())
+        }
+        ("POST", "/api/v1/repos/acme/app/issues/7/comments") => {
+            (201, r#"{"id":1,"body":"","created_at":"2026-12-13T00:00:00Z"}"#.to_owned())
+        }
+        ("POST", "/api/v1/repos/acme/app/issues/7/labels") => (200, "[]".to_owned()),
+        ("PATCH", "/api/v1/repos/acme/app/issues/7") => (200, ISSUE.to_owned()),
+        _ => (404, "{}".to_owned()),
+    })
+    .expect("mock forgejo");
+    let names = LabelNames::new(
+        "already-solved".to_owned(),
+        ["p0".to_owned(), "p1".to_owned(), "p2".to_owned(), "p3".to_owned()],
+    );
+    let adapter =
+        ForgejoAdapter::new(RepoId::parse("acme/app").expect("repo"), format!("{}/api/v1", server.base_url), "token")
+            .with_labels(names);
+    let tracker =
+        StagedForgejoTracker::new(adapter, Arc::new(SqliteStageStore::open_in_memory().expect("stage store")));
+
+    // Execute
+    tracker.close_as_solved(&IssueId::Forgejo(7), "Already solved.").expect("close");
+
+    // Assert
+    let labelled =
+        server.requests().into_iter().find(|req| req.path.ends_with("/issues/7/labels")).expect("label request");
+    let body: serde_json::Value = serde_json::from_str(&labelled.body).expect("label payload");
+    assert_eq!(body["labels"], serde_json::json!([9]));
 }

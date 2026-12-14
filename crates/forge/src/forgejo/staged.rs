@@ -7,7 +7,7 @@ use std::sync::Arc;
 use egregore_domain::config::{TrackerKind, TriageOnFail};
 use egregore_domain::daemon::{QueuedIssue, Stage};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::labels::{EgregoreLabel, Priority};
+use egregore_domain::labels::LabelNames;
 use egregore_domain::pickup::{AssigneeTerm, PickupFilter};
 use egregore_domain::ports::{
     ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RelatedIssue,
@@ -89,12 +89,12 @@ impl IssueTracker for StagedForgejoTracker {
             let stage = self.stage_of(&stages, issue.number);
             let claimed = matches!(stage, Stage::InProgress | Stage::InReview);
             let admitted = TrackerKind::Forgejo.pickup_stages().contains(&stage)
-                && admits(&issue, &self.inner.pickup, &daemon, &self.inner.maintainer);
+                && admits(&issue, &self.inner.pickup, &daemon, &self.inner.maintainer, &self.inner.labels);
             if !claimed && !admitted {
                 continue;
             }
             let open_blockers = self.inner.blocked_by(issue.number)?;
-            queued.push(queued_issue(&self.inner.repo, issue, stage, open_blockers));
+            queued.push(queued_issue(&self.inner.repo, issue, stage, open_blockers, &self.inner.labels));
         }
         Ok(queued)
     }
@@ -166,7 +166,7 @@ impl IssueTracker for StagedForgejoTracker {
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
         let number = ForgejoAdapter::require_number(id)?;
         self.inner.post_comment(number, comment)?;
-        self.inner.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
+        self.inner.add_labels(number, &[self.inner.labels.duplicate()])?;
         self.inner.set_state(number, "closed")?;
         self.stages.clear_stage(&self.inner.repo, id)
     }
@@ -246,7 +246,7 @@ impl IssueTracker for StagedForgejoTracker {
 impl StagedForgejoTracker {
     fn label_names_for(&self, draft: &IssueDraft) -> Vec<String> {
         let mut labels = draft.labels.clone();
-        if let Some(priority) = draft.priority.name() {
+        if let Some(priority) = self.inner.labels.priority(draft.priority) {
             labels.push(priority.to_owned());
         }
         labels
@@ -262,6 +262,7 @@ fn queued_issue(
     issue: ForgejoIssue,
     stage: Stage,
     open_blockers: Vec<String>,
+    names: &LabelNames,
 ) -> QueuedIssue {
     let labels = issue.label_names();
     QueuedIssue {
@@ -269,7 +270,7 @@ fn queued_issue(
         issue_id: IssueId::Forgejo(issue.number),
         stage,
         title: issue.title,
-        priority: Priority::from_labels(labels.iter().map(String::as_str)),
+        priority: names.from_labels(labels.iter().map(String::as_str)),
         issue_type: None,
         labels,
         created_at: issue.created_at,
@@ -282,7 +283,7 @@ fn queued_issue(
 }
 
 /// Returns whether `issue` passes the pickup filter, which Forgejo's issue list cannot express on its own.
-fn admits(issue: &ForgejoIssue, filter: &PickupFilter, daemon: &str, maintainer: &str) -> bool {
+fn admits(issue: &ForgejoIssue, filter: &PickupFilter, daemon: &str, maintainer: &str, names: &LabelNames) -> bool {
     let labels = issue.label_names();
     if filter.labels().iter().any(|label| !labels.contains(label)) {
         return false;
@@ -291,7 +292,7 @@ fn admits(issue: &ForgejoIssue, filter: &PickupFilter, daemon: &str, maintainer:
         return false;
     }
     if !filter.priorities().is_empty() {
-        let priority = Priority::from_labels(labels.iter().map(String::as_str));
+        let priority = names.from_labels(labels.iter().map(String::as_str));
         if !filter.priorities().contains(&priority) {
             return false;
         }

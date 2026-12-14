@@ -421,7 +421,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
-        let encoded = crate::http::encode_path_segment(spec.name);
+        let encoded = crate::http::encode_path_segment(&spec.name);
         let path = format!("/repos/{}/{}/labels/{encoded}", self.repo.owner, self.repo.name);
         let payload = serde_json::json!({
             "new_name": spec.name,
