@@ -44,7 +44,7 @@ impl Scratch {
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .envs(vars.iter().copied());
-        support::run(&mut command)
+        command.output()
     }
 
     fn diagnose(&self, gh: &str, vars: &[(&str, &str)]) -> io::Result<Output> {

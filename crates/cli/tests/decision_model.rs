@@ -50,7 +50,7 @@ impl ScratchDir {
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .env_remove("TYPESAFE_API_KEY");
-        support::run(&mut command)
+        command.output()
     }
 }
 

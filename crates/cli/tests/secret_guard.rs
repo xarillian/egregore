@@ -52,7 +52,7 @@ impl Scratch {
             .current_dir(&self.path)
             .args(args)
             .env("PATH", format!("{}:/usr/bin:/bin", self.path.join("bin").display()));
-        support::run(&mut command)
+        command.output()
     }
 
     fn hook(&self, harness: &str, payload: &str) -> io::Result<Output> {
