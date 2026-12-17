@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
-use egregore_domain::error::Result;
+use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     AgentLaunchSpec, ClassifierBackend, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
@@ -848,12 +848,23 @@ fn sleep_inhibitor_tracks_active_runs_and_releases_child_process() {
 
 struct MockWaitLauncher {
     sequence: Vec<Vec<TerminalInfo>>,
+    /// Zero-based call to `list_terminals` that fails with EAGAIN instead of reading the sequence.
+    fail_on_call: Option<usize>,
     calls: AtomicUsize,
+}
+
+impl MockWaitLauncher {
+    fn new(sequence: Vec<Vec<TerminalInfo>>) -> Self {
+        Self { sequence, fail_on_call: None, calls: AtomicUsize::new(0) }
+    }
 }
 
 impl HarnessLauncher for MockWaitLauncher {
     fn list_terminals(&self) -> Result<Vec<TerminalInfo>> {
         let idx = self.calls.fetch_add(1, Ordering::Relaxed);
+        if self.fail_on_call == Some(idx) {
+            return Err(Error::Io(std::io::Error::from_raw_os_error(11)));
+        }
         Ok(self.sequence.get(idx).or_else(|| self.sequence.last()).cloned().unwrap_or_default())
     }
 
@@ -892,29 +903,34 @@ fn active_terminal() -> TerminalInfo {
 }
 
 #[test]
-fn wait_for_next_pass_wakes_on_slot_freed_cooldown_expiry_and_idle_interval() {
-    let daemon_cfg = DaemonConfig::parse(
-        r#"
-[harnesses.claude]
-daytime_slots = 1
-nighttime_slots = 2
-"#,
-    )
-    .expect("cfg with default poll_interval_secs and optional model/effort");
-    assert_eq!(daemon_cfg.poll_interval_secs, 300);
-    assert!(DaemonConfig::parse("poll_interval_secs = 0").is_err());
+fn daemon_config_defaults_poll_interval_and_rejects_zero() {
+    // Setup
+    let defaults = "";
 
+    // Execute
+    let parsed = DaemonConfig::parse(defaults).expect("cfg");
+    let zero = DaemonConfig::parse("poll_interval_secs = 0");
+
+    // Assert
+    assert_eq!(parsed.poll_interval_secs, 300);
+    assert!(zero.is_err());
+}
+
+#[test]
+fn wait_for_next_pass_wakes_on_slot_freed_and_releases_inhibitor() {
+    // Setup
+    let daemon_cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 2\n").expect("cfg");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
-
-    // 1. Active run finishes on second poll step -> wakes early via SlotFreed and releases inhibitor.
-    let slot_launcher =
-        MockWaitLauncher { sequence: vec![vec![active_terminal()], Vec::new()], calls: AtomicUsize::new(0) };
+    let launcher = MockWaitLauncher::new(vec![vec![active_terminal()], Vec::new()]);
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     inhibitor.acquire("active").expect("acquire");
     let mut sleeps = Vec::new();
+    let mut failures: Vec<&str> = Vec::new();
+
+    // Execute
     let wake = wait_for_next_pass(
         &daemon_cfg,
-        &slot_launcher,
+        &launcher,
         &ledger,
         &mut inhibitor,
         WaitOptions {
@@ -923,21 +939,33 @@ nighttime_slots = 2
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || 1_000,
             sleep_fn: |d| sleeps.push(d),
+            on_step_failure: |call, _err: &Error| failures.push(call),
         },
-    )
-    .expect("slot freed wake");
+    );
+
+    // Assert
     assert_eq!(wake, WakeReason::SlotFreed);
     assert_eq!(sleeps, vec![Duration::from_secs(30), Duration::from_secs(30)]);
     assert!(!inhibitor.is_active());
+    assert!(failures.is_empty(), "{failures:?}");
+}
 
-    // 2. Active cooldown expires at t=1_050 -> wakes early via CooldownExpired.
+#[test]
+fn wait_for_next_pass_wakes_on_cooldown_expiry() {
+    // Setup
+    let daemon_cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 2\n").expect("cfg");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
     ledger.set_harness_cooldown("claude", 1_045, "429").expect("set cooldown");
-    let empty_launcher = MockWaitLauncher { sequence: vec![Vec::new()], calls: AtomicUsize::new(0) };
+    let launcher = MockWaitLauncher::new(vec![Vec::new()]);
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
     let now_secs = AtomicU64::new(1_000);
-    let mut cooldown_sleeps = Vec::new();
+    let mut sleeps = Vec::new();
+    let mut failures: Vec<&str> = Vec::new();
+
+    // Execute
     let wake = wait_for_next_pass(
         &daemon_cfg,
-        &empty_launcher,
+        &launcher,
         &ledger,
         &mut inhibitor,
         WaitOptions {
@@ -946,20 +974,33 @@ nighttime_slots = 2
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || now_secs.load(Ordering::Relaxed),
             sleep_fn: |d: Duration| {
-                cooldown_sleeps.push(d);
+                sleeps.push(d);
                 now_secs.fetch_add(d.as_secs(), Ordering::Relaxed);
             },
+            on_step_failure: |call, _err: &Error| failures.push(call),
         },
-    )
-    .expect("cooldown wake");
-    assert_eq!(wake, WakeReason::CooldownExpired);
-    assert_eq!(cooldown_sleeps, vec![Duration::from_secs(30), Duration::from_secs(30)]);
+    );
 
-    // 3. Idle with no cooldowns -> sleeps full interval once and wakes with IntervalElapsed.
-    let mut idle_sleeps = Vec::new();
+    // Assert
+    assert_eq!(wake, WakeReason::CooldownExpired);
+    assert_eq!(sleeps, vec![Duration::from_secs(30), Duration::from_secs(30)]);
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn wait_for_next_pass_sleeps_full_interval_when_idle() {
+    // Setup
+    let daemon_cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 2\n").expect("cfg");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let launcher = MockWaitLauncher::new(vec![Vec::new()]);
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
+    let mut sleeps = Vec::new();
+    let mut failures: Vec<&str> = Vec::new();
+
+    // Execute
     let wake = wait_for_next_pass(
         &daemon_cfg,
-        &empty_launcher,
+        &launcher,
         &ledger,
         &mut inhibitor,
         WaitOptions {
@@ -967,10 +1008,49 @@ nighttime_slots = 2
             interval: Duration::from_secs(300),
             poll_step: Duration::from_secs(30),
             now_epoch_secs: || 2_000,
-            sleep_fn: |d| idle_sleeps.push(d),
+            sleep_fn: |d| sleeps.push(d),
+            on_step_failure: |call, _err: &Error| failures.push(call),
         },
-    )
-    .expect("idle wake");
+    );
+
+    // Assert
     assert_eq!(wake, WakeReason::IntervalElapsed);
-    assert_eq!(idle_sleeps, vec![Duration::from_secs(300)]);
+    assert_eq!(sleeps, vec![Duration::from_secs(300)]);
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn wait_for_next_pass_goes_on_after_a_failed_step_and_wakes_on_slot_freed() {
+    // Setup
+    let daemon_cfg = DaemonConfig::parse("").expect("cfg");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let launcher = MockWaitLauncher { fail_on_call: Some(0), ..MockWaitLauncher::new(vec![Vec::new()]) };
+    let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
+    inhibitor.acquire("active").expect("acquire");
+    let mut sleeps = Vec::new();
+    let mut failures: Vec<(&str, String)> = Vec::new();
+
+    // Execute
+    let wake = wait_for_next_pass(
+        &daemon_cfg,
+        &launcher,
+        &ledger,
+        &mut inhibitor,
+        WaitOptions {
+            initial_active_runs: 1,
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || 1_000,
+            sleep_fn: |d| sleeps.push(d),
+            on_step_failure: |call, err: &Error| failures.push((call, err.to_string())),
+        },
+    );
+
+    // Assert
+    assert_eq!(wake, WakeReason::SlotFreed);
+    assert_eq!(sleeps, vec![Duration::from_secs(30), Duration::from_secs(30)]);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].0, "wait for next pass: list terminals");
+    assert!(failures[0].1.contains("os error 11"), "{failures:?}");
+    assert!(!inhibitor.is_active());
 }

@@ -335,11 +335,21 @@ fn claude_writes_each_mcp_server_in_its_own_shape() {
 
 #[test]
 fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
+    // Setup
     let fixture = Fixture::new();
 
+    // Execute
     let (launch, dir) = fixture.build(&fixture.restricted(), Harness::Antigravity);
 
-    assert_eq!(launch.prefix, ["env".to_owned(), format!("ANTIGRAVITY_CONFIG_REL_DIR={}", dir.display())]);
+    // Assert
+    assert_eq!(
+        launch.prefix,
+        [
+            "env".to_owned(),
+            format!("ANTIGRAVITY_CONFIG_REL_DIR={}", dir.display()),
+            "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000".to_owned(),
+        ]
+    );
     assert_eq!(names_in(&dir.join("config/skills")), expected_skills(Role::Spec, &["prompting-models"]));
     let instructions = fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md");
     assert!(instructions.contains("ZEBRAQUILL"), "{instructions}");
