@@ -1,7 +1,7 @@
 //! Configuration, model fallback chain, and terminal identification for the demiurge agent.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::daemon::effect::EffectKey;
 use crate::error::{Error, Result};
@@ -47,11 +47,42 @@ pub struct DemiurgeConfig {
     /// Minutes between the daemon's watch prompts to the demiurge.
     #[serde(default = "default_watch_minutes")]
     pub watch_minutes: u64,
+    /// Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the demiurge.
+    #[serde(default)]
+    pub show: ShownPane,
+    /// Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.
+    #[serde(default)]
+    pub interface_mode: InterfaceMode,
+}
+
+/// The pane bare `egregore` shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShownPane {
+    #[default]
+    Daemon,
+    Demiurge,
+}
+
+/// How the daemon's interface picks day or night.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InterfaceMode {
+    /// Day on a light terminal background, night on a dark one, and day when the terminal does not say.
+    #[default]
+    Auto,
+    Day,
+    Night,
 }
 
 impl Default for DemiurgeConfig {
     fn default() -> Self {
-        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES }
+        Self {
+            effort: String::new(),
+            watch_minutes: DEFAULT_WATCH_MINUTES,
+            show: ShownPane::Daemon,
+            interface_mode: InterfaceMode::Auto,
+        }
     }
 }
 
