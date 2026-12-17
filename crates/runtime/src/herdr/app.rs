@@ -81,6 +81,12 @@ impl HerdrApp {
         self.run(&["do", "pane.focus", &args.to_string()]).map(drop).map_err(Error::Config)
     }
 
+    /// Gives terminal `address`, which runs without a pane, a pane `place` ("right" or "down") of the focused pane.
+    pub(super) fn keep_terminal(&self, address: &str, place: &str) -> Result<()> {
+        let args = serde_json::json!({ "terminal": address, "place": place });
+        self.run(&["do", "terminal.keep", &args.to_string()]).map(drop).map_err(Error::Config)
+    }
+
     /// Trades the places of `pane` and `target`.
     pub(super) fn swap_panes(&self, pane: &str, target: &str) -> Result<()> {
         let args = serde_json::json!({ "pane": pane, "target": target });

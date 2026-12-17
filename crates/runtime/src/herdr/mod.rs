@@ -27,7 +27,7 @@ mod app;
 mod child;
 mod mods;
 
-pub use child::ChildSpec;
+pub use child::{ChildPlace, ChildSpec};
 pub use egregore_harnesses::identity::{AgentIdentityConfig, ServitorLaunch, default_gh_config_dir};
 pub use mods::{FontInstall, GRAPH_MOD_NAME, MOD_NAME, app_home, font_dir, install_fonts, install_mods};
 
