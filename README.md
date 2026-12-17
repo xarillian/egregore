@@ -14,7 +14,7 @@ See [the specification vault](docs/egregore-spec/egregore.md) for the full spec 
 
 ## Pipeline
 
-1. **Workspace launch.** Running bare `egregore` launches the Herdr workspace, ensures the `egregore-demiurge` terminal is running, starts a standby child `egregore` terminal (`egregore daemon run --paused`) with no polling or agent launches, restores decision panes, and attaches to the demiurge.
+1. **Workspace launch.** Running bare `egregore` launches the Herdr workspace, ensures the `egregore-demiurge` terminal is running, starts a paused child `egregore` terminal (`egregore daemon run --paused --interface`) with no polling or agent launches, shows the daemon's interface in a pane right of the demiurge, and attaches to the demiurge. The maintainer answers decisions, approvals, and spec reviews in that interface.
 2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby after any in-flight pass.
 3. **Issue triage.** On GitHub, an issue's status is its stage. While polling, the daemon triages open issues in `Todo` (`egregore triage issue`) when a slot is free, and claims each passing issue by moving it to `In progress`. Failing issues receive `egregore:under-specified`, a comment listing what is missing, and move to `Backlog`. GitLab uses stage labels, and Linear uses workflow states.
 4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `egregore:duplicate` and a comment showing where each criterion is met.
@@ -50,7 +50,7 @@ Run `egregore <command> --help` for flags.
 
 | Command | Purpose |
 |---|---|
-| `egregore` | Launch the Herdr workspace (demiurge, standby daemon, decision panes). |
+| `egregore` | Launch the Herdr workspace (the demiurge, and beside it the paused daemon's interface). |
 | `egregore daemon run` | Start polling and dispatching work, or resume a standby daemon in Herdr (`--once` for a single pass). |
 | `egregore daemon pause` | Pause a running daemon so it stops polling after any in-flight pass. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |

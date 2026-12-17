@@ -1,0 +1,68 @@
+---
+summary: The full-screen interface the daemon draws beside the demiurge, where the maintainer answers decisions, approvals, and spec reviews.
+tags: [egregore/daemon]
+---
+# Daemon interface
+
+Bare `egregore` starts the daemon as `egregore daemon run --paused --interface`, a child terminal of the demiurge. Herdr shows it in a pane to the right of the demiurge's pane, in the demiurge's tab. The daemon draws its startup, its log, and what waits on the maintainer in that pane, and the maintainer answers there. The interface replaces the [[Decision panes]], which bare `egregore` no longer opens. The `egregore-interface` crate draws it with ratatui.
+
+## Startup
+
+From its first frame, the interface shows the composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
+1. `config` reads the machine config.
+2. `secrets` reads the secrets file. The interface hands the terminal back during this step, so a password manager can ask for its password in the pane, and says what it waits for.
+3. `projects` connects each project and names them.
+4. `socket` opens the credential socket.
+5. `ledger` opens the ledger.
+6. `demiurge` reads `summoning demiurge` while it asks Herdr for the demiurge, and `demiurge summoned` with the demiurge's terminal when it finishes.
+7. `strata` tends the Strata servers.
+8. `daemon` starts the loop, paused.
+
+Each startup warning prints as its own line. Once startup is over, the steps become the first lines of the log, and the status line reads `the demiurge is watching` with the demiurge's terminal.
+
+## Layout
+
+The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar, a Bauhaus Red rule above it, and Bauhaus Blue and Bauhaus Yellow bands below it. The Bauhaus Red rule shows while a decision waits. The Bauhaus Yellow band shows while the daemon polls.
+
+The log sits in a rectangle that stops before the bar. The queue holds three kinds in their own columns, each with its colour and shape:
+- Decisions are Bauhaus Red, marked ■.
+- Approvals are Bauhaus Yellow with Bauhaus Black text, marked ▲.
+- Spec reviews are Bauhaus Blue, marked ●.
+
+Below the queue, counts give the agents working, waiting, and stalled, and name each stalled agent. Every other agent is a count, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
+
+In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 55 columns: 49 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, and the full log drops it too. The interface redraws when the pane is resized.
+
+## Keys
+
+The interface reads these keys:
+
+| Key | Action |
+|---|---|
+| `r`, `p` | Resume or pause polling, as `egregore daemon run` and `egregore daemon pause` do |
+| `d`, `a`, `s` | Open the oldest decision, approval, or spec review |
+| `1` to `9` | Answer the open decision with that option |
+| `t` | Write an answer to the open decision, sent with Enter |
+| `y`, `n` | Approve or refuse the open approval, or approve the open spec |
+| `e` | Open the open spec in `$EDITOR` and submit the saved copy as its revision |
+| `g` | Focus the demiurge's terminal in Herdr |
+| `l` | Show the full log |
+| `Esc` | Close the open item |
+| `q`, `Ctrl+C` | Ask to stop the daemon, confirmed with `y` |
+
+The interface records answers through the same commands the [[Decision panes]] ran: `egregore decision answer <id> -- <text>`, `egregore decision answer <id> --verdict approve|refuse`, and `egregore spec review <issue> --approve` or `--revise <file>` in the project's checkout. It reads what waits every two seconds from `egregore decision list --format json` and `egregore spec pending --format json`, and counts agents from `hc ls`.
+
+## Image and modes
+
+In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition is an image drawn over the cell backgrounds and under the text. Herdr names itself Ghostty but does not answer the query. Every cell carries the ground colour, and the image leaves bare ground transparent, so chips keep their colour and Herdr extends the ground into the pane's padding. Elsewhere, the interface paints the bands in cell backgrounds. Day mode has a Studio White ground with Bauhaus Black ink, and night mode has a Bauhaus Black ground with Studio White ink. `[demiurge] interface_mode` picks `day`, `night`, or `auto`, where `auto` takes night on a dark terminal background and day otherwise. `[demiurge] show = "demiurge"` makes bare `egregore` focus the demiurge's pane in place of the interface's.
+
+## Log
+
+Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. Lines the daemon loop writes to its error stream show as warnings in the log.
+
+## See also
+
+- [[Demiurge]]
+- [[Daemon log and console]]
+- [[Decision panes]]
+- [[Herdr]]

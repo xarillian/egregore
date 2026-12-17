@@ -11,6 +11,7 @@ Read [the specification](docs/egregore-spec/egregore.md), an Obsidian vault with
 - `crates/classify` implements `ClassifierBackend` and `DecisionModel` for Jev, `chorus-decide`, and CLI harness voting.
 - `crates/harnesses` manages agent environment preparation, agent identity and the servitor's `gh` and `glab` wrappers, hook templates, usage-limit parsing, and launch command construction for Claude Code, Antigravity, and Pi.
 - `crates/runtime` implements local system adapters: Herdr (`hc`) terminal launching and decision panes, Strata server integration, git and worktree management, daemon logging, notifications, sleep inhibition, secret scanning, the secrets file and password-manager reads, and the daemon's credential socket.
+- `crates/interface` draws the daemon's full-screen interface with ratatui. It depends on `egregore-domain` only, and reaches the ledger and Herdr through the `Operator` the CLI gives it.
 - `crates/cli` parses arguments and wires concrete adapters.
 - `crates/integration` houses walking-skeleton integration tests.
 
