@@ -463,6 +463,10 @@ fn execute(db_override: Option<&Path>, command: Commands) -> Result<ExitCode> {
                 out,
                 "event_vectors and fact_vectors hold unit-length float32 embeddings of user, assistant and thinking events (in 2,000-character chunks) and of facts."
             )?;
+            writeln!(
+                out,
+                "usage_by_role sums requests and tokens by project, role, harness, and model; session_context gives each session's first and largest context."
+            )?;
             let kinds_str = if stats.kinds.is_empty() {
                 "none yet".to_owned()
             } else {

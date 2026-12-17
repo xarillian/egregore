@@ -1,0 +1,100 @@
+//! Session roles read from the kickoff prompt that opens a transcript.
+
+/// Role of a session the daemon did not launch, or whose first message names no known launch.
+pub const OTHER: &str = "other";
+
+/// Role of the factory demiurge.
+pub const DEMIURGE: &str = "demiurge";
+
+/// Heading that opens the demiurge prompt. Antigravity and Pi receive it inside their first message.
+const DEMIURGE_HEADING: &str = "# Egregore Demiurge";
+
+/// Wrapper Antigravity puts around user input.
+const USER_REQUEST_TAG: &str = "<USER_REQUEST>";
+
+/// First-line prefixes of the daemon's launch prompts (`crates/engine/src/prompts/`) and their roles.
+const KICKOFF_ROLES: [(&str, &str); 5] = [
+    ("# Spec ", "spec"),
+    ("# Implement ", "implement"),
+    ("# Repair Failed CI", "ci-repair"),
+    ("# Resolve Conflicts", "conflict-repair"),
+    ("# Answer comments on", "comment-handover"),
+];
+
+/// Returns the role named by a session's first user message.
+///
+/// The first line selects a launch role. Otherwise a line `# Egregore Demiurge` anywhere in the text
+/// selects `demiurge`, and any other text is `other`.
+#[must_use]
+pub fn role_of(first_user_text: &str) -> &'static str {
+    let text = first_user_text.trim_start();
+    let text = text.strip_prefix(USER_REQUEST_TAG).map_or(text, str::trim_start);
+    let first_line = text.lines().next().unwrap_or("");
+    if let Some((_, role)) = KICKOFF_ROLES.iter().find(|(prefix, _)| first_line.starts_with(prefix)) {
+        return role;
+    }
+    if text.lines().any(|line| line.trim_end() == DEMIURGE_HEADING) {
+        return DEMIURGE;
+    }
+    OTHER
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_of_maps_each_kickoff_heading() {
+        // Setup
+        let prompts = [
+            "# Spec 415 (x/y)\n\nbody",
+            "# Implement #415 (x/y)\n",
+            "# Repair Failed CI on PR #1 (x/y)",
+            "# Resolve Conflicts on PR #2 (x/y)",
+            "# Answer comments on PR #3 (x/y)",
+        ];
+
+        // Execute
+        let roles: Vec<&str> = prompts.iter().map(|p| role_of(p)).collect();
+
+        // Assert
+        assert_eq!(roles, ["spec", "implement", "ci-repair", "conflict-repair", "comment-handover"]);
+    }
+
+    #[test]
+    fn role_of_strips_user_request_wrapper_and_blank_lines() {
+        // Setup
+        let wrapped = "<USER_REQUEST>\n# Spec 415 (x/y)\n</USER_REQUEST>";
+        let padded = "\n\n  # Implement 415 (x/y)";
+
+        // Execute
+        let roles = (role_of(wrapped), role_of(padded));
+
+        // Assert
+        assert_eq!(roles, ("spec", "implement"));
+    }
+
+    #[test]
+    fn role_of_returns_other_for_unknown_text() {
+        // Setup
+        let text = "Check latency\n# Implement later";
+
+        // Execute
+        let role = role_of(text);
+
+        // Assert
+        assert_eq!(role, OTHER);
+    }
+
+    #[test]
+    fn role_of_finds_demiurge_heading_after_other_text() {
+        // Setup
+        let text = "Wait for the maintainer.\n\n# Egregore Demiurge\n\nYou are the factory demiurge.";
+
+        // Execute
+        let role = role_of(text);
+
+        // Assert
+        assert_eq!(role, DEMIURGE);
+    }
+}

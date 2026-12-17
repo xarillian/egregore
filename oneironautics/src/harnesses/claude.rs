@@ -3,7 +3,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{HookSession, NormalizedEvent, TranscriptSource, text_event, text_of_value};
+use super::{
+    HookSession, NormalizedEvent, RequestUsage, TranscriptSource, str_at, text_event, text_of_value, tokens_at,
+};
+
+/// Model name Claude Code gives to messages it writes itself, which are not model requests.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
+/// Agent name Claude Code records for the demiurge, set by `--name` at launch.
+const DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
@@ -177,6 +185,38 @@ fn queued_prompt(record: &serde_json::Value, at: &str) -> Vec<NormalizedEvent> {
     text_event("user", &prompt_text, at)
 }
 
+/// Returns the usage of an `assistant` record, keyed by `message.id`.
+///
+/// Claude Code writes one response on several lines that share a `message.id` and repeat its usage,
+/// so the key lets storage keep one row per response.
+#[must_use]
+pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
+    if str_at(record, "type") != "assistant" {
+        return None;
+    }
+    let msg = record.get("message")?;
+    let usage = msg.get("usage")?;
+    let model = str_at(msg, "model");
+    if model == SYNTHETIC_MODEL {
+        return None;
+    }
+    Some(RequestUsage {
+        key: str_at(msg, "id").to_owned(),
+        at: str_at(record, "timestamp").to_owned(),
+        model: model.to_owned(),
+        input_tokens: tokens_at(usage, "input_tokens"),
+        cache_read_tokens: tokens_at(usage, "cache_read_input_tokens"),
+        cache_write_tokens: tokens_at(usage, "cache_creation_input_tokens"),
+        output_tokens: tokens_at(usage, "output_tokens"),
+    })
+}
+
+/// Checks whether `record` is the `agent-name` record Claude Code writes for the demiurge.
+#[must_use]
+pub fn names_demiurge(record: &serde_json::Value) -> bool {
+    str_at(record, "type") == "agent-name" && str_at(record, "agentName") == DEMIURGE_AGENT_NAME
+}
+
 #[must_use]
 pub fn title(records: &[serde_json::Value]) -> Option<String> {
     for record in records.iter().rev() {
@@ -206,4 +246,77 @@ pub fn session_start_reply(context: &str) -> String {
 #[must_use]
 pub fn quiet_reply(_payload: &serde_json::Value) -> String {
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_maps_claude_cache_fields() {
+        // Setup
+        let record = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-12-17T10:00:00Z",
+            "message": {
+                "id": "msg_1",
+                "model": "claude-opus-5-5",
+                "usage": {
+                    "input_tokens": 3,
+                    "cache_creation_input_tokens": 200,
+                    "cache_read_input_tokens": 30000,
+                    "output_tokens": 45
+                }
+            }
+        });
+
+        // Execute
+        let usage = usage(&record);
+
+        // Assert
+        assert_eq!(
+            usage,
+            Some(RequestUsage {
+                key: "msg_1".to_owned(),
+                at: "2026-12-17T10:00:00Z".to_owned(),
+                model: "claude-opus-5-5".to_owned(),
+                input_tokens: 3,
+                cache_read_tokens: 30000,
+                cache_write_tokens: 200,
+                output_tokens: 45,
+            })
+        );
+    }
+
+    #[test]
+    fn usage_skips_synthetic_and_user_records() {
+        // Setup
+        let synthetic = serde_json::json!({
+            "type": "assistant",
+            "message": {"id": "msg_2", "model": "<synthetic>", "usage": {"input_tokens": 0, "output_tokens": 0}}
+        });
+        let user = serde_json::json!({
+            "type": "user",
+            "message": {"id": "msg_3", "model": "claude-opus-5-5", "usage": {"input_tokens": 9}}
+        });
+
+        // Execute
+        let found = (usage(&synthetic), usage(&user));
+
+        // Assert
+        assert_eq!(found, (None, None));
+    }
+
+    #[test]
+    fn names_demiurge_matches_only_the_demiurge_agent_name() {
+        // Setup
+        let demiurge = serde_json::json!({"type": "agent-name", "agentName": "egregore-demiurge"});
+        let other = serde_json::json!({"type": "agent-name", "agentName": "(#415) Record token usage"});
+
+        // Execute
+        let found = (names_demiurge(&demiurge), names_demiurge(&other));
+
+        // Assert
+        assert_eq!(found, (true, false));
+    }
 }

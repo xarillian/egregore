@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   project TEXT NOT NULL,
   cwd TEXT NOT NULL,
   title TEXT,
+  role TEXT,
   parent_session_id TEXT,
   started_at TEXT,
   ended_at TEXT
@@ -43,6 +44,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
 CREATE TRIGGER IF NOT EXISTS events_fts_insert AFTER INSERT ON events BEGIN
   INSERT INTO events_fts (rowid, content) VALUES (new.id, new.content);
 END;
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  request_key TEXT NOT NULL,
+  at TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  cache_read_tokens INTEGER NOT NULL,
+  cache_write_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  UNIQUE (session_id, request_key)
+);
 CREATE TABLE IF NOT EXISTS watermarks (
   source TEXT PRIMARY KEY,
   offset INTEGER NOT NULL
@@ -112,6 +125,41 @@ CREATE TABLE IF NOT EXISTS pins (
   pinned_at TEXT NOT NULL,
   expires_at TEXT
 );
+";
+
+/// Usage report views, created after column migrations because they read `sessions.role`.
+///
+/// `CREATE VIEW IF NOT EXISTS` leaves an existing view as it is, so a change to a view's SQL also needs
+/// a `DROP VIEW` for databases that already hold the old view. A subagent session counts under its
+/// parent's role, and context is the whole prompt of a request: uncached input, cache reads, and cache writes.
+const VIEWS: &str = r"
+CREATE VIEW IF NOT EXISTS usage_by_role AS
+SELECT s.project AS project,
+       COALESCE(parent.role, s.role, 'other') AS role,
+       s.harness AS harness,
+       r.model AS model,
+       COUNT(*) AS requests,
+       SUM(r.input_tokens) AS input_tokens,
+       SUM(r.cache_read_tokens) AS cache_read_tokens,
+       SUM(r.cache_write_tokens) AS cache_write_tokens,
+       SUM(r.output_tokens) AS output_tokens
+FROM requests r
+JOIN sessions s ON s.id = r.session_id
+LEFT JOIN sessions parent ON parent.id = s.parent_session_id
+GROUP BY s.project, COALESCE(parent.role, s.role, 'other'), s.harness, r.model;
+CREATE VIEW IF NOT EXISTS session_context AS
+SELECT s.id AS session_id,
+       s.project AS project,
+       COALESCE(parent.role, s.role, 'other') AS role,
+       s.harness AS harness,
+       COUNT(*) AS requests,
+       (SELECT f.input_tokens + f.cache_read_tokens + f.cache_write_tokens
+        FROM requests f WHERE f.session_id = s.id ORDER BY f.id LIMIT 1) AS first_context,
+       MAX(r.input_tokens + r.cache_read_tokens + r.cache_write_tokens) AS max_context
+FROM requests r
+JOIN sessions s ON s.id = r.session_id
+LEFT JOIN sessions parent ON parent.id = s.parent_session_id
+GROUP BY s.id;
 ";
 
 /// Stored fact record joined with its cited event IDs.
@@ -188,6 +236,7 @@ pub fn open_log(path: &Path) -> Result<Connection> {
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
     add_missing_columns(&conn)?;
+    conn.execute_batch(VIEWS)?;
     Ok(conn)
 }
 
@@ -195,6 +244,9 @@ fn add_missing_columns(conn: &Connection) -> Result<()> {
     let session_cols = table_columns(conn, "sessions")?;
     if !session_cols.iter().any(|c| c == "title") {
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN title TEXT")?;
+    }
+    if !session_cols.iter().any(|c| c == "role") {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN role TEXT")?;
     }
     let fact_cols = table_columns(conn, "facts")?;
     if !fact_cols.iter().any(|c| c == "superseded_by") {

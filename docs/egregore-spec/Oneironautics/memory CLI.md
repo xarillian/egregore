@@ -15,7 +15,7 @@ tags: [egregore/oneironautics]
 | `read <fact id> --fact` | Prints a fact, its date, its sources, and what it supersedes or replaced |
 | `list [--everywhere] [--since <date>] [--limit n]` | Lists recent sessions with harness, project, event count, title, and the opening prompt |
 | `candidates [--everywhere] [--min n] [--limit n]` | Lists events read often and cited by no fact |
-| `describe` | Prints the schema and counts of events by kind, sessions by project, and facts by project |
+| `describe` | Prints the schema of the tables and views and counts of events by kind, sessions by project, and facts by project |
 
 ## Facts
 
@@ -43,6 +43,20 @@ tags: [egregore/oneironautics]
 | Updates of `facts.superseded_by` | Updates and deletes of anything else |
 
 A statement that writes is masked first. The rules let an agent write a fact, but they cannot edit or delete history. See [[Secret masking]].
+
+### Token usage
+
+The views `usage_by_role` and `session_context` report token usage. See [[Memory data model]]. A project's usage by role, harness, and model:
+
+```sh
+memory query "SELECT * FROM usage_by_role WHERE project = '/home/me/dev/projects/egregore' ORDER BY cache_read_tokens DESC"
+```
+
+The context of each session's first request and its largest context:
+
+```sh
+memory query "SELECT session_id, role, harness, requests, first_context, max_context FROM session_context WHERE project = '/home/me/dev/projects/egregore' ORDER BY max_context DESC"
+```
 
 ## See also
 
