@@ -26,7 +26,7 @@ use egregore_runtime::daemon_log::DaemonLogWriter;
 use egregore_runtime::herdr::HerdrAdapter;
 use egregore_runtime::shutdown::ShutdownSignal;
 
-use crate::credentials::hold_secrets;
+use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::wiring::{now_epoch_secs, open_ledger};
 
 /// How often the feed snapshots what waits on the maintainer.
@@ -101,15 +101,16 @@ impl<'a> Steps<'a> {
         }
     }
 
-    /// Reads the secrets. The interface hands the terminal back meanwhile, since a password manager may ask on it.
+    /// Reads the secrets. The interface hands the terminal back meanwhile when a password manager will ask on it.
     pub(crate) fn read_secrets(&mut self) -> Result<Vec<String>> {
-        match self {
-            Self::Console => hold_secrets(),
-            Self::Interface(ui, _) => ui.suspended(
-                "Reading secrets.env. If a password manager asks for your password, type it here.",
-                hold_secrets,
-            )?,
+        let Self::Interface(ui, _) = self else {
+            return hold_secrets();
+        };
+        let prompts = unlock_prompts()?;
+        if prompts.is_empty() {
+            return hold_secrets();
         }
+        ui.suspended(&prompts.join("\r\n"), hold_secrets)?
     }
 
     /// Returns the interface once startup is over, for the thread that runs it.

@@ -10,7 +10,7 @@ Bare `egregore` runs the paused daemon in the terminal it starts in, and labels 
 
 From its first frame, the interface shows the composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
 1. `config` reads the machine config.
-2. `secrets` reads the secrets file. The interface hands the terminal back during this step, so a password manager can ask for its password in the pane, and prints `Reading secrets.env. If a password manager asks for your password, type it here.`
+2. `secrets` reads the secrets file. When a password manager will ask for a password, the interface hands the terminal back for this step and prints one line for each, such as `Unlock Bitwarden to read FORGEJO_TOKEN.` A Bitwarden reference asks only when `BW_SESSION` is unset.
 3. `projects` connects each project and names them.
 4. `socket` opens the credential socket.
 5. `ledger` opens the ledger.
