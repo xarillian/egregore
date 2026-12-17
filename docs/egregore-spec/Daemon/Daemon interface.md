@@ -29,7 +29,7 @@ The log sits in a rectangle that stops before the bar. The queue holds three kin
 - Approvals are Bauhaus Yellow with Bauhaus Black text, marked ▲.
 - Spec reviews are Bauhaus Blue, marked ●.
 
-Below the queue, counts give the agents working, waiting, and stalled, and name each stalled agent. Every other agent is a count, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
+Below the queue, counts give the agents working, waiting, and stalled, and name each stalled agent. The queued count is the number of issues the last finished pass held back from dispatch, counted from its `IssueWaiting` events. It reads `–` until a pass finishes, so it stays unknown while the daemon is paused. Every other agent is a count, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
 
 In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 55 columns: 49 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, and the full log drops it too. The interface redraws when the pane is resized.
 

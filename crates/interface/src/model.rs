@@ -1,9 +1,10 @@
 //! What the interface knows and shows, and how each action of the maintainer's changes it.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egregore_domain::daemon::world::STAGE_LABEL;
-use egregore_domain::daemon_log::MaintainerAsk;
+use egregore_domain::daemon_log::{DaemonEvent, MaintainerAsk};
 use egregore_domain::ports::{DaemonPollingState, TerminalInfo};
 
 use crate::log::{LogLine, Tone};
@@ -80,6 +81,27 @@ pub enum Update {
     Snapshot(Snapshot),
     /// When the next pass starts, as local RFC 3339, or `None` when none is planned.
     NextPass(Option<String>),
+    /// How many issues the last pass held back from dispatch.
+    Queued(usize),
+}
+
+/// Counts the issues each pass holds back from dispatch, from the daemon's events.
+#[derive(Debug, Default)]
+pub struct QueuedCount(AtomicUsize);
+
+impl QueuedCount {
+    /// Takes in `event` and returns the count once a pass finishes. A pass that fails says nothing, since it may
+    /// have stopped before it weighed every issue.
+    pub fn observe(&self, event: &DaemonEvent<'_>) -> Option<Update> {
+        if let DaemonEvent::PassStarted { .. } = event {
+            self.0.store(0, Ordering::Relaxed);
+        } else if let DaemonEvent::IssueWaiting { .. } = event {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        } else if let DaemonEvent::PassFinished { .. } = event {
+            return Some(Update::Queued(self.0.load(Ordering::Relaxed)));
+        }
+        None
+    }
 }
 
 /// An item that began waiting on the maintainer.
@@ -178,6 +200,8 @@ pub(crate) struct Model {
     pub(crate) agents: Agents,
     pub(crate) polling: DaemonPollingState,
     pub(crate) next_pass: Option<String>,
+    /// Issues the last finished pass held back, or `None` before the first pass.
+    pub(crate) queued: Option<usize>,
     pub(crate) open: Option<Kind>,
     pub(crate) prompt: Prompt,
     pub(crate) notice: Option<String>,
@@ -200,6 +224,7 @@ impl Model {
             agents: Agents::default(),
             polling: DaemonPollingState::Paused,
             next_pass: None,
+            queued: None,
             open: None,
             prompt: Prompt::None,
             notice: None,
@@ -243,6 +268,7 @@ impl Model {
         match update {
             Update::Log(line) => self.push_log(line),
             Update::NextPass(at) => self.next_pass = at,
+            Update::Queued(count) => self.queued = Some(count),
             Update::Snapshot(snapshot) => self.take_snapshot(snapshot),
         }
     }
@@ -409,8 +435,49 @@ mod tests {
     use egregore_domain::daemon_log::MaintainerAsk;
     use egregore_domain::ports::DaemonPollingState;
 
-    use super::{Action, Awaiting, Command, Model, Prompt, Snapshot, Update, Verdict};
+    use super::{Action, Awaiting, Command, Model, Prompt, QueuedCount, Snapshot, Update, Verdict};
     use crate::queue::{Answerable, Item, Kind, Queue};
+    use egregore_domain::daemon::WaitReason;
+    use egregore_domain::daemon_log::{DaemonEvent, PassTally};
+    use egregore_domain::ports::{IssueId, RepoId};
+
+    fn finished() -> DaemonEvent<'static> {
+        let tally = PassTally { launched: 0, repaired: 0, cleaned: 0, paused: 0, rate_limited: 0, active: 0 };
+        DaemonEvent::PassFinished { tally, took_secs: 1, next_pass_at: None, outlook: &[] }
+    }
+
+    #[test]
+    fn each_finished_pass_reports_the_issues_it_held_back_and_the_next_pass_counts_afresh() {
+        // Setup
+        let repo = RepoId::parse("acme/green").expect("repo");
+        let (four, five) = (IssueId::GitHub(4), IssueId::GitHub(5));
+        let reason = WaitReason::OpenBlockers(vec!["#3".to_owned()]);
+        let waiting = |issue_id| DaemonEvent::IssueWaiting { repo: &repo, issue_id, title: "t", reason: &reason };
+        let started = DaemonEvent::PassStarted { projects: std::slice::from_ref(&repo) };
+        let count = QueuedCount::default();
+
+        // Execute
+        let first: Vec<_> =
+            [&started, &waiting(&four), &waiting(&five), &finished()].map(|event| count.observe(event)).into();
+        let second: Vec<_> = [&started, &finished()].map(|event| count.observe(event)).into();
+
+        // Assert
+        assert_eq!(first, [None, None, None, Some(Update::Queued(2))]);
+        assert_eq!(second, [None, Some(Update::Queued(0))]);
+    }
+
+    #[test]
+    fn the_queued_count_is_unknown_until_a_pass_reports_it() {
+        // Setup
+        let mut model = Model::new();
+        let before = model.queued;
+
+        // Execute
+        model.update(Update::Queued(3));
+
+        // Assert
+        assert_eq!((before, model.queued), (None, Some(3)));
+    }
 
     fn item(kind: Kind, answer: Answerable, options: &[&str]) -> Item {
         Item {

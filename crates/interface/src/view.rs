@@ -373,13 +373,15 @@ impl Canvas<'_> {
             return;
         }
         let mut at = x;
+        let queued = model.queued.map_or_else(|| "–".to_owned(), |count| count.to_string());
         for (count, label) in [
-            (model.agents.working, "working"),
-            (model.agents.waiting, "waiting"),
-            (model.agents.stalled.len(), "stalled"),
+            (model.agents.working.to_string(), "working"),
+            (model.agents.waiting.to_string(), "waiting"),
+            (model.agents.stalled.len().to_string(), "stalled"),
+            (queued, "queued"),
         ] {
             let bold = self.bold();
-            at = self.put(at, y, &count.to_string(), bold, width);
+            at = self.put(at, y, &count, bold, width);
             at = self.put(at + 1, y, label, Self::quiet(), width) + 2;
         }
         let mut row = y + 1;
@@ -863,5 +865,19 @@ mod tests {
 
         // Assert
         assert_eq!(shown, (Shown::Yes, Shown::No, Shown::No));
+    }
+    #[test]
+    fn the_counts_line_ends_with_the_queued_count_once_a_pass_reports_it() {
+        // Setup
+        let mut model = running_model(1);
+        let before = text(&render(&model, Images::Kitty, 143, 76));
+
+        // Execute
+        model.update(Update::Queued(4));
+        let after = text(&render(&model, Images::Kitty, 143, 76));
+
+        // Assert
+        assert!(before.contains("stalled  – queued"), "{before}");
+        assert!(after.contains("stalled  4 queued"), "{after}");
     }
 }

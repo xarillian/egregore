@@ -19,7 +19,8 @@ use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{DaemonLog, HarnessLauncher as _, LedgerStore as _, PaneManager as _};
 use egregore_interface::{
-    Agents, Awaiting, Command, Interface, LogLine, ModeChoice, Operator, Queue, Settings, Snapshot, Update, Verdict,
+    Agents, Awaiting, Command, Interface, LogLine, ModeChoice, Operator, Queue, QueuedCount, Settings, Snapshot,
+    Update, Verdict,
 };
 use egregore_ledger::SqliteLedger;
 use egregore_runtime::daemon_log::DaemonLogWriter;
@@ -193,6 +194,7 @@ impl Write for LoopErrors {
 pub(crate) struct InterfaceLog {
     file: DaemonLogWriter<io::Sink>,
     lines: Sender<Update>,
+    queued: QueuedCount,
 }
 
 impl InterfaceLog {
@@ -202,7 +204,7 @@ impl InterfaceLog {
     ///
     /// Returns an I/O error when the log's directory cannot be created.
     pub(crate) fn new(path: PathBuf, lines: Sender<Update>) -> Result<Self> {
-        Ok(Self { file: DaemonLogWriter::new(io::sink(), path)?, lines })
+        Ok(Self { file: DaemonLogWriter::new(io::sink(), path)?, lines, queued: QueuedCount::default() })
     }
 
     /// Writes `event` to `daemon.log` alone, for a line the interface already shows another way.
@@ -224,6 +226,9 @@ impl DaemonLog for InterfaceLog {
         self.send(Update::Log(LogLine::of_event(event, &sentences, &time)));
         if let DaemonEvent::PassFinished { next_pass_at, .. } | DaemonEvent::PassFailed { next_pass_at, .. } = event {
             self.send(Update::NextPass(next_pass_at.map(|secs| self.file.local_time(secs))));
+        }
+        if let Some(queued) = self.queued.observe(event) {
+            self.send(queued);
         }
         Ok(())
     }

@@ -20,6 +20,6 @@ mod session;
 mod view;
 
 pub use log::{LogLine, Tone};
-pub use model::{Agents, Awaiting, Command, Snapshot, Update, Verdict};
+pub use model::{Agents, Awaiting, Command, QueuedCount, Snapshot, Update, Verdict};
 pub use queue::{Kind, Queue};
 pub use session::{Interface, ModeChoice, Operator, Settings};
