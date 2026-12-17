@@ -4,8 +4,6 @@
 mod drawing;
 mod geometry;
 mod layout;
-mod page;
-mod palette;
 
 #[cfg(test)]
 mod tests;
@@ -14,7 +12,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use drawing::render_drawing;
-pub use page::render_html;
 
 use crate::ports::{Membership, Progress, RelatedIssue};
 
