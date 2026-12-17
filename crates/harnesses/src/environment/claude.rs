@@ -10,8 +10,10 @@ use serde_json::Value;
 use egregore_domain::error::{Error, Result};
 
 use super::egregore_hooks::EgregoreHooks;
+use super::tools::removed_tools;
 use super::{
-    Contents, LaunchPlan, Machine, Word, merge_into, read_json_object, write_file, write_json, write_owner_only_json,
+    Contents, Harness, LaunchPlan, Machine, Word, merge_into, read_json_object, write_file, write_json,
+    write_owner_only_json,
 };
 
 /// User settings keys that put plugins into context. Hooks stay: they are baseline.
@@ -39,21 +41,24 @@ pub(super) fn write(
     write_json(&staging.join("settings.json"), &Value::Object(settings))?;
     write_owner_only_json(&staging.join("mcp.json"), &contents.mcp_config(&machine.claude_json, "url", Some("http"))?)?;
 
-    Ok(LaunchPlan {
-        prefix: Vec::new(),
-        flags: vec![
-            Word::plain("--setting-sources"),
-            Word::plain(""),
-            Word::plain("--settings"),
-            Word::entry("settings.json"),
-            Word::plain("--plugin-dir"),
-            Word::entry("plugin"),
-            Word::plain("--mcp-config"),
-            Word::entry("mcp.json"),
-            Word::plain("--append-system-prompt-file"),
-            Word::entry("context.md"),
-        ],
-    })
+    let mut flags = vec![
+        Word::plain("--setting-sources"),
+        Word::plain(""),
+        Word::plain("--settings"),
+        Word::entry("settings.json"),
+        Word::plain("--plugin-dir"),
+        Word::entry("plugin"),
+        Word::plain("--mcp-config"),
+        Word::entry("mcp.json"),
+        Word::plain("--append-system-prompt-file"),
+        Word::entry("context.md"),
+    ];
+    let removed = removed_tools(contents.environment.role, Harness::Claude);
+    if !removed.is_empty() {
+        // One comma-joined word: `--disallowedTools` is variadic, so separate words could take in the next argument.
+        flags.extend([Word::plain("--disallowedTools"), Word::Plain(removed.join(","))]);
+    }
+    Ok(LaunchPlan { prefix: Vec::new(), flags })
 }
 
 /// Denies the tools of each MCP server the role excludes. The MCP config already leaves out the servers in
