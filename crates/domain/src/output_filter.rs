@@ -25,6 +25,16 @@ const PROGRESS_VERBS: [&str; 14] = [
     "Building",
 ];
 
+/// Progress verbs cargo also uses for the rows that report a dependency change.
+const CHANGE_VERBS: [&str; 3] = ["Updating", "Adding", "Locking"];
+
+/// Status words that open a nextest row and so end the captured output of the test before it.
+const NEXTEST_STATUSES: [&str; 11] =
+    ["PASS", "FAIL", "SKIP", "SLOW", "LEAK", "TIMEOUT", "SIGSEGV", "SIGABRT", "SIGBUS", "ABORT", "Summary"];
+
+/// Programs whose output is a file's text, which the filter leaves as it is.
+const FILE_READERS: [&str; 9] = ["cat", "head", "tail", "sed", "bat", "nl", "less", "more", "tac"];
+
 /// Column at which cargo right-aligns its status verbs.
 const STATUS_WIDTH: usize = 12;
 
@@ -73,6 +83,33 @@ pub fn filter_shell_output(text: &str) -> Option<FilteredOutput> {
     let (merged, merged_away) = merge_repeated_diagnostics(lines);
     let filtered = join_lines(&merged);
     (filtered != text).then_some(FilteredOutput { text: filtered, removed_lines: dropped + merged_away })
+}
+
+/// Returns whether `command` prints a file's text, such as `cat src/lib.rs` or `git show HEAD:Cargo.toml`. Its
+/// output stays as it is, since an agent needs a file's text unchanged.
+#[must_use]
+pub fn reads_files(command: &str) -> bool {
+    let mut words = command.split_whitespace().skip_while(|word| word.contains('=') && !word.starts_with('-'));
+    let program = words.next().map(|word| word.rsplit('/').next().unwrap_or(word));
+    match program {
+        Some("git") => git_subcommand(words).is_some_and(|sub| sub == "show" || sub == "cat-file"),
+        Some(program) => FILE_READERS.contains(&program),
+        None => false,
+    }
+}
+
+/// Returns git's subcommand from the words after `git`, skipping global options and the values `-C` and `-c` take.
+fn git_subcommand<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    while let Some(word) = words.next() {
+        match word {
+            "-C" | "-c" => {
+                words.next();
+            }
+            option if option.starts_with('-') => {}
+            subcommand => return Some(subcommand),
+        }
+    }
+    None
 }
 
 /// Filters a command's `stdout` and `stderr` apart and returns both, with one footer for the lines removed from either
@@ -193,19 +230,35 @@ fn join_lines(lines: &[Line<'_>]) -> String {
     out
 }
 
-/// Marks each line of a failing test's captured output, from its `---- <name> stdout ----` header to the next
-/// `failures:`, `test result:`, or `---- ` header.
+/// Marks each line of a failing test's captured output. Under libtest it runs from a `---- <name> stdout ----` header
+/// to the next `failures:`, `test result:`, or `---- ` header. Under nextest it runs from a `--- STDOUT: <name> ---` or
+/// `--- STDERR: <name> ---` header to the next status row, summary, or separator.
 fn mark_protected(lines: &mut [Line<'_>]) {
     let mut inside = false;
     for line in lines {
         let body = line.body.as_ref();
-        if is_test_output_header(body) {
+        if is_test_output_header(body) || is_nextest_output_header(body) {
             inside = true;
-        } else if body.starts_with("---- ") || body == "failures:" || body.starts_with("test result:") {
+        } else if ends_test_output(body) {
             inside = false;
         }
         line.protected = inside;
     }
+}
+
+fn ends_test_output(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    line.starts_with("---- ")
+        || line == "failures:"
+        || line.starts_with("test result:")
+        || trimmed.starts_with("────")
+        || trimmed.starts_with("------------")
+        || trimmed.split_once(" [").is_some_and(|(status, _)| NEXTEST_STATUSES.contains(&status))
+}
+
+fn is_nextest_output_header(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    (trimmed.starts_with("--- STDOUT:") || trimmed.starts_with("--- STDERR:")) && trimmed.ends_with(" ---")
 }
 
 fn is_test_output_header(line: &str) -> bool {
@@ -215,11 +268,24 @@ fn is_test_output_header(line: &str) -> bool {
         .is_some_and(|name| !name.is_empty())
 }
 
-/// Returns whether `line` is cargo's right-aligned build progress, such as `   Compiling foo v0.1.0`.
+/// Returns whether `line` is cargo's right-aligned build progress, such as `   Compiling foo v0.1.0`. A
+/// [`CHANGE_VERBS`] row that names a version, such as `    Updating serde v1.0.200 -> v1.0.229`, is the result of
+/// `cargo update` or `cargo add` and stays.
 fn is_progress_line(line: &str) -> bool {
-    line.get(..STATUS_WIDTH)
-        .zip(line.get(STATUS_WIDTH..))
-        .is_some_and(|(status, rest)| rest.starts_with(' ') && PROGRESS_VERBS.contains(&status.trim_start_matches(' ')))
+    line.get(..STATUS_WIDTH).zip(line.get(STATUS_WIDTH..)).is_some_and(|(status, rest)| {
+        let verb = status.trim_start_matches(' ');
+        rest.starts_with(' ')
+            && PROGRESS_VERBS.contains(&verb)
+            && !(CHANGE_VERBS.contains(&verb) && names_version(rest))
+    })
+}
+
+/// Returns whether `text` names a crate version, as `v1.2.3`, or a change from one version to another.
+fn names_version(text: &str) -> bool {
+    text.contains(" -> ")
+        || text
+            .split_whitespace()
+            .any(|word| word.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())))
 }
 
 /// Returns whether `line` is a libtest `test <name> ... ok` row or a nextest `PASS [<time>] <name>` row.
@@ -271,17 +337,20 @@ fn diagnostic_blocks(lines: &[Line<'_>]) -> Vec<(usize, usize)> {
 }
 
 /// Removes each diagnostic block that repeats an earlier one word for word, and adds a line after the first copy
-/// saying how many times it occurred. Returns the lines and how many lines the removed copies held.
+/// saying how many times it occurred. Each removed copy leaves one line naming the diagnostic, so the output still
+/// shows where it occurred. Returns the lines and how many lines the removed copies held.
 fn merge_repeated_diagnostics(lines: Vec<Line<'_>>) -> (Vec<Line<'_>>, usize) {
     // Each distinct block maps to the index of its first copy's last line and how many times it occurred.
     let mut seen: HashMap<Vec<&str>, (usize, usize)> = HashMap::new();
     let mut repeated = vec![false; lines.len()];
+    let mut repeat_starts = Vec::new();
     for (start, end) in diagnostic_blocks(&lines) {
         let key = lines[start..end].iter().map(|line| line.body.as_ref()).collect();
         let (_, count) = seen.entry(key).or_insert((end - 1, 0));
         *count += 1;
         if *count > 1 {
             repeated[start..end].fill(true);
+            repeat_starts.push(start);
         }
     }
     let mut count_after = vec![0; lines.len()];
@@ -290,7 +359,13 @@ fn merge_repeated_diagnostics(lines: Vec<Line<'_>>) -> (Vec<Line<'_>>, usize) {
     }
     let removed = repeated.iter().filter(|repeat| **repeat).count();
     let mut out = Vec::with_capacity(lines.len());
-    for ((line, repeat), count) in lines.into_iter().zip(repeated).zip(count_after) {
+    let mut markers = vec![None; lines.len()];
+    for start in repeat_starts {
+        let body = Cow::Owned(format!("(repeat of an earlier diagnostic: {})", lines[start].body));
+        markers[start] = Some(Line { body, ending: lines[start].ending, protected: false });
+    }
+    for (((line, repeat), count), marker) in lines.into_iter().zip(repeated).zip(count_after).zip(markers) {
+        out.extend(marker);
         if repeat {
             continue;
         }
@@ -306,7 +381,7 @@ fn merge_repeated_diagnostics(lines: Vec<Line<'_>>) -> (Vec<Line<'_>>, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_shell_output, filter_shell_streams};
+    use super::{filter_shell_output, filter_shell_streams, reads_files};
 
     const FAILING_TEST_SECTION: &str = "\
 failures:
@@ -533,7 +608,9 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
         // Assert
         assert_eq!(
             filtered.text(),
-            format!("{CLIPPY_WARNING}(this diagnostic occurred 2 times)\n\n{OTHER_CLIPPY_WARNING}\n\n")
+            format!(
+                "{CLIPPY_WARNING}(this diagnostic occurred 2 times)\n\n{OTHER_CLIPPY_WARNING}\n(repeat of an earlier diagnostic: warning: equal expressions as operands to `==`)\n\n"
+            )
         );
         assert_eq!(filtered.removed_lines(), CLIPPY_WARNING.lines().count());
     }
@@ -578,5 +655,58 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
         let footed_one = "    Finished `dev` profile\n[egregore filtered this output: removed 1 line]";
         assert_eq!(stderr_only, Some((String::new(), footed_one.to_owned())));
         assert_eq!(neither, None);
+    }
+
+    #[test]
+    fn a_failing_nextest_tests_output_keeps_lines_that_look_like_progress_or_passing_rows() {
+        // Setup
+        let input = "\
+        FAIL [   0.006s] fx tests::breaks
+--- STDOUT:              fx tests::breaks ---
+   Compiling foo
+test inner ... ok
+
+        PASS [   0.004s] fx tests::adds
+------------
+     Summary [   0.010s] 2 tests run: 1 passed, 1 failed, 0 skipped
+";
+
+        // Execute
+        let text = filtered_text(input);
+
+        // Assert
+        assert_eq!(text, input.replace("        PASS [   0.004s] fx tests::adds\n", ""));
+    }
+
+    #[test]
+    fn cargo_update_rows_that_name_a_version_stay() {
+        // Setup
+        let input = "    Updating crates.io index\n     Locking 2 packages to latest compatible versions\n    Updating serde v1.0.200 -> v1.0.229\n      Adding foo v0.3.0\n";
+
+        // Execute
+        let text = filtered_text(input);
+
+        // Assert
+        assert_eq!(text, "    Updating serde v1.0.200 -> v1.0.229\n      Adding foo v0.3.0\n");
+    }
+
+    #[test]
+    fn commands_that_print_a_file_are_told_apart_from_builds() {
+        // Setup
+        let readers = [
+            "cat src/lib.rs",
+            "LC_ALL=C /usr/bin/head -n 5 Cargo.toml",
+            "git -C repo show HEAD:Cargo.toml",
+            "sed -n 1,9p x",
+        ];
+        let others = ["cargo test", "git status", "make check", ""];
+
+        // Execute
+        let read = readers.map(reads_files);
+        let other = others.map(reads_files);
+
+        // Assert
+        assert_eq!(read, [true; 4]);
+        assert_eq!(other, [false; 4]);
     }
 }

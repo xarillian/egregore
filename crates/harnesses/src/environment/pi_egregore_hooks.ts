@@ -22,6 +22,9 @@ function runHook(bin: string, event: string, payload: string, timeout = 30_000):
 		const child = spawn(bin, ["hook", "pi", event], { timeout });
 		let stdout = "";
 		let stderr = "";
+		// Decode as one stream, so a character split across two chunks stays whole.
+		child.stdout.setEncoding("utf8");
+		child.stderr.setEncoding("utf8");
 		child.stdout.on("data", (chunk) => {
 			stdout += chunk;
 		});
@@ -104,7 +107,9 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 		const output = event.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-		const filter = await runHook(bin, "filter", JSON.stringify({ tool_name: event.toolName, output, cwd: ctx.cwd }));
+		const command = (event.input as { command?: string }).command;
+		const payload = JSON.stringify({ tool_name: event.toolName, command, output, cwd: ctx.cwd });
+		const filter = await runHook(bin, "filter", payload);
 		if (filter.error !== undefined || filter.status !== 0 || filter.stdout === "") {
 			return undefined;
 		}

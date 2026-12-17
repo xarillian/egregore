@@ -4,7 +4,7 @@ use std::env;
 use std::path::PathBuf;
 
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
-use egregore_domain::output_filter::{FilteredOutput, filter_shell_output, filter_shell_streams};
+use egregore_domain::output_filter::{FilteredOutput, filter_shell_output, filter_shell_streams, reads_files};
 use serde_json::{Value, json};
 
 /// Formatted response for a harness lifecycle hook invocation.
@@ -108,15 +108,17 @@ pub fn format_hook_reply(harness: HarnessKind, event: HookEvent, verdict: &HookV
 }
 
 /// Returns what a `filter` hook prints to replace a shell command's output with its filtered copy. Returns `None`,
-/// or `{}` on agy, when the payload is not a shell command's result or the filter changes nothing, so the harness
-/// keeps the original.
+/// or `{}` on agy, when the payload is not a shell command's result, the command prints a file, or the filter
+/// changes nothing, so the harness keeps the original.
 #[must_use]
 pub fn format_filter_reply(harness: HarnessKind, mut payload: Value) -> Option<String> {
-    let name_pointer = match harness {
-        HarnessKind::Claude | HarnessKind::Pi => "/tool_name",
-        HarnessKind::Antigravity => "/toolCall/name",
+    let (name_pointer, command_pointer) = match harness {
+        HarnessKind::Claude => ("/tool_name", "/tool_input/command"),
+        HarnessKind::Antigravity => ("/toolCall/name", "/toolCall/args/CommandLine"),
+        HarnessKind::Pi => ("/tool_name", "/command"),
     };
-    if payload.pointer(name_pointer).and_then(Value::as_str) != Some(harness.shell_tool()) {
+    let reads_a_file = payload.pointer(command_pointer).and_then(Value::as_str).is_some_and(reads_files);
+    if reads_a_file || payload.pointer(name_pointer).and_then(Value::as_str) != Some(harness.shell_tool()) {
         return (harness == HarnessKind::Antigravity).then(|| json!({}).to_string());
     }
     match harness {
@@ -307,5 +309,28 @@ mod tests {
             replies,
             [Some("    Finished `dev` profile\n[egregore filtered this output: removed 1 line]".to_owned()), None]
         );
+    }
+
+    #[test]
+    fn a_command_that_prints_a_file_keeps_its_output_on_every_harness() {
+        // Setup
+        let claude = json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cat fixtures.rs" },
+            "tool_response": { "stdout": PROGRESS, "stderr": "", "interrupted": false, "isImage": false }
+        });
+        let mut agy: Value = serde_json::from_str(AGY_PAYLOAD).expect("fixture");
+        agy["toolCall"]["args"]["CommandLine"] = json!("cat fixtures.rs");
+        let pi = json!({ "tool_name": "bash", "command": "cat fixtures.rs", "output": PROGRESS, "cwd": "/work" });
+
+        // Execute
+        let replies = [
+            format_filter_reply(HarnessKind::Claude, claude),
+            format_filter_reply(HarnessKind::Antigravity, agy),
+            format_filter_reply(HarnessKind::Pi, pi),
+        ];
+
+        // Assert
+        assert_eq!(replies, [None, Some("{}".to_owned()), None]);
     }
 }
