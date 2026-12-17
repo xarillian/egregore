@@ -32,11 +32,5 @@ assignee = ["@daemon", "@maintainer", "@none"]
 [agents.spec]
 skills = ["skills/truesight"]
 
-[agents.spec.claude]
-settings = { enabledPlugins = { "rust-analyzer-lsp@claude-plugins-official" = true } }
-
 [agents.implementation]
 skills = ["skills/truesight"]
-
-[agents.implementation.claude]
-settings = { enabledPlugins = { "rust-analyzer-lsp@claude-plugins-official" = true } }
