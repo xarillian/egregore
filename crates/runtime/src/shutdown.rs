@@ -39,6 +39,11 @@ impl ShutdownSignal {
         Ok(Self { requested })
     }
 
+    /// Asks for a stop, as a signal would, so the daemon's interface can stop the daemon it runs in.
+    pub fn request(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+    }
+
     /// Returns whether a stop was requested.
     #[must_use]
     pub fn requested(&self) -> bool {

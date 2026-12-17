@@ -365,6 +365,22 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         bypass: SpecReviewBypass,
     },
+    /// A startup step of the daemon's interface finished, saying what it found.
+    StartupStep {
+        step: &'a str,
+        outcome: &'a str,
+    },
+    /// Startup found something the maintainer should know, and went on.
+    StartupWarning {
+        warning: &'a str,
+    },
+    /// A decision, approval, or spec review began waiting on the maintainer, as the daemon's interface saw it.
+    AwaitingMaintainer {
+        ask: MaintainerAsk,
+        repo: &'a str,
+        issue: &'a str,
+        title: &'a str,
+    },
     DecisionAnsweredFromChannel {
         id: u64,
         repo: &'a RepoId,
@@ -386,6 +402,26 @@ pub enum DaemonEvent<'a> {
     DaemonPaused,
     /// Daemon resumed polling after being paused.
     DaemonResumed,
+}
+
+/// What waits on the maintainer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintainerAsk {
+    Decision,
+    Approval,
+    SpecReview,
+}
+
+impl MaintainerAsk {
+    /// Returns the ask as a noun, as `spec review`.
+    #[must_use]
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Decision => "decision",
+            Self::Approval => "approval",
+            Self::SpecReview => "spec review",
+        }
+    }
 }
 
 /// Counts of what one pass did, closing the pass in the log.

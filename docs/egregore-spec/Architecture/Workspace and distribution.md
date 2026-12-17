@@ -1,11 +1,11 @@
 ---
-summary: The ten-crate workspace, the public repository, and the caller stub each GitHub repository carries.
+summary: The eleven-crate workspace, the public repository, and the caller stub each GitHub repository carries.
 tags: [egregore/architecture]
 ---
 # Workspace and distribution
 
 - **Single agentic monorepo:** The `egregore` repository is the primary home for shared agentic tooling, skills, and factory workflows. Machine dotfiles (`~/.agents`) hold only host-specific harness wiring, personal profiles, and symlinks into this repository.
-- **Workspace architecture:** `egregore` is a Rust workspace of nine factory crates whose dependency boundaries the compiler enforces, plus `crates/betterleaks` and the standalone `oneironautics` crate:
+- **Workspace architecture:** `egregore` is a Rust workspace of ten factory crates whose dependency boundaries the compiler enforces, plus `crates/betterleaks` and the standalone `oneironautics` crate:
   - `crates/domain`: pure domain types, `.agents/egregore.toml` config, guardrail matching, fixed triage rules, classifier scoring, Markdown summary rendering, reconcilers, and port traits (no HTTP, SQLite, or CLI dependencies).
   - `crates/engine`: orchestration workflows (triage, lints, hooks, authoring, the daemon pass, CI repair, snags, the digest, `sync`, `diagnose`, and decision panes) depending only on `egregore-domain`.
   - `crates/forge`: `IssueTracker` and `CodeForge` implementations for GitHub, GitLab, and Linear.
@@ -13,6 +13,7 @@ tags: [egregore/architecture]
   - `crates/classify`: `ClassifierBackend` and `DecisionModel` implementations for Jev, CLI harness voting, and local decision models through `chorus-decide`.
   - `crates/harnesses`: agent environment preparation, hook templates, usage-limit parsing, and launch command builders for Claude Code, Antigravity, and Pi.
   - `crates/runtime`: Herdr (`hc`) terminal launcher and `PaneManager`, Strata integration, local git and rule execution, git worktrees, daemon logging, notifications, email, and sleep inhibition.
+  - `crates/interface`: the [[Daemon interface]], drawn with ratatui: its composition, layout, keys, and Kitty graphics image.
   - `crates/betterleaks`: the one `betterleaks` invocation that the [[Secret guard]] and the memory log's [[Secret masking]] in [[oneironautics]] share, so both find the same secrets.
   - `crates/cli`: the `egregore` CLI binary parsing arguments and wiring concrete adapters from project configuration.
   - `crates/integration`: walking-skeleton integration tests against local HTTP servers, temporary git repositories, and SQLite.

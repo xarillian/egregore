@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use egregore_domain::config::LinearStates;
 use egregore_domain::daemon::{DaemonConfig, Identity};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::secrets::{Credential, Secret, SecretsFile};
+use egregore_domain::secrets::{Credential, Secret, SecretSource, SecretsFile};
 use egregore_forge::github::{GitHubAppTokenProvider, GitHubAuth};
 use egregore_forge::linear::{LinearAdapter, LinearAuth};
 use egregore_runtime::secrets::broker::{self, Issuer};
@@ -36,6 +36,33 @@ pub(crate) fn hold_secrets() -> Result<Vec<String>> {
     };
     HELD.set(resolved.values).map_err(|_held| Error::Config("this process already holds its secrets".to_owned()))?;
     Ok(resolved.unread)
+}
+
+/// Returns one line for each password manager that will ask for a password while the daemon reads its secrets, as
+/// `Unlock Bitwarden to read FORGEJO_TOKEN.`
+///
+/// # Errors
+///
+/// Returns an error when the secrets file is unreadable.
+pub(crate) fn unlock_prompts() -> Result<Vec<String>> {
+    Ok(secrets_file()?.map(|file| prompts_for(file, &SecretTools::default())).unwrap_or_default())
+}
+
+fn prompts_for(file: &SecretsFile, tools: &SecretTools) -> Vec<String> {
+    let mut one_password = Vec::new();
+    let mut bitwarden = Vec::new();
+    for (secret, source) in file.entries() {
+        match source {
+            SecretSource::OnePassword(_) => one_password.push(secret.name()),
+            SecretSource::Bitwarden(_) if tools.session.is_none() => bitwarden.push(secret.name()),
+            SecretSource::Bitwarden(_) | SecretSource::Literal(_) => {}
+        }
+    }
+    [("1Password", one_password), ("Bitwarden", bitwarden)]
+        .into_iter()
+        .filter(|(_, secrets)| !secrets.is_empty())
+        .map(|(manager, secrets)| format!("Unlock {manager} to read {}.", secrets.join(", ")))
+        .collect()
 }
 
 /// Returns `secret`: the environment first, then what the daemon holds or the secrets file, then the keyring.
@@ -163,11 +190,6 @@ pub(crate) fn daemon_build() -> Result<Option<broker::DaemonBuild>> {
     broker::daemon_build(&broker::socket_path()?)
 }
 
-/// Returns what the daemon serving on this machine could not set up at startup.
-pub(crate) fn daemon_warnings() -> Result<Vec<String>> {
-    broker::startup_warnings(&broker::socket_path()?)
-}
-
 /// Returns whether a daemon is serving credentials on this machine.
 pub(crate) fn daemon_is_serving() -> Result<bool> {
     Ok(broker::is_serving(&broker::socket_path()?))
@@ -240,5 +262,57 @@ impl LocalCredentials {
             Credential::GitLab => require_secret(Secret::GitLabToken),
             Credential::Forgejo => require_secret(Secret::ForgejoToken),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_domain::secrets::SecretsFile;
+    use egregore_runtime::secrets::{Keyring, SecretTools};
+
+    use super::prompts_for;
+
+    fn tools(session: Option<&str>) -> SecretTools {
+        SecretTools {
+            op: PathBuf::from("op"),
+            bw: PathBuf::from("bw"),
+            keyring: Keyring::Absent,
+            session: session.map(str::to_owned),
+        }
+    }
+
+    const FILE: &str = "TYPESAFE_API_KEY=op://Private/Typesafe/credential\nRESEND_API_KEY=bw://resend\n\
+                        DISCORD_BOT_TOKEN=bw://discord\nGITLAB_TOKEN=glpat-x";
+
+    #[test]
+    fn each_password_manager_that_will_ask_gets_one_line_naming_its_secrets() {
+        // Setup
+        let file = SecretsFile::parse(FILE).expect("parses");
+
+        // Execute
+        let prompts = prompts_for(&file, &tools(None));
+
+        // Assert
+        assert_eq!(
+            prompts,
+            [
+                "Unlock 1Password to read TYPESAFE_API_KEY.",
+                "Unlock Bitwarden to read RESEND_API_KEY, DISCORD_BOT_TOKEN."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bitwarden_session_already_open_asks_nothing() {
+        // Setup
+        let file = SecretsFile::parse("RESEND_API_KEY=bw://resend\nGITLAB_TOKEN=glpat-x").expect("parses");
+
+        // Execute
+        let prompts = prompts_for(&file, &tools(Some("session-key")));
+
+        // Assert
+        assert_eq!(prompts, Vec::<String>::new());
     }
 }

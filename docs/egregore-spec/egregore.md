@@ -2,9 +2,9 @@
 summary: Entry point to the Egregore specification vault.
 tags: [egregore/home]
 ---
-# Egregore
+# egregore
 
-Egregore is a software factory for agent-driven development across multiple repositories on GitHub or GitLab. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
+egregore is a software factory for agent-driven development across multiple repositories on GitHub or GitLab. It replaces per-repo bash, `jq`, `yq`, and Python glue scripts with one compiled Rust binary (`egregore`).
 
 The repository is a monorepo. Besides the `egregore` binary it holds [[oneironautics]], the memory binary agents use between sessions, and the [[Shared skills]] and CI workflows that both rely on.
 
@@ -23,7 +23,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | Merging, CI failures, or conflicts | [[Merge queue]], [[CI repair]] |
 | An agent that stopped or went quiet | [[Stall watch]], [[Comment hand-over]] |
 | Specs before implementation | [[Spec stage]], [[Spec review gate]] |
-| Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]], [[Decision panes]] |
+| Asking the maintainer for a decision | [[ask, decisions, and answer]], [[Notifications and decisions]], [[Daemon interface]] |
 | Tables, tuning data, or the digest | [[SQLite ledger]], [[Morning digest]] |
 | How agents remember across sessions | [[oneironautics]], [[memory CLI]], [[Facts and pins]] |
 | The local runtime behind local models | [[Chorus]], [[chorus-llm]], [[chorus-rust]] |
@@ -134,7 +134,8 @@ The orchestrator agent.
 - [[Demiurge configuration]]: The [demiurge] table and the model fallback chain.
 - [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
 - [[Notifications and decisions]]: The `[notify]` adapters triggered by `egregore decision ask` and how conversational decisions are recorded.
-- [[Decision panes]]: The three Herdr panes where the maintainer answers decisions, judges file approvals, and watches spec reviews.
+- [[Daemon interface]]: The full-screen interface the daemon draws in the terminal bare `egregore` runs in, where the maintainer answers decisions, approvals, and spec reviews.
+- [[Decision panes]]: The three Herdr panes that showed decisions, file approvals, and spec reviews before the daemon interface replaced them.
 
 ### Chorus
 

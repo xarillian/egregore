@@ -542,6 +542,33 @@
           "description": "Reasoning effort the demiurge runs at. A `demiurge` role pool entry takes no effort of its own.",
           "type": "string"
         },
+        "interface_mode": {
+          "default": "auto",
+          "description": "Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.",
+          "oneOf": [
+            {
+              "enum": [
+                "day",
+                "night"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "auto",
+              "description": "Day on a light terminal background, night on a dark one, and day when the terminal does not say.",
+              "type": "string"
+            }
+          ]
+        },
+        "show": {
+          "default": "daemon",
+          "description": "Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the demiurge.",
+          "enum": [
+            "daemon",
+            "demiurge"
+          ],
+          "type": "string"
+        },
         "watch_minutes": {
           "default": 15,
           "description": "Minutes between the daemon's watch prompts to the demiurge.",

@@ -28,6 +28,7 @@ A terminal has an address such as `t7`, or a name. A terminal also carries **lab
 | Put the maintainer's terminal on an agent | `hc attach` |
 | Name an agent's tab | `herdr-app do tab.rename` |
 | Focus or peek at the demiurge | `herdr-app do agent.focus`, `herdr-app do terminal.peek` |
+| Show the demiurge beside the [[Daemon interface]] | `herdr-app do pane.focus`, then `terminal.keep` with `place: "right"` or `"down"` |
 | Open, stack, and size the [[Decision panes]] | `herdr-app do pane.split`, `pane.rename`, `pane.swap`, `pane.resize` |
 | Open a project's [[graph|dependency graph]] in a tab | `herdr-app do tab.new` with the `egregore-graph` mod |
 
