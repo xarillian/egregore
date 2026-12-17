@@ -129,6 +129,7 @@ fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, Tone) {
         }
         DaemonEvent::PassFailed { .. }
         | DaemonEvent::TerminalCloseFailed { .. }
+        | DaemonEvent::WorktreeTeardownFailed { .. }
         | DaemonEvent::CallFailed { .. }
         | DaemonEvent::SourceFailed { .. }
         | DaemonEvent::TriageRunFailed { .. }
@@ -142,7 +143,10 @@ fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, Tone) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use egregore_domain::daemon_log::{DaemonEvent, MaintainerAsk};
+    use egregore_domain::error::Error;
     use egregore_domain::ports::RepoId;
 
     use super::{LogLine, Tone};
@@ -207,6 +211,19 @@ mod tests {
                 tone: Tone::Quiet
             }
         );
+    }
+
+    #[test]
+    fn a_failed_worktree_teardown_is_a_warning() {
+        // Setup
+        let error = Error::Config("teardown_cmd exited with status 1".to_owned());
+        let event = DaemonEvent::WorktreeTeardownFailed { worktree: Path::new("/wt/issue-131"), error: &error };
+
+        // Execute
+        let line = LogLine::of_event(&event, &["Worktree teardown failed.".to_owned()], "16:42");
+
+        // Assert
+        assert_eq!((line.verb.as_str(), line.tone), ("failed", Tone::Warning));
     }
 
     #[test]

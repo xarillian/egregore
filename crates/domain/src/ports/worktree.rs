@@ -87,6 +87,14 @@ pub trait WorktreeManager: Sync {
     /// Returns [`crate::error::Error::Git`] if `git rev-list` fails.
     fn has_commits_beyond(&self, worktree: &Path, base: &str) -> Result<bool>;
 
+    /// Runs the project's teardown `command` in `worktree`, stopping it if it runs too long.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::RuleCommand`] when the command cannot start, fails, or runs too long, with the
+    /// end of its output.
+    fn tear_down(&self, worktree: &Path, command: &[String]) -> Result<()>;
+
     /// Removes `worktree` and deletes its local `branch`.
     ///
     /// # Errors

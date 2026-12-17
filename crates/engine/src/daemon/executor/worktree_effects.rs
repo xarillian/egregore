@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use egregore_domain::config::WorktreeConfig;
 use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::daemon_log::{CleanupReason, ClosedTerminal, DaemonEvent};
 use egregore_domain::error::Error;
@@ -24,6 +25,7 @@ impl Executor<'_> {
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         self.close_terminals(&worktree.path, terminals)?;
+        self.tear_down(&project.config.worktree, &worktree.path)?;
         let removed = self.deps.worktrees.remove_worktree(&project.path, &worktree.path, &worktree.branch);
         attempt("remove worktree", removed)?;
         self.log(&DaemonEvent::WorktreeRemoved {
@@ -35,6 +37,18 @@ impl Executor<'_> {
         overlay.remove_worktree(repo, &worktree.path, terminals);
         summary.cleaned_worktrees.push(worktree.path.clone());
         Ok(Applied::Done)
+    }
+
+    /// Runs the project's teardown command, when it has one. A failure is logged and does not stop the removal, since a
+    /// worktree kept for a broken teardown would hold its branch and pile up.
+    fn tear_down(&self, config: &WorktreeConfig, worktree: &Path) -> Outcome<()> {
+        let Some(command) = &config.teardown_cmd else {
+            return Ok(());
+        };
+        if let Err(error) = self.deps.worktrees.tear_down(worktree, command) {
+            self.log(&DaemonEvent::WorktreeTeardownFailed { worktree, error: &error })?;
+        }
+        Ok(())
     }
 
     /// Closes each terminal in order. A failure names the terminal and those already closed, then aborts the cleanup.

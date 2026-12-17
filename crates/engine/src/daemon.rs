@@ -1358,6 +1358,9 @@ mod tests {
             fn has_commits_beyond(&self, _: &Path, _: &str) -> Result<bool> {
                 Ok(false)
             }
+            fn tear_down(&self, _: &Path, _: &[String]) -> Result<()> {
+                Ok(())
+            }
             fn remove_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<()> {
                 Ok(())
             }
