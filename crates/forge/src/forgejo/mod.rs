@@ -246,12 +246,6 @@ impl ForgejoAdapter {
         Ok(())
     }
 
-    fn set_body(&self, number: u64, body: &str) -> Result<()> {
-        let path = format!("{}/issues/{number}", self.encoded_repo());
-        let _: ForgejoIssue = self.rest_patch(&path, &serde_json::json!({ "body": body }))?;
-        Ok(())
-    }
-
     fn post_comment(&self, number: u64, body: &str) -> Result<()> {
         let path = format!("{}/issues/{number}/comments", self.encoded_repo());
         let _: ForgejoComment = self.rest_post(&path, &serde_json::json!({ "body": body }))?;

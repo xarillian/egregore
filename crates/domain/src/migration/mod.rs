@@ -56,7 +56,7 @@ struct Carried {
 
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the demiurge rewrite reads
 /// `[harnesses.<name>]`.
-const REMOVALS: [Removal; 11] = [
+const REMOVALS: [Removal; 12] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -67,6 +67,7 @@ const REMOVALS: [Removal; 11] = [
     settings::PROJECT_SETTINGS,
     manifest::TRACKER_PROJECT,
     manifest::TRACKER_ASSIGNEE,
+    manifest::SPEC_DESTINATION,
     agents::MACHINE_PATHS,
 ];
 

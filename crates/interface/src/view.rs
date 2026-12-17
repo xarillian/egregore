@@ -524,7 +524,7 @@ impl Canvas<'_> {
 
     fn spec_body(&mut self, body: Rect, item: &Item) -> u16 {
         let bold = self.bold();
-        let file = item.spec_file.as_deref().unwrap_or("the issue's description");
+        let file = item.spec_file.as_deref().unwrap_or("the issue's worktree (file not found)");
         self.put(body.x, body.y, &format!("spec in {file}"), bold, body.width);
         self.wrapped(
             body.x,

@@ -185,30 +185,37 @@ fn doctor_prints_the_pickup_filter_in_force() {
 #[test]
 fn doctor_reports_where_the_spec_stage_puts_its_specs() {
     let default = doctor_finding("spec", |_| Ok(())).expect("spec finding");
-    let file = doctor_finding("spec", |repo| {
+    let custom = doctor_finding("spec", |repo| {
         repo.write(
             ".agents/egregore.toml",
-            "default_branch = \"main\"\n\n[spec]\nenabled = true\ndestination = \"file\"\ndir = \"docs/specs\"\n",
+            "default_branch = \"main\"\n\n[spec]\nenabled = true\ndir = \"docs/specs\"\n",
         )
     })
     .expect("spec finding");
 
-    assert_eq!((default.status, default.detail.as_str()), (CheckStatus::Pass, "disabled; destination issue"));
-    assert_eq!((file.status, file.detail.as_str()), (CheckStatus::Pass, "enabled; destination file in docs/specs"));
+    assert_eq!((default.status, default.detail.as_str()), (CheckStatus::Pass, "disabled; worktree dir .agents/specs"));
+    assert_eq!((custom.status, custom.detail.as_str()), (CheckStatus::Pass, "enabled; worktree dir docs/specs"));
 }
 
 #[test]
-fn doctor_fails_the_manifest_check_for_a_spec_destination_that_needs_a_dir() {
-    let finding = doctor_finding("manifest", |repo| {
-        repo.write(
-            ".agents/egregore.toml",
-            "default_branch = \"main\"\n\n[spec]\ndestination = \"both\"\ndir = \" \"\n",
-        )
+fn doctor_fails_the_manifest_check_for_removed_spec_destination_or_blank_dir() {
+    let removed = doctor_finding("manifest", |repo| {
+        repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[spec]\ndestination = \"both\"\n")
+    })
+    .expect("manifest finding");
+    let blank_dir = doctor_finding("manifest", |repo| {
+        repo.write(".agents/egregore.toml", "default_branch = \"main\"\n\n[spec]\ndir = \" \"\n")
     })
     .expect("manifest finding");
 
-    assert_eq!(finding.status, CheckStatus::Fail);
-    assert!(finding.detail.contains("spec.dir is required when spec.destination is \"both\""), "{}", finding.detail);
+    assert_eq!(removed.status, CheckStatus::Fail);
+    assert!(
+        removed.detail.contains("spec.destination") && removed.detail.contains("egregore config migrate"),
+        "{}",
+        removed.detail
+    );
+    assert_eq!(blank_dir.status, CheckStatus::Fail);
+    assert!(blank_dir.detail.contains("spec.dir must not be empty"), "{}", blank_dir.detail);
 }
 
 #[test]

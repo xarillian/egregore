@@ -969,16 +969,9 @@
       "additionalProperties": false,
       "description": "The spec stage that runs before an implementing agent starts.",
       "properties": {
-        "destination": {
-          "default": "issue",
-          "description": "Where the spec goes: `issue`, `file`, or `both`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "dir": {
-          "description": "Directory in the main checkout that holds spec files when `destination` is `file` or `both`.",
+          "default": ".agents/specs",
+          "description": "Relative directory in the issue's worktree that holds the spec file. Git ignores it.",
           "type": [
             "string",
             "null"

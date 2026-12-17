@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use egregore_domain::config::SpecDestination;
 use egregore_domain::daemon::CiRepairCandidate;
 use egregore_domain::daemon::comment_handover::{AgentMarker, CommentBatch, format_comment_entries};
 use egregore_domain::daemon::conflict_handover::ConflictRepair;
@@ -20,9 +19,7 @@ const CONFLICT_REPAIR_PROMPT_TEMPLATE: &str = include_str!("prompts/conflict_rep
 const KICKOFF_SPEC_SECTION: &str = include_str!("prompts/kickoff_spec_section.md").trim_ascii_end();
 const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review_passes_section.md").trim_ascii_end();
 const REPORTING_SECTION: &str = include_str!("prompts/reporting_section.md").trim_ascii_end();
-const SPEC_LANDING_ISSUE: &str = include_str!("prompts/spec_landing_issue.md").trim_ascii_end();
-const SPEC_LANDING_FILE: &str = include_str!("prompts/spec_landing_file.md").trim_ascii_end();
-const SPEC_LANDING_BOTH: &str = include_str!("prompts/spec_landing_both.md").trim_ascii_end();
+const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
 
 /// Whether a live demiurge terminal is running during this dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +39,7 @@ pub(crate) struct KickoffContext<'a> {
     pub default_branch: &'a str,
     pub demiurge: DemiurgePresence,
     pub review_passes: &'a [String],
-    pub spec_destination: &'a SpecDestination,
-    pub checkout: &'a Path,
+    pub spec_dir: &'a Path,
     pub spec_file: Option<&'a SpecFile>,
 }
 
@@ -74,13 +70,8 @@ pub(crate) fn render_reporting_section() -> String {
 
 /// Renders the sentence telling a spec agent where `egregore spec submit` writes its spec.
 #[must_use]
-pub(crate) fn render_spec_landing(destination: &SpecDestination, checkout: &Path) -> String {
-    let folder = |template: &str, dir: &Path| template.replace("{{folder}}", &checkout.join(dir).display().to_string());
-    match destination {
-        SpecDestination::Issue => SPEC_LANDING_ISSUE.to_owned(),
-        SpecDestination::File { dir } => folder(SPEC_LANDING_FILE, dir),
-        SpecDestination::Both { dir } => folder(SPEC_LANDING_BOTH, dir),
-    }
+pub(crate) fn render_spec_landing(worktree: &Path, spec_dir: &Path) -> String {
+    SPEC_LANDING.replace("{{folder}}", &worktree.join(spec_dir).display().to_string())
 }
 
 /// Assembles the implementing agent kickoff prompt from `ctx`.
@@ -177,7 +168,7 @@ fn fill_issue_template(template: &str, ctx: &KickoffContext<'_>) -> String {
     let issue_arg = issue_id.trim_start_matches('#');
     // Fill description last so literal `{{...}}` inside an issue description stays unexpanded.
     template
-        .replace("{{spec_landing}}", &render_spec_landing(ctx.spec_destination, ctx.checkout))
+        .replace("{{spec_landing}}", &render_spec_landing(ctx.worktree, ctx.spec_dir))
         .replace("{{decisions}}", &render_decisions_section(issue_arg))
         .replace("{{agent_marker}}", &AgentMarker::for_issue(ctx.issue_id).to_string())
         .replace("{{issue_id}}", &issue_id)
@@ -214,8 +205,6 @@ fn append_demiurge_instruction(rendered: &mut String, demiurge: DemiurgePresence
 mod tests {
     use std::path::Path;
 
-    use egregore_domain::config::SpecDestination;
-
     use super::{
         render_decisions_section, render_reporting_section, render_review_passes_section, render_spec_landing,
         render_spec_section,
@@ -223,36 +212,39 @@ mod tests {
 
     #[test]
     fn named_dispatch_sections_render_without_unfilled_placeholders() {
+        // Setup
+        let worktree = Path::new("/repo/.agents/worktrees/issue-42");
+        let spec_dir = Path::new(".agents/specs");
+
+        // Execute
         let decisions = render_decisions_section("42");
+        let spec =
+            render_spec_section(Path::new("/repo/.agents/worktrees/issue-42/.agents/specs/spec.md"), "1. Step one.");
+        let passes = render_review_passes_section("main", &["/simplify".to_owned(), "/code-review".to_owned()]);
+        let reporting = render_reporting_section();
+        let landing = render_spec_landing(worktree, spec_dir);
+
+        // Assert
         assert!(decisions.starts_with("## Decisions"), "{decisions}");
         assert!(decisions.contains("egregore decision ask 42"), "{decisions}");
         assert!(!decisions.contains("{{"), "{decisions}");
 
-        let spec = render_spec_section(Path::new("docs/specs/spec.md"), "1. Step one.");
         assert!(spec.starts_with("## Spec"), "{spec}");
-        assert!(spec.contains("`docs/specs/spec.md`"), "{spec}");
+        assert!(spec.contains("`/repo/.agents/worktrees/issue-42/.agents/specs/spec.md`"), "{spec}");
         assert!(spec.contains("1. Step one."), "{spec}");
         assert!(!spec.contains("{{"), "{spec}");
 
-        let passes = render_review_passes_section("main", &["/simplify".to_owned(), "/code-review".to_owned()]);
         assert!(passes.starts_with("## Review passes"), "{passes}");
         assert!(passes.contains("`main`"), "{passes}");
         assert!(passes.contains("- `/simplify`\n- `/code-review`"), "{passes}");
         assert!(!passes.contains("{{"), "{passes}");
 
-        let reporting = render_reporting_section();
         assert!(reporting.starts_with("## Reporting"), "{reporting}");
         assert!(reporting.contains("hc send egregore-demiurge"), "{reporting}");
         assert!(!reporting.contains("{{"), "{reporting}");
 
-        for destination in [
-            SpecDestination::Issue,
-            SpecDestination::File { dir: Path::new("docs/specs").to_path_buf() },
-            SpecDestination::Both { dir: Path::new("docs/specs").to_path_buf() },
-        ] {
-            let landing = render_spec_landing(&destination, Path::new("/repo"));
-            assert!(!landing.is_empty());
-            assert!(!landing.contains("{{"), "{landing}");
-        }
+        assert!(landing.contains("/repo/.agents/worktrees/issue-42/.agents/specs"), "{landing}");
+        assert!(landing.contains("git ignores"), "{landing}");
+        assert!(!landing.contains("{{"), "{landing}");
     }
 }

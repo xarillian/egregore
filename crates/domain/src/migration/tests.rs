@@ -676,3 +676,37 @@ fn listed_project_paths_come_from_keyed_or_listed_projects() {
     assert_eq!(keyed, [std::path::PathBuf::from("/src/b")]);
     assert_eq!(listed, [std::path::PathBuf::from("/src/c")]);
 }
+
+#[test]
+fn removed_spec_destination_is_refused_on_load_and_deleted_by_migrate() {
+    // Setup
+    let cases = [
+        ("[spec]\nenabled = true\ndestination = \"issue\"\n", ".agents/specs"),
+        ("[spec]\nenabled = true\ndestination = \"both\"\ndir = \"docs/specs\"\n", "docs/specs"),
+        ("[spec]\ndestination = \"file\"\ndir = \"docs/specs\"\n", "docs/specs"),
+    ];
+
+    for (old, expected_dir) in cases {
+        // Execute
+        let refused = ProjectConfig::parse(old).expect_err("old manifest").to_string();
+        let migration = migrate(ConfigFile::Manifest, old).expect("migration");
+        let loaded = ProjectConfig::parse(&migration.text).expect("migrated manifest");
+
+        // Assert
+        assert!(refused.contains("spec.destination") && refused.contains("egregore config migrate"), "{refused}");
+        assert!(!migration.text.contains("destination"), "{}", migration.text);
+        assert_eq!(loaded.spec.dir, std::path::PathBuf::from(expected_dir));
+    }
+}
+
+#[test]
+fn migrating_spec_destination_refuses_an_invalid_dir() {
+    // Setup
+    let old = "[spec]\ndestination = \"file\"\ndir = \"../outside\"\n";
+
+    // Execute
+    let refused = migrate(ConfigFile::Manifest, old).expect_err("invalid dir").to_string();
+
+    // Assert
+    assert!(refused.contains("spec.dir must be relative to the worktree"), "{refused}");
+}

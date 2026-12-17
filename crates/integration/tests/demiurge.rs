@@ -2,11 +2,10 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egregore_domain::config::{ProjectConfig, SpecDestination};
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
 use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
@@ -14,7 +13,7 @@ use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::notify::HerdrNotifyAction;
 use egregore_domain::ports::{
     DaemonLog, DecisionFilter, DecisionNotification, DecisionReplyReader, DeliveryStatus, IssueId, LedgerStore,
-    Notifier, RepoId, SleepInhibitor,
+    Notifier, RepoId, SleepInhibitor, WorktreeManager as _,
 };
 use egregore_engine::daemon::{
     DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once_with_context, run_pass_with_context,
@@ -539,6 +538,9 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     };
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
 
+    let worktree =
+        LocalWorktreeManager.open_or_reuse(&work.path, "main", "issue-5", "egregore/issue-5").expect("worktree");
+    LocalWorktreeManager.write_fingerprint(&worktree, &fingerprint).expect("fingerprint");
     ledger
         .record_effect(
             &egregore_domain::daemon::effect::Intent::claim_issue(repo.clone(), issue_id.clone(), 0).key.expect("key"),
@@ -550,8 +552,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         tracker: &adapter,
         ledger: &ledger,
         log: &log,
-        destination: &SpecDestination::Issue,
-        checkout: Path::new("."),
+        spec_dir: &projects[0].config.spec.dir,
+        worktree: &worktree,
     };
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
@@ -572,6 +574,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     assert!(runs.contains("/code-review xhigh"), "{runs}");
     assert!(runs.contains("hc send egregore-demiurge"), "{runs}");
     assert!(runs.contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{runs}");
+    assert_eq!(server.requests().iter().filter(|r| r.method == "PATCH").count(), 0, "no issue body writes");
 
     // Also verify timeout path (episode 1 not reviewed after spec_review_minutes -> hands over with log line).
     let ledger_timeout = SqliteLedger::open_in_memory().expect("ledger");
@@ -594,8 +597,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         tracker: &adapter,
         ledger: &ledger_timeout,
         log: &log_timeout,
-        destination: &SpecDestination::Issue,
-        checkout: Path::new("."),
+        spec_dir: &projects[0].config.spec.dir,
+        worktree: &worktree,
     };
     desk_timeout.submit(&repo, &issue_id, "Timeout spec for AC1.", "deadbeef", 1_700_000_000).expect("submit timeout");
     run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_000, &ctx).expect("timeout pass 1 requests review");
