@@ -1,12 +1,13 @@
 //! Session roles read from the kickoff prompt that opens a transcript.
 
-use crate::harnesses::antigravity::user_request;
-
 /// Role of a session the daemon did not launch, or whose first message names no known launch.
 pub const OTHER: &str = "other";
 
 /// Role of the factory demiurge.
 pub const DEMIURGE: &str = "demiurge";
+
+/// Wrapper Antigravity puts around user input.
+const USER_REQUEST_TAG: &str = "<USER_REQUEST>";
 
 /// Heading that opens the demiurge prompt. Antigravity and Pi receive it inside their first message.
 const DEMIURGE_HEADING: &str = "# Egregore Demiurge";
@@ -20,13 +21,14 @@ const KICKOFF_ROLES: [(&str, &str); 5] = [
     ("# Answer comments on", "comment-handover"),
 ];
 
-/// Returns the role named by a session's first user message, read inside Antigravity's `<USER_REQUEST>` wrapper.
+/// Returns the role named by a session's first user message, after a leading `<USER_REQUEST>` wrapper.
 ///
 /// The first line selects a launch role. Otherwise a line `# Egregore Demiurge` anywhere in the text
 /// selects `demiurge`, and any other text is `other`.
 #[must_use]
 pub fn role_of(first_user_text: &str) -> &'static str {
-    let text = user_request(first_user_text).unwrap_or(first_user_text).trim_start();
+    let text = first_user_text.trim_start();
+    let text = text.strip_prefix(USER_REQUEST_TAG).map_or(text, str::trim_start);
     let first_line = text.lines().next().unwrap_or("");
     if let Some((_, role)) = KICKOFF_ROLES.iter().find(|(prefix, _)| first_line.starts_with(prefix)) {
         return role;
@@ -70,6 +72,18 @@ mod tests {
 
         // Assert
         assert_eq!(roles, ("spec", "implement"));
+    }
+
+    #[test]
+    fn role_of_ignores_a_user_request_wrapper_quoted_later() {
+        // Setup
+        let text = "# Implement 415 (x/y)\n\nThe wrapper looks like <USER_REQUEST>\nfoo\n</USER_REQUEST>.";
+
+        // Execute
+        let role = role_of(text);
+
+        // Assert
+        assert_eq!(role, "implement");
     }
 
     #[test]

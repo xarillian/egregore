@@ -54,10 +54,10 @@ The adapter reads `message` records. Assistant content blocks of type text, thin
 | Reply to `context` | JSON with `injectSteps`, carrying a system message |
 | Reply to `ingest` | `{}`, or `{"decision":"allow"}` for a `Stop` event |
 | Environment detection | None |
-| Usage | A record that carries `input_tokens` (a `PLANNER_RESPONSE` step): `input_tokens`, `cache_read_tokens`, `output_tokens`, and `model`. Antigravity records no cache writes, so cache write is 0 |
+| Usage | A record that carries `input_tokens`: `input_tokens`, `cache_read_tokens`, `output_tokens`, and `model`. Antigravity records no cache writes, so cache write is 0 |
 | Request key | `step_index` |
 
-`input_tokens` is the uncached part of the prompt and `cache_read_tokens` the cached part. Both `transcript.jsonl` and `transcript_full.jsonl` carry usage.
+`input_tokens` is the uncached part of the prompt and `cache_read_tokens` the cached part. `PLANNER_RESPONSE` steps carry usage. So do `CHECKPOINT` steps, the compaction summary, which name no model and are stored with an empty model. Both `transcript.jsonl` and `transcript_full.jsonl` carry usage.
 
 The adapter keeps only records whose source is `USER_EXPLICIT` or `MODEL`. It prefers `transcript_full.jsonl` beside the given transcript when that file exists and the given one has not been ingested yet. It reads the session title from `annotations/<id>.pbtxt` beside the `brain/` directory. A tool call's id is its step index plus one, so a result matches the call before it.
 
