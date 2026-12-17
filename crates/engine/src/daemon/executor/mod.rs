@@ -231,7 +231,7 @@ mod tests {
     use egregore_domain::daemon::CiRepairCandidate;
     use egregore_domain::daemon::comment_handover::AgentMarker;
     use egregore_domain::fingerprint::Fingerprint;
-    use egregore_domain::ports::{IssueId, RepoId};
+    use egregore_domain::ports::{IssueId, JobLog, RepoId};
 
     use crate::prompts::{DemiurgePresence, assemble_ci_repair_prompt};
 
@@ -244,6 +244,7 @@ mod tests {
             head_ref: "egregore/issue-12".to_owned(),
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/1".to_owned(),
+            run_id: None,
             failed_at_epoch_secs: 1_700_000_000,
             attempt: 1,
             fingerprint: Fingerprint::parse("fx-abc123").expect("fingerprint"),
@@ -253,7 +254,7 @@ mod tests {
     #[test]
     fn repair_prompts_tell_the_agent_to_keep_the_fingerprint_marker_in_the_pull_request_body() {
         let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
-        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, DemiurgePresence::Absent);
+        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, &[], DemiurgePresence::Absent);
 
         assert!(
             ci.contains(
@@ -272,6 +273,7 @@ mod tests {
             &candidate,
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
+            &[],
             DemiurgePresence::Absent,
         );
         assert!(!prompt.contains("hc send egregore-demiurge"), "{prompt}");
@@ -280,6 +282,7 @@ mod tests {
             &candidate,
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
+            &[],
             DemiurgePresence::Live,
         );
         assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
@@ -305,10 +308,39 @@ mod tests {
             &candidate(),
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
+            &[],
             DemiurgePresence::Absent,
         );
 
         assert!(prompt.contains("hold reasons for the maintainer, not targets"), "{prompt}");
         assert!(prompt.contains("Never split, trim, compress, restack, or revert in-scope work"), "{prompt}");
+    }
+
+    #[test]
+    fn ci_repair_prompt_renders_failed_job_logs_with_safe_fences_and_omits_section_when_empty() {
+        // Setup
+        let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
+        let candidate = candidate();
+        let logs = [
+            JobLog { job_name: "test".to_owned(), tail: "```rs\npanic!(\"{{decisions}}\")\n```".to_owned() },
+            JobLog { job_name: "clippy".to_owned(), tail: "error: unused variable".to_owned() },
+        ];
+
+        // Execute
+        let with_logs =
+            assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &logs, DemiurgePresence::Absent);
+        let without_logs =
+            assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[], DemiurgePresence::Absent);
+
+        // Assert
+        assert!(with_logs.contains("## Failed job logs"), "{with_logs}");
+        assert!(with_logs.contains("### test\n\n````text\n```rs\npanic!(\"{{decisions}}\")\n```\n````"), "{with_logs}");
+        assert!(with_logs.contains("### clippy\n\n```text\nerror: unused variable\n```"), "{with_logs}");
+        assert!(!without_logs.contains("Failed job logs"), "{without_logs}");
+        assert!(!without_logs.contains("{{"), "{without_logs}");
+        assert!(
+            without_logs.contains("Failed run: https://ci.example/1\n\nInspect the workflow failure"),
+            "{without_logs}"
+        );
     }
 }

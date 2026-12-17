@@ -37,6 +37,12 @@ enum Forge {
     GitLab,
 }
 
+#[derive(Clone, Copy)]
+enum JobLogs {
+    Served,
+    Failing,
+}
+
 struct Factory {
     _origin: TempRepo,
     repo: TempRepo,
@@ -57,6 +63,17 @@ impl Factory {
     }
 
     fn on(forge: Forge, prefix: &str, pr_number: u64, head_ref: &str, body: &str) -> TestResult<Self> {
+        Self::on_with_logs(forge, prefix, pr_number, head_ref, body, JobLogs::Served)
+    }
+
+    fn on_with_logs(
+        forge: Forge,
+        prefix: &str,
+        pr_number: u64,
+        head_ref: &str,
+        body: &str,
+        job_logs: JobLogs,
+    ) -> TestResult<Self> {
         let origin = TempRepo::new(&format!("{prefix}-origin"))?;
         origin.git(&["init", "--bare", "--quiet", "--initial-branch=main"])?;
 
@@ -77,7 +94,7 @@ impl Factory {
         write_fake_hc(&repo.path)?;
 
         let server = match forge {
-            Forge::GitHub => github_with_failed_pr(pr_number, head_ref.to_owned(), body.to_owned())?,
+            Forge::GitHub => github_with_failed_pr(pr_number, head_ref.to_owned(), body.to_owned(), job_logs)?,
             Forge::GitLab => gitlab_with_failed_mr(pr_number, head_ref.to_owned(), body.to_owned())?,
         };
         let factory = Self { _origin: origin, repo, main_checkout, forge, server };
@@ -88,17 +105,31 @@ impl Factory {
     /// Builds acme/app whose pull request `pr_number` is factory work for issue `pr_number`: the ledger holds the
     /// fingerprint and the pull request body carries its marker.
     fn fingerprinted(prefix: &str, pr_number: u64, head_ref: &str) -> TestResult<(Self, Fingerprint)> {
-        Self::fingerprinted_on(Forge::GitHub, prefix, pr_number, head_ref)
+        Self::fingerprinted_with_logs(Forge::GitHub, prefix, pr_number, head_ref, JobLogs::Served)
+    }
+
+    fn fingerprinted_failing(prefix: &str, pr_number: u64, head_ref: &str) -> TestResult<(Self, Fingerprint)> {
+        Self::fingerprinted_with_logs(Forge::GitHub, prefix, pr_number, head_ref, JobLogs::Failing)
     }
 
     fn fingerprinted_on(forge: Forge, prefix: &str, pr_number: u64, head_ref: &str) -> TestResult<(Self, Fingerprint)> {
+        Self::fingerprinted_with_logs(forge, prefix, pr_number, head_ref, JobLogs::Served)
+    }
+
+    fn fingerprinted_with_logs(
+        forge: Forge,
+        prefix: &str,
+        pr_number: u64,
+        head_ref: &str,
+        job_logs: JobLogs,
+    ) -> TestResult<(Self, Fingerprint)> {
         let (repo, issue) = match forge {
             Forge::GitHub => (RepoId::parse("acme/app")?, IssueId::GitHub(pr_number)),
             Forge::GitLab => (RepoId::parse("acme/app")?, IssueId::GitLab(pr_number)),
         };
         let fingerprint = Fingerprint::mint(&repo, &issue, &format!("Fix #{pr_number}"));
         let body = with_marker(&format!("Closes #{pr_number}"), &fingerprint);
-        let factory = Self::on(forge, prefix, pr_number, head_ref, &body)?;
+        let factory = Self::on_with_logs(forge, prefix, pr_number, head_ref, &body, job_logs)?;
         let recorded = factory.ledger()?.record_fingerprint(&repo, &issue, &fingerprint)?;
         assert_eq!(recorded, fingerprint);
         Ok((factory, fingerprint))
@@ -237,13 +268,39 @@ esac
     create_executable_script(Path::new(&dir.to_string()), "fake_hc.sh", &script)
 }
 
-fn github_with_failed_pr(pr_number: u64, head_ref: String, body: String) -> std::io::Result<MockServer> {
+fn github_with_failed_pr(
+    pr_number: u64,
+    head_ref: String,
+    body: String,
+    job_logs: JobLogs,
+) -> std::io::Result<MockServer> {
     MockServer::github(move |req| {
         match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/repos/acme/app/actions/runs?branch=main&per_page=20") => (
             200,
             serde_json::json!({ "workflow_runs": [{ "name": "CI", "html_url": "https://ci.example/1", "conclusion": "success", "created_at": "2026-12-04T00:00:00Z" }] }).to_string(),
         ),
+        ("GET", "/repos/acme/app/actions/runs/47/jobs?per_page=100") => (
+            200,
+            serde_json::json!({
+                "jobs": [
+                    { "id": 900, "name": "lint", "conclusion": "success" },
+                    { "id": 901, "name": "test", "conclusion": "failure" }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/repos/acme/app/actions/jobs/901/logs") => match job_logs {
+            JobLogs::Served => (
+                200,
+                "2026-12-08T20:56:20.1000000Z \u{1b}[36mrunning 1 test\u{1b}[0m\n\
+                 2026-12-08T20:56:21.1000000Z     assertion `left == right` failed\n\
+                 2026-12-08T20:56:22.7490096Z ##[error]Process completed with exit code 1.\n\
+                 2026-12-08T20:56:23.0000000Z Post job cleanup.\n"
+                    .to_owned(),
+            ),
+            JobLogs::Failing => (500, r#"{"message":"outage"}"#.to_owned()),
+        },
         ("GET", p) if p.contains("/pulls?head=") => {
             (200, serde_json::json!([{ "state": "open", "merged_at": null }]).to_string())
         }
@@ -280,7 +337,7 @@ fn github_with_failed_pr(pr_number: u64, head_ref: String, body: String) -> std:
                                                     "conclusion": "FAILURE",
                                                     "createdAt": FAILED_AT,
                                                     "updatedAt": FAILED_AT,
-                                                    "workflowRun": { "url": RUN_URL, "workflow": { "name": "CI" } }
+                                                    "workflowRun": { "databaseId": 47, "url": RUN_URL, "workflow": { "name": "CI" } }
                                                 }]
                                             }
                                         }
@@ -531,5 +588,55 @@ fn a_red_gitlab_merge_request_without_a_fingerprint_gets_no_agent() -> TestResul
     assert_eq!(factory.sends()?, Vec::<String>::new());
     assert_eq!(factory.launches()?, Vec::<String>::new());
     assert!(!factory.main_checkout.join(".agents/worktrees/pr-41").exists());
+    Ok(())
+}
+
+#[test]
+fn fetched_job_log_tail_appears_cleaned_in_the_ci_repair_prompt() -> TestResult {
+    // Setup
+    let (factory, fingerprint) = Factory::fingerprinted("ci-log-tail", 30, "egregore/issue-30")?;
+    factory.add_worktree("issue-30", "egregore/issue-30", &fingerprint)?;
+
+    // Execute
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    // Assert
+    assert_eq!(summary.repaired_prs, vec![30], "{:?}", factory.log_messages()?);
+    let launches = factory.launches()?;
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    let prompt = &launches[0];
+    assert!(prompt.contains("## Failed job logs"), "{prompt}");
+    assert!(prompt.contains("### test"), "{prompt}");
+    assert!(prompt.contains("    assertion `left == right` failed"), "{prompt}");
+    assert!(prompt.contains("##[error]Process completed with exit code 1."), "{prompt}");
+    assert!(!prompt.contains("### lint"), "{prompt}");
+    assert!(!prompt.contains('\u{1b}'), "{prompt}");
+    assert!(!prompt.contains("2026-12-08T"), "{prompt}");
+    assert!(!prompt.contains("Post job cleanup."), "{prompt}");
+    let log_errors: Vec<_> = factory.log_messages()?.into_iter().filter(|m| m.contains("read CI job logs")).collect();
+    assert!(log_errors.is_empty(), "{log_errors:?}");
+    Ok(())
+}
+
+#[test]
+fn failed_job_log_fetch_falls_back_to_run_url_and_logs_one_line() -> TestResult {
+    // Setup
+    let (factory, fingerprint) = Factory::fingerprinted_failing("ci-log-fail", 30, "egregore/issue-30")?;
+    factory.add_worktree("issue-30", "egregore/issue-30", &fingerprint)?;
+
+    // Execute
+    let summary = factory.pass(&factory.ledger()?, 2)?;
+
+    // Assert
+    assert_eq!(summary.repaired_prs, vec![30], "{:?}", factory.log_messages()?);
+    let launches = factory.launches()?;
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    let prompt = &launches[0];
+    assert!(prompt.contains(RUN_URL), "{prompt}");
+    assert!(!prompt.contains("Failed job logs"), "{prompt}");
+    assert!(!prompt.contains("{{failed_job_logs}}"), "{prompt}");
+    let log_errors: Vec<_> =
+        factory.log_messages()?.into_iter().filter(|m| m.starts_with("read CI job logs failed for acme/app")).collect();
+    assert_eq!(log_errors.len(), 1, "{log_errors:?}");
     Ok(())
 }

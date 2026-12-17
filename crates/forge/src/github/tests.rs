@@ -70,6 +70,35 @@ fn a_failure_with_a_run_still_going_reports_the_newer_run() {
     assert!(failure.has_newer_run);
 }
 
+#[test]
+fn parse_graphql_head_ci_carries_database_id_when_present_and_none_when_omitted() {
+    // Setup
+    let with_id: GraphQlPrHeadCommit = serde_json::from_value(serde_json::json!({
+        "checkSuites": {
+            "nodes": [{
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "createdAt": "2026-12-08T10:00:00Z",
+                "updatedAt": "2026-12-08T11:00:00Z",
+                "workflowRun": { "databaseId": 47, "url": "https://ci.example/CI", "workflow": { "name": "CI" } }
+            }]
+        }
+    }))
+    .expect("commit with id");
+    let without_id = head(&[("CI", "COMPLETED", Some("FAILURE"), "2026-12-08T11:00:00Z")]);
+
+    // Execute
+    let ci_with_id = parse_graphql_head_ci(Some(&with_id)).expect("head CI with id");
+    let ci_without_id = parse_graphql_head_ci(Some(&without_id)).expect("head CI without id");
+
+    // Assert
+    let HeadCi::Failed(with_failure) = ci_with_id else { panic!("expected failure, got {ci_with_id:?}") };
+    assert_eq!(with_failure.run_id, Some(47));
+
+    let HeadCi::Failed(without_failure) = ci_without_id else { panic!("expected failure, got {ci_without_id:?}") };
+    assert_eq!(without_failure.run_id, None);
+}
+
 /// 2026-12-05T16:00:00Z, when the first event in each `events` list happened.
 const FIRST_EVENT_AT: u64 = 1_796_486_400;
 
