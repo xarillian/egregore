@@ -24,10 +24,10 @@ Each startup warning prints as its own line. Once startup is over, the steps bec
 
 The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar, a Bauhaus Red rule above it, and Bauhaus Blue and Bauhaus Yellow bands below it. The Bauhaus Red rule shows while a decision waits. The Bauhaus Yellow band shows while the daemon polls.
 
-The log sits in a rectangle that stops before the bar. The queue holds three kinds in their own columns, each with its colour and shape:
-- Decisions are Bauhaus Red, marked ■.
-- Approvals are Bauhaus Yellow with Bauhaus Black text, marked ▲.
-- Spec reviews are Bauhaus Blue, marked ●.
+The log sits in a rectangle that stops before the bar. The queue holds three kinds in their own columns, each headed by a chip with its colour, its shape, the column's name, and the number waiting:
+- Decisions are Bauhaus Red, marked ■, under `decisions`.
+- Approvals are Bauhaus Yellow with Bauhaus Black text, marked ▲, under `approvals`.
+- Spec reviews are Bauhaus Blue, marked ●, under `specs`.
 
 Below the queue, counts give the agents working, waiting, and stalled, and name each stalled agent. The queued count is the number of issues the last finished pass held back from dispatch, counted from its `IssueWaiting` events. It reads `–` until a pass finishes, so it stays unknown while the daemon is paused. Every other agent is a count, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
 
@@ -47,7 +47,7 @@ The interface reads these keys:
 | `e` | Open the open spec in `$EDITOR` and submit the saved copy as its revision |
 | `c` | Show the machine config, read-only, scrolled with the arrow keys or `j` and `k`, and closed with `c`, `q`, or `Esc` |
 | `Esc` | Close the open item |
-| `q`, `Ctrl+C` | Ask to stop the daemon, confirmed with `y` |
+| `q`, `Ctrl+C` | Ask to quit, which stops the daemon once confirmed with `y` |
 
 The interface records answers through the same commands the [[Decision panes]] ran: `egregore decision answer <id> -- <text>`, `egregore decision answer <id> --verdict approve|refuse`, and `egregore spec review <issue> --approve` or `--revise <file>` in the project's checkout. It reads what waits every two seconds from `egregore decision list --format json` and `egregore spec pending --format json`, and counts agents from `hc ls`.
 
@@ -57,7 +57,7 @@ In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `g
 
 ## Log
 
-Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. Lines the daemon loop writes to its error stream show as warnings in the log.
+Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. While the daemon is paused, the status line and the `daemon` startup step read `paused · hit r to begin polling`. A pause shows in the log as `paused` with `hit r to begin polling`, where `daemon.log` names `egregore daemon run` instead. Lines the daemon loop writes to its error stream show as warnings in the log.
 
 ## See also
 

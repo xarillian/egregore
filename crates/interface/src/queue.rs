@@ -24,7 +24,16 @@ impl Kind {
         }
     }
 
-    /// The word on the kind's chip in the queue.
+    /// The kind's heading over its column in the queue.
+    pub(crate) const fn heading(self) -> &'static str {
+        match self {
+            Self::Decision => "decisions",
+            Self::Approval => "approvals",
+            Self::SpecReview => "specs",
+        }
+    }
+
+    /// The word on the kind's chip in the log.
     pub(crate) const fn verb(self) -> &'static str {
         match self {
             Self::Decision => "decide",

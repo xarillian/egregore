@@ -5,6 +5,12 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
 use crate::queue::Kind;
 
+/// What the maintainer does to start a paused daemon, as the log's `paused` line says it.
+pub(crate) const TO_POLL: &str = "hit r to begin polling";
+
+/// The daemon's state while paused, as the head and the `daemon` startup step show it.
+pub const PAUSED: &str = "paused · hit r to begin polling";
+
 /// Returns the action `key` stands for in `model`'s current state, if any.
 pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -66,14 +72,14 @@ fn writing(code: KeyCode) -> Option<Action> {
         .find_map(|(key, action)| (key == code).then_some(action))
 }
 
-/// Columns the widest line of key hints takes: "r resume  a s d answer  c config  q stop". A layout keeps this much
+/// Columns the widest line of key hints takes: "r resume  a s d answer  c config  q quit". A layout keeps this much
 /// room on one row, since the hints never wrap.
 pub(crate) const HINTS_WIDTH: u16 = 40;
 
 /// Returns the key hints for the bottom line: each key and what it does.
 pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
     if model.phase != Phase::Running {
-        return vec![("q", "stop")];
+        return vec![("q", "quit")];
     }
     if model.screen == Screen::Config {
         return vec![("↑ ↓", "scroll"), ("c", "back")];
@@ -88,7 +94,7 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
             } else {
                 ("r", "resume")
             };
-            vec![pause, ("a s d", "answer"), ("c", "config"), ("q", "stop")]
+            vec![pause, ("a s d", "answer"), ("c", "config"), ("q", "quit")]
         }
     }
 }

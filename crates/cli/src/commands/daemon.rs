@@ -294,7 +294,7 @@ fn run_foreground(
     name_demiurge(&mut startup, &herdr)?;
     let mut inhibitor = SystemSleepInhibitor::default();
     let polling = match ledger.daemon_polling_state()? {
-        DaemonPollingState::Paused => "paused · r resumes polling",
+        DaemonPollingState::Paused => egregore_interface::PAUSED,
         DaemonPollingState::Polling => "polling",
     };
     startup.begin("daemon", "starting the daemon")?;

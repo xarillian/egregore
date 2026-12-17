@@ -7,7 +7,7 @@ use ratatui::text::Line;
 
 use crate::composition::{Composition, Shown};
 use crate::geometry::{Areas, Cell, Geometry};
-use crate::keys::{HINTS_WIDTH, hints};
+use crate::keys::{HINTS_WIDTH, PAUSED, hints};
 use crate::log::{LogLine, Tone};
 use crate::model::{Model, Phase, Prompt, Screen, StepState};
 use crate::palette::{
@@ -210,9 +210,7 @@ impl Canvas<'_> {
         let status = match (model.phase, model.polling) {
             (Phase::Initializing, _) => "[egregore: initializing]".to_owned(),
             (Phase::Starting, _) => "starting".to_owned(),
-            (Phase::Running, egregore_domain::ports::DaemonPollingState::Paused) => {
-                "paused · r resumes polling".to_owned()
-            }
+            (Phase::Running, egregore_domain::ports::DaemonPollingState::Paused) => PAUSED.to_owned(),
             (Phase::Running, egregore_domain::ports::DaemonPollingState::Polling) => model
                 .next_pass
                 .as_deref()
@@ -327,7 +325,7 @@ impl Canvas<'_> {
         let cap = usize::from(rect.height.saturating_sub(12) / 3).max(1);
         let mut y = rect.y;
         for kind in Kind::ALL {
-            let end = self.chip(rect.x, y, kind, &format!("{} {}", kind.glyph(), kind.verb()));
+            let end = self.chip(rect.x, y, kind, &format!("{} {}", kind.glyph(), kind.heading()));
             let bold = self.bold();
             self.put(end + 1, y, &model.queue.count(kind).to_string(), bold, 6);
             y += 1;
@@ -342,7 +340,7 @@ impl Canvas<'_> {
         let cap = usize::from(rect.height.saturating_sub(8)).max(1);
         let mut bottom = rect.y;
         for (kind, x) in Kind::ALL.into_iter().zip((0..).map(|i| rect.x + i * (width + 2))) {
-            let end = self.chip(x, rect.y, kind, &format!("{} {}", kind.glyph(), kind.verb()));
+            let end = self.chip(x, rect.y, kind, &format!("{} {}", kind.glyph(), kind.heading()));
             let bold = self.bold();
             self.put(end + 1, rect.y, &model.queue.count(kind).to_string(), bold, 6);
             bottom = bottom.max(self.items(Rect::new(x, rect.y + 2, width, 0), kind, cap, model));
@@ -404,9 +402,9 @@ impl Canvas<'_> {
         }
         if row < rect.bottom() {
             let watching = if model.demiurge.is_empty() {
-                "no demiurge found · g".to_owned()
+                "no demiurge found".to_owned()
             } else {
-                format!("the demiurge is watching · {} · g", model.demiurge)
+                format!("the demiurge is watching · {}", model.demiurge)
             };
             self.put(x, row, &watching, Self::quiet(), width);
         }
@@ -521,7 +519,7 @@ impl Canvas<'_> {
                 self.put(
                     rect.x,
                     rect.y,
-                    "stop egregore? y stops the daemon, any other key keeps it running",
+                    "quit egregore? y stops the daemon, any other key keeps it running",
                     red,
                     rect.width,
                 );
@@ -668,7 +666,7 @@ mod tests {
             let shown = text(&render(&model, Images::Kitty, cols, rows));
 
             // Assert
-            for chip in ["■ decide", "▲ approve", "● spec"] {
+            for chip in ["■ decisions", "▲ approvals", "● specs"] {
                 assert!(shown.contains(chip), "{cols}x{rows} lacks {chip}:\n{shown}");
             }
             assert!(shown.contains("57 working"), "{cols}x{rows}:\n{shown}");
@@ -685,7 +683,7 @@ mod tests {
 
         // Assert
         let shown = text(&buf);
-        let row = shown.lines().position(|line| line.contains("▲ approve")).expect("an approval chip");
+        let row = shown.lines().position(|line| line.contains("▲ approvals")).expect("an approval chip");
         let line: Vec<char> = shown.lines().nth(row).expect("row").chars().collect();
         let col = line.iter().position(|c| *c == '▲').expect("glyph");
         let (row, col) = (u16::try_from(row).expect("row"), u16::try_from(col).expect("col"));
@@ -707,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn while_starting_the_head_says_initializing_and_only_stop_is_offered() {
+    fn while_starting_the_head_says_initializing_and_only_quit_is_offered() {
         // Setup
         let mut model = Model::new();
         model.begin_step("config", "reading the config");
@@ -719,7 +717,7 @@ mod tests {
         assert_eq!(model.phase, Phase::Initializing);
         assert!(shown.contains("[egregore: initializing]"), "{shown}");
         assert!(shown.contains("reading the config …"), "{shown}");
-        assert!(shown.contains("q stop"), "{shown}");
+        assert!(shown.contains("q quit"), "{shown}");
     }
     fn approvals_only(lines: &[&str]) -> Model {
         let mut model = Model::new();

@@ -2,6 +2,7 @@
 
 use egregore_domain::daemon_log::DaemonEvent;
 
+use crate::keys::TO_POLL;
 use crate::queue::Kind;
 
 /// How a log line is drawn.
@@ -38,6 +39,9 @@ impl LogLine {
             (*outcome).to_owned()
         } else if let DaemonEvent::StartupWarning { warning } = event {
             (*warning).to_owned()
+        } else if let DaemonEvent::DaemonPaused = event {
+            // The daemon log's sentence names `egregore daemon run`, which the interface's r key stands in for.
+            TO_POLL.to_owned()
         } else {
             sentences.join(" ")
         };
@@ -202,5 +206,17 @@ mod tests {
                 tone: Tone::Quiet
             }
         );
+    }
+
+    #[test]
+    fn a_pause_tells_the_maintainer_to_hit_r_not_to_run_a_command() {
+        // Setup
+        let sentences = ["Daemon paused (not polling). Run `egregore daemon run` to start polling.".to_owned()];
+
+        // Execute
+        let line = LogLine::of_event(&DaemonEvent::DaemonPaused, &sentences, "2026-12-16T21:02:00-06:00");
+
+        // Assert
+        assert_eq!((line.verb.as_str(), line.text.as_str()), ("paused", "hit r to begin polling"));
     }
 }
