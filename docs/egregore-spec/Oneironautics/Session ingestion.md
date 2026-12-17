@@ -24,7 +24,11 @@ Each reads one JSON payload from stdin, takes the session id, transcript path, a
 3. Parse each complete line as JSON and drop lines that are not objects.
 4. Turn records into events, and give each tool result the name of its tool by matching `call_id` against the calls in the same batch, or against earlier events in the database.
 5. Mask the batch. See [[Secret masking]].
-6. In one immediate transaction, append the events with the next `seq`, update the session's start and end times, and advance the watermark.
+6. In one immediate transaction, append the events with the next `seq`, update the session's start and end times, store the batch's model requests, set the session's role if it has none, and advance the watermark.
+
+Requests hold only counts, a model name, and a key, so they skip masking. A request whose key the session already holds is not stored again. The role comes from the first `user` event, as the Role section of [[Harness transcripts]] describes.
+
+Ingestion stores requests only for transcript lines past the watermark. Sessions ingested before `requests` existed have no rows for their earlier lines.
 
 Ingestion is idempotent: running it twice over the same file adds nothing.
 

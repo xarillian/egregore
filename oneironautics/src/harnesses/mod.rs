@@ -80,6 +80,27 @@ impl HarnessKind {
         }
     }
 
+    /// Extracts the token usage of one model request from a single parsed JSONL transcript record.
+    #[must_use]
+    pub fn usage(self, record: &serde_json::Value) -> Option<RequestUsage> {
+        match self {
+            Self::Claude => claude::usage(record),
+            Self::Pi => pi::usage(record),
+            Self::Antigravity => antigravity::usage(record),
+        }
+    }
+
+    /// Checks whether `records` hold the harness's own marker of a demiurge session.
+    ///
+    /// Only Claude Code writes one: an `agent-name` record naming `egregore-demiurge`.
+    #[must_use]
+    pub fn names_demiurge(self, records: &[serde_json::Value]) -> bool {
+        match self {
+            Self::Claude => records.iter().any(claude::names_demiurge),
+            Self::Pi | Self::Antigravity => false,
+        }
+    }
+
     /// Extracts an updated session title from newly read transcript records or sidecar annotations.
     #[must_use]
     pub fn title(self, records: &[serde_json::Value], source: &TranscriptSource) -> Option<String> {
@@ -125,6 +146,20 @@ pub struct NormalizedEvent {
     pub at: String,
 }
 
+/// Token counts of one model request, persisted into `requests`.
+///
+/// `input_tokens` is always the uncached part of the prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestUsage {
+    pub key: String,
+    pub at: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub output_tokens: u64,
+}
+
 /// Discovers the currently active harness session from environment variables, if any.
 #[must_use]
 pub fn current_session_from_env() -> Option<ActiveEnvSession> {
@@ -166,4 +201,14 @@ pub(crate) fn text_of_value(value: &serde_json::Value) -> String {
         }
     }
     parts.join("\n")
+}
+
+/// Returns the string at `field` of `value`, or an empty string when it is missing.
+pub(crate) fn str_at<'a>(value: &'a serde_json::Value, field: &str) -> &'a str {
+    value.get(field).and_then(serde_json::Value::as_str).unwrap_or("")
+}
+
+/// Returns the token count at `field` of `value`, or 0 when it is missing.
+pub(crate) fn tokens_at(value: &serde_json::Value, field: &str) -> u64 {
+    value.get(field).and_then(serde_json::Value::as_u64).unwrap_or(0)
 }

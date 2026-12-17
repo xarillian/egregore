@@ -14,7 +14,8 @@ It is a separate binary in the monorepo. It shares no code with the `egregore` c
 2. **Masks secrets first.** Nothing reaches the database unmasked, and nothing is stored if masking cannot run. See [[Secret masking]].
 3. **Recalls.** `memory search` ranks past facts and events. See [[Search and recall]] and [[Embeddings]].
 4. **Keeps facts.** A fact cites the events it came from, and a newer fact supersedes an older one. See [[Facts and pins]].
-5. **Briefs new sessions.** A starting session receives the usage instructions, pinned facts, and the facts that other sessions looked up most. See [[Facts and pins]].
+5. **Reports token usage.** Ingestion stores the token counts of each model request and the role of each session. `memory query` reads them by role, harness, and model, and per session. See [[Memory data model]].
+6. **Briefs new sessions.** A starting session receives the usage instructions, pinned facts, and the facts that other sessions looked up most. See [[Facts and pins]].
 
 ## Notes
 

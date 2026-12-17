@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{HookSession, NormalizedEvent, TranscriptSource, text_event, text_of_value};
+use super::{
+    HookSession, NormalizedEvent, RequestUsage, TranscriptSource, str_at, text_event, text_of_value, tokens_at,
+};
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
@@ -87,6 +89,31 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     }
 }
 
+/// Returns the usage of an assistant message, keyed by the record `id` or else `message.responseId`.
+///
+/// Pi also records a `cost`, which is not read.
+#[must_use]
+pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
+    if str_at(record, "type") != "message" {
+        return None;
+    }
+    let msg = record.get("message")?;
+    if str_at(msg, "role") != "assistant" {
+        return None;
+    }
+    let usage = msg.get("usage")?;
+    let key = record.get("id").and_then(serde_json::Value::as_str).unwrap_or_else(|| str_at(msg, "responseId"));
+    Some(RequestUsage {
+        key: key.to_owned(),
+        at: str_at(record, "timestamp").to_owned(),
+        model: str_at(msg, "model").to_owned(),
+        input_tokens: tokens_at(usage, "input"),
+        cache_read_tokens: tokens_at(usage, "cacheRead"),
+        cache_write_tokens: tokens_at(usage, "cacheWrite"),
+        output_tokens: tokens_at(usage, "output"),
+    })
+}
+
 #[must_use]
 pub fn title(records: &[serde_json::Value]) -> Option<String> {
     for record in records.iter().rev() {
@@ -110,4 +137,77 @@ pub fn session_start_reply(context: &str) -> String {
 #[must_use]
 pub fn quiet_reply(_payload: &serde_json::Value) -> String {
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assistant_message(id: Option<&str>) -> serde_json::Value {
+        let mut record = serde_json::json!({
+            "type": "message",
+            "timestamp": "2026-12-17T10:00:00Z",
+            "message": {
+                "role": "assistant",
+                "model": "gpt-5.6-terra",
+                "responseId": "resp_1",
+                "usage": {"input": 800, "output": 12, "cacheRead": 4000, "cacheWrite": 64, "cost": {"total": 0.01}}
+            }
+        });
+        if let (Some(id), Some(map)) = (id, record.as_object_mut()) {
+            map.insert("id".to_owned(), serde_json::Value::from(id));
+        }
+        record
+    }
+
+    #[test]
+    fn usage_maps_pi_cache_fields() {
+        // Setup
+        let record = assistant_message(Some("c1ace1f6"));
+
+        // Execute
+        let usage = usage(&record);
+
+        // Assert
+        assert_eq!(
+            usage,
+            Some(RequestUsage {
+                key: "c1ace1f6".to_owned(),
+                at: "2026-12-17T10:00:00Z".to_owned(),
+                model: "gpt-5.6-terra".to_owned(),
+                input_tokens: 800,
+                cache_read_tokens: 4000,
+                cache_write_tokens: 64,
+                output_tokens: 12,
+            })
+        );
+    }
+
+    #[test]
+    fn usage_falls_back_to_response_id() {
+        // Setup
+        let record = assistant_message(None);
+
+        // Execute
+        let key = usage(&record).map(|u| u.key);
+
+        // Assert
+        assert_eq!(key.as_deref(), Some("resp_1"));
+    }
+
+    #[test]
+    fn usage_skips_tool_results() {
+        // Setup
+        let record = serde_json::json!({
+            "type": "message",
+            "id": "t1",
+            "message": {"role": "toolResult", "toolName": "Bash", "usage": {"input": 5}}
+        });
+
+        // Execute
+        let usage = usage(&record);
+
+        // Assert
+        assert_eq!(usage, None);
+    }
 }

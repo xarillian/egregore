@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{HookSession, NormalizedEvent, TranscriptSource, text_event};
+use super::{HookSession, NormalizedEvent, RequestUsage, TranscriptSource, str_at, text_event, tokens_at};
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
@@ -54,7 +54,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     let at = record.get("created_at").and_then(serde_json::Value::as_str).unwrap_or("");
     let rec_type = record.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
     let content = record.get("content").and_then(serde_json::Value::as_str).unwrap_or("");
-    let step_index = record.get("step_index").and_then(serde_json::Value::as_i64).unwrap_or(0);
+    let step_index = step_index(record);
 
     match rec_type {
         "USER_INPUT" => text_event("user", content, at),
@@ -89,6 +89,36 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
             out
         }
     }
+}
+
+/// Returns the usage of a model step, keyed by `step_index`.
+///
+/// `input_tokens` is the uncached part of the prompt and `cache_read_tokens` the cached part.
+/// Antigravity records no cache writes.
+#[must_use]
+pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
+    record.get("input_tokens")?;
+    Some(RequestUsage {
+        key: step_index(record).to_string(),
+        at: str_at(record, "created_at").to_owned(),
+        model: str_at(record, "model").to_owned(),
+        input_tokens: tokens_at(record, "input_tokens"),
+        cache_read_tokens: tokens_at(record, "cache_read_tokens"),
+        cache_write_tokens: 0,
+        output_tokens: tokens_at(record, "output_tokens"),
+    })
+}
+
+fn step_index(record: &serde_json::Value) -> i64 {
+    record.get("step_index").and_then(serde_json::Value::as_i64).unwrap_or(0)
+}
+
+/// Returns the text inside the `<USER_REQUEST>` wrapper Antigravity puts around user input.
+#[must_use]
+pub fn user_request(text: &str) -> Option<&str> {
+    let (_, after_open) = text.split_once("<USER_REQUEST>")?;
+    let (inner, _) = after_open.split_once("</USER_REQUEST>")?;
+    Some(inner)
 }
 
 #[must_use]
@@ -148,5 +178,59 @@ pub fn quiet_reply(payload: &serde_json::Value) -> String {
         "{\"decision\":\"allow\"}".to_owned()
     } else {
         "{}".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_reads_planner_step_with_no_cache_write() {
+        // Setup
+        let record = serde_json::json!({
+            "step_index": 7,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-17T10:00:00Z",
+            "model": "gemini-4-neon-high",
+            "input_tokens": 1500,
+            "cache_read_tokens": 12000,
+            "output_tokens": 90
+        });
+
+        // Execute
+        let usage = usage(&record);
+
+        // Assert
+        assert_eq!(
+            usage,
+            Some(RequestUsage {
+                key: "7".to_owned(),
+                at: "2026-12-17T10:00:00Z".to_owned(),
+                model: "gemini-4-neon-high".to_owned(),
+                input_tokens: 1500,
+                cache_read_tokens: 12000,
+                cache_write_tokens: 0,
+                output_tokens: 90,
+            })
+        );
+    }
+
+    #[test]
+    fn usage_skips_user_input() {
+        // Setup
+        let record = serde_json::json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "hello"
+        });
+
+        // Execute
+        let usage = usage(&record);
+
+        // Assert
+        assert_eq!(usage, None);
     }
 }

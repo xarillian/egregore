@@ -514,8 +514,9 @@ pub fn describe(conn: &Connection) -> Result<DescribeStats> {
     {
         let mut stmt = conn.prepare(
             "SELECT sql FROM sqlite_master
-             WHERE type = 'table' AND name IN ('sessions', 'events', 'event_reads', 'facts', 'fact_sources', 'accesses', 'event_vectors', 'fact_vectors', 'pins')
-             ORDER BY name",
+             WHERE (type = 'table' AND name IN ('sessions', 'events', 'requests', 'event_reads', 'facts', 'fact_sources', 'accesses', 'event_vectors', 'fact_vectors', 'pins'))
+                OR type = 'view'
+             ORDER BY type, name",
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         for sql in rows {

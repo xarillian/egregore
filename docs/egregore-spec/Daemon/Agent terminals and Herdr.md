@@ -27,6 +27,10 @@ As the servitor, Egregore first writes `gh` and `glab` wrappers into `$XDG_STATE
 
 No token appears in the terminal's environment, `argv`, `ps`, or `hc get --json`. Each `gh` or `glab` call gets a token that the daemon minted for that call, so an agent that runs longer than the token's hour keeps working.
 
+Both sides guard against calling each other in a loop when no token is set:
+- Each wrapper checks `EGREGORE_TOOL_WRAPPER` and exits non-zero if already set, then invokes `egregore token` with `EGREGORE_TOOL_WRAPPER=1` and its own wrapper directory removed from `PATH`.
+- When `egregore` falls back to `gh auth token`, it skips `gh` if `EGREGORE_TOOL_WRAPPER` is set or `GH_CONFIG_DIR` points to the isolated servitor directory, and otherwise skips the wrapper directory and any file carrying egregore's wrapper header on `PATH`.
+
 `exec` replaces the shell with the harness, so Herdr tracks the harness's status as before. See [[token]].
 
 ## See also

@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use crate::context::{HOT_DAYS, PINNED_PER_SCOPE, hot_line, pinned_line, session_context, shown_by_scope};
 use crate::embeddings::{ChorusEmbedder, embed_new_text};
 use crate::error::{Error, Result};
-use crate::harnesses::{ActiveEnvSession, HarnessKind, current_session_from_env};
+use crate::harnesses::{ActiveEnvSession, HarnessKind, antigravity, current_session_from_env};
 use crate::ingest::{ingest, start_session};
 use crate::log::{
     EVERYWHERE, RecordFactInput, default_db_path, fact_of, forget_fact, migrate_redis_pins, open_log, pin_fact,
@@ -463,6 +463,10 @@ fn execute(db_override: Option<&Path>, command: Commands) -> Result<ExitCode> {
                 out,
                 "event_vectors and fact_vectors hold unit-length float32 embeddings of user, assistant and thinking events (in 2,000-character chunks) and of facts."
             )?;
+            writeln!(
+                out,
+                "usage_by_role sums requests and tokens by project, role, harness, and model; session_context gives each session's first and largest context; session_roles gives each session's role, a subagent taking its parent's."
+            )?;
             let kinds_str = if stats.kinds.is_empty() {
                 "none yet".to_owned()
             } else {
@@ -640,7 +644,7 @@ fn preview_text(text: &str, limit: usize) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let body = extract_user_request(text).unwrap_or(text);
+    let body = antigravity::user_request(text).unwrap_or(text);
     let cleaned = single_line(body).replace("<USER_REQUEST>", " ").replace("</USER_REQUEST>", " ");
     let trimmed = cleaned.trim();
     let count = trimmed.chars().count();
@@ -650,12 +654,6 @@ fn preview_text(text: &str, limit: usize) -> String {
         let prefix: String = trimmed.chars().take(limit.saturating_sub(1)).collect();
         format!("{prefix}…")
     }
-}
-
-fn extract_user_request(text: &str) -> Option<&str> {
-    let (_, after_open) = text.split_once("<USER_REQUEST>")?;
-    let (inner, _) = after_open.split_once("</USER_REQUEST>")?;
-    Some(inner)
 }
 
 fn truncate_output(text: &str, limit: usize) -> String {
