@@ -29,7 +29,7 @@ mod mods;
 
 pub use child::{ChildSpec, DaemonLabel};
 pub use egregore_harnesses::identity::{AgentIdentityConfig, ServitorLaunch, default_gh_config_dir};
-pub use mods::{FontInstall, GRAPH_MOD_NAME, MOD_NAME, app_home, font_dir, install_fonts, install_mods};
+pub use mods::{FontInstall, GRAPH_MOD_NAME, app_home, font_dir, install_fonts, install_mods};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -460,28 +460,6 @@ impl HarnessLauncher for HerdrAdapter {
 }
 
 impl PaneManager for HerdrAdapter {
-    fn pane_of_terminal(&self, terminal_address: &str) -> Result<Option<String>> {
-        self.app.pane_of_terminal(terminal_address)
-    }
-
-    fn split_pane(
-        &self,
-        anchor_pane: &str,
-        direction: &str,
-        mod_name: &str,
-        props: &serde_json::Value,
-    ) -> Result<String> {
-        self.app.split_pane(anchor_pane, direction, mod_name, props)
-    }
-
-    fn rename_pane(&self, pane: &str, title: &str) -> std::result::Result<(), String> {
-        self.app.rename_pane(pane, title)
-    }
-
-    fn swap_panes(&self, first: &str, second: &str) -> Result<()> {
-        self.app.swap_panes(first, second)
-    }
-
     fn focus_terminal(&self, terminal_address: &str) -> Result<()> {
         self.app.focus_terminal(terminal_address)
     }

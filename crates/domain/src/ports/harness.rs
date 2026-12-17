@@ -264,42 +264,8 @@ pub trait HarnessLauncher: Sync {
     fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>>;
 }
 
-/// Herdr window pane manager for opening, renaming, swapping, and focusing decision panes.
+/// Herdr window pane manager.
 pub trait PaneManager {
-    /// Returns the pane ID holding `terminal_address`, or `None` if no pane shows it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Config`] when the window command fails.
-    fn pane_of_terminal(&self, terminal_address: &str) -> Result<Option<String>>;
-
-    /// Splits `anchor_pane` in `direction` showing `mod_name` with `props`, returning the new pane ID.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Config`] when the window refuses the split.
-    fn split_pane(
-        &self,
-        anchor_pane: &str,
-        direction: &str,
-        mod_name: &str,
-        props: &serde_json::Value,
-    ) -> Result<String>;
-
-    /// Renames `pane` to `title`, returning the window error message if the pane is absent or the rename fails.
-    ///
-    /// # Errors
-    ///
-    /// Returns the window error string when the pane cannot be renamed.
-    fn rename_pane(&self, pane: &str, title: &str) -> std::result::Result<(), String>;
-
-    /// Swaps the positions of `first` and `second` panes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Config`] when the window refuses the swap.
-    fn swap_panes(&self, first: &str, second: &str) -> Result<()>;
-
     /// Focuses the pane holding `terminal_address`.
     ///
     /// # Errors

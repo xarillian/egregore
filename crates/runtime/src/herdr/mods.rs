@@ -7,32 +7,17 @@ use std::path::{Path, PathBuf};
 
 use egregore_domain::error::{Error, Result};
 
-/// Folder name of the decision pane mod under `<herdr app home>/mods/`, which panes name to show it.
-pub const MOD_NAME: &str = "egregore";
-
 /// Folder name of the mod that shows a project's dependency graph.
 pub const GRAPH_MOD_NAME: &str = "egregore-graph";
 
 /// Every file of each mod under `herdr/mods/`, by mod and file name.
-const MODS: &[(&str, &[(&str, &str)])] = &[
-    (
-        MOD_NAME,
-        &[
-            ("mod.json", include_str!("../../../../herdr/mods/egregore/mod.json")),
-            ("main.js", include_str!("../../../../herdr/mods/egregore/main.js")),
-            ("cards.js", include_str!("../../../../herdr/mods/egregore/cards.js")),
-            ("ledger.js", include_str!("../../../../herdr/mods/egregore/ledger.js")),
-            ("look.js", include_str!("../../../../herdr/mods/egregore/look.js")),
-        ],
-    ),
-    (
-        GRAPH_MOD_NAME,
-        &[
-            ("mod.json", include_str!("../../../../herdr/mods/egregore-graph/mod.json")),
-            ("main.js", include_str!("../../../../herdr/mods/egregore-graph/main.js")),
-        ],
-    ),
-];
+const MODS: &[(&str, &[(&str, &str)])] = &[(
+    GRAPH_MOD_NAME,
+    &[
+        ("mod.json", include_str!("../../../../herdr/mods/egregore-graph/mod.json")),
+        ("main.js", include_str!("../../../../herdr/mods/egregore-graph/main.js")),
+    ],
+)];
 
 /// Jost, the geometric sans the graph mod draws in, with its licence. It is built in because a Herdr mod can use only
 /// fonts installed on the system, and the Jost packages some systems carry name the family `Jost*`.
@@ -199,8 +184,8 @@ mod tests {
     fn reinstalling_unchanged_files_leaves_them_untouched() {
         let home = temp_home();
         install_mods(&home).expect("first install");
-        let main = home.join("mods/egregore/main.js");
-        let stale = home.join("mods/egregore/look.js");
+        let main = home.join("mods/egregore-graph/main.js");
+        let stale = home.join("mods/egregore-graph/mod.json");
         fs::write(&stale, "stale").expect("make one file stale");
         let before = fs::metadata(&main).and_then(|meta| meta.modified()).expect("mtime");
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -209,7 +194,7 @@ mod tests {
 
         let after = fs::metadata(&main).and_then(|meta| meta.modified()).expect("mtime");
         assert_eq!(before, after, "an unchanged file is not rewritten");
-        assert_ne!(fs::read_to_string(&stale).expect("look.js"), "stale", "a changed file is rewritten");
+        assert_ne!(fs::read_to_string(&stale).expect("mod.json"), "stale", "a changed file is rewritten");
     }
 
     #[test]

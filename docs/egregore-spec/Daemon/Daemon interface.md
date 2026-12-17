@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Daemon interface
 
-Bare `egregore` runs the paused daemon in the terminal it starts in, and labels that terminal `egregore.role=daemon` until it stops. The daemon draws its startup, its log, and what waits on the maintainer there, and the maintainer answers there. The `demiurge` startup step starts the demiurge with no Herdr tab of its own and shows it in a new pane beside the interface's, in the same tab. The new pane goes right of a pane at least twice as many columns wide as it is rows tall, and below any other. It appears as soon as the demiurge's terminal starts, so a prompt it opens with can be answered there. A demiurge the daemon restarts later takes the same place. The interface replaces the [[Decision panes]], which bare `egregore` no longer opens. The `egregore-interface` crate draws it with ratatui.
+Bare `egregore` runs the paused daemon in the terminal it starts in, and labels that terminal `egregore.role=daemon` until it stops. The daemon draws its startup, its log, and what waits on the maintainer there, and the maintainer answers there. The `demiurge` startup step starts the demiurge with no Herdr tab of its own and shows it in a new pane beside the interface's, in the same tab. The new pane goes right of a pane at least twice as many columns wide as it is rows tall, and below any other. It appears as soon as the demiurge's terminal starts, so a prompt it opens with can be answered there. A demiurge the daemon restarts later takes the same place. The `egregore-interface` crate draws it with ratatui.
 
 ## Startup
 
@@ -50,7 +50,7 @@ The interface reads these keys:
 | `↑`, `↓`, `k`, `j` | Scroll the log back and forward, one entry at a time |
 | `q`, `Ctrl+C` | Ask to quit. A second `q` or `Ctrl+C` quits and stops the daemon, and any other key stays |
 
-The interface records answers through the same commands the [[Decision panes]] ran: `egregore decision answer <id> -- <text>`, `egregore decision answer <id> --verdict approve|refuse`, and `egregore spec review <issue> --approve` or `--revise <file>` in the project's checkout. It reads what waits every two seconds from `egregore decision list --format json` and `egregore spec pending --format json`, and counts agents from `hc ls`.
+The interface records answers through the same commands a maintainer runs: `egregore decision answer <id> -- <text>`, `egregore decision answer <id> --verdict approve|refuse`, and `egregore spec review <issue> --approve` or `--revise <file>` in the project's checkout. It reads what waits every two seconds from `egregore decision list --format json` and `egregore spec pending --format json`, and counts agents from `hc ls`.
 
 ## Image and modes
 
@@ -66,5 +66,4 @@ The log follows its newest entry. A blank row comes before each `pass` line, whi
 
 - [[Demiurge]]
 - [[Daemon log and console]]
-- [[Decision panes]]
 - [[Herdr]]

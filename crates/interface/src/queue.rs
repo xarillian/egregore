@@ -1,5 +1,4 @@
-//! What waits on the maintainer, read from the JSON that `egregore decision list` and `egregore spec pending` print,
-//! which the Herdr decision panes read too.
+//! What waits on the maintainer, read from the JSON that `egregore decision list` and `egregore spec pending` print.
 
 use egregore_domain::daemon_log::MaintainerAsk;
 use serde::Deserialize;
