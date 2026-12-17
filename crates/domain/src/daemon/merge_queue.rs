@@ -471,6 +471,7 @@ mod tests {
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/7".to_owned(),
+            run_id: None,
             failed_at_epoch_secs: 0,
             has_newer_run: false,
         });

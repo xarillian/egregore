@@ -161,6 +161,17 @@ pub struct BranchRuleset {
     pub bypassers: Vec<Bypasser>,
 }
 
+/// Maximum character length of a cleaned job log tail included in a CI repair prompt (strictly under 4,000).
+pub const JOB_LOG_TAIL_MAX_CHARS: usize = 3_999;
+
+/// Tail of a failed CI job's log, cleaned of timestamps and ANSI escape sequences and kept within
+/// [`JOB_LOG_TAIL_MAX_CHARS`] characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobLog {
+    pub job_name: String,
+    pub tail: String,
+}
+
 /// Failure snapshot for an open pull/merge request inspected by closed-loop CI repair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPrCiStatus {
@@ -170,6 +181,8 @@ pub struct OpenPrCiStatus {
     pub head_ref: String,
     pub workflow_name: String,
     pub run_url: String,
+    /// Forge ID for the failed run, or `None` on forges whose logs the daemon does not read.
+    pub run_id: Option<u64>,
     pub failed_at_epoch_secs: u64,
     pub has_newer_run: bool,
     /// The fingerprint of the factory work the pull request belongs to.
@@ -224,6 +237,8 @@ impl HeadCi {
 pub struct CiFailure {
     pub workflow_name: String,
     pub run_url: String,
+    /// Forge ID for the failed run, or `None` on forges whose logs the daemon does not read.
+    pub run_id: Option<u64>,
     pub failed_at_epoch_secs: u64,
     pub has_newer_run: bool,
 }
@@ -605,6 +620,18 @@ pub trait CodeForge: Sync {
     /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] on failure.
     fn first_error_line(&self, run_id: u64) -> Result<Option<String>>;
 
+    /// Returns the tail of each failed job's log for run `run_id`, in the forge's job order.
+    ///
+    /// Forges whose logs the daemon does not read return an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Forge`] or [`crate::error::Error::Http`] when the run's jobs or a failed job's
+    /// log cannot be read.
+    fn failed_job_logs(&self, _run_id: u64) -> Result<Vec<JobLog>> {
+        Ok(Vec::new())
+    }
+
     /// Returns the state of pull requests for `branch`.
     ///
     /// # Errors
@@ -769,6 +796,7 @@ mod tests {
         let failed = HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/runs/2".to_owned(),
+            run_id: None,
             failed_at_epoch_secs: 0,
             has_newer_run: false,
         });
