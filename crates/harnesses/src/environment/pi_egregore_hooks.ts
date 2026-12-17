@@ -1,10 +1,11 @@
 // Runs egregore's hooks in a pi agent egregore launched: `start` when the session starts, `guard` before each edit or
-// write, `secrets` before each tool call, and `stop` when the agent finishes. `--egregore-hooks` names the hooks the
-// agent's role runs. Each payload goes on stdin, so a secret in a tool call never shows in `ps`.
+// write, `secrets` before each tool call, `filter` after each bash command, and `stop` when the agent finishes.
+// `--egregore-hooks` names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a tool call never
+// shows in `ps`.
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-type HookResult = { status: number | null; stderr: string; error?: Error };
+type HookResult = { status: number | null; stdout: string; stderr: string; error?: Error };
 
 /** The exit status `egregore hook` uses to refuse. */
 const REFUSED = 2;
@@ -19,12 +20,16 @@ const STOP_TIMEOUT_MS = 1_800_000;
 function runHook(bin: string, event: string, payload: string, timeout = 30_000): Promise<HookResult> {
 	return new Promise((resolve) => {
 		const child = spawn(bin, ["hook", "pi", event], { timeout });
+		let stdout = "";
 		let stderr = "";
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk;
+		});
 		child.stderr.on("data", (chunk) => {
 			stderr += chunk;
 		});
-		child.on("error", (error) => resolve({ status: null, stderr, error }));
-		child.on("close", (status) => resolve({ status, stderr }));
+		child.on("error", (error) => resolve({ status: null, stdout, stderr, error }));
+		child.on("close", (status) => resolve({ status, stdout, stderr }));
 		child.stdin.on("error", () => {});
 		child.stdin.end(payload);
 	});
@@ -89,6 +94,22 @@ export default function (pi: ExtensionAPI) {
 			return { block: true, reason: secrets.stderr.trim() || `Refused by the secret guard: it could not run (${why}).` };
 		}
 		return undefined;
+	});
+
+	// Replace a bash command's text with the filtered copy `filter` prints, keeping any image after it. An empty reply or
+	// a failure keeps the original, since a filter that cannot run must not cost the agent its result.
+	pi.on("tool_result", async (event, ctx) => {
+		const bin = egregore();
+		if (event.toolName !== "bash" || bin === undefined || !runs("filter")) {
+			return undefined;
+		}
+		const output = event.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+		const filter = await runHook(bin, "filter", JSON.stringify({ tool_name: event.toolName, output, cwd: ctx.cwd }));
+		if (filter.error !== undefined || filter.status !== 0 || filter.stdout === "") {
+			return undefined;
+		}
+		const images = event.content.filter((block) => block.type !== "text");
+		return { content: [{ type: "text" as const, text: filter.stdout }, ...images] };
 	});
 
 	// A message this extension sends back arrives as input too, and must not reset the flag it set.

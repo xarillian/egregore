@@ -15,7 +15,8 @@ use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start
 use egregore_engine::lint::LintDeps;
 use egregore_engine::secret_guard::run_secrets;
 use egregore_harnesses::hooks::{
-    extract_already_sent_back, extract_hook_directory, extract_hook_target, format_hook_reply,
+    HookReply, extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply,
+    format_hook_reply,
 };
 use egregore_runtime::betterleaks::BetterleaksScanner;
 use egregore_runtime::git::LocalGit;
@@ -63,6 +64,7 @@ enum CliHookEvent {
     CommitMsg,
     Stop,
     Secrets,
+    Filter,
 }
 
 impl From<CliHookEvent> for HookEvent {
@@ -74,6 +76,7 @@ impl From<CliHookEvent> for HookEvent {
             CliHookEvent::CommitMsg => Self::CommitMsg,
             CliHookEvent::Stop => Self::Stop,
             CliHookEvent::Secrets => Self::Secrets,
+            CliHookEvent::Filter => Self::Filter,
         }
     }
 }
@@ -81,6 +84,9 @@ impl From<CliHookEvent> for HookEvent {
 pub(crate) fn handle_hook(args: HookArgs) -> Result<ExitCode> {
     let harness: HarnessKind = args.harness.into();
     let event: HookEvent = args.event.into();
+    if event == HookEvent::Filter {
+        return filter_hook(harness, args.payload);
+    }
     let verdict = match hook_verdict(harness, event, args.payload, args.file.as_deref(), &args.head_ref) {
         // Harnesses run a tool call whose hook exits 1, so the secret guard refuses whatever went wrong.
         Err(err) if event == HookEvent::Secrets => HookVerdict::Refuse(unchecked_refusal(&err.to_string())),
@@ -96,6 +102,29 @@ pub(crate) fn handle_hook(args: HookArgs) -> Result<ExitCode> {
     Ok(ExitCode::from(reply.exit_code))
 }
 
+/// Answers `filter`. It fails open, the opposite of `secrets`: an unreadable payload gets no reply, so the harness
+/// keeps the command's original output. A filter that cannot run costs the agent some context, while a failing hook
+/// could cost it the result.
+fn filter_hook(harness: HarnessKind, payload_arg: Option<String>) -> Result<ExitCode> {
+    let reply =
+        payload_arg.map_or_else(read_stdin, Ok).map_or_else(|_| HookReply::empty(), |raw| filter_reply(harness, &raw));
+    if let Some(out) = reply.stdout {
+        write!(io::stdout().lock(), "{out}")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Returns the `filter` reply to the raw payload `raw`, or an empty reply when it is not JSON.
+fn filter_reply(harness: HarnessKind, raw: &str) -> HookReply {
+    serde_json::from_str(raw).map_or_else(|_| HookReply::empty(), |payload| format_filter_reply(harness, &payload))
+}
+
+fn read_stdin() -> io::Result<String> {
+    let mut buf = String::new();
+    io::stdin().read_to_string(&mut buf)?;
+    Ok(buf)
+}
+
 fn hook_verdict(
     harness: HarnessKind,
     event: HookEvent,
@@ -109,11 +138,7 @@ fn hook_verdict(
             let msg = fs::read_to_string(path_str)?;
             return Ok(run_commit_msg(&msg));
         }
-        None => {
-            let mut buf = String::new();
-            io::stdin().read_to_string(&mut buf)?;
-            buf
-        }
+        None => read_stdin()?,
         Some(_) => String::new(),
     };
 
@@ -163,6 +188,8 @@ fn hook_verdict(
             }
         }
         HookEvent::Secrets => secrets_verdict(harness, &payload),
+        // `handle_hook` answers `filter` before asking for a verdict, and an allow keeps the command's output.
+        HookEvent::Filter => HookVerdict::Allow,
     };
     Ok(verdict)
 }
@@ -208,7 +235,7 @@ mod tests {
 
     use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
 
-    use super::hook_verdict;
+    use super::{filter_reply, hook_verdict};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -298,5 +325,18 @@ mod tests {
 
         // Assert
         assert!(matches!(verdict, HookVerdict::Refuse(reason) if reason.starts_with("Checks failed")));
+    }
+
+    #[test]
+    fn filter_keeps_the_original_output_when_the_payload_is_not_json() {
+        // Setup
+        let payload = "{not json";
+
+        // Execute
+        let replies = [HarnessKind::Claude, HarnessKind::Antigravity, HarnessKind::Pi]
+            .map(|harness| filter_reply(harness, payload));
+
+        // Assert
+        assert!(replies.iter().all(|reply| reply.exit_code == 0 && reply.stdout.is_none() && reply.stderr.is_none()));
     }
 }

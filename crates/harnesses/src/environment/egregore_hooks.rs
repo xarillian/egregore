@@ -1,6 +1,6 @@
 //! Gives every agent environment egregore's hooks in the form each harness takes them: `start` when a session starts,
-//! `guard` before each file edit, `secrets` before each tool call, and `stop` when the agent finishes. The demiurge
-//! gets `secrets` alone.
+//! `guard` before each file edit, `secrets` before each tool call, `filter` after each shell command, and `stop` when
+//! the agent finishes. The demiurge gets `secrets` and `filter` alone.
 
 use std::env;
 use std::path::PathBuf;
@@ -13,7 +13,8 @@ use egregore_domain::error::{Error, Result};
 use super::Word;
 use crate::shell_quote;
 
-/// Pi extension that runs each hook from pi's events and blocks a tool call the guard or the secret guard refuses.
+/// Pi extension that runs each hook from pi's events, blocks a tool call the guard or the secret guard refuses, and
+/// replaces a shell command's output with the filtered copy.
 pub(super) const PI_EXTENSION: &str = include_str!("pi_egregore_hooks.ts");
 
 /// Where the pi extension sits in the environment.
@@ -29,7 +30,7 @@ const CLAUDE_EDIT_TOOLS: &str = "Edit|Write|MultiEdit";
 const ANTIGRAVITY_EDIT_TOOLS: &str =
     "write_to_file|replace_file_content|multi_replace_file_content|create_file|edit_file";
 
-/// Seconds a harness waits for `start`, `guard`, or `secrets`. Claude Code and agy run the call when a hook times
+/// Seconds a harness waits for `start`, `guard`, `secrets`, or `filter`. Claude Code and agy run the call when a hook times
 /// out, so this stays far above a secret scan's twentieth of a second.
 const TIMEOUT_SECS: u64 = 30;
 
@@ -42,31 +43,33 @@ enum Event {
     Start,
     Guard,
     Secrets,
+    Filter,
     Stop,
 }
 
 impl Event {
-    const ALL: [Self; 4] = [Self::Start, Self::Guard, Self::Secrets, Self::Stop];
+    const ALL: [Self; 5] = [Self::Start, Self::Guard, Self::Secrets, Self::Filter, Self::Stop];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Start => "start",
             Self::Guard => "guard",
             Self::Secrets => "secrets",
+            Self::Filter => "filter",
             Self::Stop => "stop",
         }
     }
 
     /// Returns whether agents in `role` run this event. The demiurge runs in the maintainer's own checkout, where
     /// `start` would set `core.hooksPath`, and `guard` and `stop` are for agents working on a task branch, so it
-    /// runs the secret guard alone.
+    /// runs the secret guard and the output filter alone.
     fn runs_for(self, role: Role) -> bool {
-        self == Self::Secrets || role != Role::Demiurge
+        matches!(self, Self::Secrets | Self::Filter) || role != Role::Demiurge
     }
 }
 
 /// One of egregore's hooks: the `egregore hook` event it runs, the harness event that runs it, and the tools it
-/// watches when it runs before a tool call.
+/// watches when it runs before or after a tool call.
 struct Hook {
     event: Event,
     on: &'static str,
@@ -144,25 +147,27 @@ impl EgregoreHooks {
         ]
     }
 
-    fn for_role(&self, hooks: [Hook; 4]) -> impl Iterator<Item = Hook> {
+    fn for_role(&self, hooks: [Hook; 5]) -> impl Iterator<Item = Hook> {
         let role = self.role;
         hooks.into_iter().filter(move |hook| hook.event.runs_for(role))
     }
 
-    const fn claude() -> [Hook; 4] {
+    const fn claude() -> [Hook; 5] {
         [
             Hook::new(Event::Start, "SessionStart", None, TIMEOUT_SECS),
             Hook::new(Event::Guard, "PreToolUse", Some(CLAUDE_EDIT_TOOLS), TIMEOUT_SECS),
             Hook::new(Event::Secrets, "PreToolUse", Some("*"), TIMEOUT_SECS),
+            Hook::new(Event::Filter, "PostToolUse", Some("Bash"), TIMEOUT_SECS),
             Hook::new(Event::Stop, "Stop", None, STOP_TIMEOUT_SECS),
         ]
     }
 
-    const fn antigravity() -> [Hook; 4] {
+    const fn antigravity() -> [Hook; 5] {
         [
             Hook::new(Event::Start, "SessionStart", None, TIMEOUT_SECS),
             Hook::new(Event::Guard, "PreToolUse", Some(ANTIGRAVITY_EDIT_TOOLS), TIMEOUT_SECS),
             Hook::new(Event::Secrets, "PreToolUse", Some("*"), TIMEOUT_SECS),
+            Hook::new(Event::Filter, "PostToolUse", Some("run_command"), TIMEOUT_SECS),
             Hook::new(Event::Stop, "Stop", None, STOP_TIMEOUT_SECS),
         ]
     }
@@ -224,6 +229,9 @@ mod tests {
         assert_eq!(command(&pre_tool_use[2]), "'/opt/egregore bin/egregore' hook claude secrets");
         assert_eq!(pre_tool_use[2]["hooks"][0]["timeout"], 30);
         assert_eq!(command(&settings["hooks"]["SessionStart"][0]), "'/opt/egregore bin/egregore' hook claude start");
+        let post_tool_use = &settings["hooks"]["PostToolUse"][0];
+        assert_eq!(post_tool_use["matcher"], "Bash");
+        assert_eq!(command(post_tool_use), "'/opt/egregore bin/egregore' hook claude filter");
         let stop = &settings["hooks"]["Stop"][0];
         assert_eq!(
             (command(stop), &stop["hooks"][0]["timeout"]),
@@ -260,11 +268,13 @@ mod tests {
         assert_eq!(ours["PreToolUse"][0]["matcher"], super::ANTIGRAVITY_EDIT_TOOLS);
         assert_eq!(command(&ours["PreToolUse"][0]), "'/bin/egregore' hook antigravity guard");
         assert_eq!(command(&ours["PreToolUse"][1]), "'/bin/egregore' hook antigravity secrets");
+        assert_eq!(ours["PostToolUse"][0]["matcher"], "run_command");
+        assert_eq!(command(&ours["PostToolUse"][0]), "'/bin/egregore' hook antigravity filter");
         assert_eq!(command(&ours["Stop"][0]), "'/bin/egregore' hook antigravity stop");
     }
 
     #[test]
-    fn the_demiurge_runs_only_the_secret_guard_on_claude_and_agy() {
+    fn the_demiurge_runs_only_the_secret_guard_and_the_output_filter_on_claude_and_agy() {
         // Setup
         let hooks = EgregoreHooks::at("/bin/egregore", Role::Demiurge);
         let mut claude = Map::new();
@@ -276,17 +286,19 @@ mod tests {
 
         // Assert
         let claude_events: Vec<_> = object(&claude["hooks"]).into_iter().map(|(event, _)| event).collect();
-        assert_eq!(claude_events, ["PreToolUse"]);
+        assert_eq!(claude_events, ["PostToolUse", "PreToolUse"]);
         assert_eq!(claude["hooks"]["PreToolUse"].as_array().map(Vec::len), Some(1));
         assert_eq!(command(&claude["hooks"]["PreToolUse"][0]), "'/bin/egregore' hook claude secrets");
+        assert_eq!(command(&claude["hooks"]["PostToolUse"][0]), "'/bin/egregore' hook claude filter");
         let agy_events: Vec<_> = object(&agy[ANTIGRAVITY_HOOK_NAME]).into_iter().map(|(event, _)| event).collect();
-        assert_eq!(agy_events, ["PreToolUse", "enabled"]);
+        assert_eq!(agy_events, ["PostToolUse", "PreToolUse", "enabled"]);
         assert_eq!(agy[ANTIGRAVITY_HOOK_NAME]["PreToolUse"].as_array().map(Vec::len), Some(1));
         assert_eq!(command(&agy[ANTIGRAVITY_HOOK_NAME]["PreToolUse"][0]), "'/bin/egregore' hook antigravity secrets");
+        assert_eq!(command(&agy[ANTIGRAVITY_HOOK_NAME]["PostToolUse"][0]), "'/bin/egregore' hook antigravity filter");
     }
 
     #[test]
-    fn pi_is_told_to_run_every_hook_for_a_task_agent_and_only_the_secret_guard_for_the_demiurge() {
+    fn pi_is_told_to_run_every_hook_for_a_task_agent_and_only_the_secret_guard_and_filter_for_the_demiurge() {
         // Setup
         let hooks_flag = |role| {
             let flags = EgregoreHooks::at("/bin/egregore", role).pi_flags();
@@ -301,7 +313,7 @@ mod tests {
         let flags = [Role::Spec, Role::Implementation, Role::Demiurge].map(hooks_flag);
 
         // Assert
-        let every = Some("start,guard,secrets,stop".to_owned());
-        assert_eq!(flags, [every.clone(), every, Some("secrets".to_owned())]);
+        let every = Some("start,guard,secrets,filter,stop".to_owned());
+        assert_eq!(flags, [every.clone(), every, Some("secrets,filter".to_owned())]);
     }
 }

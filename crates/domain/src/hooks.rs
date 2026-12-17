@@ -22,6 +22,8 @@ pub enum HookEvent {
     Stop,
     /// Checks a tool call for secrets before it runs.
     Secrets,
+    /// Replaces a shell command's output with a filtered copy after it runs.
+    Filter,
 }
 
 /// Result of evaluating a hook rule.
