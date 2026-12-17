@@ -38,8 +38,7 @@ pub struct RoleEnvironment {
     /// Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.
     #[serde(default)]
     pub user_mcp_servers: Vec<String>,
-    /// MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the
-    /// server of the same name that `user_mcp_servers` names.
+    /// MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
     /// Silences the warning the daemon logs when a role gets the baseline alone.

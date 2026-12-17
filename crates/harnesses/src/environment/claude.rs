@@ -77,7 +77,6 @@ fn settings(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Ma
     if let Some(claude) = &contents.environment.declared.claude {
         merge_into(&mut settings, &claude.settings);
     }
-    // A connector reaches a role only as a server in `.claude.json` that the role names.
     settings.insert("disableClaudeAiConnectors".to_owned(), Value::Bool(true));
     Ok(settings)
 }

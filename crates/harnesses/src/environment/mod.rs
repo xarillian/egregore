@@ -299,19 +299,18 @@ impl<'a> Contents<'a> {
             }
             None => Map::new(),
         };
-        let role = self.environment.role;
-        names
-            .iter()
-            .map(|name| {
-                let server = available.get(name).cloned().ok_or_else(|| {
-                    Error::Config(format!(
-                        "[agents.{role}] user_mcp_servers names {name}, but {} has no such server in mcpServers",
-                        config.display()
-                    ))
-                })?;
-                Ok((name.clone(), server))
-            })
-            .collect()
+        let mut named = Map::new();
+        for name in names {
+            let Some(server) = available.get(name) else {
+                return Err(Error::Config(format!(
+                    "[agents.{}] user_mcp_servers names {name}, but {} has no such server in mcpServers",
+                    self.environment.role,
+                    config.display()
+                )));
+            };
+            named.insert(name.clone(), server.clone());
+        }
+        Ok(named)
     }
 
     /// Copies the role's baseline skills and then the manifest's into `target`, returning each skill's name.

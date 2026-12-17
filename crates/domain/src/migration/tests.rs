@@ -678,29 +678,21 @@ fn listed_project_paths_come_from_keyed_or_listed_projects() {
 }
 
 #[test]
-fn a_machine_config_with_exclude_mcp_servers_fails_to_load_naming_its_replacement() {
+fn exclude_mcp_servers_fails_to_load_in_either_file_naming_its_replacement() {
     // Setup
     let old = "[agents.spec]\nexclude_mcp_servers = [\"linear\"]\n";
 
     // Execute
-    let refused = DaemonConfig::parse(old).expect_err("old machine config").to_string();
+    let refusals = [
+        DaemonConfig::parse(old).expect_err("old machine config").to_string(),
+        ProjectConfig::parse(old).expect_err("old manifest").to_string(),
+    ];
 
     // Assert
-    assert!(refused.contains("[agents.spec] exclude_mcp_servers"), "{refused}");
-    assert!(refused.contains("user_mcp_servers") && refused.contains("egregore config migrate"), "{refused}");
-}
-
-#[test]
-fn a_manifest_with_exclude_mcp_servers_fails_to_load_naming_its_replacement() {
-    // Setup
-    let old = "[agents.implementation]\nexclude_mcp_servers = [\"linear\"]\n";
-
-    // Execute
-    let refused = ProjectConfig::parse(old).expect_err("old manifest").to_string();
-
-    // Assert
-    assert!(refused.contains("[agents.implementation] exclude_mcp_servers"), "{refused}");
-    assert!(refused.contains("user_mcp_servers") && refused.contains("egregore config migrate"), "{refused}");
+    for refused in refusals {
+        assert!(refused.contains("[agents.spec] exclude_mcp_servers"), "{refused}");
+        assert!(refused.contains("user_mcp_servers") && refused.contains("egregore config migrate"), "{refused}");
+    }
 }
 
 #[test]

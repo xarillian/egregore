@@ -119,7 +119,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the\nserver of the same name that `user_mcp_servers` names.",
+              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
               "type": "object"
             },
             "no_context": {
@@ -276,7 +276,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the\nserver of the same name that `user_mcp_servers` names.",
+              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
               "type": "object"
             },
             "no_context": {
@@ -433,7 +433,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the\nserver of the same name that `user_mcp_servers` names.",
+              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
               "type": "object"
             },
             "no_context": {

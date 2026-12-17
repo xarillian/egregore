@@ -32,7 +32,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `agents.demiurge.commands` | list of strings | `[]` | Slash command or prompt template files. |
 | `agents.demiurge.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
 | `agents.demiurge.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.demiurge.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the server of the same name that `user_mcp_servers` names. |
+| `agents.demiurge.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
 | `agents.demiurge.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
 | `agents.demiurge.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.demiurge.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
@@ -51,7 +51,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `agents.implementation.commands` | list of strings | `[]` | Slash command or prompt template files. |
 | `agents.implementation.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
 | `agents.implementation.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.implementation.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the server of the same name that `user_mcp_servers` names. |
+| `agents.implementation.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
 | `agents.implementation.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
 | `agents.implementation.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.implementation.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
@@ -70,7 +70,7 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `agents.spec.commands` | list of strings | `[]` | Slash command or prompt template files. |
 | `agents.spec.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
 | `agents.spec.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.spec.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the server of the same name that `user_mcp_servers` names. |
+| `agents.spec.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
 | `agents.spec.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
 | `agents.spec.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.spec.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
