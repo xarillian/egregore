@@ -10,6 +10,17 @@ A project opts in with `[spec] enabled = true` in its manifest. Without the tabl
 2. The spec agent runs `egregore spec submit`. Where the spec goes depends on `[spec] destination` (see below). The spec agent's prompt says where its spec will land.
 3. Once the spec agent goes idle or done, the spec handover reconciler closes its terminal and launches an implementing agent in the same worktree, labelled `egregore.stage=implement` and carrying the spec agent's [[Fingerprints|fingerprint]]. It waits while the issue has no stored fingerprint or another live agent carries it. Its kickoff prompt carries the issue title and the description as the tracker holds it, Spec section included. When the description holds no spec because the spec went to a file, the prompt carries the file's text in a `## Spec` section ahead of the description. The handover's effect key names the claim episode, so each episode hands over once, across daemon restarts too.
 
+## What a spec holds
+
+A spec lays out a concrete implementation pathway for the implementing agent:
+
+- A file tree holding the files the change touches and any related files the spec agent judges important to it, with a line for each file stating why it is there and naming the functions, types, or tests involved.
+- The steps in order.
+- The tests that prove the behavior.
+- Any risks.
+
+Both the spec prompt and the implementing agent's kickoff prompt state that the file tree is a starting point, and that the implementing agent reads beyond it when the work needs it. The issue's acceptance criteria remain the source of truth for done.
+
 ## Where the spec goes
 
 `[spec] destination` picks the home of the spec, per project:
