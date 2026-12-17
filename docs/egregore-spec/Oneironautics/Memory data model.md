@@ -22,10 +22,11 @@ Event kinds are `user`, `assistant`, `thinking`, `tool_call`, `tool_result`, `sk
 
 `requests.input_tokens` is always the uncached part of the prompt. The `id` order of a session's requests is transcript order. `sessions.role` names the work the session was launched for, such as `implement` or `demiurge`. Only ingestion fills `requests` and `role`. See [[Session ingestion]] and the Role section of [[Harness transcripts]].
 
-Two views report usage. In both, a subagent session counts under its parent's role, and a session with no role counts as `other`.
+Three views report usage. `session_roles` gives each session its effective role: a subagent session takes its parent's role, and a session with no role is `other`. The two report views read their roles from it.
 
 | View | Columns |
 |---|---|
+| `session_roles` | `session_id`, `project`, `harness`, and the effective `role` |
 | `usage_by_role` | `project`, `role`, `harness`, `model`, and per group the `requests` count and the sums of `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, and `output_tokens` |
 | `session_context` | `session_id`, `project`, `role`, `harness`, `requests`, `first_context`, and `max_context` |
 

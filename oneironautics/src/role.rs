@@ -1,5 +1,7 @@
 //! Session roles read from the kickoff prompt that opens a transcript.
 
+use crate::harnesses::antigravity::user_request;
+
 /// Role of a session the daemon did not launch, or whose first message names no known launch.
 pub const OTHER: &str = "other";
 
@@ -8,9 +10,6 @@ pub const DEMIURGE: &str = "demiurge";
 
 /// Heading that opens the demiurge prompt. Antigravity and Pi receive it inside their first message.
 const DEMIURGE_HEADING: &str = "# Egregore Demiurge";
-
-/// Wrapper Antigravity puts around user input.
-const USER_REQUEST_TAG: &str = "<USER_REQUEST>";
 
 /// First-line prefixes of the daemon's launch prompts (`crates/engine/src/prompts/`) and their roles.
 const KICKOFF_ROLES: [(&str, &str); 5] = [
@@ -21,14 +20,13 @@ const KICKOFF_ROLES: [(&str, &str); 5] = [
     ("# Answer comments on", "comment-handover"),
 ];
 
-/// Returns the role named by a session's first user message.
+/// Returns the role named by a session's first user message, read inside Antigravity's `<USER_REQUEST>` wrapper.
 ///
 /// The first line selects a launch role. Otherwise a line `# Egregore Demiurge` anywhere in the text
 /// selects `demiurge`, and any other text is `other`.
 #[must_use]
 pub fn role_of(first_user_text: &str) -> &'static str {
-    let text = first_user_text.trim_start();
-    let text = text.strip_prefix(USER_REQUEST_TAG).map_or(text, str::trim_start);
+    let text = user_request(first_user_text).unwrap_or(first_user_text).trim_start();
     let first_line = text.lines().next().unwrap_or("");
     if let Some((_, role)) = KICKOFF_ROLES.iter().find(|(prefix, _)| first_line.starts_with(prefix)) {
         return role;

@@ -54,7 +54,7 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
     let at = record.get("created_at").and_then(serde_json::Value::as_str).unwrap_or("");
     let rec_type = record.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
     let content = record.get("content").and_then(serde_json::Value::as_str).unwrap_or("");
-    let step_index = record.get("step_index").and_then(serde_json::Value::as_i64).unwrap_or(0);
+    let step_index = step_index(record);
 
     match rec_type {
         "USER_INPUT" => text_event("user", content, at),
@@ -98,9 +98,8 @@ pub fn events(record: &serde_json::Value) -> Vec<NormalizedEvent> {
 #[must_use]
 pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
     record.get("input_tokens")?;
-    let step_index = record.get("step_index").and_then(serde_json::Value::as_i64).unwrap_or(0);
     Some(RequestUsage {
-        key: step_index.to_string(),
+        key: step_index(record).to_string(),
         at: str_at(record, "created_at").to_owned(),
         model: str_at(record, "model").to_owned(),
         input_tokens: tokens_at(record, "input_tokens"),
@@ -108,6 +107,18 @@ pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
         cache_write_tokens: 0,
         output_tokens: tokens_at(record, "output_tokens"),
     })
+}
+
+fn step_index(record: &serde_json::Value) -> i64 {
+    record.get("step_index").and_then(serde_json::Value::as_i64).unwrap_or(0)
+}
+
+/// Returns the text inside the `<USER_REQUEST>` wrapper Antigravity puts around user input.
+#[must_use]
+pub fn user_request(text: &str) -> Option<&str> {
+    let (_, after_open) = text.split_once("<USER_REQUEST>")?;
+    let (inner, _) = after_open.split_once("</USER_REQUEST>")?;
+    Some(inner)
 }
 
 #[must_use]

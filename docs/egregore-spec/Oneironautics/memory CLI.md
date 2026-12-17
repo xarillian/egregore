@@ -46,7 +46,7 @@ A statement that writes is masked first. The rules let an agent write a fact, bu
 
 ### Token usage
 
-The views `usage_by_role` and `session_context` report token usage. See [[Memory data model]]. A project's usage by role, harness, and model:
+The views `usage_by_role` and `session_context` report token usage, and `session_roles` gives each session its role. See [[Memory data model]]. A project's usage by role, harness, and model:
 
 ```sh
 memory query "SELECT * FROM usage_by_role WHERE project = '/home/me/dev/projects/egregore' ORDER BY cache_read_tokens DESC"

@@ -130,13 +130,19 @@ CREATE TABLE IF NOT EXISTS pins (
 /// Usage report views, created after column migrations because they read `sessions.role`.
 ///
 /// `CREATE VIEW IF NOT EXISTS` leaves an existing view as it is, so a change to a view's SQL also needs
-/// a `DROP VIEW` for databases that already hold the old view. A subagent session counts under its
-/// parent's role, and context is the whole prompt of a request: uncached input, cache reads, and cache writes.
+/// a `DROP VIEW` for databases that already hold the old view. `session_roles` gives each session its
+/// effective role: a subagent session takes its parent's. Context is the whole prompt of a request:
+/// uncached input, cache reads, and cache writes.
 const VIEWS: &str = r"
+CREATE VIEW IF NOT EXISTS session_roles AS
+SELECT s.id AS session_id, s.project AS project, s.harness AS harness,
+       COALESCE(parent.role, s.role, 'other') AS role
+FROM sessions s
+LEFT JOIN sessions parent ON parent.id = s.parent_session_id;
 CREATE VIEW IF NOT EXISTS usage_by_role AS
-SELECT s.project AS project,
-       COALESCE(parent.role, s.role, 'other') AS role,
-       s.harness AS harness,
+SELECT sr.project AS project,
+       sr.role AS role,
+       sr.harness AS harness,
        r.model AS model,
        COUNT(*) AS requests,
        SUM(r.input_tokens) AS input_tokens,
@@ -144,22 +150,20 @@ SELECT s.project AS project,
        SUM(r.cache_write_tokens) AS cache_write_tokens,
        SUM(r.output_tokens) AS output_tokens
 FROM requests r
-JOIN sessions s ON s.id = r.session_id
-LEFT JOIN sessions parent ON parent.id = s.parent_session_id
-GROUP BY s.project, COALESCE(parent.role, s.role, 'other'), s.harness, r.model;
+JOIN session_roles sr ON sr.session_id = r.session_id
+GROUP BY sr.project, sr.role, sr.harness, r.model;
 CREATE VIEW IF NOT EXISTS session_context AS
-SELECT s.id AS session_id,
-       s.project AS project,
-       COALESCE(parent.role, s.role, 'other') AS role,
-       s.harness AS harness,
+SELECT sr.session_id AS session_id,
+       sr.project AS project,
+       sr.role AS role,
+       sr.harness AS harness,
        COUNT(*) AS requests,
        (SELECT f.input_tokens + f.cache_read_tokens + f.cache_write_tokens
-        FROM requests f WHERE f.session_id = s.id ORDER BY f.id LIMIT 1) AS first_context,
+        FROM requests f WHERE f.session_id = sr.session_id ORDER BY f.id LIMIT 1) AS first_context,
        MAX(r.input_tokens + r.cache_read_tokens + r.cache_write_tokens) AS max_context
 FROM requests r
-JOIN sessions s ON s.id = r.session_id
-LEFT JOIN sessions parent ON parent.id = s.parent_session_id
-GROUP BY s.id;
+JOIN session_roles sr ON sr.session_id = r.session_id
+GROUP BY sr.session_id;
 ";
 
 /// Stored fact record joined with its cited event IDs.

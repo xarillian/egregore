@@ -419,14 +419,14 @@ fn open_log_migrates_sessions_without_role() {
         .expect("role column");
     assert_eq!(has_role, 1);
     let mut stmt = conn
-        .prepare("SELECT name FROM sqlite_master WHERE name IN ('requests', 'usage_by_role', 'session_context') ORDER BY name")
+        .prepare("SELECT name FROM sqlite_master WHERE name IN ('requests', 'session_roles', 'usage_by_role', 'session_context') ORDER BY name")
         .expect("prepare master");
     let names = stmt
         .query_map([], |r| r.get::<_, String>(0))
         .expect("query master")
         .collect::<rusqlite::Result<Vec<_>>>()
         .expect("read master");
-    assert_eq!(names, ["requests", "session_context", "usage_by_role"]);
+    assert_eq!(names, ["requests", "session_context", "session_roles", "usage_by_role"]);
 }
 
 #[test]
