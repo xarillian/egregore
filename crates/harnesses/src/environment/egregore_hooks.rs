@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use egregore_domain::daemon::roles::Role;
 use egregore_domain::error::{Error, Result};
+use egregore_domain::hooks::HarnessKind;
 
 use super::Word;
 use crate::shell_quote;
@@ -83,6 +84,9 @@ impl Hook {
     }
 }
 
+/// One harness's table of egregore's hooks, one per [`Event`].
+type Hooks = [Hook; Event::ALL.len()];
+
 /// Egregore's hooks for agents in one role, as run by one `egregore` binary, named by absolute path so an agent's
 /// `PATH` cannot change it.
 #[derive(Debug, Clone)]
@@ -147,27 +151,27 @@ impl EgregoreHooks {
         ]
     }
 
-    fn for_role(&self, hooks: [Hook; 5]) -> impl Iterator<Item = Hook> {
+    fn for_role(&self, hooks: Hooks) -> impl Iterator<Item = Hook> {
         let role = self.role;
         hooks.into_iter().filter(move |hook| hook.event.runs_for(role))
     }
 
-    const fn claude() -> [Hook; 5] {
+    const fn claude() -> Hooks {
         [
             Hook::new(Event::Start, "SessionStart", None, TIMEOUT_SECS),
             Hook::new(Event::Guard, "PreToolUse", Some(CLAUDE_EDIT_TOOLS), TIMEOUT_SECS),
             Hook::new(Event::Secrets, "PreToolUse", Some("*"), TIMEOUT_SECS),
-            Hook::new(Event::Filter, "PostToolUse", Some("Bash"), TIMEOUT_SECS),
+            Hook::new(Event::Filter, "PostToolUse", Some(HarnessKind::Claude.shell_tool()), TIMEOUT_SECS),
             Hook::new(Event::Stop, "Stop", None, STOP_TIMEOUT_SECS),
         ]
     }
 
-    const fn antigravity() -> [Hook; 5] {
+    const fn antigravity() -> Hooks {
         [
             Hook::new(Event::Start, "SessionStart", None, TIMEOUT_SECS),
             Hook::new(Event::Guard, "PreToolUse", Some(ANTIGRAVITY_EDIT_TOOLS), TIMEOUT_SECS),
             Hook::new(Event::Secrets, "PreToolUse", Some("*"), TIMEOUT_SECS),
-            Hook::new(Event::Filter, "PostToolUse", Some("run_command"), TIMEOUT_SECS),
+            Hook::new(Event::Filter, "PostToolUse", Some(HarnessKind::Antigravity.shell_tool()), TIMEOUT_SECS),
             Hook::new(Event::Stop, "Stop", None, STOP_TIMEOUT_SECS),
         ]
     }

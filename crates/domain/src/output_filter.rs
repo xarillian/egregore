@@ -2,6 +2,7 @@
 //! removes ANSI escape sequences, cargo's build progress lines, the rows of passing tests, and word-for-word repeats of
 //! a diagnostic. It never touches a failing test's own output.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::iter::Peekable;
 use std::str::Chars;
@@ -27,8 +28,11 @@ const PROGRESS_VERBS: [&str; 14] = [
 /// Column at which cargo right-aligns its status verbs.
 const STATUS_WIDTH: usize = 12;
 
-/// Words that open a rustc or clippy diagnostic. The first two also end the diagnostic before them.
+/// Words that open a rustc or clippy diagnostic.
 const DIAGNOSTIC_LEVELS: [&str; 4] = ["error", "warning", "note", "help"];
+
+/// Words whose line ends the diagnostic before it. A column-0 `note` or `help` belongs to the diagnostic above it.
+const BLOCK_ENDING_LEVELS: [&str; 2] = ["error", "warning"];
 
 /// A shell command's output after filtering, and how many of its lines the filter removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,45 +56,68 @@ impl FilteredOutput {
 
     /// Returns the filtered text followed by the footer that states how many lines the filter removed.
     #[must_use]
-    pub fn with_footer(&self) -> String {
-        append_footer(&self.text, self.removed_lines)
+    pub fn into_footed(self) -> String {
+        append_footer(self.text, self.removed_lines)
     }
-}
-
-/// Returns `text` followed, on its own line, by the footer stating that the filter removed `removed_lines` lines.
-#[must_use]
-pub fn append_footer(text: &str, removed_lines: usize) -> String {
-    let unit = if removed_lines == 1 { "line" } else { "lines" };
-    let separator = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-    format!("{text}{separator}[egregore filtered this output: removed {removed_lines} {unit}]")
 }
 
 /// Filters a shell command's output. Returns `None` when the filter changes nothing, so the caller keeps the original.
 #[must_use]
 pub fn filter_shell_output(text: &str) -> Option<FilteredOutput> {
-    let lines = split_lines(&strip_ansi(text));
-    let protected = protected_lines(&lines);
+    let stripped = strip_ansi(text);
+    let mut lines = split_lines(&stripped);
+    mark_protected(&mut lines);
     let before = lines.len();
-    let (kept, kept_protected): (Vec<Line>, Vec<bool>) = lines
-        .into_iter()
-        .zip(protected)
-        .filter(|(line, guarded)| *guarded || !(is_progress_line(&line.body) || is_passing_test_row(&line.body)))
-        .unzip();
-    let dropped = before - kept.len();
-    let (merged, merged_away) = merge_repeated_diagnostics(kept, &kept_protected);
+    lines.retain(|line| line.protected || !(is_progress_line(&line.body) || is_passing_test_row(&line.body)));
+    let dropped = before - lines.len();
+    let (merged, merged_away) = merge_repeated_diagnostics(lines);
     let filtered = join_lines(&merged);
     (filtered != text).then_some(FilteredOutput { text: filtered, removed_lines: dropped + merged_away })
 }
 
-/// One line of output: what a terminal shows, and the carriage returns that ended it before its newline.
+/// Filters a command's `stdout` and `stderr` apart and returns both, with one footer for the lines removed from either
+/// at the end of `stdout`, or of `stderr` when `stdout` is empty. Returns `None` when the filter changes neither.
+#[must_use]
+pub fn filter_shell_streams(stdout: &str, stderr: &str) -> Option<(String, String)> {
+    let (filtered_stdout, filtered_stderr) = (filter_shell_output(stdout), filter_shell_output(stderr));
+    if filtered_stdout.is_none() && filtered_stderr.is_none() {
+        return None;
+    }
+    let removed = [&filtered_stdout, &filtered_stderr].into_iter().flatten().map(FilteredOutput::removed_lines).sum();
+    let text_of =
+        |filtered: Option<FilteredOutput>, original: &str| filtered.map_or_else(|| original.to_owned(), |f| f.text);
+    let (stdout, stderr) = (text_of(filtered_stdout, stdout), text_of(filtered_stderr, stderr));
+    Some(if stdout.is_empty() && !stderr.is_empty() {
+        (stdout, append_footer(stderr, removed))
+    } else {
+        (append_footer(stdout, removed), stderr)
+    })
+}
+
+/// Returns `text` followed, on its own line, by the footer stating that the filter removed `removed_lines` lines.
+fn append_footer(mut text: String, removed_lines: usize) -> String {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let unit = if removed_lines == 1 { "line" } else { "lines" };
+    text.push_str(&format!("[egregore filtered this output: removed {removed_lines} {unit}]"));
+    text
+}
+
+/// One line of output: what a terminal shows, the carriage returns that ended it before its newline, and whether it
+/// belongs to a failing test's captured output, which no pass after the ANSI pass may change.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Line {
-    body: String,
-    ending: String,
+struct Line<'a> {
+    body: Cow<'a, str>,
+    ending: &'a str,
+    protected: bool,
 }
 
 /// Returns `text` without CSI, OSC, and other escape sequences. An OSC sequence never runs past the end of its line.
-fn strip_ansi(text: &str) -> String {
+fn strip_ansi(text: &str) -> Cow<'_, str> {
+    if !text.contains('\x1b') {
+        return Cow::Borrowed(text);
+    }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -100,7 +127,7 @@ fn strip_ansi(text: &str) -> String {
             out.push(ch);
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Skips the rest of an escape sequence whose `ESC` was just read.
@@ -143,37 +170,42 @@ fn skip_osc(chars: &mut Peekable<Chars<'_>>) {
 
 /// Splits `text` at newlines. A line that redraws itself with carriage returns keeps only the text after its last
 /// one, which is what a terminal shows. Carriage returns that end the line are kept as its ending.
-fn split_lines(text: &str) -> Vec<Line> {
+fn split_lines(text: &str) -> Vec<Line<'_>> {
     text.split('\n')
         .map(|raw| {
             let body = raw.trim_end_matches('\r');
             let ending = raw.get(body.len()..).unwrap_or_default();
             let shown = body.rsplit('\r').next().unwrap_or(body);
-            Line { body: shown.to_owned(), ending: ending.to_owned() }
+            Line { body: Cow::Borrowed(shown), ending, protected: false }
         })
         .collect()
 }
 
-fn join_lines(lines: &[Line]) -> String {
-    lines.iter().map(|line| format!("{}{}", line.body, line.ending)).collect::<Vec<_>>().join("\n")
+fn join_lines(lines: &[Line<'_>]) -> String {
+    let mut out = String::with_capacity(lines.iter().map(|line| line.body.len() + line.ending.len() + 1).sum());
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(&line.body);
+        out.push_str(line.ending);
+    }
+    out
 }
 
 /// Marks each line of a failing test's captured output, from its `---- <name> stdout ----` header to the next
 /// `failures:`, `test result:`, or `---- ` header.
-fn protected_lines(lines: &[Line]) -> Vec<bool> {
+fn mark_protected(lines: &mut [Line<'_>]) {
     let mut inside = false;
-    lines
-        .iter()
-        .map(|line| {
-            let body = line.body.as_str();
-            if is_test_output_header(body) {
-                inside = true;
-            } else if body.starts_with("---- ") || body == "failures:" || body.starts_with("test result:") {
-                inside = false;
-            }
-            inside
-        })
-        .collect()
+    for line in lines {
+        let body = line.body.as_ref();
+        if is_test_output_header(body) {
+            inside = true;
+        } else if body.starts_with("---- ") || body == "failures:" || body.starts_with("test result:") {
+            inside = false;
+        }
+        line.protected = inside;
+    }
 }
 
 fn is_test_output_header(line: &str) -> bool {
@@ -192,16 +224,20 @@ fn is_progress_line(line: &str) -> bool {
 
 /// Returns whether `line` is a libtest `test <name> ... ok` row or a nextest `PASS [<time>] <name>` row.
 fn is_passing_test_row(line: &str) -> bool {
-    let libtest = line
-        .strip_prefix("test ")
+    is_libtest_pass(line) || is_nextest_pass(line)
+}
+
+fn is_libtest_pass(line: &str) -> bool {
+    line.strip_prefix("test ")
         .and_then(|rest| rest.strip_suffix(" ... ok"))
-        .is_some_and(|name| !name.is_empty() && !name.contains(' '));
-    let nextest = line
-        .trim_start()
+        .is_some_and(|name| !name.is_empty() && !name.contains(' '))
+}
+
+fn is_nextest_pass(line: &str) -> bool {
+    line.trim_start()
         .strip_prefix("PASS [")
         .and_then(|rest| rest.split_once("] "))
-        .is_some_and(|(time, name)| time.trim_end().ends_with('s') && !name.trim().is_empty());
-    libtest || nextest
+        .is_some_and(|(time, name)| time.trim_end().ends_with('s') && !name.trim().is_empty())
 }
 
 /// Returns whether `line` opens a diagnostic at one of `levels`: the level word, an optional `[CODE]`, then `: `.
@@ -214,20 +250,17 @@ fn opens_diagnostic(line: &str, levels: &[&str]) -> bool {
 }
 
 /// Returns the `(start, end)` line ranges of the diagnostic blocks in `lines`. A block runs from the line that opens
-/// it to the next blank line, protected line, or `error` or `warning` line. A column-0 `note` or `help` inside a block
-/// belongs to it, since rustc writes such lines under the diagnostic they explain.
-fn diagnostic_blocks(lines: &[Line], protected: &[bool]) -> Vec<(usize, usize)> {
-    let ends_block = |index: usize| {
-        protected[index]
-            || lines[index].body.trim().is_empty()
-            || opens_diagnostic(&lines[index].body, &DIAGNOSTIC_LEVELS[..2])
+/// it to the next blank line, protected line, or line at one of [`BLOCK_ENDING_LEVELS`].
+fn diagnostic_blocks(lines: &[Line<'_>]) -> Vec<(usize, usize)> {
+    let ends_block = |line: &Line<'_>| {
+        line.protected || line.body.trim().is_empty() || opens_diagnostic(&line.body, &BLOCK_ENDING_LEVELS)
     };
     let mut blocks = Vec::new();
     let mut start = 0;
     while start < lines.len() {
         let mut end = start + 1;
-        if !protected[start] && opens_diagnostic(&lines[start].body, &DIAGNOSTIC_LEVELS) {
-            while end < lines.len() && !ends_block(end) {
+        if !lines[start].protected && opens_diagnostic(&lines[start].body, &DIAGNOSTIC_LEVELS) {
+            while end < lines.len() && !ends_block(&lines[end]) {
                 end += 1;
             }
             blocks.push((start, end));
@@ -239,39 +272,41 @@ fn diagnostic_blocks(lines: &[Line], protected: &[bool]) -> Vec<(usize, usize)> 
 
 /// Removes each diagnostic block that repeats an earlier one word for word, and adds a line after the first copy
 /// saying how many times it occurred. Returns the lines and how many lines the removed copies held.
-fn merge_repeated_diagnostics(lines: Vec<Line>, protected: &[bool]) -> (Vec<Line>, usize) {
-    let mut last_line_of_first_copy: HashMap<Vec<&str>, usize> = HashMap::new();
-    let mut occurrences: HashMap<usize, usize> = HashMap::new();
+fn merge_repeated_diagnostics(lines: Vec<Line<'_>>) -> (Vec<Line<'_>>, usize) {
+    // Each distinct block maps to the index of its first copy's last line and how many times it occurred.
+    let mut seen: HashMap<Vec<&str>, (usize, usize)> = HashMap::new();
     let mut repeated = vec![false; lines.len()];
-    for (start, end) in diagnostic_blocks(&lines, protected) {
-        let key: Vec<&str> = lines[start..end].iter().map(|line| line.body.as_str()).collect();
-        if let Some(&last) = last_line_of_first_copy.get(&key) {
-            *occurrences.entry(last).or_insert(1) += 1;
+    for (start, end) in diagnostic_blocks(&lines) {
+        let key = lines[start..end].iter().map(|line| line.body.as_ref()).collect();
+        let (_, count) = seen.entry(key).or_insert((end - 1, 0));
+        *count += 1;
+        if *count > 1 {
             repeated[start..end].fill(true);
-        } else {
-            last_line_of_first_copy.insert(key, end - 1);
         }
     }
-    drop(last_line_of_first_copy);
+    let mut count_after = vec![0; lines.len()];
+    for (last, count) in seen.into_values() {
+        count_after[last] = count;
+    }
     let removed = repeated.iter().filter(|repeat| **repeat).count();
     let mut out = Vec::with_capacity(lines.len());
-    for ((index, line), repeat) in lines.into_iter().enumerate().zip(repeated) {
+    for ((line, repeat), count) in lines.into_iter().zip(repeated).zip(count_after) {
         if repeat {
             continue;
         }
-        let count = occurrences.get(&index).map(|count| Line {
-            body: format!("(this diagnostic occurred {count} times)"),
-            ending: line.ending.clone(),
-        });
+        let ending = line.ending;
         out.push(line);
-        out.extend(count);
+        if count > 1 {
+            let body = Cow::Owned(format!("(this diagnostic occurred {count} times)"));
+            out.push(Line { body, ending, protected: false });
+        }
     }
     (out, removed)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{append_footer, filter_shell_output};
+    use super::{filter_shell_output, filter_shell_streams};
 
     const FAILING_TEST_SECTION: &str = "\
 failures:
@@ -521,10 +556,27 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
         let input = "   Compiling a v0.1.0\n   Compiling b v0.1.0\n    Finished `dev` profile\n";
 
         // Execute
-        let footed = filter_shell_output(input).expect("progress is removed").with_footer();
+        let footed = filter_shell_output(input).expect("progress is removed").into_footed();
 
         // Assert
         assert_eq!(footed, "    Finished `dev` profile\n[egregore filtered this output: removed 2 lines]");
-        assert_eq!(append_footer("ok", 1), "ok\n[egregore filtered this output: removed 1 line]");
+    }
+
+    #[test]
+    fn streams_share_one_footer_at_the_end_of_stdout_or_of_stderr_when_stdout_is_empty() {
+        // Setup
+        let progress = "   Compiling a v0.1.0\n    Finished `dev` profile\n";
+
+        // Execute
+        let both = filter_shell_streams(progress, progress);
+        let stderr_only = filter_shell_streams("", progress);
+        let neither = filter_shell_streams("ok\n", "");
+
+        // Assert
+        let footed = "    Finished `dev` profile\n[egregore filtered this output: removed 2 lines]";
+        assert_eq!(both, Some((footed.to_owned(), "    Finished `dev` profile\n".to_owned())));
+        let footed_one = "    Finished `dev` profile\n[egregore filtered this output: removed 1 line]";
+        assert_eq!(stderr_only, Some((String::new(), footed_one.to_owned())));
+        assert_eq!(neither, None);
     }
 }

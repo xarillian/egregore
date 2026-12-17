@@ -15,8 +15,7 @@ use egregore_engine::hooks::{run_commit_msg, run_guard, run_preflight, run_start
 use egregore_engine::lint::LintDeps;
 use egregore_engine::secret_guard::run_secrets;
 use egregore_harnesses::hooks::{
-    HookReply, extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply,
-    format_hook_reply,
+    extract_already_sent_back, extract_hook_directory, extract_hook_target, format_filter_reply, format_hook_reply,
 };
 use egregore_runtime::betterleaks::BetterleaksScanner;
 use egregore_runtime::git::LocalGit;
@@ -106,17 +105,17 @@ pub(crate) fn handle_hook(args: HookArgs) -> Result<ExitCode> {
 /// keeps the command's original output. A filter that cannot run costs the agent some context, while a failing hook
 /// could cost it the result.
 fn filter_hook(harness: HarnessKind, payload_arg: Option<String>) -> Result<ExitCode> {
-    let reply =
-        payload_arg.map_or_else(read_stdin, Ok).map_or_else(|_| HookReply::empty(), |raw| filter_reply(harness, &raw));
-    if let Some(out) = reply.stdout {
+    let reply = payload_arg.map_or_else(read_stdin, Ok).ok().and_then(|raw| filter_reply(harness, &raw));
+    // Print the reply as it is: pi takes stdout as the command's new output, so a trailing newline would change it.
+    if let Some(out) = reply {
         write!(io::stdout().lock(), "{out}")?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns the `filter` reply to the raw payload `raw`, or an empty reply when it is not JSON.
-fn filter_reply(harness: HarnessKind, raw: &str) -> HookReply {
-    serde_json::from_str(raw).map_or_else(|_| HookReply::empty(), |payload| format_filter_reply(harness, &payload))
+/// Returns the `filter` reply to the raw payload `raw`, or `None` when it is not JSON.
+fn filter_reply(harness: HarnessKind, raw: &str) -> Option<String> {
+    serde_json::from_str(raw).ok().and_then(|payload| format_filter_reply(harness, payload))
 }
 
 fn read_stdin() -> io::Result<String> {
@@ -337,6 +336,6 @@ mod tests {
             .map(|harness| filter_reply(harness, payload));
 
         // Assert
-        assert!(replies.iter().all(|reply| reply.exit_code == 0 && reply.stdout.is_none() && reply.stderr.is_none()));
+        assert_eq!(replies, [None, None, None]);
     }
 }
