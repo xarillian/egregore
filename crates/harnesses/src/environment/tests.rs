@@ -12,6 +12,7 @@ use egregore_domain::ports::RepoId;
 
 use super::baseline::BASELINE_SKILLS;
 use super::{Harness, LaunchEnvironment, Machine, prepare};
+use crate::flag_value;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -100,7 +101,16 @@ impl Fixture {
     }
 
     fn build(&self, environment: &AgentEnvironment, harness: Harness) -> (LaunchEnvironment, PathBuf) {
-        let launch = prepare(environment, harness, &self.machine).expect("environment builds");
+        self.build_with_context(environment, harness, None)
+    }
+
+    fn build_with_context(
+        &self,
+        environment: &AgentEnvironment,
+        harness: Harness,
+        extra_context: Option<&str>,
+    ) -> (LaunchEnvironment, PathBuf) {
+        let launch = prepare(environment, harness, &self.machine, extra_context).expect("environment builds");
         let dir = environment_dir_of(&launch, harness);
         (launch, dir)
     }
@@ -151,10 +161,6 @@ fn expected_skills(extra: &[&str]) -> Vec<String> {
 
 fn json(path: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(path).expect("json file")).expect("json")
-}
-
-fn flag_value<'a>(flags: &'a [String], flag: &str) -> Option<&'a str> {
-    flags.iter().position(|word| word == flag).and_then(|at| flags.get(at + 1)).map(String::as_str)
 }
 
 #[test]
@@ -282,24 +288,30 @@ fn claude_keeps_the_repositorys_own_settings_that_its_switched_off_sources_would
 
 #[test]
 fn antigravity_refuses_a_command_named_like_a_skill() {
+    // Setup
     let fixture = Fixture::new();
     fixture.write("repo/commands/mending.md", "Not the mending skill.\n");
     let declared = RoleEnvironment { commands: vec!["commands/mending.md".to_owned()], ..RoleEnvironment::default() };
 
-    let err = prepare(&fixture.environment(Role::Spec, declared), Harness::Antigravity, &fixture.machine)
+    // Execute
+    let err = prepare(&fixture.environment(Role::Spec, declared), Harness::Antigravity, &fixture.machine, None)
         .expect_err("collision")
         .to_string();
 
+    // Assert
     assert!(err.contains("would replace the skill mending"), "{err}");
 }
 
 #[test]
 fn a_skill_whose_link_loops_back_up_fails_instead_of_copying_forever() {
+    // Setup
     let fixture = Fixture::new();
     std::os::unix::fs::symlink("..", fixture.repo().join("skills/prompting-models/up")).expect("link");
 
-    let err = prepare(&fixture.restricted(), Harness::Claude, &fixture.machine).expect_err("loop").to_string();
+    // Execute
+    let err = prepare(&fixture.restricted(), Harness::Claude, &fixture.machine, None).expect_err("loop").to_string();
 
+    // Assert
     assert!(err.contains("nests too deeply"), "{err}");
 }
 
@@ -587,7 +599,7 @@ fn an_exclusion_that_names_no_skill_directory_fails_the_build() {
     };
 
     // Execute
-    let err = prepare(&fixture.environment(Role::Spec, declared), Harness::Pi, &fixture.machine)
+    let err = prepare(&fixture.environment(Role::Spec, declared), Harness::Pi, &fixture.machine, None)
         .expect_err("exclusion of no skill directory")
         .to_string();
 
@@ -597,14 +609,17 @@ fn an_exclusion_that_names_no_skill_directory_fails_the_build() {
 
 #[test]
 fn a_manifest_path_that_does_not_exist_fails_the_build_naming_its_key_and_path() {
+    // Setup
     let fixture = Fixture::new();
     let environment = fixture.environment(
         Role::Spec,
         RoleEnvironment { skills: vec!["skills/missing".to_owned()], ..RoleEnvironment::default() },
     );
 
-    let err = prepare(&environment, Harness::Pi, &fixture.machine).expect_err("missing skill").to_string();
+    // Execute
+    let err = prepare(&environment, Harness::Pi, &fixture.machine, None).expect_err("missing skill").to_string();
 
+    // Assert
     assert!(err.contains("[agents.spec] skills") && err.contains("skills/missing"), "{err}");
 }
 
@@ -690,4 +705,85 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     }
     assert_eq!(flag_value(&pi_launch.flags, "--egregore-bin").map(Path::new), std::env::current_exe().ok().as_deref());
     assert!(pi_launch.flags.windows(2).any(|pair| pair[0] == "-e" && Path::new(&pair[1]) == extension));
+}
+
+#[test]
+fn antigravity_appends_extra_context_to_agents_md_after_declared_context_files() {
+    // Setup
+    let fixture = Fixture::new();
+
+    // Execute
+    let (launch, dir) =
+        fixture.build_with_context(&fixture.restricted(), Harness::Antigravity, Some("DEMIURGE_PROMPT"));
+
+    // Assert
+    assert_eq!(launch.flags, ["--add-dir".to_owned(), dir.join("context").display().to_string()]);
+    assert_eq!(names_in(&dir.join("context")), ["AGENTS.md"]);
+    assert_eq!(fs::read_link(dir.join("AGENTS.md")).expect("AGENTS.md symlink"), Path::new("context/AGENTS.md"));
+    let instructions = fs::read_to_string(dir.join("context/AGENTS.md")).expect("context/AGENTS.md");
+    let zebra_at = instructions.find("ZEBRAQUILL").expect("declared context file");
+    let heading_at = instructions.find("# From Egregore").expect("extra context heading");
+    let prompt_at = instructions.find("DEMIURGE_PROMPT").expect("extra context body");
+    assert!(zebra_at < heading_at && heading_at < prompt_at, "{instructions}");
+}
+
+#[test]
+fn pi_appends_extra_context_to_context_md_after_declared_context_files() {
+    // Setup
+    let fixture = Fixture::new();
+
+    // Execute
+    let (launch, dir) = fixture.build_with_context(&fixture.restricted(), Harness::Pi, Some("DEMIURGE_PROMPT"));
+
+    // Assert
+    assert_eq!(
+        flag_value(&launch.flags, "--append-system-prompt"),
+        Some(dir.join("context.md").to_str().expect("utf8"))
+    );
+    let context = fs::read_to_string(dir.join("context.md")).expect("context.md");
+    let zebra_at = context.find("ZEBRAQUILL").expect("declared context file");
+    let heading_at = context.find("# From Egregore").expect("extra context heading");
+    let prompt_at = context.find("DEMIURGE_PROMPT").expect("extra context body");
+    assert!(zebra_at < heading_at && heading_at < prompt_at, "{context}");
+}
+
+#[test]
+fn blank_extra_context_adds_no_egregore_section() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = fixture.restricted();
+
+    // Execute
+    let (_, agy_none) = fixture.build_with_context(&environment, Harness::Antigravity, None);
+    let (agy_blank_launch, agy_blank) = fixture.build_with_context(&environment, Harness::Antigravity, Some(" \n\t "));
+    let (_, pi_none) = fixture.build_with_context(&environment, Harness::Pi, None);
+    let (_, pi_blank) = fixture.build_with_context(&environment, Harness::Pi, Some(" \n\t "));
+
+    // Assert
+    assert_eq!(agy_none, agy_blank);
+    assert!(agy_blank_launch.flags.is_empty(), "{:?}", agy_blank_launch.flags);
+    assert_eq!(pi_none, pi_blank);
+    assert!(!fs::read_to_string(agy_blank.join("AGENTS.md")).expect("AGENTS.md").contains("# From Egregore"));
+    assert!(!fs::read_to_string(pi_blank.join("context.md")).expect("context.md").contains("# From Egregore"));
+}
+
+#[test]
+fn changing_extra_context_writes_a_new_environment_directory_without_modifying_the_old_one() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = fixture.restricted();
+
+    // Execute
+    let (_, first_agy) = fixture.build_with_context(&environment, Harness::Antigravity, Some("PROMPT_ONE"));
+    let (_, second_agy) = fixture.build_with_context(&environment, Harness::Antigravity, Some("PROMPT_TWO"));
+    let (_, first_pi) = fixture.build_with_context(&environment, Harness::Pi, Some("PROMPT_ONE"));
+    let (_, second_pi) = fixture.build_with_context(&environment, Harness::Pi, Some("PROMPT_TWO"));
+
+    // Assert
+    assert_ne!(first_agy, second_agy);
+    assert!(fs::read_to_string(first_agy.join("AGENTS.md")).expect("first agy").contains("PROMPT_ONE"));
+    assert!(fs::read_to_string(second_agy.join("AGENTS.md")).expect("second agy").contains("PROMPT_TWO"));
+    assert_ne!(first_pi, second_pi);
+    assert!(fs::read_to_string(first_pi.join("context.md")).expect("first pi").contains("PROMPT_ONE"));
+    assert!(fs::read_to_string(second_pi.join("context.md")).expect("second pi").contains("PROMPT_TWO"));
 }

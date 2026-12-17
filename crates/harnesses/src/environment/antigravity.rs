@@ -16,7 +16,7 @@ use super::{
 };
 
 /// Entries of `~/.gemini` Egregore writes itself instead of linking.
-const CONTEXT_BEARING_ROOT: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config"];
+const CONTEXT_BEARING_ROOT: [&str; 4] = ["AGENTS.md", "GEMINI.md", "config", "context"];
 /// Entries of `~/.gemini/config` Egregore writes itself instead of linking.
 const CONTEXT_BEARING_CONFIG: [&str; 4] = ["skills", "mcp_config.json", "hooks.json", "config.json"];
 
@@ -38,14 +38,23 @@ pub(super) fn write(
     // agy reads the workspace's AGENTS.md itself, so only a CLAUDE.md the repository has instead needs passing on.
     let repo_files: Vec<_> =
         if contents.agents_md.is_some() { Vec::new() } else { contents.claude_md.iter().collect() };
-    write_file(&staging.join("AGENTS.md"), &contents.context(&Value::Object(hooks.clone()), "agy -i", &repo_files))?;
+    let instructions = contents.context(&Value::Object(hooks.clone()), "agy -i", &repo_files);
+    let flags = if contents.extra_context.is_some() {
+        // Pass an isolated directory holding only AGENTS.md via --add-dir because agy 1.5.32 ignores ANTIGRAVITY_CONFIG_REL_DIR.
+        write_file(&staging.join("context/AGENTS.md"), &instructions)?;
+        std::os::unix::fs::symlink("context/AGENTS.md", staging.join("AGENTS.md"))?;
+        vec![Word::plain("--add-dir"), Word::entry("context")]
+    } else {
+        write_file(&staging.join("AGENTS.md"), &instructions)?;
+        Vec::new()
+    };
     egregore_hooks.join_antigravity_hooks(&mut hooks);
     write_json(&config.join("hooks.json"), &Value::Object(hooks))?;
     write_json(&config.join("config.json"), &config_json(contents, machine)?)?;
     let mcp = contents.mcp_config(&machine.gemini_dir.join("config/mcp_config.json"), "serverUrl", None)?;
     write_owner_only_json(&config.join("mcp_config.json"), &mcp)?;
 
-    Ok(LaunchPlan { prefix: vec![Word::plain("env"), Word::dir("ANTIGRAVITY_CONFIG_REL_DIR=")], flags: Vec::new() })
+    Ok(LaunchPlan { prefix: vec![Word::plain("env"), Word::dir("ANTIGRAVITY_CONFIG_REL_DIR=")], flags })
 }
 
 /// Returns the user's hooks with the role's hooks file merged over them.
