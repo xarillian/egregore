@@ -74,8 +74,24 @@ Every agent receives these, whatever the manifest says:
 - **Skills:** `mending`, plus every skill Egregore's own prompts tell an agent to follow and every skill those name in turn: `implementation-flow`, `commit-standards`, `pr-authoring`, `issue-authoring`, `branch-standards`, `humanize`, and `humanize-technical`. They are compiled into the `egregore` binary from `skills/`, so every machine and managed repository gets the same copy. A unit test fails when an engine prompt names a skill in `skills/` that the baseline lacks.
 - **The repository's own instruction file:** `AGENTS.md` or `CLAUDE.md` from the worktree root, both when both exist, given under the name the harness reads.
 - **Herdr instructions:** the agent's terminal name, which `hc send` addresses, and how to start, wait for, and clean up sub-agents with `hc`. When one of the user's hooks already gives them (a hook command mentioning `herdr`), Egregore leaves them out so the agent does not get them twice.
-- **The machine user's general settings:** permissions, auto-mode rules, environment variables, model and effort, interface settings, and every hook. Plugins, skills, commands, and context files are not general settings. They come only from the role's tables in the machine config and the manifest. MCP servers pass through from the user's own setup, less the ones the role excludes, as described above.
+- **The machine user's general settings:** permissions, auto-mode rules, environment variables, model and effort, interface settings, and every hook. Plugins, skills, commands, and context files are not general settings. They come only from the role's tables in the machine config and the manifest, apart from the code intelligence plugins below. MCP servers pass through from the user's own setup, less the ones the role excludes, as described above.
 - **On claude:** `attribution = { commit = "", pr = "" }`, so Claude Code adds no `Co-Authored-By` trailer, and `autoMemoryEnabled = false`, because auto memory loads the user's `MEMORY.md` files into context.
+
+## Code intelligence plugins
+
+On Claude Code, the `spec` and `implementation` roles get the code intelligence plugin of each language the repository uses. With it, an agent asks a language server for a definition or a file's symbols instead of searching text and reading whole files. The demiurge gets none.
+
+| Language | Files | Plugin |
+| --- | --- | --- |
+| Rust | `.rs` | `rust-analyzer-lsp@claude-plugins-official` |
+| Go | `.go` | `gopls-lsp@claude-plugins-official` |
+| Python | `.py`, `.pyi` | `pyright-lsp@claude-plugins-official` |
+
+Egregore reads the languages when it builds the launch environment. It lists the worktree's files with `git ls-files --cached --others --exclude-standard`, which gives the files git tracks and the untracked files it does not ignore. A language is used when one of those files has one of its extensions, anywhere in the tree. Files git ignores, such as build output and virtual environments, do not count. A repository root that git cannot list gets no plugin.
+
+The plugins go into `enabledPlugins` before the role's own `claude.settings` merge in, and that merge goes entry by entry. A role turns one detected plugin off with `enabledPlugins = { "rust-analyzer-lsp@claude-plugins-official" = false }`, and the other detected plugins stay on. The maintainer decided this on 2026-12-17, in decision 17 on #425.
+
+A machine that runs agents needs each plugin installed in Claude Code (`claude plugin list` lists it) and the plugin's language server on the login `PATH`: `rust-analyzer`, `gopls`, or `pyright`. Without them, the agent starts without the language server.
 
 Skills a harness ships inside its own binary, such as Claude Code's `code-review` or `simplify`, are not the machine's or the repository's and stay present.
 
