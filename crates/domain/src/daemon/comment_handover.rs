@@ -48,7 +48,9 @@ impl AgentMarker {
     #[must_use]
     pub fn for_issue(issue: &IssueId) -> Self {
         match issue {
-            IssueId::GitHub(number) | IssueId::GitLab(number) => Self(format!("issue-{number}")),
+            IssueId::GitHub(number) | IssueId::GitLab(number) | IssueId::Forgejo(number) => {
+                Self(format!("issue-{number}"))
+            }
             IssueId::Linear(identifier) => Self(format!("issue-{identifier}")),
         }
     }
@@ -149,7 +151,7 @@ pub fn watched_targets(open_prs: &[OpenPullRequest], checkouts: &[Checkout], tra
     let checked_out = |branch: &str| checkouts.iter().any(|checkout| checkout.branch == branch);
     let pull_requests = open_prs.iter().filter(|pr| checked_out(&pr.head_ref)).map(|pr| pr.number).collect();
     let issues = match tracker {
-        TrackerKind::GitHub | TrackerKind::GitLab => {
+        TrackerKind::GitHub | TrackerKind::GitLab | TrackerKind::Forgejo => {
             checkouts.iter().filter_map(|checkout| issue_number_on(&checkout.branch)).collect()
         }
         TrackerKind::Linear => Vec::new(),
@@ -369,6 +371,7 @@ const fn tracker_issue(tracker: TrackerKind, number: u64) -> Option<IssueId> {
     match tracker {
         TrackerKind::GitHub => Some(IssueId::GitHub(number)),
         TrackerKind::GitLab => Some(IssueId::GitLab(number)),
+        TrackerKind::Forgejo => Some(IssueId::Forgejo(number)),
         TrackerKind::Linear => None,
     }
 }
@@ -419,6 +422,7 @@ mod tests {
             mergeable: Mergeability::Unknown,
             unresolved_threads: false,
             number,
+            approval: crate::ports::Approval::None,
             title: format!("Fix {number}"),
             head_sha: format!("sha-{number}"),
             head_ref: head_ref.to_owned(),
@@ -566,6 +570,7 @@ mod tests {
             | Effect::RemoveIssueLabels { .. }
             | Effect::MoveIssueStage(_)
             | Effect::TriageIssue { .. }
+            | Effect::DispatchTriage { .. }
             | Effect::SkipComment { .. }
             | Effect::RecordStackedBase { .. }
             | Effect::ChangePullRequestBase { .. }

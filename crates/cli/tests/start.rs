@@ -5,10 +5,12 @@ mod isolated;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+
+use egregore_test_support::write_executable;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -60,8 +62,7 @@ impl Setup {
             NEXT_DIR.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(path.join("bin"))?;
-        fs::write(path.join("bin/hc"), FAKE_HC)?;
-        make_executable(&path.join("bin/hc"))?;
+        write_executable(&path.join("bin/hc"), FAKE_HC)?;
         fs::write(path.join("bin/hc_runs"), "")?;
         fs::write(path.join("bin/hc_attach"), "")?;
         fs::write(path.join("config.toml"), CLAUDE_DEMIURGE)?;
@@ -127,11 +128,6 @@ impl Drop for Setup {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.0));
     }
-}
-
-fn make_executable(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 fn has_pair(run: &[String], flag: &str, value: &str) -> bool {

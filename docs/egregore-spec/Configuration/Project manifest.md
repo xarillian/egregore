@@ -211,11 +211,17 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `classifier.samples` | integer | `3` | Votes the `harness` backend takes per question. |
 | `default_branch` | string | `"main"` | Branch that pull requests target and agents branch from. |
 | `forge` | table |  | Where the repository and its pull requests live. |
-| `forge.host` | string |  | GitLab host URL. For GitLab, defaults to `https://gitlab.com`. |
-| `forge.kind` | string | `"github"` | The forge. Allowed: `github`, `gitlab`. |
+| `forge.host` | string |  | GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`. |
+| `forge.kind` | string | `"github"` | The forge. Allowed: `github`, `gitlab`, `forgejo`. |
 | `graph` | table |  | What the dependency graph from `egregore graph` shows. |
 | `graph.finished` | boolean | `false` | Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come. |
 | `guard_cmd` | list of strings |  | Fast check the `guard` hook runs before each agent edit. |
+| `labels` | table |  | The names the project gives the priority and duplicate labels. |
+| `labels.duplicate` | string |  | Label marking an issue the default branch already solves. Defaults to `duplicate`. |
+| `labels.priority_0` | string |  | Label for the highest priority. Defaults to `p0`. |
+| `labels.priority_1` | string |  | Label for the second priority. Defaults to `p1`. |
+| `labels.priority_2` | string |  | Label for the third priority. Defaults to `p2`. |
+| `labels.priority_3` | string |  | Label for the lowest priority. Defaults to `p3`. |
 | `lint` | table |  | How the decision model judges `.agents/lints/`. |
 | `lint.fallback` | string | `"none"` | Model that judges the lints when the project's own cannot be built or fails a call. Allowed: `none`, `local`. |
 | `lint.min_probability` | float | `0.8` | Lowest decision model probability a lint verdict needs. |
@@ -250,7 +256,8 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |
 | `tracker.claimed_state` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |
 | `tracker.closed_state` | string |  | Linear state of a completed or closed issue. For Linear, defaults to `Done`. |
-| `tracker.kind` | string | `"github"` | The tracker. Allowed: `github`, `gitlab`, `linear`. |
+| `tracker.host` | string |  | Forgejo host URL. Defaults to the `[forge]` host when unset. |
+| `tracker.kind` | string | `"github"` | The tracker. Allowed: `github`, `gitlab`, `linear`, `forgejo`. |
 | `tracker.maintainer` | string |  | The maintainer's login, Linear email, or Linear name. Only the maintainer's moves to ready stand. Linear requires it, and elsewhere it defaults to the repository owner. |
 | `tracker.not_ready_state` | string |  | Linear state of an issue that failed triage. For Linear, defaults to `Todo`. |
 | `tracker.ready_state` | string |  | Linear state of issues that passed triage, where the daemon picks issues up. For Linear, defaults to `Agent Queue`. |

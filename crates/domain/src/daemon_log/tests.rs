@@ -183,6 +183,7 @@ fn a_failed_triage_line_keeps_one_full_stop_and_one_line_whatever_the_error_ends
     let green = repo("acme/green");
     let pr = OpenPullRequest {
         number: 151,
+        approval: crate::ports::Approval::None,
         title: String::new(),
         head_sha: "sha-151".to_owned(),
         head_ref: "egregore/issue-150".to_owned(),
@@ -379,7 +380,7 @@ fn a_resolution_names_the_issue_its_label_and_its_episode() {
     let resolved =
         describe(&DaemonEvent::IssueResolved { repo: &repo("acme/app"), issue_id: &IssueId::GitHub(12), episode: 0 });
 
-    assert_eq!(resolved, "Closed acme/app#12 as already solved (egregore:duplicate) in claim episode 0.");
+    assert_eq!(resolved, "Closed acme/app#12 as already solved (duplicate) in claim episode 0.");
 }
 
 #[test]
@@ -588,10 +589,10 @@ fn a_rebuilt_dependency_graph_names_its_project_and_page() {
 
     let line = describe(&DaemonEvent::DependencyGraphRebuilt {
         repo: &project,
-        page: Path::new("/state/graphs/acme/app.html"),
+        drawing: Path::new("/state/graphs/acme/app.json"),
     });
 
-    assert_eq!(line, "Rebuilt the acme/app dependency graph at /state/graphs/acme/app.html.");
+    assert_eq!(line, "Rebuilt the acme/app dependency graph at /state/graphs/acme/app.json.");
 }
 
 #[test]
@@ -1000,6 +1001,7 @@ fn a_merge_names_the_pull_request_its_head_the_method_and_why() {
         pr_number: 7,
         head_sha: "abc123",
         method: MergeMethod::Squash,
+        basis: crate::ports::MergeBasis::ReviewTriage,
         default_branch: "main",
     });
 
@@ -1007,6 +1009,29 @@ fn a_merge_names_the_pull_request_its_head_the_method_and_why() {
         line,
         "Merged acme/app pull request #7 at abc123 by squash because review triage passed on a head built on the \
          tip of main."
+    );
+}
+
+#[test]
+fn a_merge_on_the_maintainers_approval_says_there_was_no_verdict() {
+    // Setup
+    let app = repo("acme/app");
+
+    // Execute
+    let line = describe(&DaemonEvent::PullRequestMerged {
+        repo: &app,
+        pr_number: 7,
+        head_sha: "abc123",
+        method: MergeMethod::Squash,
+        basis: crate::ports::MergeBasis::MaintainerApproval,
+        default_branch: "main",
+    });
+
+    // Assert
+    assert_eq!(
+        line,
+        "Merged acme/app pull request #7 at abc123 by squash on the maintainer's approval, with no passing review \
+         triage on a head built on the tip of main."
     );
 }
 

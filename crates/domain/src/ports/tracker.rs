@@ -176,7 +176,7 @@ pub trait IssueTracker: Sync {
     /// Returns [`crate::error::Error::Tracker`] or [`crate::error::Error::Http`] if commenting fails.
     fn comment_on_issue(&self, id: &IssueId, body: &str) -> Result<()>;
 
-    /// Posts `comment` on `id`, adds `egregore:duplicate`, and closes it as completed. Posts the comment first and
+    /// Posts `comment` on `id`, adds `duplicate`, and closes it as completed. Posts the comment first and
     /// closes last, so a failure partway leaves the issue open for the maintainer to see.
     ///
     /// # Errors

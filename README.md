@@ -17,7 +17,7 @@ See [the specification vault](docs/egregore-spec/egregore.md) for the full spec 
 1. **Workspace launch.** Running bare `egregore` launches the Herdr workspace, ensures the `egregore-demiurge` terminal is running, starts a paused child `egregore` terminal (`egregore daemon run --paused --interface`) with no polling or agent launches, shows the daemon's interface in a pane right of the demiurge, and attaches to the demiurge. The maintainer answers decisions, approvals, and spec reviews in that interface.
 2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby after any in-flight pass.
 3. **Issue triage.** On GitHub, an issue's status is its stage. While polling, the daemon triages open issues in `Todo` (`egregore triage issue`) when a slot is free, and claims each passing issue by moving it to `In progress`. Failing issues receive `egregore:under-specified`, a comment listing what is missing, and move to `Backlog`. GitLab uses stage labels, and Linear uses workflow states.
-4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `egregore:duplicate` and a comment showing where each criterion is met.
+4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `duplicate` and a comment showing where each criterion is met.
 5. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and pull request descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
 6. **Review and merge.** After CI, `egregore triage review` evaluates the pull request with review classifiers and lints from the default branch. The daemon merges it once it passes on a head built on the tip of the default branch. Approving the head commit skips classifiers and lints.
 7. **CI repair.** On CI failure, the daemon resumes an agent in the pull request's worktree to fix it (up to 2 attempts per head commit by default).
@@ -29,8 +29,10 @@ Supports GitHub (default), GitLab, and Linear. Triage defaults to Jev, with agen
 Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 
 ```sh
-cargo install --path crates/cli
+cargo install --path crates/cli --root ~/.local
 ```
+
+Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
 `egregore update` builds the head of `main` and installs it over the running binary. `egregore --version` prints the commit a binary was built from.
 
@@ -54,7 +56,7 @@ Run `egregore <command> --help` for flags.
 | `egregore daemon run` | Start polling and dispatching work, or resume a standby daemon in Herdr (`--once` for a single pass). |
 | `egregore daemon pause` | Pause a running daemon so it stops polling after any in-flight pass. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
-| `egregore graph` | Draw each project's dependency graph as a local page, and open it in Herdr with `--herdr`. |
+| `egregore graph` | Draw each project's dependency graph for Herdr, and open it in a Herdr tab with `--herdr`. |
 | `egregore decision ask`, `list`, `show`, `answer`, `record`, `history` | Manage maintainer decisions in the ledger. |
 | `egregore issue create`, `resolve` | File a tracked issue, or close an already-solved issue as a duplicate. |
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |

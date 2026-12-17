@@ -208,7 +208,7 @@ fn run_foreground(
     let loaded = load_runnable_projects(&daemon_cfg, scope)?;
     warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
     let names = loaded.iter().map(|project| project.repo.to_string()).collect::<Vec<_>>().join(", ");
-    let owned = connect_projects(loaded, &daemon_cfg)?;
+    let owned = connect_projects(loaded, &daemon_cfg, ledger_path)?;
     startup.finish("projects", if names.is_empty() { "no projects to poll" } else { &names })?;
     for warning in &warnings {
         startup.warn(warning)?;
@@ -243,7 +243,8 @@ fn run_foreground(
     }
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
-    let reconnect = |repo: &RepoId, path: &Path, config| reconnect_project(&daemon_cfg, repo, path, config);
+    let reconnect =
+        |repo: &RepoId, path: &Path, config| reconnect_project(&daemon_cfg, repo, path, config, ledger_path);
     let mut projects = ManifestRoster::new(owned, &reconnect);
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();

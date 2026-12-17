@@ -587,7 +587,7 @@
       "description": "Where the repository and its pull requests live.",
       "properties": {
         "host": {
-          "description": "GitLab host URL. For GitLab, defaults to `https://gitlab.com`.",
+          "description": "GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`.",
           "type": [
             "string",
             "null"
@@ -599,6 +599,7 @@
           "enum": [
             "github",
             "gitlab",
+            "forgejo",
             null
           ],
           "type": [
@@ -637,6 +638,51 @@
       },
       "type": [
         "array",
+        "null"
+      ]
+    },
+    "labels": {
+      "additionalProperties": false,
+      "description": "The names the project gives the priority and duplicate labels.",
+      "properties": {
+        "duplicate": {
+          "description": "Label marking an issue the default branch already solves. Defaults to `duplicate`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority_0": {
+          "description": "Label for the highest priority. Defaults to `p0`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority_1": {
+          "description": "Label for the second priority. Defaults to `p1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority_2": {
+          "description": "Label for the third priority. Defaults to `p2`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority_3": {
+          "description": "Label for the lowest priority. Defaults to `p3`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": [
+        "object",
         "null"
       ]
     },
@@ -980,6 +1026,13 @@
             "null"
           ]
         },
+        "host": {
+          "description": "Forgejo host URL. Defaults to the `[forge]` host when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "default": "github",
           "description": "The tracker.",
@@ -987,6 +1040,7 @@
             "github",
             "gitlab",
             "linear",
+            "forgejo",
             null
           ],
           "type": [

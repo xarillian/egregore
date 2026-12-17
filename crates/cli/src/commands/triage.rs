@@ -114,8 +114,8 @@ pub(crate) fn handle_triage(target: TriageTarget) -> Result<ExitCode> {
             let parsed_id = IssueId::parse_for_tracker(&issue_id, config.tracker.kind)?;
             let choice = triage_decision(decision_model.as_deref(), machine_config.as_deref(), &config)?;
             let classifier = build_classifier(&choice)?;
-            let tracker = build_tracker(&repo_id, &config)?;
             let ledger_conn = open_optional_ledger(ledger.as_deref())?;
+            let tracker = build_tracker(&repo_id, &config, ledger.as_deref())?;
             let ledger_ref = ledger_conn.as_ref().map(|l| -> &dyn LedgerStore { l });
 
             let log = DaemonLogWriter::new(io::stderr(), daemon_log::default_path()?)?;
@@ -197,7 +197,7 @@ fn skip_stale(head_sha: &str) -> Result<ExitCode> {
 fn dry_run_working_tree(args: &ReviewArgs, config: &ProjectConfig, choice: &DecisionChoice) -> Result<ExitCode> {
     let classifier = build_classifier(choice)?;
     let repo_id = RepoId::parse(&args.repo)?;
-    let connect_tracker = || build_tracker(&repo_id, config);
+    let connect_tracker = || build_tracker(&repo_id, config, args.ledger.as_deref());
     let issue = args.issue.as_deref().map(|raw| IssueId::parse_for_tracker(raw, config.tracker.kind)).transpose()?;
     let description = args.description.as_deref().map(fs::read_to_string).transpose()?.unwrap_or_default();
     let head_ref = current_branch(&args.repo_path)?;
@@ -259,7 +259,7 @@ impl ReviewPorts {
         let repo_id = RepoId::parse(&args.repo)?;
         Ok(Self {
             forge: build_forge(&repo_id, config)?,
-            tracker: build_tracker(&repo_id, config)?,
+            tracker: build_tracker(&repo_id, config, args.ledger.as_deref())?,
             classifier: build_classifier(choice),
             git: build_local_git(config.forge.kind, args.config.as_deref()),
             repo_id,

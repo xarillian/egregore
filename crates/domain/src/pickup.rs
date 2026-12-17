@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::config::TrackerKind;
 use crate::error::{Error, Result};
-use crate::labels::Priority;
+use crate::labels::{LabelNames, Priority};
 
 const DAEMON: &str = "@daemon";
 const MAINTAINER: &str = "@maintainer";
@@ -17,6 +17,8 @@ const NOBODY: &str = "@none";
 const GITHUB_RESERVED_QUALIFIERS: [&str; 4] = ["repo:", "org:", "user:", "is:"];
 
 /// GitLab issue query parameters the adapter sets itself for each listing.
+const FORGEJO_RESERVED_PARAMETERS: [&str; 7] = ["state", "labels", "type", "q", "page", "limit", "sort"];
+
 const GITLAB_RESERVED_PARAMETERS: [&str; 9] = [
     "state",
     "labels",
@@ -103,7 +105,7 @@ pub(crate) struct RawPickupConfig {
 
 impl PickupFilter {
     /// Validates `[pickup]` for a tracker of `kind`.
-    pub(crate) fn parse(raw: RawPickupConfig, kind: TrackerKind) -> Result<Self> {
+    pub(crate) fn parse(raw: RawPickupConfig, kind: TrackerKind, labels: &LabelNames) -> Result<Self> {
         require_some_filter(&raw)?;
         let filter = Self {
             assignees: raw
@@ -116,7 +118,7 @@ impl PickupFilter {
             project: raw.project.map(|p| name(&p, "project")).transpose()?,
             priorities: optional_names(raw.priority.as_deref(), "priority")?
                 .iter()
-                .map(|p| priority(p))
+                .map(|p| priority(p, labels))
                 .collect::<Result<_>>()?,
             creator: raw.creator.map(|c| name(&c, "creator")).transpose()?,
             raw: raw.raw.map(|r| name(&r, "raw")).transpose()?,
@@ -310,6 +312,7 @@ fn check_for_tracker(filter: &PickupFilter, kind: TrackerKind) -> Result<()> {
     match kind {
         TrackerKind::GitHub => check_github_raw(raw),
         TrackerKind::GitLab => check_gitlab_raw(raw),
+        TrackerKind::Forgejo => check_forgejo_raw(raw),
         TrackerKind::Linear => linear_raw_filter(raw).map(drop),
     }
 }
@@ -357,6 +360,23 @@ fn check_github_raw(raw: &str) -> Result<()> {
         ))),
         None => Ok(()),
     }
+}
+
+fn check_forgejo_raw(raw: &str) -> Result<()> {
+    for pair in raw.split('&') {
+        let Some((key, _)) = pair.split_once('=').filter(|(key, value)| well_formed_gitlab_pair(key, value)) else {
+            return Err(Error::Config(format!(
+                "pickup.raw on Forgejo must be key=value pairs joined by &, with plain keys and URL-safe values, not \
+                 `{raw}`"
+            )));
+        };
+        if FORGEJO_RESERVED_PARAMETERS.contains(&key.trim_end_matches("[]")) {
+            return Err(Error::Config(format!(
+                "pickup.raw may not set `{key}`, which egregore sets itself; use the named [pickup] settings instead"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_gitlab_raw(raw: &str) -> Result<()> {
@@ -408,9 +428,11 @@ fn assignee(entry: String) -> Result<Assignee> {
     }
 }
 
-fn priority(name: &str) -> Result<Priority> {
-    Priority::from_name(name)
-        .ok_or_else(|| Error::Config(format!("pickup.priority entry `{name}` is not one of p0, p1, p2 or p3")))
+fn priority(name: &str, labels: &LabelNames) -> Result<Priority> {
+    labels.from_name(name).ok_or_else(|| {
+        let allowed: Vec<&str> = Priority::EXPLICIT.into_iter().filter_map(|p| labels.priority(p)).collect();
+        Error::Config(format!("pickup.priority entry `{name}` is not one of {}", allowed.join(", ")))
+    })
 }
 
 fn optional_names(values: Option<&[String]>, field: &str) -> Result<Vec<String>> {
@@ -438,11 +460,11 @@ mod tests {
     use super::{Assignee, AssigneeTerm, PickupFilter, RawPickupConfig};
     use crate::config::TrackerKind;
     use crate::error::{Error, Result};
-    use crate::labels::Priority;
+    use crate::labels::{LabelNames, Priority};
 
     fn parse(toml: &str, kind: TrackerKind) -> Result<PickupFilter> {
         let raw: RawPickupConfig = toml::from_str(toml).map_err(|err| Error::Config(err.to_string()))?;
-        PickupFilter::parse(raw, kind)
+        PickupFilter::parse(raw, kind, &LabelNames::default())
     }
 
     fn refusal(toml: &str, kind: TrackerKind) -> String {
@@ -523,7 +545,8 @@ mod tests {
             "colour = \"red\"",
         ] {
             let raw: std::result::Result<RawPickupConfig, _> = toml::from_str(toml);
-            let refused = raw.map_or(true, |raw| PickupFilter::parse(raw, TrackerKind::GitHub).is_err());
+            let refused =
+                raw.map_or(true, |raw| PickupFilter::parse(raw, TrackerKind::GitHub, &LabelNames::default()).is_err());
             assert!(refused, "{toml}");
         }
     }

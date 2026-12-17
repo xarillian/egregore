@@ -1,5 +1,7 @@
 use super::geometry::{BOX_HEIGHT, BOX_WIDTH, Grid, Point};
-use super::{Course, DependencyGraph, Hold, render_html};
+use serde_json::Value;
+
+use super::{Course, DependencyGraph, Hold, render_drawing};
 use crate::ports::{Membership, Progress, RelatedIssue};
 
 fn issue(key: &str, blocked_by: &[&str]) -> RelatedIssue {
@@ -34,6 +36,14 @@ fn hold_of<'a>(graph: &'a DependencyGraph, key: &str) -> &'a Hold {
     &graph.boxes().iter().find(|b| b.issue.key == key).expect("box").hold
 }
 
+fn drawn(graph: &DependencyGraph, project: &str) -> Value {
+    serde_json::from_str(&render_drawing(graph, project).expect("drawing")).expect("JSON")
+}
+
+fn drawn_box<'a>(drawing: &'a Value, key: &str) -> &'a Value {
+    drawing["boxes"].as_array().expect("boxes").iter().find(|b| b["key"] == key).expect("drawn box")
+}
+
 #[test]
 fn every_relation_between_listed_issues_becomes_one_arrow_and_nothing_else_does() {
     let issues = vec![issue("#3", &["#1", "#2", "#2"]), issue("#2", &["#1"]), issue("#1", &["#404"]), issue("#4", &[])];
@@ -48,7 +58,11 @@ fn every_relation_between_listed_issues_becomes_one_arrow_and_nothing_else_does(
     assert_eq!(graph.boxes().iter().map(|b| b.issue.key.as_str()).collect::<Vec<_>>(), ["#1", "#2", "#3"]);
     let loose: Vec<&str> = graph.loose().iter().map(|b| b.issue.key.as_str()).collect();
     assert_eq!(loose, ["#4"], "#4 has no relation, so it sits on the shelf below the graph");
-    assert!(render_html(&graph, "acme/loom").contains("data-key=\"#4\""), "the page draws the loose issue too");
+    assert_eq!(
+        drawn_box(&drawn(&graph, "acme/loom"), "#4")["mark"],
+        "unblocked",
+        "the drawing places the loose issue too"
+    );
 }
 
 #[test]
@@ -195,7 +209,7 @@ fn a_cycle_still_builds_and_names_the_issues_in_it() {
     let issues = vec![issue("#1", &["#3"]), issue("#2", &["#1"]), issue("#3", &["#2"]), issue("#4", &["#3"])];
 
     let graph = DependencyGraph::from_relations(issues);
-    let page = render_html(&graph, "acme/app");
+    let drawing = drawn(&graph, "acme/app");
 
     assert_eq!(graph.cycles(), [vec!["#1".to_owned(), "#2".to_owned(), "#3".to_owned()]]);
     let in_cycle = graph.arrows().iter().filter(|arrow| arrow.course == Course::Cycle).count();
@@ -203,66 +217,57 @@ fn a_cycle_still_builds_and_names_the_issues_in_it() {
     let column = |key: &str| graph.boxes().iter().find(|b| b.issue.key == key).expect("box").column;
     assert!(column("#4") > column("#3"), "the issue the cycle blocks still sits to its right");
     assert_eq!(graph.boxes()[0].hold, Hold::InCycle(vec!["#2".to_owned(), "#3".to_owned()]));
-    assert!(page.contains(">in a cycle with #2, #3</text>"), "the page names the cycle on each of its issues");
+    assert_eq!(
+        drawn_box(&drawing, "#1")["mark"],
+        "in a cycle with #2, #3",
+        "the drawing names the cycle on its issues"
+    );
 }
 
 #[test]
-fn the_page_shows_each_issue_key_title_and_status_and_links_it() {
+fn the_drawing_gives_each_issue_its_key_title_status_link_and_hold() {
     let mut blocked = issue("#2", &["#1"]);
     blocked.title = "Fix <script> & \"quotes\"".to_owned();
     blocked.status = "In progress".to_owned();
     blocked.progress = Progress::Started;
     let graph = DependencyGraph::from_relations(vec![issue("#1", &[]), blocked]);
 
-    let page = render_html(&graph, "acme/app");
+    let drawing = drawn(&graph, "acme/app");
 
-    assert!(page.starts_with("<!doctype html>"));
-    assert!(page.contains("<title>acme/app dependency graph</title>"));
-    assert!(page.contains(">#2</text>"));
-    assert!(page.contains(">In progress</text>"));
-    assert!(page.contains(">fix &lt;script&gt; &amp; &quot;quotes&quot;</text>"), "titles are set in lowercase");
-    assert!(
-        page.contains("<title>#2 Fix &lt;script&gt; &amp; &quot;quotes&quot;"),
-        "the tooltip keeps the title as written"
-    );
-    assert!(page.contains("<a href=\"https://tracker.example/#1\""));
-    assert!(page.contains(">waits on #1</text>"));
+    let drawn = drawn_box(&drawing, "#2");
+    assert_eq!(drawing["project"], "acme/app");
+    assert_eq!(drawn["title"], "Fix <script> & \"quotes\"", "the drawing keeps the title as written");
+    assert_eq!(drawn["status"], "In progress");
+    assert_eq!(drawn["progress"], "started");
+    assert_eq!(drawn["url"], "https://tracker.example/#2");
+    assert_eq!(drawn["mark"], "waits on #1");
 }
 
 #[test]
-fn an_outside_blocker_is_marked_outside_on_the_page() {
-    let graph = DependencyGraph::from_relations(vec![outside(issue("ENG-7", &[])), issue("APP-1", &["ENG-7"])]);
+fn an_outside_blocker_is_marked_outside_in_the_drawing() {
+    let graph =
+        DependencyGraph::from_relations(vec![outside(issue("acme/lib#7", &[])), issue("APP-1", &["acme/lib#7"])]);
 
-    let page = render_html(&graph, "acme/app");
+    let drawing = drawn(&graph, "acme/app");
 
-    assert!(page.contains("<g class=\"issue not-started outside\" data-key=\"ENG-7\""));
-    assert!(page.contains(">outside · Todo</text>"));
-    assert!(page.contains("<text class=\"mark trouble\""), "the hold is set in red");
-    assert!(page.contains(">held by ENG-7 outside</text>"));
+    let blocker = drawn_box(&drawing, "acme/lib#7");
+    assert_eq!(blocker["outside"], true);
+    assert_eq!(blocker["label"], "lib#7", "the key drops the owner it shares with the project");
+    let held = drawn_box(&drawing, "APP-1");
+    assert_eq!(held["hold"], "outside");
+    assert_eq!(held["mark"], "held by lib#7 outside");
 }
 
 #[test]
-fn the_same_relations_listed_in_any_order_draw_the_same_page() {
+fn the_same_relations_listed_in_any_order_draw_the_same_drawing() {
     let issues = vec![issue("#10", &["#9"]), issue("#9", &["#2"]), issue("#2", &[]), issue("#11", &["#2"])];
     let mut shuffled = issues.clone();
     shuffled.reverse();
 
-    let first = render_html(&DependencyGraph::from_relations(issues), "acme/app");
-    let second = render_html(&DependencyGraph::from_relations(shuffled), "acme/app");
+    let first = render_drawing(&DependencyGraph::from_relations(issues), "acme/app").expect("first");
+    let second = render_drawing(&DependencyGraph::from_relations(shuffled), "acme/app").expect("second");
 
     assert_eq!(first, second);
-}
-
-#[test]
-fn a_long_title_is_shortened_on_the_box_and_kept_whole_in_its_tooltip() {
-    let mut long = issue("#2", &["#1"]);
-    long.title = "Build the dependency graph mechanically and have the daemon keep it current".to_owned();
-    let graph = DependencyGraph::from_relations(vec![issue("#1", &[]), long]);
-
-    let page = render_html(&graph, "acme/app");
-
-    assert!(page.contains(">build the dependency graph mech…</text>"));
-    assert!(page.contains("<title>#2 Build the dependency graph mechanically and have the daemon keep it current"));
 }
 
 #[test]

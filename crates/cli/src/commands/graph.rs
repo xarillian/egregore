@@ -10,7 +10,7 @@ use egregore_domain::dependency_graph::FINISHED_NOTE;
 use egregore_domain::error::Result;
 use egregore_domain::ports::FinishedIssues;
 use egregore_engine::daemon::{OwnedProject, ProjectHandle};
-use egregore_engine::dependency_graph::{GraphFiles, publish_graph};
+use egregore_engine::dependency_graph::{drawing_path, publish_graph};
 use egregore_runtime::dependency_graph_dir;
 use egregore_runtime::herdr::{FontInstall, HerdrAdapter, app_home, font_dir, install_fonts, install_mods};
 
@@ -34,7 +34,7 @@ pub(crate) struct GraphArgs {
 
 pub(crate) fn handle_graph(args: &GraphArgs) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(args.config.as_deref())?;
-    let owned = open_projects(&chosen_projects(&daemon_cfg, &args.scope.scope()?)?, &daemon_cfg)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, &args.scope.scope()?)?, &daemon_cfg, None)?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let dir = match &args.dir {
         Some(dir) => dir.clone(),
@@ -49,14 +49,14 @@ pub(crate) fn handle_graph(args: &GraphArgs) -> Result<ExitCode> {
     }
     let herdr = HerdrAdapter::default();
     for project in &handles {
-        let files = GraphFiles::under(&dir, &project.repo);
-        publish_graph(project, &files)?;
-        writeln!(out, "{}", files.page.display())?;
+        let drawing = drawing_path(&dir, &project.repo);
+        publish_graph(project, &drawing)?;
+        writeln!(out, "{}", drawing.display())?;
         if project.config.graph.finished == FinishedIssues::Blocking {
             writeln!(out, "  {FINISHED_NOTE}")?;
         }
         if args.herdr {
-            herdr.show_dependency_graph(&project.repo, &files.drawing)?;
+            herdr.show_dependency_graph(&project.repo, &drawing)?;
         }
     }
     Ok(ExitCode::SUCCESS)

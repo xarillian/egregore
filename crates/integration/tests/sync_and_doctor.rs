@@ -4,6 +4,7 @@ use std::io;
 
 use std::path::{Path, PathBuf};
 
+use egregore_domain::config::ForgeKind;
 use egregore_domain::config::{ClassifierBackendKind, ProjectConfig, TrackerKind};
 use egregore_domain::daemon::{DaemonConfig, Identity};
 use egregore_domain::decision::DecisionConfig;
@@ -52,12 +53,13 @@ fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_lab
         format!("{}/graphql", server.base_url),
         "tok",
     );
-    let report = sync_labels(&forge, TrackerKind::GitHub).expect("sync");
+    let report =
+        sync_labels(&forge, TrackerKind::GitHub, &egregore_domain::labels::LabelNames::default()).expect("sync");
 
     assert!(report.unchanged_labels.is_empty(), "{:?}", report.unchanged_labels);
     assert_eq!(report.updated_labels, vec!["p0"]);
     assert_eq!(report.created_labels.len(), 6);
-    assert!(report.created_labels.iter().any(|name| name == "egregore:duplicate"), "{:?}", report.created_labels);
+    assert!(report.created_labels.iter().any(|name| name == "duplicate"), "{:?}", report.created_labels);
     let touched: Vec<String> =
         server.requests().into_iter().filter(|req| req.method != "GET").map(|req| req.body).collect();
     for retired in ["egregore:triage", "egregore:implementation", "egregore:in-progress", "egregore:awaiting-decision"]
@@ -71,7 +73,7 @@ fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_lab
         .filter_map(|req| serde_json::from_str(&req.body).ok())
         .collect();
     let duplicate = serde_json::json!({
-        "name": "egregore:duplicate",
+        "name": "duplicate",
         "color": "cfd3d7",
         "description": "Issue was already solved on the default branch and closed without new work."
     });
@@ -81,7 +83,7 @@ fn github_sync_labels_creates_missing_updates_mismatched_and_writes_no_stage_lab
 #[test]
 fn write_workflow_stubs_generates_reusable_workflow_callers() {
     let repo = TempRepo::new("sync-stubs").expect("temp repo");
-    let written = write_workflow_stubs(&repo.path, "v0.1.0", "Triage").expect("write stubs");
+    let written = write_workflow_stubs(&repo.path, ForgeKind::GitHub, "v0.1.0", "Triage").expect("write stubs");
     assert_eq!(written.len(), 1);
     assert!(written[0].ends_with(".github/workflows/egregore.yml"));
 
@@ -102,7 +104,7 @@ fn stub_triage_environments(manifest: &str) -> Result<Vec<serde_yaml_ng::Value>,
     repo.write(".agents/egregore.toml", manifest)?;
     let config = ProjectConfig::load_from_repo(&repo.path)?;
 
-    write_workflow_stubs(&repo.path, "main", &config.triage.environment)?;
+    write_workflow_stubs(&repo.path, ForgeKind::GitHub, "main", &config.triage.environment)?;
 
     let stub = std::fs::read_to_string(repo.path.join(".github/workflows/egregore.yml"))?;
     let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stub)?;

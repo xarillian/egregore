@@ -255,6 +255,7 @@ pub(crate) fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
     match issue {
         IssueId::GitHub(_) => TrackerKind::GitHub,
         IssueId::GitLab(_) => TrackerKind::GitLab,
+        IssueId::Forgejo(_) => TrackerKind::Forgejo,
         IssueId::Linear(_) => TrackerKind::Linear,
     }
 }

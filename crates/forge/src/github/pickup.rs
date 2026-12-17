@@ -1,13 +1,19 @@
 //! Builds the GitHub issue searches that list a repository under a `[pickup]` filter.
 
 use egregore_domain::issue_status::IssueStatus;
+use egregore_domain::labels::LabelNames;
 use egregore_domain::pickup::{AssigneeTerm, PickupFilter};
 use egregore_domain::ports::RepoId;
 
 /// Returns the searches that together list `repo`'s open issues: one for claimed issues, which skip the filter, then
 /// one per assignee and status pair for unclaimed issues. `assignees` must already name the credentials' own login in
 /// place of `@daemon`, since GitHub search may not resolve its own `@me` under an App installation token.
-pub(super) fn searches(filter: &PickupFilter, repo: &RepoId, assignees: &[AssigneeTerm<'_>]) -> Vec<String> {
+pub(super) fn searches(
+    filter: &PickupFilter,
+    repo: &RepoId,
+    assignees: &[AssigneeTerm<'_>],
+    names: &LabelNames,
+) -> Vec<String> {
     let base = format!("repo:{repo} is:issue is:open");
     let claimed = format!(
         "{base} -status:{} -status:{}",
@@ -19,7 +25,7 @@ pub(super) fn searches(filter: &PickupFilter, repo: &RepoId, assignees: &[Assign
     } else {
         filter.statuses().iter().map(String::as_str).collect()
     };
-    let narrowing = narrowing_terms(filter);
+    let narrowing = narrowing_terms(filter, names);
     let unclaimed = assignees.iter().flat_map(|assignee| {
         statuses.iter().map(|status| {
             let terms = [format!("status:{}", qualified(status)), assignee_term(*assignee)];
@@ -30,10 +36,10 @@ pub(super) fn searches(filter: &PickupFilter, repo: &RepoId, assignees: &[Assign
 }
 
 /// Returns the qualifiers every unclaimed search carries, with the raw filter last.
-fn narrowing_terms(filter: &PickupFilter) -> Vec<String> {
+fn narrowing_terms(filter: &PickupFilter, names: &LabelNames) -> Vec<String> {
     let labels = filter.labels().iter().map(|label| format!("label:{}", qualified(label)));
     let excluded = filter.excluded_labels().iter().map(|label| format!("-label:{}", qualified(label)));
-    let priorities: Vec<&str> = filter.priorities().iter().filter_map(|priority| priority.name()).collect();
+    let priorities: Vec<&str> = filter.priorities().iter().filter_map(|priority| names.priority(*priority)).collect();
     // A comma inside one label qualifier means any of the labels.
     let priority = (!priorities.is_empty()).then(|| format!("label:{}", priorities.join(",")));
     let creator = filter.creator().map(|login| format!("author:{}", qualified(login)));
@@ -70,6 +76,8 @@ mod tests {
     use egregore_domain::pickup::{AssigneeTerm, PickupFilter};
     use egregore_domain::ports::RepoId;
 
+    use egregore_domain::labels::LabelNames;
+
     use super::searches;
 
     fn repo() -> RepoId {
@@ -84,7 +92,7 @@ mod tests {
     fn the_default_lists_claimed_issues_then_todo_issues_for_each_assignee() {
         let assignees = [AssigneeTerm::User("egregore[bot]"), AssigneeTerm::User("austin"), AssigneeTerm::Nobody];
 
-        let searches = searches(&PickupFilter::default(), &repo(), &assignees);
+        let searches = searches(&PickupFilter::default(), &repo(), &assignees, &LabelNames::default());
 
         assert_eq!(
             searches,
@@ -105,7 +113,8 @@ mod tests {
              raw = 'milestone:\"v2\"'",
         );
 
-        let searches = searches(&pickup, &repo(), &[AssigneeTerm::User("alice"), AssigneeTerm::Nobody]);
+        let searches =
+            searches(&pickup, &repo(), &[AssigneeTerm::User("alice"), AssigneeTerm::Nobody], &LabelNames::default());
 
         let rest =
             "label:agent label:\"good first\" -label:blocked label:p0,p1 author:bob project:acme/7 milestone:\"v2\"";

@@ -21,6 +21,7 @@ use egregore_domain::config::ForgeConfig;
 use egregore_domain::daemon::Stage;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::labels::EgregoreLabel;
+use egregore_domain::labels::LabelNames;
 use egregore_domain::pickup::PickupFilter;
 
 use egregore_domain::ports::{CiFailure, CommentKind, ForgeComment, HeadCi, IssueId, RepoId, StatusVerdict};
@@ -40,6 +41,7 @@ pub struct GitLabAdapter {
     agent: ureq::Agent,
     pickup: PickupFilter,
     maintainer: String,
+    labels: LabelNames,
 }
 
 impl fmt::Debug for GitLabAdapter {
@@ -74,6 +76,7 @@ impl GitLabAdapter {
             token: token.into(),
             agent: config.into(),
             pickup: PickupFilter::default(),
+            labels: LabelNames::default(),
         }
     }
 
@@ -85,12 +88,19 @@ impl GitLabAdapter {
         self
     }
 
+    /// Uses the project's own names for the priority and duplicate labels.
+    #[must_use]
+    pub fn with_labels(mut self, labels: LabelNames) -> Self {
+        self.labels = labels;
+        self
+    }
+
     /// Returns the queries that list the open issues at `stage`: claimed issues skip the pickup filter.
     fn listing_queries(&self, stage: Stage, label: EgregoreLabel) -> Vec<String> {
         if stage.is_claimed() {
             vec![label_query(label.name())]
         } else {
-            pickup::unclaimed_queries(&self.pickup, Some(&self.maintainer), label.name())
+            pickup::unclaimed_queries(&self.pickup, Some(&self.maintainer), label.name(), &self.labels)
         }
     }
 
@@ -107,6 +117,9 @@ impl GitLabAdapter {
             IssueId::Linear(ident) => Err(Error::Tracker(format!(
                 "GitLab tracker expected a numeric issue IID, got Linear identifier `{ident}`"
             ))),
+            IssueId::Forgejo(n) => {
+                Err(Error::Tracker(format!("GitLab tracker expected a GitLab issue IID, got Forgejo issue `#{n}`")))
+            }
         }
     }
 

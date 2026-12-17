@@ -138,7 +138,7 @@ impl IssueTracker for GitHubAdapter {
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()> {
         let number = Self::require_github_number(id)?;
         self.post_comment(number, comment)?;
-        self.add_labels(number, &[EgregoreLabel::Duplicate.name()])?;
+        self.add_labels(number, &[self.labels.duplicate()])?;
         self.update_issue(number, &serde_json::json!({ "state": "closed", "state_reason": "completed" }))
     }
 
@@ -199,7 +199,7 @@ impl IssueTracker for GitHubAdapter {
             }
         ";
         let mut issues = BTreeMap::new();
-        for search in pickup::searches(&self.pickup, &self.repo, &self.pickup_assignees()?) {
+        for search in pickup::searches(&self.pickup, &self.repo, &self.pickup_assignees()?, &self.labels) {
             let data: GraphQlOpenIssuesData = self.graphql(query, &serde_json::json!({ "search": search }))?;
             for node in data.search.nodes {
                 if issues.contains_key(&node.number) {
@@ -237,7 +237,7 @@ impl IssueTracker for GitHubAdapter {
     fn create_issue(&self, draft: &IssueDraft) -> Result<IssueId> {
         let path = format!("/repos/{}/{}/issues", self.repo.owner, self.repo.name);
         let mut labels = draft.labels.clone();
-        if let Some(priority_label) = draft.priority.name() {
+        if let Some(priority_label) = self.labels.priority(draft.priority) {
             labels.push(priority_label.to_owned());
         }
         let mut payload = serde_json::json!({
