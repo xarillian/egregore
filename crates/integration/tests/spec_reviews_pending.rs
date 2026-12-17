@@ -1,4 +1,4 @@
-//! Which submitted specs the Specs pane shows: those waiting inside their review window.
+//! Which submitted specs `egregore spec pending` lists: those waiting inside their review window.
 
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::{EffectKey, SPEC_REVIEW_REQUEST};

@@ -135,7 +135,6 @@ The orchestrator agent.
 - [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
 - [[Notifications and decisions]]: The `[notify]` adapters triggered by `egregore decision ask` and how conversational decisions are recorded.
 - [[Daemon interface]]: The full-screen interface the daemon draws in the terminal bare `egregore` runs in, where the maintainer answers decisions, approvals, and spec reviews.
-- [[Decision panes]]: The three Herdr panes that showed decisions, file approvals, and spec reviews before the daemon interface replaced them.
 
 ### Chorus
 

@@ -6,7 +6,6 @@ pub mod authoring;
 mod change;
 mod claim;
 pub mod daemon;
-pub mod decision_panes;
 pub mod decisions;
 pub mod demiurge;
 pub mod dependency_graph;

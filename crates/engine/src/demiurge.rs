@@ -562,7 +562,10 @@ watch_minutes = 15
         }
         assert!(!prompt.contains("egregore decision record"), "{prompt}");
         for chat_presentation in ["one decision at a time", "list what is still pending"] {
-            assert!(!prompt.contains(chat_presentation), "decisions live in the panes, not in chat: {prompt}");
+            assert!(
+                !prompt.contains(chat_presentation),
+                "decisions live in the daemon interface, not in chat: {prompt}"
+            );
         }
         for brief_part in ["The question", "Why now", "Options", "Recommendation", "Background"] {
             assert!(prompt.contains(&format!("  - **{brief_part}:**")), "{prompt}");
