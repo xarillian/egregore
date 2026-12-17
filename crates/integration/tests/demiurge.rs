@@ -132,13 +132,19 @@ const CLAUDE_DEMIURGE: &str = "[demiurge]\n\n[harnesses.claude]\ndaytime_slots =
 
 #[test]
 fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
-    let (work, runs, messages) =
-        launch_demiurge_with_agents("demiurge-environment", "[agents.demiurge]\ncontext_files = [\"notes.md\"]\n")
-            .expect("demiurge pass");
+    // Setup
+    let manifest = "[agents.demiurge]\ncontext_files = [\"notes.md\"]\n";
 
+    // Execute
+    let (work, runs, messages) = launch_demiurge_with_agents("demiurge-environment", manifest).expect("demiurge pass");
+
+    // Assert
     let root = work.path.join("xdg-state/egregore/environments/acme__app/demiurge/antigravity");
     let prefix = format!("env ANTIGRAVITY_CONFIG_REL_DIR={}/", root.display());
-    let digest = runs.split_once(&prefix).and_then(|(_, rest)| rest.split_once(" agy ")).map(|(digest, _)| digest);
+    let digest = runs
+        .split_once(&prefix)
+        .and_then(|(_, rest)| rest.split_once(" AGY_CLI_AUTO_COMPACT_OVERRIDE=400000 agy "))
+        .map(|(digest, _)| digest);
     let environment = root.join(digest.expect("agy starts in an environment under the role's directory"));
     let instructions = fs::read_to_string(environment.join("AGENTS.md")).expect("environment AGENTS.md");
     assert!(instructions.contains("NOTEMARK"), "{instructions}");
