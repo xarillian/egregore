@@ -148,6 +148,7 @@ fn a_ci_change_names_the_short_head_and_both_states_without_the_old_run_url() {
         current: HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: "https://ci.example/runs/2".to_owned(),
+            run_id: None,
             failed_at_epoch_secs: 0,
             has_newer_run: false,
         }),
