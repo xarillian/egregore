@@ -35,12 +35,13 @@ pub struct RoleEnvironment {
     /// Instruction files added to the agent's context.
     #[serde(default)]
     pub context_files: Vec<String>,
-    /// MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.
+    /// Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.
+    #[serde(default)]
+    pub user_mcp_servers: Vec<String>,
+    /// MCP servers the role receives, defined here by name, each a `command` or a `url`. A definition replaces the
+    /// server of the same name that `user_mcp_servers` names.
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
-    /// Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.
-    #[serde(default)]
-    pub exclude_mcp_servers: Vec<String>,
     /// Silences the warning the daemon logs when a role gets the baseline alone.
     #[serde(default)]
     pub no_context: bool,
@@ -55,7 +56,7 @@ pub struct RoleEnvironment {
 impl RoleEnvironment {
     /// Returns the role's environment with the machine config's `machine` table under the manifest's `manifest`
     /// table. Path lists concatenate, machine entries first and each entry once. MCP servers merge by name and
-    /// harness settings by key, and the manifest wins both. An exclusion in either table removes from both.
+    /// harness settings by key, and the manifest wins both. A skill exclusion in either table removes from both.
     #[must_use]
     pub fn layered(machine: &Self, manifest: &Self) -> Self {
         Self {
@@ -63,8 +64,8 @@ impl RoleEnvironment {
             exclude_skills: joined(&machine.exclude_skills, &manifest.exclude_skills),
             commands: joined(&machine.commands, &manifest.commands),
             context_files: joined(&machine.context_files, &manifest.context_files),
+            user_mcp_servers: joined(&machine.user_mcp_servers, &manifest.user_mcp_servers),
             mcp_servers: machine.mcp_servers.clone().into_iter().chain(manifest.mcp_servers.clone()).collect(),
-            exclude_mcp_servers: joined(&machine.exclude_mcp_servers, &manifest.exclude_mcp_servers),
             no_context: machine.no_context || manifest.no_context,
             claude: layered_option(machine.claude.as_ref(), manifest.claude.as_ref(), |machine, manifest| {
                 ClaudeEnvironment { settings: overlaid(&machine.settings, &manifest.settings) }
@@ -445,12 +446,13 @@ mod tests {
 
     #[test]
     fn a_full_role_table_reads_every_key() {
-        let parsed = agents(
-            r#"
+        // Setup
+        let text = r#"
             [agents.implementation]
             skills = ["skills/prompting-models", "~/.agents/skills/pangram"]
             commands = ["commands/mend.md"]
             context_files = ["~/.agents/build/AGENTS.md"]
+            user_mcp_servers = ["figma"]
 
             [agents.implementation.mcp_servers.linear]
             url = "https://mcp.linear.app/mcp"
@@ -468,14 +470,17 @@ mod tests {
 
             [agents.implementation.pi]
             extensions = ["~/.pi/agent/packages/memory"]
-            "#,
-        )
-        .expect("parses");
+            "#;
 
+        // Execute
+        let parsed = agents(text).expect("parses");
+
+        // Assert
         let role = &parsed[&Role::Implementation];
         assert_eq!(role.skills, ["skills/prompting-models", "~/.agents/skills/pangram"]);
         assert_eq!(role.commands, ["commands/mend.md"]);
         assert_eq!(role.context_files, ["~/.agents/build/AGENTS.md"]);
+        assert_eq!(role.user_mcp_servers, ["figma"]);
         assert!(
             matches!(&role.mcp_servers["linear"], McpServer::Http { url, .. } if url == "https://mcp.linear.app/mcp")
         );
@@ -684,16 +689,28 @@ mod tests {
     }
 
     #[test]
-    fn mcp_server_exclusions_from_both_layers_add_up() {
+    fn user_mcp_servers_from_both_layers_join_machine_first() {
         // Setup
-        let machine = role("exclude_mcp_servers = [\"playwright\"]\n");
-        let manifest = role("exclude_mcp_servers = [\"linear\", \"playwright\"]\n");
+        let machine = role("user_mcp_servers = [\"linear\"]\n");
+        let manifest = role("user_mcp_servers = [\"figma\", \"linear\"]\n");
 
         // Execute
         let layered = RoleEnvironment::layered(&machine, &manifest);
 
         // Assert
-        assert_eq!(layered.exclude_mcp_servers, ["playwright", "linear"]);
+        assert_eq!(layered.user_mcp_servers, ["linear", "figma"]);
+    }
+
+    #[test]
+    fn a_role_table_naming_user_mcp_servers_is_configured() {
+        // Setup
+        let declared = role("user_mcp_servers = [\"linear\"]\n");
+
+        // Execute
+        let unconfigured = declared.is_unconfigured();
+
+        // Assert
+        assert!(!unconfigured);
     }
 
     #[test]

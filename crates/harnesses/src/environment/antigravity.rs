@@ -1,6 +1,6 @@
 //! Antigravity reads its environment from `ANTIGRAVITY_CONFIG_REL_DIR`, a copy of `~/.gemini` whose instructions,
 //! skills, MCP servers, and plugins Egregore writes and whose sign-in and history link back to the machine's. The MCP
-//! servers are the machine's own with the role's added, less the ones the role excludes.
+//! servers are the machine's own that the role names, with the role's own added.
 
 use std::path::Path;
 

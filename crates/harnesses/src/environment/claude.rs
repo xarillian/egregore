@@ -1,13 +1,14 @@
 //! Claude Code reads its environment through flags: user and project setting sources off, Egregore's settings,
 //! a plugin holding the skills and commands, an MCP config, and an appended system prompt file. With the user setting
-//! source off, Claude Code skips the user's MCP servers in `.claude.json`, so the MCP config carries them, and they keep
-//! the user's sign-in.
+//! source off, Claude Code skips the user's MCP servers in `.claude.json`, so the MCP config carries the ones the role
+//! names, and they keep the user's sign-in. The connectors of the user's claude.ai account are off on every launch: a
+//! role reaches one only as a server in `.claude.json` that it names.
 
 use std::path::Path;
 
 use serde_json::Value;
 
-use egregore_domain::error::{Error, Result};
+use egregore_domain::error::Result;
 
 use super::egregore_hooks::EgregoreHooks;
 use super::tools::removal_flags;
@@ -36,7 +37,6 @@ pub(super) fn write(
     // With the user and project setting sources off, Claude reads neither CLAUDE.md nor AGENTS.md itself.
     let context = contents.context(settings.get("hooks").unwrap_or(&Value::Null), "claude", &contents.repo_files());
     hooks.join_claude_settings(&mut settings)?;
-    deny_excluded_mcp_servers(contents, &mut settings)?;
     write_file(&staging.join("context.md"), &context)?;
     write_json(&staging.join("settings.json"), &Value::Object(settings))?;
     write_owner_only_json(&staging.join("mcp.json"), &contents.mcp_config(&machine.claude_json, "url", Some("http"))?)?;
@@ -57,27 +57,8 @@ pub(super) fn write(
     Ok(LaunchPlan { prefix: Vec::new(), flags })
 }
 
-/// Denies the tools of each MCP server the role excludes. The MCP config already leaves out the servers in
-/// `.claude.json`, and the rule also reaches servers the user's account connects, such as `claude.ai Linear`.
-fn deny_excluded_mcp_servers(contents: &Contents<'_>, settings: &mut serde_json::Map<String, Value>) -> Result<()> {
-    let excluded = &contents.environment.declared.exclude_mcp_servers;
-    if excluded.is_empty() {
-        return Ok(());
-    }
-    let permissions = settings.entry("permissions").or_insert_with(|| serde_json::json!({}));
-    let Value::Object(permissions) = permissions else {
-        return Err(Error::Config("Claude Code settings hold `permissions` that are not an object".to_owned()));
-    };
-    let deny = permissions.entry("deny").or_insert_with(|| serde_json::json!([]));
-    let Value::Array(deny) = deny else {
-        return Err(Error::Config("Claude Code settings hold `permissions.deny` that is not a list".to_owned()));
-    };
-    deny.extend(excluded.iter().map(|name| Value::String(format!("mcp__{name}"))));
-    Ok(())
-}
-
-/// Returns the user's settings and then the repository's, without plugins, with auto memory off and Claude's trailers suppressed, under the
-/// role's own claude settings.
+/// Returns the user's settings and then the repository's, without plugins, with auto memory off and Claude's trailers
+/// suppressed, under the role's own claude settings, with account connectors off whatever any of them says.
 fn settings(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Map<String, Value>> {
     let mut settings = read_json_object(&machine.claude_dir.join("settings.json"))?;
     // The repository's own settings would load through the project and local sources that are switched off.
@@ -96,5 +77,7 @@ fn settings(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Ma
     if let Some(claude) = &contents.environment.declared.claude {
         merge_into(&mut settings, &claude.settings);
     }
+    // A connector reaches a role only as a server in `.claude.json` that the role names.
+    settings.insert("disableClaudeAiConnectors".to_owned(), Value::Bool(true));
     Ok(settings)
 }
