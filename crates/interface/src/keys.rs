@@ -8,8 +8,8 @@ use crate::queue::Kind;
 /// What the maintainer does to start a paused daemon, as the log's `paused` line says it.
 pub(crate) const TO_POLL: &str = "hit r to begin polling";
 
-/// The daemon's state while paused, as the head and the `daemon` startup step show it.
-pub const PAUSED: &str = "paused · hit r to begin polling";
+/// The daemon's state while paused, as the status line shows it.
+pub(crate) const PAUSED: &str = "paused · hit r to begin polling";
 
 /// Returns the action `key` stands for in `model`'s current state, if any.
 pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {

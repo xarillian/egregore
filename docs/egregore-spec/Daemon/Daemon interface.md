@@ -10,7 +10,7 @@ Bare `egregore` runs the paused daemon in the terminal it starts in, and labels 
 
 From its first frame, the interface shows the composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
 1. `config` reads the machine config.
-2. `secrets` reads the secrets file. The interface hands the terminal back during this step, so a password manager can ask for its password in the pane, and says what it waits for.
+2. `secrets` reads the secrets file. The interface hands the terminal back during this step, so a password manager can ask for its password in the pane, and prints `Reading secrets.env. If a password manager asks for your password, type it here.`
 3. `projects` connects each project and names them.
 4. `socket` opens the credential socket.
 5. `ledger` opens the ledger.
@@ -57,7 +57,7 @@ In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `g
 
 ## Log
 
-Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. While the daemon is paused, the status line and the `daemon` startup step read `paused · hit r to begin polling`. A pause shows in the log as `paused` with `hit r to begin polling`, where `daemon.log` names `egregore daemon run` instead. Lines the daemon loop writes to its error stream show as warnings in the log.
+Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. While the daemon is paused, the status line reads `paused · hit r to begin polling`. A pause shows once in the log, as `paused` with `hit r to begin polling`, where `daemon.log` names `egregore daemon run` instead. The `daemon` startup step reads `started`, or `started, polling` when the ledger already says to poll. Lines the daemon loop writes to its error stream show as warnings in the log.
 
 ## See also
 

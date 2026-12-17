@@ -293,12 +293,13 @@ fn run_foreground(
     }
     name_demiurge(&mut startup, &herdr)?;
     let mut inhibitor = SystemSleepInhibitor::default();
-    let polling = match ledger.daemon_polling_state()? {
-        DaemonPollingState::Paused => egregore_interface::PAUSED,
-        DaemonPollingState::Polling => "polling",
+    // A paused loop logs its own `paused` line, so the step names only a polling start.
+    let started = match ledger.daemon_polling_state()? {
+        DaemonPollingState::Paused => "started",
+        DaemonPollingState::Polling => "started, polling",
     };
     startup.begin("daemon", "starting the daemon")?;
-    startup.finish("daemon", polling)?;
+    startup.finish("daemon", started)?;
     let paths = Paths {
         egregore: env::current_exe()?,
         config: config_path.map(Path::to_path_buf),

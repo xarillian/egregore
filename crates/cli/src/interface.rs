@@ -106,7 +106,7 @@ impl<'a> Steps<'a> {
         match self {
             Self::Console => hold_secrets(),
             Self::Interface(ui, _) => ui.suspended(
-                "egregore is reading its secrets. If a password manager asks, answer it here.",
+                "Reading secrets.env. If a password manager asks for your password, type it here.",
                 hold_secrets,
             )?,
         }

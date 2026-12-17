@@ -19,7 +19,6 @@ mod queue;
 mod session;
 mod view;
 
-pub use keys::PAUSED;
 pub use log::{LogLine, Tone};
 pub use model::{Agents, Awaiting, Command, QueuedCount, Snapshot, Update, Verdict};
 pub use queue::{Kind, Queue};
