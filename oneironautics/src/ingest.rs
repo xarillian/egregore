@@ -7,10 +7,11 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
-use crate::error::Result;
-use crate::harnesses::{HarnessKind, NormalizedEvent, TranscriptSource};
+use crate::error::{Error, Result};
+use crate::harnesses::{HarnessKind, NormalizedEvent, RequestUsage, TranscriptSource};
 use crate::mask::Masker;
 use crate::project::project_of;
+use crate::role::{DEMIURGE, OTHER, role_of};
 
 /// Ingests all unread complete JSONL lines for `session_id` and its harness sub-sources.
 ///
@@ -77,11 +78,12 @@ fn ingest_source(
         return Ok(());
     }
 
-    let events = if end > from {
+    // Usage holds no free text, so it skips masking.
+    let (events, usages) = if end > from {
         let extracted = events_in(conn, harness, &source.session_id, &records)?;
-        mask_events(masker, extracted)?
+        (mask_events(masker, extracted)?, usage_in(harness, &records))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let masked_title = match raw_title {
@@ -99,6 +101,11 @@ fn ingest_source(
         // Re-check watermark inside the transaction in case a concurrent ingest finished while masking ran.
         if watermark_tx(&tx, &source.file)? == from {
             append_events(&tx, &source.session_id, &events)?;
+            append_requests(&tx, &source.session_id, &usages)?;
+            if harness.names_demiurge(&records) {
+                mark_demiurge(&tx, &source.session_id)?;
+            }
+            assign_role(&tx, &source.session_id)?;
             set_watermark(&tx, &source.file, end)?;
         }
     }
@@ -179,6 +186,67 @@ fn append_events(conn: &Connection, session_id: &str, events: &[NormalizedEvent]
     conn.execute(
         "UPDATE sessions SET started_at = COALESCE(started_at, ?1), ended_at = ?2 WHERE id = ?3",
         params![&first.at, &last.at, session_id],
+    )?;
+    Ok(())
+}
+
+fn usage_in(harness: HarnessKind, records: &[serde_json::Value]) -> Vec<RequestUsage> {
+    records.iter().filter_map(|r| harness.usage(r)).collect()
+}
+
+/// Stores each request once per key, so lines that repeat a request, even in a later batch, add nothing.
+fn append_requests(conn: &Connection, session_id: &str, usages: &[RequestUsage]) -> Result<()> {
+    if usages.is_empty() {
+        return Ok(());
+    }
+    let mut insert = conn.prepare(
+        "INSERT OR IGNORE INTO requests
+           (session_id, request_key, at, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    for u in usages {
+        insert.execute(params![
+            session_id,
+            &u.key,
+            &u.at,
+            &u.model,
+            sql_count(u.input_tokens)?,
+            sql_count(u.cache_read_tokens)?,
+            sql_count(u.cache_write_tokens)?,
+            sql_count(u.output_tokens)?,
+        ])?;
+    }
+    Ok(())
+}
+
+fn sql_count(tokens: u64) -> Result<i64> {
+    i64::try_from(tokens)
+        .map_err(|err| Error::Validation(format!("token count {tokens} does not fit in SQLite: {err}")))
+}
+
+/// Sets the role from the session's first user message, once.
+fn assign_role(conn: &Connection, session_id: &str) -> Result<()> {
+    let first_user: Option<String> = conn
+        .query_row(
+            "SELECT e.content FROM events e JOIN sessions s ON s.id = e.session_id
+             WHERE s.id = ?1 AND s.role IS NULL AND e.kind = 'user'
+             ORDER BY e.seq LIMIT 1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(text) = first_user else {
+        return Ok(());
+    };
+    conn.execute("UPDATE sessions SET role = ?1 WHERE id = ?2", params![role_of(&text), session_id])?;
+    Ok(())
+}
+
+/// Marks a demiurge session, replacing `other`, because a demiurge's first user message is the maintainer's own text.
+fn mark_demiurge(conn: &Connection, session_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET role = ?1 WHERE id = ?2 AND (role IS NULL OR role = ?3)",
+        params![DEMIURGE, session_id, OTHER],
     )?;
     Ok(())
 }

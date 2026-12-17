@@ -27,8 +27,12 @@ Each harness writes transcripts differently. A **harness adapter** per program t
 | Environment detection | `CLAUDE_CODE_SESSION_ID`, with the transcript found under `~/.claude/projects/*/<id>.jsonl` |
 | Subagents | `<session>/subagents/*.jsonl` become sessions named `<id>/<stem>` with the parent recorded |
 | Title | The last `custom-title` record |
+| Usage | `message.usage` of an `assistant` record: `input_tokens`, `cache_read_input_tokens` (cache read), `cache_creation_input_tokens` (cache write), `output_tokens`, with `message.model` |
+| Request key | `message.id` |
 
 The adapter skips compact summaries and virtual messages. It keeps a queued prompt only when a human wrote it. Messages the harness injected (`isMeta`) become `skill` events when they open a skill, and `harness` events otherwise.
+
+Claude Code writes one response on several lines that share a `message.id` and repeat its usage. Ingestion keeps one request per `message.id`, also when the lines fall in two ingest batches. Records with model `<synthetic>` carry zero usage and are not model requests, so the adapter skips them.
 
 ## pi
 
@@ -37,6 +41,8 @@ The adapter skips compact summaries and virtual messages. It keeps a queued prom
 | Hook payload | `session_id`, `transcript_path`, `cwd` |
 | Reply to `context` | The context as plain text |
 | Environment detection | `PI_SESSION_ID` and `PI_SESSION_FILE` |
+| Usage | `message.usage` of an assistant `message` record: `input`, `cacheRead`, `cacheWrite`, `output`, with `message.model`. `cost` is not read |
+| Request key | The record `id`, or `message.responseId` when `id` is missing |
 
 The adapter reads `message` records. Assistant content blocks of type text, thinking, and tool call become `assistant`, `thinking`, and `tool_call` events.
 
@@ -48,8 +54,31 @@ The adapter reads `message` records. Assistant content blocks of type text, thin
 | Reply to `context` | JSON with `injectSteps`, carrying a system message |
 | Reply to `ingest` | `{}`, or `{"decision":"allow"}` for a `Stop` event |
 | Environment detection | None |
+| Usage | A record that carries `input_tokens`: `input_tokens`, `cache_read_tokens`, `output_tokens`, and `model`. Antigravity records no cache writes, so cache write is 0 |
+| Request key | `step_index` |
+
+`input_tokens` is the uncached part of the prompt and `cache_read_tokens` the cached part. `PLANNER_RESPONSE` steps carry usage. So do `CHECKPOINT` steps, the compaction summary, which name no model and are stored with an empty model. Both `transcript.jsonl` and `transcript_full.jsonl` carry usage.
 
 The adapter keeps only records whose source is `USER_EXPLICIT` or `MODEL`. It prefers `transcript_full.jsonl` beside the given transcript when that file exists and the given one has not been ingested yet. It reads the session title from `annotations/<id>.pbtxt` beside the `brain/` directory. A tool call's id is its step index plus one, so a result matches the call before it.
+
+## Role
+
+A transcript does not name its session's role. Ingestion reads it from the first line of the session's first `user` event, after it strips leading whitespace and a leading `<USER_REQUEST>`. The first lines are the headings of the daemon's launch prompts:
+
+| First line starts with | Role |
+|---|---|
+| `# Spec ` | `spec` |
+| `# Implement ` | `implement` |
+| `# Repair Failed CI` | `ci-repair` |
+| `# Resolve Conflicts` | `conflict-repair` |
+| `# Answer comments on` | `comment-handover` |
+
+Any other first line gives `other`. The role is set once and does not change, with one exception for the demiurge.
+
+The demiurge transcript does not open with its prompt heading:
+
+- Claude Code receives the demiurge prompt as a system prompt and has no first message. Its session file holds the record `{"type":"agent-name","agentName":"egregore-demiurge"}`. When ingestion reads that record, it sets the role `demiurge` and replaces `other`, because the first user message of the demiurge is the maintainer's own text.
+- Antigravity and pi receive the prompt in their first message, after a wait instruction. A first user message that holds the line `# Egregore Demiurge` anywhere gives `demiurge`. This rule stops matching when #421 moves the prompt on those two harnesses to system context.
 
 ## See also
 

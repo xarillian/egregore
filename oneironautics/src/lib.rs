@@ -13,4 +13,5 @@ pub mod mask;
 pub mod project;
 pub mod query;
 pub mod recall;
+pub mod role;
 pub mod time;
