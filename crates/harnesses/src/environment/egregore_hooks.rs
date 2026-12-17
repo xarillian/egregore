@@ -304,4 +304,22 @@ mod tests {
         let every = Some("start,guard,secrets,stop".to_owned());
         assert_eq!(flags, [every.clone(), every, Some("secrets".to_owned())]);
     }
+
+    #[test]
+    fn pi_extension_compacts_at_400k_tokens_on_turn_end() {
+        // Setup
+        let extension = super::PI_EXTENSION;
+
+        // Execute
+        let has_threshold = extension.contains("const COMPACT_AT_TOKENS = 400_000;");
+        let has_turn_end = extension.contains("pi.on(\"turn_end\"");
+        let reads_usage = extension.contains("ctx.getContextUsage()");
+        let compacts = extension.contains("ctx.compact(");
+
+        // Assert
+        assert!(has_threshold, "missing 400_000 compaction threshold in pi extension");
+        assert!(has_turn_end, "missing turn_end handler in pi extension");
+        assert!(reads_usage, "missing ctx.getContextUsage() in pi extension");
+        assert!(compacts, "missing ctx.compact() in pi extension");
+    }
 }

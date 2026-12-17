@@ -541,6 +541,8 @@ pub struct CiRepairCandidate {
     pub head_ref: String,
     pub workflow_name: String,
     pub run_url: String,
+    /// Forge ID for the failed run, or `None` on forges whose logs the daemon does not read.
+    pub run_id: Option<u64>,
     pub failed_at_epoch_secs: u64,
     pub attempt: u32,
     pub fingerprint: Fingerprint,
@@ -577,6 +579,7 @@ pub fn select_ci_repairs(
             head_ref: status.head_ref.clone(),
             workflow_name: status.workflow_name.clone(),
             run_url: status.run_url.clone(),
+            run_id: status.run_id,
             failed_at_epoch_secs: status.failed_at_epoch_secs,
             attempt: attempts.saturating_add(1),
             fingerprint: status.fingerprint.clone(),
@@ -965,6 +968,7 @@ default_effort = "high"
     fn select_ci_repairs_filters_review_triage_newer_runs_busy_branches_and_delay() {
         use super::select_ci_repairs;
 
+        // Setup
         let repo = RepoId::parse("xarillian/egregore").expect("repo");
         let now = 1_700_001_000;
         let busy = BTreeSet::from([(repo.clone(), "busy-branch".to_owned())]);
@@ -976,6 +980,7 @@ default_effort = "high"
             head_ref: branch.to_owned(),
             workflow_name: wf.to_owned(),
             run_url: format!("https://ci.example/runs/{pr}"),
+            run_id: Some(pr * 100),
             failed_at_epoch_secs: failed_at,
             has_newer_run: newer,
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
@@ -996,10 +1001,14 @@ default_effort = "high"
             (repo.clone(), status(6, "CI", "fix-ci", now - 900, false), 1),
         ];
 
+        // Execute
         let selected = select_ci_repairs(&candidates, &busy, 10, 2, now);
+
+        // Assert
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].pr_number, 6);
         assert_eq!(selected[0].attempt, 2);
+        assert_eq!(selected[0].run_id, Some(600));
     }
 
     #[test]

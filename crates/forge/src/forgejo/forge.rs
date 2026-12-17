@@ -489,6 +489,7 @@ impl ForgejoAdapter {
                 Ok(HeadCi::Failed(CiFailure {
                     workflow_name: CI_WORKFLOW.to_owned(),
                     run_url: run.html_url.clone().unwrap_or_default(),
+                    run_id: None,
                     failed_at_epoch_secs: run.created_epoch_secs(),
                     has_newer_run,
                 }))

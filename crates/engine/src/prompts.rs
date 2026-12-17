@@ -5,7 +5,7 @@ use std::path::Path;
 use egregore_domain::daemon::CiRepairCandidate;
 use egregore_domain::daemon::comment_handover::{AgentMarker, CommentBatch, format_comment_entries};
 use egregore_domain::daemon::conflict_handover::ConflictRepair;
-use egregore_domain::ports::{IssueId, RepoId};
+use egregore_domain::ports::{IssueId, JobLog, RepoId};
 
 use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use crate::spec_folder::SpecFile;
@@ -102,12 +102,13 @@ pub(crate) fn assemble_spec_prompt(ctx: &KickoffContext<'_>) -> String {
     rendered
 }
 
-/// Assembles the CI repair prompt for `candidate`.
+/// Assembles the CI repair prompt for `candidate`, including cleaned tails for any `logs`.
 #[must_use]
 pub(crate) fn assemble_ci_repair_prompt(
     candidate: &CiRepairCandidate,
     worktree: &Path,
     marker: &AgentMarker,
+    logs: &[JobLog],
     demiurge: DemiurgePresence,
 ) -> String {
     let mut rendered = CI_REPAIR_PROMPT_TEMPLATE
@@ -120,8 +121,50 @@ pub(crate) fn assemble_ci_repair_prompt(
         .replace("{{head_sha}}", &candidate.head_sha)
         .replace("{{workflow_name}}", &candidate.workflow_name)
         .replace("{{run_url}}", &candidate.run_url);
+    // Fill logs last so literal `{{...}}` inside build logs stays unexpanded.
+    rendered = if logs.is_empty() {
+        rendered.replace("{{failed_job_logs}}\n", "")
+    } else {
+        rendered.replace("{{failed_job_logs}}", &format!("\n{}", render_failed_job_logs(logs)))
+    };
     append_demiurge_instruction(&mut rendered, demiurge);
     rendered
+}
+
+fn render_failed_job_logs(logs: &[JobLog]) -> String {
+    let mut out = String::from(
+        "## Failed job logs\n\n\
+         The end of each failed job's log, without timestamps or colour codes. Read the full log at the failed run \
+         only when this is not enough.",
+    );
+    for log in logs {
+        let fence = fence_for(&log.tail);
+        out.push_str("\n\n### ");
+        out.push_str(&log.job_name);
+        out.push_str("\n\n");
+        out.push_str(&fence);
+        out.push_str("text\n");
+        out.push_str(&log.tail);
+        if !log.tail.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&fence);
+    }
+    out
+}
+
+fn fence_for(text: &str) -> String {
+    let mut longest = 0usize;
+    let mut run = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            run = run.saturating_add(1);
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    "`".repeat(longest.saturating_add(1).max(3))
 }
 
 /// Assembles the conflict resolution prompt for `conflict`.

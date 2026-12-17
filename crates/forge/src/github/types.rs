@@ -64,6 +64,7 @@ pub(super) fn parse_graphql_head_ci(commit: Option<&GraphQlPrHeadCommit>) -> Res
         return Ok(HeadCi::Failed(CiFailure {
             workflow_name: failed.workflow_name.to_owned(),
             run_url: failed.url.to_owned(),
+            run_id: failed.run_id,
             failed_at_epoch_secs,
             has_newer_run,
         }));
@@ -83,6 +84,7 @@ pub(super) struct WorkflowSuite<'a> {
     pub(super) suite: &'a GraphQlCheckSuite,
     pub(super) workflow_name: &'a str,
     pub(super) url: &'a str,
+    pub(super) run_id: Option<u64>,
     /// When the suite last changed, or `None` when the forge wrote an unreadable time.
     pub(super) finished_at: Option<u64>,
 }
@@ -112,6 +114,7 @@ pub(super) fn workflow_suites(commit: &GraphQlPrHeadCommit) -> Vec<WorkflowSuite
                 suite,
                 workflow_name,
                 url: run.url.as_str(),
+                run_id: run.database_id,
                 finished_at,
             })
         })
@@ -456,6 +459,8 @@ pub(super) struct RestRunJobs {
 #[derive(Debug, Deserialize)]
 pub(super) struct RestRunJob {
     pub(super) id: u64,
+    #[serde(default)]
+    pub(super) name: String,
     pub(super) conclusion: Option<String>,
 }
 
@@ -784,6 +789,8 @@ pub(super) struct GraphQlCheckSuite {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GraphQlWorkflowRun {
+    #[serde(rename = "databaseId", default)]
+    pub(super) database_id: Option<u64>,
     pub(super) url: String,
     pub(super) workflow: Option<NamedNode>,
 }

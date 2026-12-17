@@ -3,18 +3,18 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use egregore_domain::daemon::DispatchPlan;
 use egregore_domain::daemon::comment_handover::{AgentMarker, BranchWork};
 use egregore_domain::daemon::effect::{LaunchIntent, MessagePurpose, StackOutcome};
 use egregore_domain::daemon::roles::{PoolEntry, Role};
 use egregore_domain::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_domain::daemon::world::{PassOverlay, WorldSnapshot};
+use egregore_domain::daemon::{CiRepairCandidate, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, DaemonEvent};
 use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::environment::{AgentEnvironment, AgentsConfig};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
-    AgentLaunchSpec, AgentStage, AgentWork, IssueId, LaunchOutcome, RepoId, RunRecord, TabNaming,
+    AgentLaunchSpec, AgentStage, AgentWork, IssueId, JobLog, LaunchOutcome, RepoId, RunRecord, TabNaming,
 };
 use egregore_domain::servitor::Servitor;
 
@@ -72,8 +72,9 @@ impl Executor<'_> {
                     fingerprint: &candidate.fingerprint,
                 };
                 let demiurge = demiurge_presence(snapshot, overlay);
+                let logs = self.failed_job_logs(candidate)?;
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
-                    assemble_ci_repair_prompt(candidate, worktree, marker, demiurge)
+                    assemble_ci_repair_prompt(candidate, worktree, marker, &logs, demiurge)
                 })?
             }
             LaunchIntent::Comments { batch, checkout, entry } => {
@@ -395,6 +396,26 @@ impl Executor<'_> {
         attempt("record harness cooldown", self.deps.ledger.set_harness_cooldown(harness, until, reason))?;
         overlay.cool_down(harness);
         Ok(())
+    }
+
+    /// Reads the failed job log tails for `candidate`, logging a failure as one `daemon.log` line and falling back to
+    /// an empty list so the repair still launches with the run URL alone.
+    fn failed_job_logs(&self, candidate: &CiRepairCandidate) -> Outcome<Vec<JobLog>> {
+        let Some(run_id) = candidate.run_id else {
+            return Ok(Vec::new());
+        };
+        let project = self.project(&candidate.repo)?;
+        match project.forge.failed_job_logs(run_id) {
+            Ok(logs) => Ok(logs),
+            Err(error) => {
+                self.log(&DaemonEvent::CallFailed {
+                    repo: Some(&candidate.repo),
+                    call: "read CI job logs",
+                    error: &error,
+                })?;
+                Ok(Vec::new())
+            }
+        }
     }
 
     /// Builds the launch spec of a repair agent on `target`, writing its prompt with the branch's agent marker.

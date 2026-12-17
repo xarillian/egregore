@@ -6,8 +6,8 @@ use egregore_domain::labels::LabelSpec;
 use egregore_domain::ports::{
     AuthenticatedActor, BranchPullRequest, BranchPullRequestState, BranchRuleset, CiRun, ClosedPullRequest, CodeForge,
     CommitStatus, CommitStatusRequest, CreatedPullRequest, FailedTriageRun, ForgeComment, HeadGuarded, IssueEvent,
-    Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState, PullRequestDraft, RemoteLabel,
-    RepoId, RequiredCheck, WatchedTargets,
+    JOB_LOG_TAIL_MAX_CHARS, JobLog, Mergeability, OpenPullRequest, PrReview, PullRequest, PullRequestBranchState,
+    PullRequestDraft, RemoteLabel, RepoId, RequiredCheck, WatchedTargets,
 };
 use egregore_domain::triage::review_rules::CheckConclusion;
 
@@ -133,6 +133,23 @@ impl CodeForge for GitHubAdapter {
         Ok(self.rest_get_text_optional(&log_path)?.as_deref().and_then(job_log::first_error_line))
     }
 
+    fn failed_job_logs(&self, run_id: u64) -> Result<Vec<JobLog>> {
+        let jobs_path = format!("{}/actions/runs/{run_id}/jobs?per_page=100", self.repo_path());
+        let jobs: RestRunJobs = self.rest_json("GET", &jobs_path, Option::<&()>::None)?;
+        let mut logs = Vec::new();
+        for job in jobs.jobs {
+            if !matches!(job.conclusion.as_deref(), Some("failure" | "timed_out")) {
+                continue;
+            }
+            let log_path = format!("{}/actions/jobs/{}/logs", self.repo_path(), job.id);
+            let raw = self
+                .rest_get_text_optional(&log_path)?
+                .ok_or_else(|| Error::Forge(format!("job {} has no log", job.name)))?;
+            logs.push(JobLog { job_name: job.name, tail: job_log::tail(&raw, JOB_LOG_TAIL_MAX_CHARS) });
+        }
+        Ok(logs)
+    }
+
     fn pr_state_for_branch(&self, branch: &str) -> Result<PullRequestBranchState> {
         let prs: Vec<RestBranchPr> = self.pulls_for_branch(branch)?;
         if prs.iter().any(|pr| pr.state == "open") {
@@ -226,7 +243,7 @@ impl CodeForge for GitHubAdapter {
                               conclusion
                               createdAt
                               updatedAt
-                              workflowRun { url workflow { name } }
+                              workflowRun { databaseId url workflow { name } }
                             }
                           }
                         }

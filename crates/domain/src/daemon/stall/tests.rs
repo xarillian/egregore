@@ -237,6 +237,7 @@ fn ci_failure() -> CiFailure {
     CiFailure {
         workflow_name: "CI".to_owned(),
         run_url: "https://ci.example/runs/47".to_owned(),
+        run_id: None,
         failed_at_epoch_secs: minutes_ago(60),
         has_newer_run: false,
     }

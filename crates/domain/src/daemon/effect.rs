@@ -885,6 +885,7 @@ mod tests {
             head_ref: "egregore/47-fix".to_owned(),
             workflow_name: "CI".to_owned(),
             run_url: run_url.to_owned(),
+            run_id: None,
             failed_at_epoch_secs: 100,
             attempt: 1,
             fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
