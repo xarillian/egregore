@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use egregore_domain::config::ProjectConfig;
+use egregore_domain::config::{ProjectConfig, TriageOnFail};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
@@ -52,6 +52,32 @@ pub fn run_issue_triage(
     repo_path: &Path,
     ledger: Option<&dyn LedgerStore>,
 ) -> Result<IssueTriageOutcome> {
+    let judgement = judge_issue(tracker, classifier, issue_id, repo_path)?;
+    publish_judgement(tracker, &judgement, repo_label, ledger)
+}
+
+/// What issue triage found about one issue, before the tracker or the ledger hears it.
+#[derive(Debug)]
+pub struct Judgement {
+    issue_id: IssueId,
+    reasons: Vec<String>,
+    held_classifiers: Vec<String>,
+    blocker_note: Option<String>,
+    on_fail: TriageOnFail,
+}
+
+/// Judges `issue_id` against fixed rules and `.agents/classifiers/issues/*.yml` without marking it.
+///
+/// # Errors
+///
+/// Returns what [`run_issue_triage`] returns. The tracker hears only that an issue outside the triage stage was not
+/// judged.
+pub fn judge_issue(
+    tracker: &dyn IssueTracker,
+    classifier: Option<&dyn ClassifierBackend>,
+    issue_id: &IssueId,
+    repo_path: &Path,
+) -> Result<Judgement> {
     let config = ProjectConfig::load_from_repo(repo_path)?;
     let issue = tracker.get_issue(issue_id)?;
     if let IssueReadinessState::OutsideTriageStage(description) = &issue.readiness_state {
@@ -100,9 +126,30 @@ pub fn run_issue_triage(
         reasons.extend(refusals);
     }
 
+    Ok(Judgement {
+        issue_id: issue_id.clone(),
+        reasons,
+        held_classifiers,
+        blocker_note: blocker_note(&issue.open_blockers),
+        on_fail: config.triage.on_fail,
+    })
+}
+
+/// Marks the judged issue ready or sends it back on `tracker`, and records the verdict in `ledger`.
+///
+/// # Errors
+///
+/// Returns tracker or ledger errors.
+pub fn publish_judgement(
+    tracker: &dyn IssueTracker,
+    judgement: &Judgement,
+    repo_label: &str,
+    ledger: Option<&dyn LedgerStore>,
+) -> Result<IssueTriageOutcome> {
+    let Judgement { issue_id, reasons, held_classifiers, blocker_note, on_fail } = judgement;
     let target_number = issue_id.telemetry_number();
     if reasons.is_empty() {
-        tracker.mark_ready(issue_id, blocker_note(&issue.open_blockers).as_deref())?;
+        tracker.mark_ready(issue_id, blocker_note.as_deref())?;
         record_verdict(
             ledger,
             &VerdictRecord {
@@ -117,7 +164,7 @@ pub fn run_issue_triage(
         )?;
         Ok(IssueTriageOutcome::Ready)
     } else {
-        tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, &reasons, config.triage.on_fail)?;
+        tracker.mark_not_ready(issue_id, SentBackBy::IssueTriage, reasons, *on_fail)?;
         record_verdict(
             ledger,
             &VerdictRecord {
@@ -126,10 +173,10 @@ pub fn run_issue_triage(
                 target_number,
                 head_sha: None,
                 verdict: "not_ready",
-                reasons: &reasons,
-                classifiers: &held_classifiers,
+                reasons,
+                classifiers: held_classifiers,
             },
         )?;
-        Ok(IssueTriageOutcome::NotReady(reasons))
+        Ok(IssueTriageOutcome::NotReady(reasons.clone()))
     }
 }

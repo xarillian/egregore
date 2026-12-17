@@ -12,7 +12,9 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::daemon::world::FINGERPRINT_LABEL;
 use egregore_domain::fingerprint::{Fingerprint, with_marker};
-use egregore_domain::ports::{HeldMessage, IssueId, LedgerStore, RepoId, SpecSubmission, WorktreeManager};
+use egregore_domain::ports::{
+    DaemonPollingState, HeldMessage, IssueId, LedgerStore, RepoId, SpecSubmission, WorktreeManager,
+};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
 use egregore_engine::status::collect_status;
 use egregore_forge::github::GitHubAdapter;
@@ -425,5 +427,24 @@ fn work_waits_for_a_full_implementation_pool_on_a_harness_with_free_slots_and_st
             "  implementation: claude/claude-sonnet 1 of 1 held (t9)"
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn a_daemon_paused_before_its_pass_acts_sends_no_ci_repair_it_planned() -> TestResult {
+    // Setup
+    let factory = Factory::new("slots-paused", serde_json::json!([]), "default_branch = \"main\"\n")?;
+    let repairing = factory.add_worktree(22)?;
+    let ledger = SqliteLedger::open(&factory.repo.path.join("egregore.db"))?;
+    factory.set_terminals(&[agent("t22", &repairing, "idle", "implement", 22)?])?;
+    ledger.set_daemon_polling_state(DaemonPollingState::Paused, NOW)?;
+
+    // Execute
+    let summary = factory.pass(&ledger)?;
+
+    // Assert
+    assert_eq!(factory.sends()?, Vec::<String>::new());
+    assert_eq!(summary.repaired_prs, Vec::<u64>::new());
+    assert_eq!(ledger.ci_repair_attempts("acme/app", 22, HEAD_SHA)?, 0);
     Ok(())
 }

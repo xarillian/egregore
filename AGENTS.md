@@ -1,18 +1,22 @@
 # Architecture and specification
 
-Read [the specification](docs/egregore-spec/Egregore.md), an Obsidian vault with one note per topic, before designing or implementing factory features.
+Read [the specification](docs/egregore-spec/egregore.md), an Obsidian vault with one note per topic, before designing or implementing factory features.
+
+A design spec for one change lives in `.agents/specs/`, named `<YYYY-MM-DD>-<slug>.md`. Specs are working documents, and the vault remains the record of how the factory works.
 
 ## Crate boundaries
 
 - `crates/domain` holds pure domain logic and port traits (`IssueTracker`, `CodeForge`, `ClassifierBackend`, `GitInspector`, `RuleRunner`, `LedgerStore`, `PaneManager`). Never add HTTP, SQLite, or CLI dependencies to `crates/domain`.
 - `crates/engine` holds application orchestration depending only on `egregore-domain`. Never import concrete adapters into `crates/engine`.
-- `crates/forge` implements `IssueTracker` and `CodeForge` for GitHub, GitLab, and Linear.
-- `crates/ledger` implements `LedgerStore` on SQLite, including daemon polling state, runs, triage, decisions, and snags.
+- `crates/forge` implements `IssueTracker` and `CodeForge` for GitHub, GitLab, Forgejo, and Linear.
+- `crates/ledger` implements `LedgerStore` on SQLite, including daemon polling state, runs, triage, issue stages, decisions, and snags.
 - `crates/classify` implements `ClassifierBackend` and `DecisionModel` for Jev, `chorus-decide`, and CLI harness voting.
 - `crates/harnesses` manages agent environment preparation, agent identity and the servitor's `gh` and `glab` wrappers, hook templates, usage-limit parsing, and launch command construction for Claude Code, Antigravity, and Pi.
 - `crates/runtime` implements local system adapters: Herdr (`hc`) terminal launching and decision panes, Strata server integration, git and worktree management, daemon logging, notifications, sleep inhibition, secret scanning, the secrets file and password-manager reads, and the daemon's credential socket.
+- `crates/interface` draws the daemon's full-screen interface with ratatui. It depends on `egregore-domain` only, and reaches the ledger and Herdr through the `Operator` the CLI gives it.
 - `crates/cli` parses arguments and wires concrete adapters.
 - `crates/integration` houses walking-skeleton integration tests.
+- `crates/test-support` writes the fixtures more than one crate's tests need, such as a script another test thread's fork must not hold open for writing.
 
 # Engineering rules
 

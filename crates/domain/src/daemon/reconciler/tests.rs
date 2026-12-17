@@ -21,7 +21,7 @@ use crate::ports::{
 
 use super::{
     CiRepair, ClaimRelease, DEFAULT_RECONCILERS, Dispatch, IssueReturn, Reconciler, SpecHandover, StackedPullRequests,
-    StageGuard, WorktreeCleanup, forecast_dispatch,
+    StageGuard, TriageDispatch, WorktreeCleanup, forecast_dispatch,
 };
 use crate::daemon::slots::{HoldReason, SkippedEntry, WaitingOn, waiting_on};
 use crate::daemon::world::testing::fingerprint_factory_work;
@@ -564,6 +564,7 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
                 mergeable: Mergeability::Unknown,
                 unresolved_threads: false,
                 number: 12,
+                approval: crate::ports::Approval::None,
                 title: "Fix bug".to_owned(),
                 head_sha: "sha-12".to_owned(),
                 head_ref: "fix/bug".to_owned(),
@@ -1040,6 +1041,7 @@ fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         mergeable: Mergeability::Unknown,
         unresolved_threads: false,
         number,
+        approval: crate::ports::Approval::None,
         title: format!("PR {number}"),
         head_sha: format!("sha-{number}"),
         head_ref: head_ref.to_owned(),
@@ -1362,6 +1364,7 @@ fn open_pr(number: u64, head_ref: &str, base_ref: &str) -> OpenPullRequest {
         mergeable: Mergeability::Unknown,
         unresolved_threads: false,
         number,
+        approval: crate::ports::Approval::None,
         title: format!("PR {number}"),
         head_sha: format!("sha-{number}"),
         head_ref: head_ref.to_owned(),
@@ -2284,4 +2287,70 @@ fn dispatch_launches_a_github_todo_issue_only_once_it_passed_triage_in_the_pass(
     assert!(matches!(launches(&intents)[..], [LaunchIntent::Implement(_)]), "{intents:?}");
     assert_eq!(intents[1], Intent::claim_issue(green, IssueId::GitHub(8), 0));
     assert!(matches!(launches(&specced.run(&Dispatch))[..], [LaunchIntent::Spec(_)]));
+}
+
+#[test]
+fn triage_dispatch_starts_review_triage_only_on_a_forge_that_cannot_trigger_it() {
+    // Setup
+    let pr = || OpenPullRequest {
+        mergeable: Mergeability::Clean,
+        unresolved_threads: false,
+        number: 12,
+        approval: crate::ports::Approval::None,
+        title: "Fix bug".to_owned(),
+        head_sha: "sha-12".to_owned(),
+        head_ref: "fix/bug".to_owned(),
+        base_ref: "main".to_owned(),
+        labels: Vec::new(),
+        ci: HeadCi::Passed,
+        review_triage: None,
+        body: String::new(),
+        label_actors: Vec::new(),
+    };
+    let project = |slug: &str, forge: crate::config::ForgeKind| {
+        let repo = repo(slug);
+        ProjectWorld {
+            auto_merge: AutoMergeMode::Off,
+            merge_state: Observed::Skipped,
+            failed_runs: Observed::Skipped,
+            repo: repo.clone(),
+            maintainer: repo.owner.clone(),
+            spec_enabled: false,
+            spec_review_minutes: crate::config::DEFAULT_SPEC_REVIEW_MINUTES,
+            ci: crate::config::CiConfig::default(),
+            triage_on_fail: TriageOnFail::default(),
+            default_branch: "main".to_owned(),
+            stacked_prs: Observed::Skipped,
+            forge,
+            tracker: TrackerKind::Forgejo,
+            default_branch_failure: Observed::Fresh(None),
+            issues: Observed::Fresh(Vec::new()),
+            closed_issues: Observed::Fresh(Vec::new()),
+            open_prs: Observed::Fresh(vec![pr()]),
+            closed_prs: Observed::Fresh(Vec::new()),
+            worktrees: Observed::Fresh(Vec::new()),
+            comments: Observed::Fresh(Vec::new()),
+            checkouts: Observed::Fresh(Vec::new()),
+        }
+    };
+    let snapshot = WorldSnapshot {
+        projects: vec![
+            project("acme/forgejo", crate::config::ForgeKind::Forgejo),
+            project("acme/github", crate::config::ForgeKind::GitHub),
+        ],
+        terminals: Vec::new(),
+        current_hour: 14,
+        now_epoch_secs: 1_000,
+    };
+    let cfg = base_config();
+    let diff = WorldDiff::default();
+    let ledger = LedgerSnapshot::default();
+    let overlay = PassOverlay::default();
+    let view = WorldView { config: &cfg, snapshot: &snapshot, diff: &diff, ledger: &ledger, overlay: &overlay };
+
+    // Execute
+    let intents = TriageDispatch.reconcile(&view);
+
+    // Assert
+    assert_eq!(intents, vec![Intent::dispatch_triage(repo("acme/forgejo"), 12, "sha-12".to_owned())]);
 }

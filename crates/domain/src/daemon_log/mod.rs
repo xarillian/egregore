@@ -18,6 +18,7 @@ use crate::daemon::stall::{StallNotice, StallReport, UsageLimitPause};
 use crate::daemon::world::{AgentStatusChange, LabelChange, PrCiChange, PrHeadMoved, PrOpened};
 use crate::error::Error;
 use crate::labels::Priority;
+use crate::ports::MergeBasis;
 use crate::ports::{
     AgentStage, FailedTriageRun, ForgeComment, HeldMessage, IssueId, IssueTransition, OpenPullRequest, RepoId,
     SpecReviewOutcome, Stage, StatusVerdict,
@@ -112,6 +113,11 @@ pub enum DaemonEvent<'a> {
         address: &'a str,
         name: &'a str,
     },
+    /// The project's dependency graph changed, so the daemon wrote its drawing again.
+    DependencyGraphRebuilt {
+        repo: &'a RepoId,
+        drawing: &'a Path,
+    },
     PullRequestBaseChanged {
         repo: &'a RepoId,
         pr_number: u64,
@@ -145,6 +151,7 @@ pub enum DaemonEvent<'a> {
         pr_number: u64,
         head_sha: &'a str,
         method: MergeMethod,
+        basis: MergeBasis,
         default_branch: &'a str,
     },
     BranchUpdated {
@@ -362,6 +369,22 @@ pub enum DaemonEvent<'a> {
         issue_id: &'a IssueId,
         bypass: SpecReviewBypass,
     },
+    /// A startup step of the daemon's interface finished, saying what it found.
+    StartupStep {
+        step: &'a str,
+        outcome: &'a str,
+    },
+    /// Startup found something the maintainer should know, and went on.
+    StartupWarning {
+        warning: &'a str,
+    },
+    /// A decision, approval, or spec review began waiting on the maintainer, as the daemon's interface saw it.
+    AwaitingMaintainer {
+        ask: MaintainerAsk,
+        repo: &'a str,
+        issue: &'a str,
+        title: &'a str,
+    },
     DecisionAnsweredFromChannel {
         id: u64,
         repo: &'a RepoId,
@@ -383,6 +406,26 @@ pub enum DaemonEvent<'a> {
     DaemonPaused,
     /// Daemon resumed polling after being paused.
     DaemonResumed,
+}
+
+/// What waits on the maintainer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintainerAsk {
+    Decision,
+    Approval,
+    SpecReview,
+}
+
+impl MaintainerAsk {
+    /// Returns the ask as a noun, as `spec review`.
+    #[must_use]
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Decision => "decision",
+            Self::Approval => "approval",
+            Self::SpecReview => "spec review",
+        }
+    }
 }
 
 /// Counts of what one pass did, closing the pass in the log.

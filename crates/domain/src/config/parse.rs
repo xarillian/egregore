@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::environment::AgentsConfig;
 use crate::error::{Error, Result};
+use crate::labels::LabelNames;
 use crate::migration::{ConfigFile, reject_removed};
 use crate::pickup::{PickupFilter, RawPickupConfig};
 use crate::ports::RepoId;
@@ -46,12 +47,16 @@ struct RawProjectConfig {
     worktree: Option<RawWorktreeConfig>,
     /// The triage workflow and what a failed issue verdict does.
     triage: Option<RawTriageConfig>,
+    /// The names the project gives the priority and duplicate labels.
+    labels: Option<RawLabelNames>,
     /// Where `egregore snag` files issues met in this repository.
     snags: Option<RawSnagsConfig>,
     /// The spec stage that runs before an implementing agent starts.
     spec: Option<RawSpecConfig>,
     /// When and how often the daemon repairs failed CI.
     ci: Option<RawCiConfig>,
+    /// What the dependency graph from `egregore graph` shows.
+    graph: Option<RawGraphConfig>,
     /// What each agent role receives on top of the baseline. Paths are relative to the repository root.
     #[serde(default)]
     agents: AgentsConfig,
@@ -65,8 +70,23 @@ struct RawForgeConfig {
     /// The forge.
     #[schemars(extend("default" = "github"))]
     kind: Option<ForgeKind>,
-    /// GitLab host URL. For GitLab, defaults to `https://gitlab.com`.
+    /// GitLab or Forgejo host URL. For GitLab, defaults to `https://gitlab.com`. Forgejo requires one here or in `[tracker]`.
     host: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawLabelNames {
+    /// Label marking an issue the default branch already solves. Defaults to `duplicate`.
+    duplicate: Option<String>,
+    /// Label for the highest priority. Defaults to `p0`.
+    priority_0: Option<String>,
+    /// Label for the second priority. Defaults to `p1`.
+    priority_1: Option<String>,
+    /// Label for the third priority. Defaults to `p2`.
+    priority_2: Option<String>,
+    /// Label for the lowest priority. Defaults to `p3`.
+    priority_3: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -75,6 +95,8 @@ struct RawTrackerConfig {
     /// The tracker.
     #[schemars(extend("default" = "github"))]
     kind: Option<TrackerKind>,
+    /// Forgejo host URL. Defaults to the `[forge]` host when unset.
+    host: Option<String>,
     /// Linear team key, such as `ENG`.
     team_key: Option<String>,
     /// Linear state offered for issue triage. For Linear, defaults to `Queued`.
@@ -181,6 +203,14 @@ struct RawWorktreeConfig {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct RawGraphConfig {
+    /// Lists every finished issue of the tracker project, not only those that block an open issue. Suits a project with an end, such as a Linear project, where finished issues show how far it has come.
+    #[schemars(extend("default" = false))]
+    finished: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct RawTriageConfig {
     /// GitHub Actions environment that holds `TYPESAFE_API_KEY`. `egregore sync` writes it into the caller workflow.
     #[schemars(extend("default" = DEFAULT_TRIAGE_ENVIRONMENT))]
@@ -281,6 +311,15 @@ impl ProjectConfig {
 
         let forge = parse_forge(raw.forge)?;
         let tracker = parse_tracker(raw.tracker)?;
+        let labels = parse_labels(raw.labels)?;
+        if (matches!(forge.kind, ForgeKind::Forgejo) || matches!(tracker.kind, TrackerKind::Forgejo))
+            && forge.host.is_none()
+            && tracker.host.is_none()
+        {
+            return Err(Error::Config(
+                "host is required when kind = \"forgejo\": set [forge] host or [tracker] host".to_owned(),
+            ));
+        }
         let classifier = parse_classifier(raw.classifier)?;
         let review = parse_review(raw.review)?;
         let lint = parse_lint(raw.lint)?;
@@ -292,7 +331,14 @@ impl ProjectConfig {
             repair_delay_minutes: ci.repair_delay_minutes.unwrap_or(DEFAULT_CI_REPAIR_DELAY_MINUTES),
             max_repair_attempts: ci.max_repair_attempts.unwrap_or(DEFAULT_MAX_CI_REPAIR_ATTEMPTS),
         });
-        let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind)).transpose()?;
+        let graph = GraphConfig {
+            finished: if raw.graph.and_then(|graph| graph.finished) == Some(true) {
+                FinishedIssues::All
+            } else {
+                FinishedIssues::Blocking
+            },
+        };
+        let pickup = raw.pickup.map(|p| PickupFilter::parse(p, tracker.kind, &labels)).transpose()?;
 
         Ok(Self {
             default_branch,
@@ -309,7 +355,9 @@ impl ProjectConfig {
             snags,
             spec,
             ci,
+            graph,
             agents: raw.agents,
+            labels,
             pickup,
         })
     }
@@ -373,11 +421,49 @@ fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {
     Ok(ForgeConfig { kind: f.kind.unwrap_or(ForgeKind::GitHub), host })
 }
 
+fn parse_labels(raw: Option<RawLabelNames>) -> Result<LabelNames> {
+    let Some(raw) = raw else {
+        return Ok(LabelNames::default());
+    };
+    let duplicate = trimmed_label(raw.duplicate, "labels.duplicate")?.unwrap_or_else(|| "duplicate".to_owned());
+    let mut priorities = [
+        trimmed_label(raw.priority_0, "labels.priority_0")?.unwrap_or_else(|| "p0".to_owned()),
+        trimmed_label(raw.priority_1, "labels.priority_1")?.unwrap_or_else(|| "p1".to_owned()),
+        trimmed_label(raw.priority_2, "labels.priority_2")?.unwrap_or_else(|| "p2".to_owned()),
+        trimmed_label(raw.priority_3, "labels.priority_3")?.unwrap_or_else(|| "p3".to_owned()),
+    ];
+    let mut seen = vec![duplicate.clone()];
+    for name in &priorities {
+        if seen.contains(name) {
+            return Err(Error::Config(format!("labels must name five different labels; `{name}` is named twice")));
+        }
+        seen.push(name.clone());
+    }
+    // A default name that the project reassigned must not linger in the set.
+    priorities = priorities.map(|name| name.trim().to_owned());
+    Ok(LabelNames::new(duplicate, priorities))
+}
+
+fn trimmed_label(value: Option<String>, key: &str) -> Result<Option<String>> {
+    match value {
+        Some(value) if value.trim().is_empty() => Err(Error::Config(format!("{key} must not be empty"))),
+        Some(value) => Ok(Some(value.trim().to_owned())),
+        None => Ok(None),
+    }
+}
+
 fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
     let Some(t) = raw else {
         return Ok(TrackerConfig::default());
     };
     let kind = t.kind.unwrap_or(TrackerKind::GitHub);
+    let host = match t.host {
+        Some(h) if h.trim().is_empty() => {
+            return Err(Error::Config("tracker.host must not be empty".to_owned()));
+        }
+        Some(h) => Some(h.trim().to_owned()),
+        None => None,
+    };
     let team_key = t.team_key.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     if kind == TrackerKind::Linear && team_key.is_none() {
         return Err(Error::Config("tracker.team_key is required when tracker.kind = \"linear\"".to_owned()));
@@ -404,7 +490,7 @@ fn parse_tracker(raw: Option<RawTrackerConfig>) -> Result<TrackerConfig> {
         ));
     }
 
-    Ok(TrackerConfig { kind, team_key, maintainer, states })
+    Ok(TrackerConfig { kind, host, team_key, maintainer, states })
 }
 
 fn merge_linear_state(flat: Option<String>, nested: Option<String>, default: &str, name: &str) -> Result<String> {

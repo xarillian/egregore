@@ -1,16 +1,22 @@
 //! Builds the GitLab issue queries that list a project under a `[pickup]` filter.
 
+use egregore_domain::labels::LabelNames;
 use egregore_domain::pickup::{AssigneeTerm, PickupFilter};
 
 use crate::http::encode_path_segment;
 
 /// Returns one query per assignee and priority pair for the unclaimed issues carrying `stage_label`. GitLab requires
 /// every label in `labels`, so the stage, the required labels and the priority share that one parameter.
-pub(super) fn unclaimed_queries(filter: &PickupFilter, maintainer: Option<&str>, stage_label: &str) -> Vec<String> {
+pub(super) fn unclaimed_queries(
+    filter: &PickupFilter,
+    maintainer: Option<&str>,
+    stage_label: &str,
+    names: &LabelNames,
+) -> Vec<String> {
     let priorities: Vec<Option<&str>> = if filter.priorities().is_empty() {
         vec![None]
     } else {
-        filter.priorities().iter().map(|priority| priority.name()).collect()
+        filter.priorities().iter().map(|priority| names.priority(*priority)).collect()
     };
     let assignees = filter.assignee_terms(None, maintainer);
     assignees
@@ -52,13 +58,19 @@ fn assignee_param(assignee: AssigneeTerm<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use egregore_domain::config::ProjectConfig;
+    use egregore_domain::labels::LabelNames;
     use egregore_domain::pickup::PickupFilter;
 
     use super::unclaimed_queries;
 
     #[test]
     fn the_default_asks_once_for_each_of_the_credentials_user_the_maintainer_and_nobody() {
-        let queries = unclaimed_queries(&PickupFilter::default(), Some("austin"), "egregore:implementation");
+        let queries = unclaimed_queries(
+            &PickupFilter::default(),
+            Some("austin"),
+            "egregore:implementation",
+            &LabelNames::default(),
+        );
 
         assert_eq!(
             queries,
@@ -77,7 +89,7 @@ mod tests {
                         raw = \"milestone=v2\"";
         let filter = ProjectConfig::parse(manifest).expect("manifest").pickup_filter();
 
-        let queries = unclaimed_queries(&filter, Some("austin"), "egregore:triage");
+        let queries = unclaimed_queries(&filter, Some("austin"), "egregore:triage", &LabelNames::default());
 
         let rest = "not[labels]=blocked,wontfix&assignee_username=alice&author_username=bob&milestone=v2";
         assert_eq!(

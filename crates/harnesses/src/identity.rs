@@ -140,8 +140,24 @@ pub fn wrap_with_identity(inner: Vec<String>, identity: &AgentIdentityConfig) ->
 }
 
 fn unset_secret_variables() -> String {
-    let names: Vec<&str> = Secret::variable_names().collect();
+    let mut names: Vec<String> = Secret::variable_names().map(str::to_owned).collect();
+    names.extend(password_manager_sessions());
     format!("unset {}", names.join(" "))
+}
+
+/// Returns the password-manager sessions in this environment, which would otherwise let an agent read the vault.
+///
+/// The daemon resolves secrets with a Bitwarden or 1Password session it holds; an agent that inherited that session
+/// could read the maintainer's token and sign off its own work.
+fn password_manager_sessions() -> Vec<String> {
+    const FIXED: [&str; 6] =
+        ["BW_SESSION", "BW_PASSWORD", "BW_CLIENTID", "BW_CLIENTSECRET", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_TOKEN"];
+    let mut names: Vec<String> = FIXED.iter().map(|name| (*name).to_owned()).collect();
+    names.extend(env::vars_os().filter_map(|(name, _)| {
+        let name = name.to_string_lossy().into_owned();
+        name.starts_with("OP_SESSION_").then_some(name)
+    }));
+    names
 }
 
 fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
@@ -160,4 +176,23 @@ fn servitor_lines(servitor: &ServitorLaunch) -> Result<Vec<String>> {
         "export GIT_CONFIG_KEY_1=credential.helper".to_owned(),
         format!("export GIT_CONFIG_VALUE_1={helper}"),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AgentIdentityConfig, wrap_with_identity};
+
+    #[test]
+    fn an_agent_environment_drops_the_secret_manager_sessions() {
+        // Setup
+        let wrapped = wrap_with_identity(vec!["true".to_owned()], &AgentIdentityConfig::Operator).expect("wrap");
+
+        // Execute
+        let script = &wrapped[2];
+
+        // Assert
+        assert!(script.contains("BW_SESSION"), "{script}");
+        assert!(script.contains("OP_SERVICE_ACCOUNT_TOKEN"), "{script}");
+        assert!(script.contains("FORGEJO_TOKEN"), "{script}");
+    }
 }

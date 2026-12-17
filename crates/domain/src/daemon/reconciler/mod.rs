@@ -7,6 +7,7 @@ mod issue_return;
 mod spec_handover;
 mod stacked_prs;
 mod stage_guard;
+mod triage_dispatch;
 mod worktree_cleanup;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub use issue_return::IssueReturn;
 pub use spec_handover::SpecHandover;
 pub use stacked_prs::StackedPullRequests;
 pub use stage_guard::StageGuard;
+pub use triage_dispatch::TriageDispatch;
 pub use worktree_cleanup::WorktreeCleanup;
 
 use crate::daemon::comment_handover::CommentHandover;
@@ -48,13 +50,14 @@ pub trait Reconciler {
 /// instead of waking the finished spec agent. Issue return precedes dispatch, so an issue it reclaims for a reopened
 /// pull request gets no new agent in the same pass. Issue triage runs just before dispatch, on the offered issues
 /// dispatch would launch, so dispatch claims those that pass in the same pass.
-pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 13] = [
+pub const DEFAULT_RECONCILERS: [&dyn Reconciler; 14] = [
     &ClaimRelease,
     &WorktreeCleanup,
     &StallWatch,
     &StackedPullRequests,
     &IssueReturn,
     &MergeQueue,
+    &TriageDispatch,
     &CiRepair,
     &ConflictHandover,
     &CommentHandover,

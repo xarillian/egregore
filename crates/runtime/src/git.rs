@@ -39,6 +39,7 @@ impl GitInspector for LocalGit {
         let head_refspec = match self.forge {
             ForgeKind::GitHub => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
             ForgeKind::GitLab => format!("+refs/merge-requests/{pr_number}/head:refs/triage/head"),
+            ForgeKind::Forgejo => format!("+refs/pull/{pr_number}/head:refs/triage/head"),
         };
         let helper_arg =
             format!("credential.helper={}", self.credential_helper.as_deref().unwrap_or("!gh auth git-credential"));
@@ -55,7 +56,9 @@ impl GitInspector for LocalGit {
                 &base_refspec,
                 &head_refspec,
             ],
-            ForgeKind::GitLab => vec!["fetch", "--quiet", "--no-tags", "origin", &base_refspec, &head_refspec],
+            ForgeKind::GitLab | ForgeKind::Forgejo => {
+                vec!["fetch", "--quiet", "--no-tags", "origin", &base_refspec, &head_refspec]
+            }
         };
         let _stdout = run_git(repo_path, &args)?;
         Ok(())

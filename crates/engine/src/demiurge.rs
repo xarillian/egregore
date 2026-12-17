@@ -549,7 +549,7 @@ watch_minutes = 15
 
         for decision_rule in [
             "Decisions apply only to their specific issue and do not carry over across issues.",
-            "appear in the Herdr panes beside you",
+            "appear in the daemon's interface in the Herdr pane beside you",
             "Never present a pending decision in chat",
             "egregore decision ask <issue> --question ... --why ...",
             "egregore decision answer <id>",

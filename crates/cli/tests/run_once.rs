@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use egregore_test_support::write_executable;
+
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 struct ScratchDir(PathBuf);
@@ -30,12 +32,6 @@ impl Drop for ScratchDir {
     }
 }
 
-#[cfg(unix)]
-fn make_executable(path: &std::path::Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-}
-
 #[test]
 fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
     let dir = ScratchDir::new().expect("scratch");
@@ -44,9 +40,7 @@ fn run_once_exits_non_zero_and_logs_pass_failed_stopping_when_hc_fails() {
     fs::create_dir_all(&bin_dir).expect("bin dir");
     fs::create_dir_all(&state_dir).expect("state dir");
 
-    let fake_hc = bin_dir.join("hc");
-    fs::write(&fake_hc, "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n").expect("write hc");
-    make_executable(&fake_hc).expect("chmod hc");
+    write_executable(&bin_dir.join("hc"), "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n").expect("write hc");
 
     let config_path = dir.0.join("config.toml");
     fs::write(&config_path, "").expect("write config");
@@ -88,9 +82,7 @@ fn run_billing(pickup: &str) -> io::Result<(bool, String, bool)> {
     fs::write(&config_path, format!("[projects.\"acme/billing\"]\npath = \"{}\"\n", project.display()))?;
     let bin_dir = dir.0.join("bin");
     fs::create_dir_all(&bin_dir)?;
-    let fake_hc = bin_dir.join("hc");
-    fs::write(&fake_hc, "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
-    make_executable(&fake_hc)?;
+    write_executable(&bin_dir.join("hc"), "#!/bin/sh\necho 'hc daemon not running' >&2\nexit 1\n")?;
     let state_dir = dir.0.join("state");
 
     let output = isolated::egregore(&dir.0)

@@ -54,7 +54,7 @@ impl DaemonEvent<'_> {
                 format!("Spec agent sent {} back to under-specified: {reason}", issue_ref(repo, issue_id))
             }
             Self::IssueResolved { repo, issue_id, episode } => format!(
-                "Closed {} as already solved (egregore:duplicate) in claim episode {episode}.",
+                "Closed {} as already solved (duplicate) in claim episode {episode}.",
                 issue_ref(repo, issue_id)
             ),
             Self::RepairLaunched { repo, pr_number, failed_run_url, agent } => format!(
@@ -88,6 +88,9 @@ impl DaemonEvent<'_> {
                 format!("Herdr tab of terminal {} ({}) is not named yet: {reason}.", agent.address, agent.name)
             }
             Self::TabNamed { address, name } => format!("Named the Herdr tab of terminal {address} {name}."),
+            Self::DependencyGraphRebuilt { repo, drawing } => {
+                format!("Rebuilt the {repo} dependency graph at {}.", drawing.display())
+            }
             Self::PullRequestBaseChanged { repo, pr_number, underneath, from, to } => format!(
                 "Moved {repo} pull request #{pr_number} from {from} onto {to} because pull request #{underneath} under \
                  it merged."
@@ -109,11 +112,19 @@ impl DaemonEvent<'_> {
                 batch_links(batch)
             ),
             Self::CommentSkipped { repo, comment, reason } => describe_skipped_comment(repo, comment, *reason),
-            Self::PullRequestMerged { repo, pr_number, head_sha, method, default_branch } => format!(
-                "Merged {repo} pull request #{pr_number} at {head_sha} by {} because review triage passed on a head \
-                 built on the tip of {default_branch}.",
-                method.as_str()
-            ),
+            Self::PullRequestMerged { repo, pr_number, head_sha, method, basis, default_branch } => {
+                let why = match basis {
+                    MergeBasis::ReviewTriage => "because review triage passed on a head built on the tip of".to_owned(),
+                    MergeBasis::MaintainerApproval => {
+                        "on the maintainer's approval, with no passing review triage on a head built on the tip of"
+                            .to_owned()
+                    }
+                };
+                format!(
+                    "Merged {repo} pull request #{pr_number} at {head_sha} by {} {why} {default_branch}.",
+                    method.as_str()
+                )
+            }
             Self::BranchUpdated { repo, pr_number, head_sha, default_branch, default_tip } => format!(
                 "Brought {default_branch} at {default_tip} into {repo} pull request #{pr_number} at {head_sha} because \
                  the pull request fell behind it. It merges once CI and review triage pass on its new head."
@@ -267,6 +278,11 @@ impl DaemonEvent<'_> {
                 issue_ref(repo, issue_id),
                 bypass.describe()
             ),
+            Self::StartupStep { step, outcome } => format!("Startup {step}: {outcome}."),
+            Self::StartupWarning { warning } => format!("Startup warning: {warning}"),
+            Self::AwaitingMaintainer { ask, repo, issue, title } => {
+                format!("A {} on {repo} {issue} waits on the maintainer: {title}", ask.noun())
+            }
             Self::DecisionAnsweredFromChannel { id, repo, issue_id, channel } => {
                 format!("Answered decision #{id} on {} via {channel}.", issue_ref(repo, issue_id))
             }

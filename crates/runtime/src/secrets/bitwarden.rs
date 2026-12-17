@@ -1,6 +1,5 @@
 //! Reads Bitwarden item passwords with the `bw` CLI, unlocking the vault at most once.
 
-use std::env;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -14,14 +13,14 @@ const NEEDED_FOR: &str = "the secrets file names Bitwarden items";
 
 /// Returns the password of each `(secret, item)`.
 ///
-/// A `BW_SESSION` in the environment is used as it is. Otherwise `bw unlock` asks for the master password on this
-/// terminal, and the session it opens is locked again once every item is read.
-pub(super) fn read_all(bw: &Path, items: &[(Secret, &str)]) -> Result<Vec<(Secret, String)>> {
+/// A `session` handed in is used as it is. Otherwise `bw unlock` asks for the master password on this terminal, and the
+/// session it opens is locked again once every item is read.
+pub(super) fn read_all(bw: &Path, session: Option<&str>, items: &[(Secret, &str)]) -> Result<Vec<(Secret, String)>> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    if let Some(session) = env::var("BW_SESSION").ok().filter(|session| !session.trim().is_empty()) {
-        return read_items(bw, &session, items);
+    if let Some(session) = session {
+        return read_items(bw, session, items);
     }
     let session = unlock(bw)?;
     let values = read_items(bw, &session, items);

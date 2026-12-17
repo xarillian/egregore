@@ -63,6 +63,12 @@ impl HerdrApp {
         Ok(made.pane)
     }
 
+    /// Opens mod `name` with `props` as the only pane of a new tab called `tab`, and shows the tab.
+    pub(super) fn open_mod_tab(&self, tab: &str, name: &str, props: &serde_json::Value) -> Result<()> {
+        let args = serde_json::json!({ "name": tab, "mod": name, "props": props });
+        self.run(&["do", "tab.new", &args.to_string()]).map(drop).map_err(Error::Config)
+    }
+
     /// Names `pane`, or says why the app did not, such as that no pane has that id.
     pub(super) fn rename_pane(&self, pane: &str, name: &str) -> std::result::Result<(), String> {
         let args = serde_json::json!({ "pane": pane, "name": name });
@@ -73,6 +79,12 @@ impl HerdrApp {
     pub(super) fn focus_terminal(&self, address: &str) -> Result<()> {
         let args = serde_json::json!({ "terminal": address });
         self.run(&["do", "pane.focus", &args.to_string()]).map(drop).map_err(Error::Config)
+    }
+
+    /// Gives terminal `address`, which runs without a pane, a pane `place` ("right" or "down") of the focused pane.
+    pub(super) fn keep_terminal(&self, address: &str, place: &str) -> Result<()> {
+        let args = serde_json::json!({ "terminal": address, "place": place });
+        self.run(&["do", "terminal.keep", &args.to_string()]).map(drop).map_err(Error::Config)
     }
 
     /// Trades the places of `pane` and `target`.

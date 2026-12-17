@@ -1,7 +1,7 @@
 //! Configuration, model fallback chain, and terminal identification for the demiurge agent.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::daemon::effect::EffectKey;
 use crate::error::{Error, Result};
@@ -10,7 +10,7 @@ use crate::ports::TerminalInfo;
 /// Fixed terminal name for the long-lived demiurge agent.
 pub const DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
 
-/// Fixed terminal name for the daemon that `egregore` starts under the demiurge.
+/// Terminal name for the daemon that bare `egregore` starts in Herdr when run outside it.
 pub const DAEMON_TERMINAL_NAME: &str = "egregore";
 
 /// Terminal label key marking the demiurge role without claiming a harness slot.
@@ -18,6 +18,9 @@ pub const DEMIURGE_ROLE_LABEL: &str = "egregore.role";
 
 /// Terminal label value marking the demiurge role.
 pub const DEMIURGE_ROLE_VALUE: &str = "demiurge";
+
+/// Value of [`DEMIURGE_ROLE_LABEL`] that bare `egregore` puts on the terminal its daemon runs in.
+pub const DAEMON_ROLE_VALUE: &str = "daemon";
 
 /// Default interval in minutes between demiurge factory watch passes.
 pub const DEFAULT_WATCH_MINUTES: u64 = 15;
@@ -47,11 +50,42 @@ pub struct DemiurgeConfig {
     /// Minutes between the daemon's watch prompts to the demiurge.
     #[serde(default = "default_watch_minutes")]
     pub watch_minutes: u64,
+    /// Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the demiurge.
+    #[serde(default)]
+    pub show: ShownPane,
+    /// Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.
+    #[serde(default)]
+    pub interface_mode: InterfaceMode,
+}
+
+/// The pane bare `egregore` shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ShownPane {
+    #[default]
+    Daemon,
+    Demiurge,
+}
+
+/// How the daemon's interface picks day or night.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InterfaceMode {
+    /// Day on a light terminal background, night on a dark one, and day when the terminal does not say.
+    #[default]
+    Auto,
+    Day,
+    Night,
 }
 
 impl Default for DemiurgeConfig {
     fn default() -> Self {
-        Self { effort: String::new(), watch_minutes: DEFAULT_WATCH_MINUTES }
+        Self {
+            effort: String::new(),
+            watch_minutes: DEFAULT_WATCH_MINUTES,
+            show: ShownPane::Daemon,
+            interface_mode: InterfaceMode::Auto,
+        }
     }
 }
 
@@ -88,6 +122,14 @@ impl DemiurgeConfig {
 pub fn is_demiurge_terminal(terminal: &TerminalInfo) -> bool {
     terminal.name.as_deref() == Some(DEMIURGE_TERMINAL_NAME)
         || terminal.labels.get(DEMIURGE_ROLE_LABEL).map(String::as_str) == Some(DEMIURGE_ROLE_VALUE)
+}
+
+/// Returns whether `terminal` runs the daemon: the one bare `egregore` names when it starts outside Herdr, or the one
+/// it labels when it runs in the maintainer's own terminal.
+#[must_use]
+pub fn is_daemon_terminal(terminal: &TerminalInfo) -> bool {
+    terminal.name.as_deref() == Some(DAEMON_TERMINAL_NAME)
+        || terminal.labels.get(DEMIURGE_ROLE_LABEL).map(String::as_str) == Some(DAEMON_ROLE_VALUE)
 }
 
 /// Returns the key recording that the demiurge at `address` launched at `launched_at`.
@@ -132,9 +174,34 @@ mod tests {
     use crate::ports::{TerminalActivity, TerminalInfo};
 
     use super::{
-        DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME, DemiurgeConfig, due_watch,
-        is_demiurge_terminal, watch_key,
+        DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME, DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME,
+        DemiurgeConfig, due_watch, is_daemon_terminal, is_demiurge_terminal, watch_key,
     };
+
+    fn terminal(name: &str, labels: &[(&str, &str)]) -> TerminalInfo {
+        TerminalInfo {
+            address: "t1".to_owned(),
+            name: Some(name.to_owned()),
+            cwd: PathBuf::from("/repo"),
+            status_state: "idle".to_owned(),
+            labels: labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    #[test]
+    fn a_daemon_is_found_by_its_herdr_name_or_by_the_label_on_the_maintainers_own_terminal() {
+        // Setup
+        let started_in_herdr = terminal(DAEMON_TERMINAL_NAME, &[]);
+        let own_terminal = terminal("bash", &[(DEMIURGE_ROLE_LABEL, DAEMON_ROLE_VALUE)]);
+        let demiurge = terminal("bash", &[(DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE)]);
+
+        // Execute
+        let found = [&started_in_herdr, &own_terminal, &demiurge].map(is_daemon_terminal);
+
+        // Assert
+        assert_eq!(found, [true, true, false]);
+    }
 
     #[test]
     fn no_watch_is_due_before_the_first_interval_after_launch() {

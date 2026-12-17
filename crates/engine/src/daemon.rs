@@ -25,6 +25,7 @@ use egregore_domain::ports::{
 };
 
 use crate::demiurge::{DemiurgeSite, ensure_demiurge_running, poll_decision_replies, prompt_demiurge_watch};
+use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::prompts::{DemiurgePresence, KickoffContext, assemble_kickoff_prompt, assemble_spec_prompt};
 use crate::spec_folder::SpecFile;
@@ -141,6 +142,8 @@ pub struct PassContext<'a> {
     pub daemon_cwd: Option<&'a Path>,
     pub reply_reader: Option<&'a dyn DecisionReplyReader>,
     pub cli_help: Option<&'a str>,
+    /// Folder each project's dependency graph is kept current in, or `None` to leave the graphs alone.
+    pub graph_dir: Option<&'a Path>,
 }
 
 impl Default for PassContext<'_> {
@@ -151,6 +154,7 @@ impl Default for PassContext<'_> {
             daemon_cwd: None,
             reply_reader: None,
             cli_help: None,
+            graph_dir: None,
         }
     }
 }
@@ -351,6 +355,9 @@ pub fn run_pass_with_context(
         })?;
     }
     name_pending_tabs(deps, &observed.snapshot.terminals)?;
+    if let Some(dir) = context.graph_dir {
+        dependency_graph::refresh_graphs(projects, dir, deps.log)?;
+    }
     summary.active_runs = view.active_terminals().filter(|t| view.holds_slot(t)).count();
     Ok(summary)
 }

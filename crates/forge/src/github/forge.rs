@@ -249,6 +249,7 @@ impl CodeForge for GitHubAdapter {
             let unresolved_threads = pr.review_threads.has_unresolved();
             out.push(OpenPullRequest {
                 number: pr.number,
+                approval: egregore_domain::ports::Approval::None,
                 title: pr.title,
                 head_sha: pr.head_ref_oid,
                 head_ref: pr.head_ref_name,
@@ -369,7 +370,7 @@ impl CodeForge for GitHubAdapter {
         Ok(())
     }
 
-    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<()> {
+    fn create_merge_rule(&self, name: &str, branch: &str, check: &RequiredCheck) -> Result<String> {
         let mut rules = Vec::new();
         require_check(&mut rules, check)?;
         let path = format!("/repos/{}/{}/rulesets", self.repo.owner, self.repo.name);
@@ -382,7 +383,7 @@ impl CodeForge for GitHubAdapter {
             "bypass_actors": [RestBypassActor::repository_admin()],
         });
         let _: serde_json::Value = self.rest_json("POST", &path, Some(&payload))?;
-        Ok(())
+        Ok(name.to_owned())
     }
 
     fn environment_secret_names(&self, environment: &str) -> Result<Option<Vec<String>>> {
@@ -421,7 +422,7 @@ impl CodeForge for GitHubAdapter {
     }
 
     fn update_label(&self, spec: LabelSpec) -> Result<()> {
-        let encoded = crate::http::encode_path_segment(spec.name);
+        let encoded = crate::http::encode_path_segment(&spec.name);
         let path = format!("/repos/{}/{}/labels/{encoded}", self.repo.owner, self.repo.name);
         let payload = serde_json::json!({
             "new_name": spec.name,

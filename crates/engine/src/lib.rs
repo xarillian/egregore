@@ -9,6 +9,7 @@ pub mod daemon;
 pub mod decision_panes;
 pub mod decisions;
 pub mod demiurge;
+pub mod dependency_graph;
 pub mod diagnose;
 pub mod digest;
 pub mod hooks;

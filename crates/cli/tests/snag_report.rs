@@ -68,7 +68,7 @@ impl ScratchProject {
             command.env_remove(var);
         }
         command.envs(credentials.iter().copied());
-        support::run(&mut command)
+        command.output()
     }
 }
 
@@ -288,8 +288,7 @@ fn report_with_an_invalid_snags_repo_fails_before_recording() {
 
 #[test]
 fn report_help_asks_for_observations_and_labels_the_hypothesis_as_inference() {
-    let output =
-        support::run(Command::new(env!("CARGO_BIN_EXE_egregore")).args(["snag", "--help"])).expect("run egregore");
+    let output = Command::new(env!("CARGO_BIN_EXE_egregore")).args(["snag", "--help"]).output().expect("run egregore");
 
     assert!(output.status.success(), "{output:?}");
     let help = stdout(&output);

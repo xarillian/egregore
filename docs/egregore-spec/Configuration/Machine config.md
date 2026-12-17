@@ -88,6 +88,8 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `default_cooldown_minutes` | integer | `30` | Minutes the daemon avoids a harness after a rate limit that names no reset time. |
 | `demiurge` | table |  | Turns the demiurge on and sets its effort and watch interval. |
 | `demiurge.effort` | string | `""` | Reasoning effort the demiurge runs at. A `demiurge` role pool entry takes no effort of its own. |
+| `demiurge.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
+| `demiurge.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the demiurge. Allowed: `daemon`, `demiurge`. |
 | `demiurge.watch_minutes` | integer | `15` | Minutes between the daemon's watch prompts to the demiurge. |
 | `digest` | table |  | The morning digest email. |
 | `digest.enabled` | boolean | `true` | Sends the morning digest email. |

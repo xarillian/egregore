@@ -6,10 +6,11 @@ use egregore_domain::daemon::comment_handover::{CommentBatch, SkipReason, commen
 use egregore_domain::daemon::effect::{EffectKey, PriorApproval, PullRequestEvent, StageMove};
 use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::daemon_log::{DaemonEvent, QueueStep};
+use egregore_domain::ports::MergeBasis;
 use egregore_domain::ports::{BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, RepoId, Stage};
 
 use super::PassSummary;
-use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use crate::triage::issue::{IssueTriageOutcome, judge_issue, publish_judgement};
 
 use super::{Applied, Executor, Outcome, attempt};
 
@@ -20,12 +21,13 @@ impl Executor<'_> {
         pr_number: u64,
         head_sha: &str,
         method: MergeMethod,
+        basis: MergeBasis,
     ) -> Outcome<Applied> {
         let project = self.project(repo)?;
         match attempt("merge pull request", project.forge.merge_pull_request(pr_number, head_sha, method))? {
             HeadGuarded::Applied => {
                 let default_branch = &project.config.default_branch;
-                self.log(&DaemonEvent::PullRequestMerged { repo, pr_number, head_sha, method, default_branch })?;
+                self.log(&DaemonEvent::PullRequestMerged { repo, pr_number, head_sha, method, basis, default_branch })?;
                 Ok(Applied::Done)
             }
             HeadGuarded::HeadMoved => self.defer(repo, pr_number, head_sha, QueueStep::Merge),
@@ -206,6 +208,14 @@ impl Executor<'_> {
         Ok(Applied::Done)
     }
 
+    /// Asks the forge to run review triage for a pull request head whose CI concluded.
+    pub(super) fn dispatch_triage(&self, repo: &RepoId, pr_number: u64, head_sha: &str) -> Outcome<Applied> {
+        let project = self.project(repo)?;
+        let dispatched = project.forge.dispatch_review_triage(pr_number, head_sha, &project.config.default_branch);
+        attempt("dispatch review triage", dispatched)?;
+        Ok(Applied::Done)
+    }
+
     /// Records the verdict in the overlay: dispatch claims a passing issue in this pass, and a failing one leaves the
     /// queue, since triage moved it to Backlog.
     pub(super) fn triage_issue(
@@ -217,15 +227,14 @@ impl Executor<'_> {
         let project = self.project(repo)?;
         let backend = attempt("triage issue", (self.deps.decision_model)(&project.config))?;
         let label = repo.to_string();
-        let triaged = run_issue_triage(
-            project.tracker,
-            backend.as_deref(),
-            &label,
-            issue_id,
-            &project.path,
-            Some(self.deps.ledger),
-        );
-        let outcome = attempt("triage issue", triaged)?;
+        let judgement =
+            attempt("triage issue", judge_issue(project.tracker, backend.as_deref(), issue_id, &project.path))?;
+        // A pause drops the verdict unposted. The classifier's cost is spent, and the next pass judges the issue again.
+        if attempt("read daemon polling state", self.paused())? {
+            return Ok(Applied::Paused);
+        }
+        let published = publish_judgement(project.tracker, &judgement, &label, Some(self.deps.ledger));
+        let outcome = attempt("triage issue", published)?;
         match outcome {
             IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),
             IssueTriageOutcome::NotReady(_) => overlay.send_back(repo, issue_id),

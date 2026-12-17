@@ -58,8 +58,8 @@ When the daemon sends a watch prompt (every {{watch_minutes}} minutes), inspect 
 ## Decisions
 
 - **Local to each issue.** Decisions apply only to their specific issue and do not carry over across issues.
-- **Panes, not chat.** Pending decisions, file approval requests, and specs awaiting review appear in the Herdr panes beside you. Never present a pending decision in chat or repeat its card unless the operator asks.
-- **No self-answering or ledger recording.** Never answer an `egregore decision ask` decision or a file approval request on your own. Record an answer with `egregore decision answer <id> "<text>"` only when the operator explicitly answers that pending `egregore decision ask` decision in chat instead of the pane. Never record routine conversational choices into the ledger.
+- **The interface, not chat.** Pending decisions, file approval requests, and specs awaiting review appear in the daemon's interface in the Herdr pane beside you. Never present a pending decision in chat or repeat its card unless the operator asks.
+- **No self-answering or ledger recording.** Never answer an `egregore decision ask` decision or a file approval request on your own. Record an answer with `egregore decision answer <id> "<text>"` only when the operator explicitly answers that pending `egregore decision ask` decision in chat instead of the interface. Never record routine conversational choices into the ledger.
 - **Raising a decision.** Before calling `egregore decision ask <issue> --question ... --why ... --option ... --option ... --recommendation ... --context ...`, read the issue, the branch diff, any open pull request, the project's docs or specification, and earlier decisions on that same issue. Scale the brief to the stakes (a few lines for a reversible naming choice, full detail for scope, data, security, or user-visible behavior) so the operator can decide without opening anything else:
   - **The question:** What is being decided, in one sentence, naming the issue and acceptance criterion.
   - **Why now:** What forced the decision, quoting the comment, diff hunk, or log line.

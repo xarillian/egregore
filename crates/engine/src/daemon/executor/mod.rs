@@ -9,7 +9,7 @@ use egregore_domain::daemon::reconciler::Reconciler;
 use egregore_domain::daemon::world::{LedgerSnapshot, PassOverlay, WorldDiff, WorldSnapshot, WorldView};
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::RepoId;
+use egregore_domain::ports::{DaemonPollingState, RepoId};
 
 use super::{DaemonDeps, IssueKickoff, PassSummary, ProjectHandle};
 
@@ -29,6 +29,8 @@ pub(super) struct Executor<'p> {
 enum Round {
     Settled,
     Replan,
+    /// The maintainer paused the daemon, so the pass applies nothing more.
+    Paused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,8 @@ enum Applied {
     RateLimited,
     /// The forge refused a write because the branch moved, so the effect's key stays unrecorded for a later pass.
     Deferred,
+    /// The daemon was paused while the effect ran, so its result was dropped before anything was written.
+    Paused,
 }
 
 struct Failure {
@@ -67,7 +71,7 @@ impl Executor<'_> {
         let mut skipped_scopes = BTreeSet::new();
         let mut skipped_repos = BTreeSet::new();
 
-        for reconciler in reconcilers {
+        'reconcilers: for reconciler in reconcilers {
             let max_attempts = self.config.harnesses.len();
             for _ in 0..=max_attempts {
                 let view = WorldView { config: self.config, snapshot, diff, ledger, overlay: &overlay };
@@ -82,6 +86,7 @@ impl Executor<'_> {
                 )? {
                     Round::Settled => break,
                     Round::Replan => {}
+                    Round::Paused => break 'reconcilers,
                 }
             }
         }
@@ -106,8 +111,12 @@ impl Executor<'_> {
             if skipped_scopes.contains(&scope) {
                 continue;
             }
+            if self.paused()? {
+                return Ok(Round::Paused);
+            }
             match self.apply_intent(intent, snapshot, overlay, summary) {
                 Ok(Applied::RateLimited) => return Ok(Round::Replan),
+                Ok(Applied::Paused) => return Ok(Round::Paused),
                 Ok(Applied::Done | Applied::Duplicate | Applied::Deferred) => {}
                 Err(failure) => {
                     self.skip(reconciler, &scope.1, &failure)?;
@@ -116,6 +125,11 @@ impl Executor<'_> {
             }
         }
         Ok(Round::Settled)
+    }
+
+    /// Returns whether the maintainer has paused the daemon since the pass began.
+    fn paused(&self) -> Result<bool> {
+        Ok(self.deps.ledger.daemon_polling_state()? == DaemonPollingState::Paused)
     }
 
     fn skip(&self, reconciler: &str, repo: &RepoId, failure: &Failure) -> Result<()> {
@@ -154,6 +168,9 @@ impl Executor<'_> {
             Effect::StopAgent(report) => self.stop_agent(&intent.repo, report, overlay, summary)?,
             Effect::MoveIssueStage(moved) => self.move_issue_stage(&intent.repo, moved, overlay, summary)?,
             Effect::TriageIssue { issue_id } => self.triage_issue(&intent.repo, issue_id, overlay)?,
+            Effect::DispatchTriage { pr_number, head_sha } => {
+                self.dispatch_triage(&intent.repo, *pr_number, head_sha)?
+            }
             Effect::RecordUsageLimit(pause) => self.pause_at_usage_limit(pause, overlay)?,
             Effect::RecordStackedBase { pr_number, base_ref } => {
                 let recorded =
@@ -171,8 +188,8 @@ impl Executor<'_> {
                 self.log(&DaemonEvent::LaunchWaiting { repo: &intent.repo, work, reason })?;
                 Applied::Done
             }
-            Effect::MergePullRequest { pr_number, head_sha, method } => {
-                self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method)?
+            Effect::MergePullRequest { pr_number, head_sha, method, basis } => {
+                self.merge_pull_request(&intent.repo, *pr_number, head_sha, *method, *basis)?
             }
             Effect::UpdatePullRequestBranch { pr_number, head_sha, default_tip, was_approved } => {
                 let prior = if *was_approved { PriorApproval::Maintainer } else { PriorApproval::None };

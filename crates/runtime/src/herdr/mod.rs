@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ use egregore_domain::daemon::world::{HARNESS_LABEL, is_busy_status};
 use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming,
+    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, RepoId, TabNaming,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
 
@@ -27,9 +27,9 @@ mod app;
 mod child;
 mod mods;
 
-pub use child::ChildSpec;
+pub use child::{ChildSpec, DaemonLabel};
 pub use egregore_harnesses::identity::{AgentIdentityConfig, ServitorLaunch, default_gh_config_dir};
-pub use mods::{MOD_NAME, app_home, install_mod};
+pub use mods::{FontInstall, GRAPH_MOD_NAME, MOD_NAME, app_home, font_dir, install_fonts, install_mods};
 
 const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -49,6 +49,17 @@ pub struct HerdrAdapter {
     machine: Option<Machine>,
     /// Zone that reads a usage-limit notice's clock time, unless the notice names its own.
     zone: TimeZone,
+    demiurge_place: DemiurgePlace,
+}
+
+/// Where a demiurge the adapter launches appears in the Herdr window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DemiurgePlace {
+    /// A tab of its own in the space of the terminal the daemon runs in.
+    #[default]
+    OwnTab,
+    /// A pane beside the terminal the daemon runs in, in the same tab.
+    BesideDaemon,
 }
 
 impl Default for HerdrAdapter {
@@ -70,6 +81,7 @@ impl HerdrAdapter {
             identity: AgentIdentityConfig::default(),
             machine: None,
             zone: TimeZone::system(),
+            demiurge_place: DemiurgePlace::OwnTab,
         }
     }
 
@@ -77,6 +89,13 @@ impl HerdrAdapter {
     #[must_use]
     pub fn with_machine(mut self, machine: Machine) -> Self {
         self.machine = Some(machine);
+        self
+    }
+
+    /// Puts a demiurge the adapter launches at `place`.
+    #[must_use]
+    pub const fn with_demiurge_place(mut self, place: DemiurgePlace) -> Self {
+        self.demiurge_place = place;
         self
     }
 
@@ -127,6 +146,16 @@ impl HerdrAdapter {
         let rested_at = terminal.activity.status_since_epoch_secs?;
         let screen = self.read_screen(&terminal.address)?;
         usage_limit_on_screen(&screen, rested_at, &self.zone)
+    }
+
+    /// Opens a tab in the Herdr window that draws `repo`'s dependency graph from the JSON drawing at `drawing`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when no Herdr window is open or it refuses the tab.
+    pub fn show_dependency_graph(&self, repo: &RepoId, drawing: &Path) -> Result<()> {
+        let props = serde_json::json!({ "drawing": drawing.display().to_string() });
+        self.app.open_mod_tab(&format!("{repo} graph"), GRAPH_MOD_NAME, &props)
     }
 
     /// Returns what terminal `id` last showed, finished terminals included, or `None` when `hc` cannot read it.
@@ -321,7 +350,11 @@ impl HarnessLauncher for HerdrAdapter {
     fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
         self.preflight_identity()?;
         let agent_cmd = build_demiurge_command(spec, &self.identity, &self.machine()?)?;
-        let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
+        let beside = self.own_terminal.clone().filter(|_| self.demiurge_place == DemiurgePlace::BesideDaemon);
+        let place = match beside {
+            Some(_) => None,
+            None => self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?,
+        };
         let mut cmd = Command::new(&self.hc_bin);
         cmd.args([
             "run",
@@ -354,6 +387,12 @@ impl HarnessLauncher for HerdrAdapter {
             }
             return Err(Error::Config(format!("`hc run` failed for {}: {}", spec.name, combined.trim())));
         }
+        // Show it at once, so a prompt it opens with, such as a folder trust question, has a pane to answer in.
+        let shown = beside.as_ref().map(|anchor| {
+            self.get_terminal_detail(&spec.name)
+                .ok_or_else(|| Error::Config(format!("no terminal {}", spec.name)))
+                .and_then(|detail| self.show_beside(&detail.address, anchor))
+        });
 
         let start = Instant::now();
         while start.elapsed() < self.start_timeout {
@@ -361,7 +400,11 @@ impl HarnessLauncher for HerdrAdapter {
                 let state = detail.status.as_ref().map_or("", HcStatusField::state);
                 let msg = detail.status.as_ref().and_then(HcStatusField::msg).unwrap_or("");
                 if matches!(state, "working" | "idle") {
-                    let tab = self.name_tab(place.as_ref(), &spec.name);
+                    let tab = match &shown {
+                        Some(Ok(())) => TabNaming::Named,
+                        Some(Err(err)) => TabNaming::Pending { reason: format!("not shown beside the daemon: {err}") },
+                        None => self.name_tab(place.as_ref(), &spec.name),
+                    };
                     return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
                 }
                 if state == "error" {
@@ -494,6 +537,10 @@ struct HcScreen {
 #[derive(Debug, Deserialize)]
 struct HcTerminalDetail {
     address: String,
+    #[serde(default)]
+    cols: Option<u16>,
+    #[serde(default)]
+    rows: Option<u16>,
     parent: Option<String>,
     created_ms: Option<u64>,
     status_ms: Option<u64>,

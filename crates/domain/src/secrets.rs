@@ -16,6 +16,7 @@ pub enum Secret {
     LinearClientId,
     LinearClientSecret,
     GitLabToken,
+    ForgejoToken,
     TypesafeApiKey,
     ResendApiKey,
     DiscordBotToken,
@@ -23,12 +24,13 @@ pub enum Secret {
 
 impl Secret {
     /// Every secret, in the order `egregore diagnose` lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::GitHubToken,
         Self::LinearApiKey,
         Self::LinearClientId,
         Self::LinearClientSecret,
         Self::GitLabToken,
+        Self::ForgejoToken,
         Self::TypesafeApiKey,
         Self::ResendApiKey,
         Self::DiscordBotToken,
@@ -43,6 +45,7 @@ impl Secret {
             Self::LinearClientId => "LINEAR_CLIENT_ID",
             Self::LinearClientSecret => "LINEAR_CLIENT_SECRET",
             Self::GitLabToken => "GITLAB_TOKEN",
+            Self::ForgejoToken => "FORGEJO_TOKEN",
             Self::TypesafeApiKey => "TYPESAFE_API_KEY",
             Self::ResendApiKey => "RESEND_API_KEY",
             Self::DiscordBotToken => "DISCORD_BOT_TOKEN",
@@ -55,6 +58,7 @@ impl Secret {
         match self {
             Self::GitHubToken => &["GITHUB_TOKEN"],
             Self::GitLabToken => &["GL_TOKEN"],
+            Self::ForgejoToken => &[],
             Self::LinearApiKey
             | Self::LinearClientId
             | Self::LinearClientSecret
@@ -205,11 +209,13 @@ pub enum Credential {
     Linear,
     /// A GitLab token for `glab` and `egregore` commands.
     GitLab,
+    /// A Forgejo token for `egregore` commands.
+    Forgejo,
 }
 
 impl Credential {
     /// Every credential the daemon serves.
-    pub const ALL: [Self; 3] = [Self::GitHub, Self::Linear, Self::GitLab];
+    pub const ALL: [Self; 4] = [Self::GitHub, Self::Linear, Self::GitLab, Self::Forgejo];
 
     /// Returns the word that names the credential on the command line and on the daemon's socket.
     #[must_use]
@@ -218,6 +224,7 @@ impl Credential {
             Self::GitHub => "github",
             Self::Linear => "linear",
             Self::GitLab => "gitlab",
+            Self::Forgejo => "forgejo",
         }
     }
 

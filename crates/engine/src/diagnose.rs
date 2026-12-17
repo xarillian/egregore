@@ -671,6 +671,21 @@ fn check_forge_identity(
                 ),
             ),
         },
+        ForgeKind::Forgejo => match forge {
+            Ok(forge) => check_forge_actor(
+                forge,
+                config.tracker.effective_maintainer(forge.repo_id()),
+                "Forgejo",
+                "set FORGEJO_TOKEN to a dedicated servitor user's token",
+            ),
+            Err(reason) => (
+                CheckStatus::Skip,
+                format!(
+                    "cannot verify Forgejo agent identity ({reason}); set FORGEJO_TOKEN to a dedicated servitor user's \
+                     token"
+                ),
+            ),
+        },
     }
 }
 

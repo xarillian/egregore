@@ -1,7 +1,7 @@
 use crate::fingerprint::Fingerprint;
 use std::path::Path;
 
-use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep};
+use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, MaintainerAsk, PassTally, QueueStep};
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -183,6 +183,7 @@ fn a_failed_triage_line_keeps_one_full_stop_and_one_line_whatever_the_error_ends
     let green = repo("acme/green");
     let pr = OpenPullRequest {
         number: 151,
+        approval: crate::ports::Approval::None,
         title: String::new(),
         head_sha: "sha-151".to_owned(),
         head_ref: "egregore/issue-150".to_owned(),
@@ -379,7 +380,7 @@ fn a_resolution_names_the_issue_its_label_and_its_episode() {
     let resolved =
         describe(&DaemonEvent::IssueResolved { repo: &repo("acme/app"), issue_id: &IssueId::GitHub(12), episode: 0 });
 
-    assert_eq!(resolved, "Closed acme/app#12 as already solved (egregore:duplicate) in claim episode 0.");
+    assert_eq!(resolved, "Closed acme/app#12 as already solved (duplicate) in claim episode 0.");
 }
 
 #[test]
@@ -580,6 +581,18 @@ fn a_tab_left_unnamed_gives_the_reason_and_a_named_tab_its_name() {
 
     assert_eq!(pending, "Herdr tab of terminal t42 (issue-11) is not named yet: the Herdr app did not answer.");
     assert_eq!(named, "Named the Herdr tab of terminal t42 hndvrycm.");
+}
+
+#[test]
+fn a_rebuilt_dependency_graph_names_its_project_and_page() {
+    let project = repo("acme/app");
+
+    let line = describe(&DaemonEvent::DependencyGraphRebuilt {
+        repo: &project,
+        drawing: Path::new("/state/graphs/acme/app.json"),
+    });
+
+    assert_eq!(line, "Rebuilt the acme/app dependency graph at /state/graphs/acme/app.json.");
 }
 
 #[test]
@@ -1005,6 +1018,7 @@ fn a_merge_names_the_pull_request_its_head_the_method_and_why() {
         pr_number: 7,
         head_sha: "abc123",
         method: MergeMethod::Squash,
+        basis: crate::ports::MergeBasis::ReviewTriage,
         default_branch: "main",
     });
 
@@ -1012,6 +1026,29 @@ fn a_merge_names_the_pull_request_its_head_the_method_and_why() {
         line,
         "Merged acme/app pull request #7 at abc123 by squash because review triage passed on a head built on the \
          tip of main."
+    );
+}
+
+#[test]
+fn a_merge_on_the_maintainers_approval_says_there_was_no_verdict() {
+    // Setup
+    let app = repo("acme/app");
+
+    // Execute
+    let line = describe(&DaemonEvent::PullRequestMerged {
+        repo: &app,
+        pr_number: 7,
+        head_sha: "abc123",
+        method: MergeMethod::Squash,
+        basis: crate::ports::MergeBasis::MaintainerApproval,
+        default_branch: "main",
+    });
+
+    // Assert
+    assert_eq!(
+        line,
+        "Merged acme/app pull request #7 at abc123 by squash on the maintainer's approval, with no passing review \
+         triage on a head built on the tip of main."
     );
 }
 
@@ -1095,4 +1132,30 @@ fn strata_server_lines_name_the_model_and_why() {
     );
     assert_eq!(left, "Left the Strata server for llama.cpp/qwen running, because terminal t-pi runs on its model.");
     assert_eq!(failed, "Could not stop the Strata server for llama.cpp/qwen: stop exited with 1");
+}
+
+#[test]
+fn interface_lines_name_the_startup_step_the_warning_and_what_waits() {
+    // Setup
+    let step = DaemonEvent::StartupStep { step: "ledger", outcome: "/l.db" };
+    let warning = DaemonEvent::StartupWarning { warning: "no Discord token" };
+    let waiting = DaemonEvent::AwaitingMaintainer {
+        ask: MaintainerAsk::SpecReview,
+        repo: "acme/app",
+        issue: "#512",
+        title: "spec for #512",
+    };
+
+    // Execute
+    let lines = [describe(&step), describe(&warning), describe(&waiting)];
+
+    // Assert
+    assert_eq!(
+        lines,
+        [
+            "Startup ledger: /l.db.",
+            "Startup warning: no Discord token",
+            "A spec review on acme/app #512 waits on the maintainer: spec for #512",
+        ]
+    );
 }

@@ -1,17 +1,23 @@
-# Egregore
+> 1. Quality of thought determines colour.
+> 2. Nature of thought determines form.
+> 3. Definiteness of thought determines clearness of outline.
+>
+> – *Thought-Forms, Annie Besant & C. W. Leadbeater*
+
+# egregore
 
 A single Rust binary (`egregore`) that turns tracker issues into merged pull requests across multiple repositories.
 
 Each repository owns its definition of correctness (tests, lints, guardrails, and classifiers). Egregore runs the delivery loop around them. Repositories stay buildable and testable without Egregore installed, and Egregore manages itself through the same pipeline.
 
-See [the specification vault](docs/egregore-spec/Egregore.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
+See [the specification vault](docs/egregore-spec/egregore.md) for the full spec on labels, manifests, the daemon loop, and the SQLite ledger.
 
 ## Pipeline
 
-1. **Workspace launch.** Running bare `egregore` launches the Herdr workspace, ensures the `egregore-demiurge` terminal is running, starts a standby child `egregore` terminal (`egregore daemon run --paused`) with no polling or agent launches, restores decision panes, and attaches to the demiurge.
-2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby after any in-flight pass.
+1. **Workspace launch.** Running bare `egregore` in a Herdr terminal turns that terminal into the paused daemon's interface, with no polling or agent launches. One of its startup steps starts `egregore-demiurge` in a pane beside it, in the same tab: to its right in a wide pane, below it in a tall one. The maintainer answers decisions, approvals, and spec reviews in the interface.
+2. **Daemon polling.** `egregore daemon run` switches a standby daemon in Herdr to polling (or starts a foreground polling loop when no daemon terminal is live). `egregore daemon pause` returns the daemon to standby at once. The pass in progress applies nothing more, and an issue triage verdict not yet posted is dropped. Running agents keep working.
 3. **Issue triage.** On GitHub, an issue's status is its stage. While polling, the daemon triages open issues in `Todo` (`egregore triage issue`) when a slot is free, and claims each passing issue by moving it to `In progress`. Failing issues receive `egregore:under-specified`, a comment listing what is missing, and move to `Backlog`. GitLab uses stage labels, and Linear uses workflow states.
-4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `egregore:duplicate` and a comment showing where each criterion is met.
+4. **Dispatch.** The daemon polls configured repositories (skipping blocked issues and red default branches), creates a worktree, and launches an agent in a Herdr terminal. The agent first checks whether the default branch already meets every acceptance criterion. When it does, `egregore issue resolve` closes the issue with `duplicate` and a comment showing where each criterion is met.
 5. **Hooks.** `egregore hook` blocks edits to guarded files, checks commit messages and pull request descriptions, runs `.agents/lints/`, and runs `verify_cmd` before exit.
 6. **Review and merge.** After CI, `egregore triage review` evaluates the pull request with review classifiers and lints from the default branch. The daemon merges it once it passes on a head built on the tip of the default branch. Approving the head commit skips classifiers and lints.
 7. **CI repair.** On CI failure, the daemon resumes an agent in the pull request's worktree to fix it (up to 2 attempts per head commit by default).
@@ -23,8 +29,10 @@ Supports GitHub (default), GitLab, and Linear. Triage defaults to Jev, with agen
 Install from a checkout (requires the toolchain in `rust-toolchain.toml`):
 
 ```sh
-cargo install --path crates/cli
+cargo install --path crates/cli --root ~/.local
 ```
+
+Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
 `egregore update` builds the head of `main` and installs it over the running binary. `egregore --version` prints the commit a binary was built from.
 
@@ -44,10 +52,11 @@ Run `egregore <command> --help` for flags.
 
 | Command | Purpose |
 |---|---|
-| `egregore` | Launch the Herdr workspace (demiurge, standby daemon, decision panes). |
+| `egregore` | Run the paused daemon's interface in this terminal, and start the demiurge beside it. |
 | `egregore daemon run` | Start polling and dispatching work, or resume a standby daemon in Herdr (`--once` for a single pass). |
-| `egregore daemon pause` | Pause a running daemon so it stops polling after any in-flight pass. |
+| `egregore daemon pause` | Pause a running daemon. The pass in progress stops before its next step. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
+| `egregore graph` | Draw each project's dependency graph for Herdr, and open it in a Herdr tab with `--herdr`. |
 | `egregore decision ask`, `list`, `show`, `answer`, `record`, `history` | Manage maintainer decisions in the ledger. |
 | `egregore issue create`, `resolve` | File a tracked issue, or close an already-solved issue as a duplicate. |
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |

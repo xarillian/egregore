@@ -33,7 +33,7 @@ pub(crate) struct StatusArgs {
 pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(args.config.as_deref())?;
     let scope = args.scope.scope()?;
-    let owned = open_projects(&chosen_projects(&daemon_cfg, &scope)?, &daemon_cfg)?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, &scope)?, &daemon_cfg, args.ledger.as_deref())?;
     let ledger = open_ledger(args.ledger.as_deref())?;
     let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
     let worktrees = LocalWorktreeManager;
