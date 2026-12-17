@@ -3,7 +3,7 @@ mod support;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +22,10 @@ use egregore_domain::ports::{
     SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity, TerminalInfo,
     TriageVerdictRecord, WorktreeManager,
 };
-use egregore_engine::daemon::{DaemonDeps, LoopOptions, ProjectHandle, regina_hour, run_loop, run_once};
+use egregore_engine::daemon::{
+    DaemonDeps, LoopOptions, ProjectHandle, WaitOptions, WakeReason, regina_hour, run_loop, run_once,
+    wait_for_next_pass,
+};
 use egregore_engine::digest::{DigestDelivery, send_due_digest};
 use egregore_forge::github::GitHubAdapter;
 use egregore_ledger::SqliteLedger;
@@ -877,9 +880,9 @@ fn send_due_digest_skips_connect_when_not_due_and_retries_after_send_failure() {
 }
 
 #[test]
-fn loop_survives_failed_wait_and_sleeps_remaining_interval() {
+fn loop_logs_failed_wait_step_and_keeps_waiting() {
+    // Setup
     let wt_mgr = LocalWorktreeManager;
-
     let cfg_harness = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
     // Call 1 runs during observe_world; call 2 fails inside wait_for_next_pass before any sleep.
     let ledger_bad_wait = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 0, Some(2));
@@ -894,10 +897,6 @@ fn loop_survives_failed_wait_and_sleeps_remaining_interval() {
     };
     let mut inhibitor_1 = FakeInhibitor::idle();
     let mut sleeps_1 = Vec::new();
-    run_passes(&cfg_harness, &[], &deps_1, &mut inhibitor_1, 2, |d| sleeps_1.push(d), || None);
-    assert_eq!(sleeps_1, vec![Duration::from_secs(300)]);
-    assert!(log_1.messages().iter().any(|m| m.starts_with("wait for next pass failed:")));
-
     let cfg_plain = DaemonConfig::parse("").expect("cfg");
     let ledger_ok = SqliteLedger::open_in_memory().expect("ledger");
     let launcher_wait_fail = FaultyLauncher::new(vec![
@@ -915,9 +914,92 @@ fn loop_survives_failed_wait_and_sleeps_remaining_interval() {
     };
     let mut inhibitor_2 = FakeInhibitor::idle();
     let mut sleeps_2 = Vec::new();
+
+    // Execute
+    run_passes(&cfg_harness, &[], &deps_1, &mut inhibitor_1, 2, |d| sleeps_1.push(d), || None);
     run_passes(&cfg_plain, &[], &deps_2, &mut inhibitor_2, 2, |d| sleeps_2.push(d), || None);
-    assert_eq!(sleeps_2, vec![Duration::from_secs(30), Duration::from_secs(270)]);
-    assert!(log_2.messages().iter().any(|m| m.starts_with("wait for next pass failed:")));
+
+    // Assert
+    let msgs_1 = log_1.messages();
+    let msgs_2 = log_2.messages();
+    assert_eq!(sleeps_1, vec![Duration::from_secs(300)]);
+    assert!(msgs_1.iter().any(|m| m.starts_with("wait for next pass: read harness cooldown failed:")), "{msgs_1:?}");
+    assert_eq!(sleeps_2, vec![Duration::from_secs(30), Duration::from_secs(30)]);
+    assert!(
+        msgs_2.iter().any(|m| m.starts_with("wait for next pass: list terminals failed:") && m.contains("hc vanished")),
+        "{msgs_2:?}"
+    );
+    assert!(!msgs_1.iter().chain(&msgs_2).any(|m| m.starts_with("wait for next pass failed:")));
+}
+
+#[test]
+fn wait_for_next_pass_reports_failed_inhibitor_and_still_wakes_on_slot_freed() {
+    // Setup
+    let cfg = DaemonConfig::parse("").expect("cfg");
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
+    let mut inhibitor = FakeInhibitor::failing();
+    let mut sleeps = Vec::new();
+    let mut failures = Vec::new();
+
+    // Execute
+    let wake = wait_for_next_pass(
+        &cfg,
+        &launcher,
+        &ledger,
+        &mut inhibitor,
+        WaitOptions {
+            initial_active_runs: 1,
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || 1_000,
+            sleep_fn: |d| sleeps.push(d),
+            on_step_failure: |call, _err: &Error| failures.push(call),
+        },
+    );
+
+    // Assert
+    assert_eq!(wake, WakeReason::SlotFreed);
+    assert_eq!(sleeps, vec![Duration::from_secs(30)]);
+    assert_eq!(failures, vec!["wait for next pass: hold sleep inhibitor"]);
+}
+
+#[test]
+fn wait_for_next_pass_counts_unreadable_cooldown_as_cooling_and_wakes_when_it_ends() {
+    // Setup
+    let cfg = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
+    // Call 1 is the read before the wait; call 2, on the first poll, fails.
+    let ledger = FaultyLedger::new(SqliteLedger::open_in_memory().expect("ledger"), 0, Some(2));
+    ledger.set_harness_cooldown("claude", 1_045, "429").expect("set cooldown");
+    let launcher = FaultyLauncher::new(vec![Ok(Vec::new())]);
+    let mut inhibitor = FakeInhibitor::idle();
+    let now_secs = AtomicU64::new(1_000);
+    let mut sleeps = Vec::new();
+    let mut failures = Vec::new();
+
+    // Execute
+    let wake = wait_for_next_pass(
+        &cfg,
+        &launcher,
+        &ledger,
+        &mut inhibitor,
+        WaitOptions {
+            initial_active_runs: 0,
+            interval: Duration::from_secs(300),
+            poll_step: Duration::from_secs(30),
+            now_epoch_secs: || now_secs.load(Ordering::Relaxed),
+            sleep_fn: |d: Duration| {
+                sleeps.push(d);
+                now_secs.fetch_add(d.as_secs(), Ordering::Relaxed);
+            },
+            on_step_failure: |call, _err: &Error| failures.push(call),
+        },
+    );
+
+    // Assert
+    assert_eq!(wake, WakeReason::CooldownExpired);
+    assert_eq!(sleeps, vec![Duration::from_secs(30), Duration::from_secs(30)]);
+    assert_eq!(failures, vec!["wait for next pass: read harness cooldown"]);
 }
 
 #[test]
