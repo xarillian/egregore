@@ -131,7 +131,8 @@ pub enum Verdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SetPolling(DaemonPollingState),
-    FocusDemiurge,
+    /// Reads the machine config for the config view.
+    ReadConfig,
     Answer {
         id: u64,
         text: String,
@@ -158,7 +159,6 @@ pub enum Command {
 pub(crate) enum Action {
     Pause,
     Resume,
-    FocusDemiurge,
     Open(Kind),
     Back,
     Choose(usize),
@@ -166,7 +166,9 @@ pub(crate) enum Action {
     Approve,
     Refuse,
     Revise,
-    ToggleLog,
+    ShowConfig,
+    HideConfig,
+    Scroll(Scroll),
     AskStop,
     Stop,
     Type(char),
@@ -187,7 +189,14 @@ pub(crate) enum Prompt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     Main,
-    FullLog,
+    Config,
+}
+
+/// Which way the config view moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scroll {
+    Up,
+    Down,
 }
 
 /// Everything the interface shows.
@@ -206,6 +215,10 @@ pub(crate) struct Model {
     pub(crate) prompt: Prompt,
     pub(crate) notice: Option<String>,
     pub(crate) screen: Screen,
+    /// The machine config's lines, read each time the config view opens.
+    pub(crate) config: Vec<String>,
+    /// The config line at the top of the config view.
+    pub(crate) config_top: usize,
     /// The demiurge's terminal, named on the status line.
     pub(crate) demiurge: String,
     pub(crate) now: u64,
@@ -229,6 +242,8 @@ impl Model {
             prompt: Prompt::None,
             notice: None,
             screen: Screen::Main,
+            config: Vec::new(),
+            config_top: 0,
             demiurge: String::new(),
             now: 0,
             seen: BTreeSet::new(),
@@ -310,7 +325,6 @@ impl Model {
         match action {
             Action::Pause => self.set_polling(DaemonPollingState::Paused),
             Action::Resume => self.set_polling(DaemonPollingState::Polling),
-            Action::FocusDemiurge => Some(Command::FocusDemiurge),
             Action::Open(kind) => {
                 self.open_kind(kind);
                 None
@@ -319,8 +333,17 @@ impl Model {
                 self.open = None;
                 None
             }
-            Action::ToggleLog => {
-                self.screen = if self.screen == Screen::Main { Screen::FullLog } else { Screen::Main };
+            Action::ShowConfig => {
+                self.screen = Screen::Config;
+                self.config_top = 0;
+                Some(Command::ReadConfig)
+            }
+            Action::HideConfig => {
+                self.screen = Screen::Main;
+                None
+            }
+            Action::Scroll(way) => {
+                self.scroll(way);
                 None
             }
             Action::AskStop => {
@@ -354,6 +377,25 @@ impl Model {
             Action::Refuse => self.judge(Verdict::Refuse),
             Action::Revise => self.revise(),
         }
+    }
+
+    /// Shows the machine config's `text` in the config view, or leaves the view and says why it could not be read.
+    pub(crate) fn config_read(&mut self, text: Result<String, String>) {
+        match text {
+            Ok(text) => self.config = text.lines().map(str::to_owned).collect(),
+            Err(message) => {
+                self.screen = Screen::Main;
+                self.notice = Some(message);
+            }
+        }
+    }
+
+    fn scroll(&mut self, way: Scroll) {
+        let last = self.config.len().saturating_sub(1);
+        self.config_top = match way {
+            Scroll::Up => self.config_top.saturating_sub(1),
+            Scroll::Down => (self.config_top + 1).min(last),
+        };
     }
 
     fn set_polling(&mut self, polling: DaemonPollingState) -> Option<Command> {
@@ -435,7 +477,9 @@ mod tests {
     use egregore_domain::daemon_log::MaintainerAsk;
     use egregore_domain::ports::DaemonPollingState;
 
-    use super::{Action, Awaiting, Command, Model, Prompt, QueuedCount, Snapshot, Update, Verdict};
+    use super::{
+        Action, Awaiting, Command, Model, Phase, Prompt, QueuedCount, Screen, Scroll, Snapshot, Update, Verdict,
+    };
     use crate::queue::{Answerable, Item, Kind, Queue};
     use egregore_domain::daemon::WaitReason;
     use egregore_domain::daemon_log::{DaemonEvent, PassTally};
@@ -600,6 +644,40 @@ mod tests {
         // Assert
         assert_eq!((command, model.open), (None, None));
         assert_eq!(model.notice.as_deref(), Some("no approval waits"));
+    }
+
+    #[test]
+    fn the_config_view_asks_for_the_config_and_scrolls_no_further_than_its_last_line() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+
+        // Execute
+        let asked = model.apply(Action::ShowConfig);
+        model.config_read(Ok("[demiurge]\nshow = \"daemon\"\n".to_owned()));
+        for _ in 0..5 {
+            model.apply(Action::Scroll(Scroll::Down));
+        }
+
+        // Assert
+        assert_eq!(asked, Some(Command::ReadConfig));
+        assert_eq!(model.screen, Screen::Config);
+        assert_eq!(model.config, ["[demiurge]", "show = \"daemon\""]);
+        assert_eq!(model.config_top, 1);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_closes_the_view_and_says_why() {
+        // Setup
+        let mut model = Model::new();
+        model.apply(Action::ShowConfig);
+
+        // Execute
+        model.config_read(Err("no such file".to_owned()));
+
+        // Assert
+        assert_eq!(model.screen, Screen::Main);
+        assert_eq!(model.notice.as_deref(), Some("no such file"));
     }
 
     #[test]

@@ -57,6 +57,13 @@ pub trait Operator {
     ///
     /// Returns a message for the maintainer when the daemon log cannot be written.
     fn awaiting(&self, item: &Awaiting) -> Result<(), String>;
+
+    /// Returns the machine config's text for the config view.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the maintainer when the config cannot be read.
+    fn config(&self) -> Result<String, String>;
 }
 
 /// The interface, holding the terminal from `enter` until it is dropped.
@@ -190,6 +197,10 @@ impl Interface {
     }
 
     fn perform(&mut self, command: &Command, operator: &dyn Operator) -> io::Result<()> {
+        if *command == Command::ReadConfig {
+            self.model.config_read(operator.config());
+            return Ok(());
+        }
         let outcome = if matches!(command, Command::ReviseSpec { .. }) {
             self.suspended("Opening the spec in your editor. Save and quit to approve the revision.", || {
                 operator.perform(command)

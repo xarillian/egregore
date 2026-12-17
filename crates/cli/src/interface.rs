@@ -15,9 +15,8 @@ use std::time::Duration;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::demiurge::InterfaceMode;
-use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::error::Result;
-use egregore_domain::ports::{DaemonLog, HarnessLauncher as _, LedgerStore as _, PaneManager as _};
+use egregore_domain::ports::{DaemonLog, HarnessLauncher as _, LedgerStore as _};
 use egregore_interface::{
     Agents, Awaiting, Command, Interface, LogLine, ModeChoice, Operator, Queue, QueuedCount, Settings, Snapshot,
     Update, Verdict,
@@ -359,7 +358,6 @@ pub(crate) struct CliOperator<'a> {
     /// Where an item that begins waiting is recorded.
     log: &'a dyn DaemonLog,
     ledger: SqliteLedger,
-    herdr: HerdrAdapter,
     /// Each project's repository and checkout, where `egregore spec review` runs.
     projects: Vec<(String, PathBuf)>,
 }
@@ -373,7 +371,7 @@ impl<'a> CliOperator<'a> {
     pub(crate) fn new(paths: Paths, daemon_cfg: &DaemonConfig, log: &'a dyn DaemonLog) -> Result<Self> {
         let ledger = open_ledger(paths.ledger.as_deref())?;
         let projects = daemon_cfg.projects.iter().map(|project| (project.repo.clone(), project.path.clone())).collect();
-        Ok(Self { paths, log, ledger, herdr: HerdrAdapter::default(), projects })
+        Ok(Self { paths, log, ledger, projects })
     }
 
     fn checkout(&self, repo: &str) -> std::result::Result<&Path, String> {
@@ -382,13 +380,6 @@ impl<'a> CliOperator<'a> {
             .find(|(slug, _)| slug == repo)
             .map(|(_, path)| path.as_path())
             .ok_or_else(|| format!("{repo} is not among the configured projects"))
-    }
-
-    fn focus_demiurge(&self) -> std::result::Result<(), String> {
-        let terminals = self.herdr.list_terminals().map_err(|err| err.to_string())?;
-        let demiurge =
-            terminals.iter().find(|terminal| is_demiurge_terminal(terminal)).ok_or("no demiurge is running")?;
-        self.herdr.focus_terminal(&demiurge.address).map_err(|err| err.to_string())
     }
 
     fn approve_spec(&self, repo: &str, issue: &str) -> std::result::Result<(), String> {
@@ -424,12 +415,20 @@ impl Operator for CliOperator<'_> {
         self.log.record(&event).map_err(|err| format!("daemon.log did not take a line: {err}"))
     }
 
+    fn config(&self) -> std::result::Result<String, String> {
+        let path = match &self.paths.config {
+            Some(path) => path.clone(),
+            None => DaemonConfig::default_path().map_err(|err| err.to_string())?,
+        };
+        fs::read_to_string(&path).map_err(|err| format!("{} could not be read: {err}", path.display()))
+    }
+
     fn perform(&self, command: &Command) -> std::result::Result<(), String> {
         match command {
             Command::SetPolling(state) => {
                 self.ledger.set_daemon_polling_state(*state, now_epoch_secs()).map_err(|err| err.to_string())
             }
-            Command::FocusDemiurge => self.focus_demiurge(),
+            Command::ReadConfig => self.config().map(drop),
             Command::Answer { id, text } => {
                 self.paths.run(&["decision", "answer", &id.to_string(), "--", text], Takes::LedgerOnly).map(drop)
             }

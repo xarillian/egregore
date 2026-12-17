@@ -133,10 +133,10 @@ impl Layout {
 pub(crate) fn draw(model: &Model, look: &Look, composition: &Composition, area: Rect, buf: &mut Buffer) -> Shown {
     let mut canvas = Canvas { buf, area, look: *look };
     canvas.fill(area, look.mode.ground());
-    if model.screen == Screen::FullLog {
-        let log = Rect::new(3, 1, area.width.saturating_sub(6), area.height.saturating_sub(3));
-        canvas.log(log, model);
-        canvas.keys(Rect::new(3, area.height.saturating_sub(1), log.width, 1), model);
+    if model.screen == Screen::Config {
+        let config = Rect::new(3, 1, area.width.saturating_sub(6), area.height.saturating_sub(3));
+        canvas.config(config, model);
+        canvas.keys(Rect::new(3, area.height.saturating_sub(1), config.width, 1), model);
         return Shown::No;
     }
     let layout = Layout::of(look, area.width, area.height);
@@ -260,6 +260,18 @@ impl Canvas<'_> {
                     self.put(rect.x + LOG_TEXT + 2, row, &rest, style, rect.width.saturating_sub(LOG_TEXT + 2));
                 }
             }
+        }
+    }
+
+    /// Draws the machine config from its line at `config_top`: tables in bold, comments quiet, and keys in ink.
+    fn config(&mut self, rect: Rect, model: &Model) {
+        for (row, line) in (rect.y..rect.bottom()).zip(model.config.iter().skip(model.config_top)) {
+            let style = match line.trim_start().chars().next() {
+                Some('[') => self.bold(),
+                Some('#') => Self::quiet(),
+                _ => self.ink(),
+            };
+            self.put(rect.x, row, line, style, rect.width);
         }
     }
 
@@ -740,7 +752,7 @@ mod tests {
         let long = "Pass complete in 5s: 0 launched, 0 repaired, 0 cleaned, 0 paused (default branch red), 3 active.";
         let model = approvals_only(&[long; 30]);
 
-        for (cols, rows) in [(136, 73), (85, 78), (56, 73)] {
+        for (cols, rows) in [(136, 73), (85, 78), (56, 73), (HINTS_WIDTH + 6, 73)] {
             // Execute
             let buf = render_night(&model, cols, rows);
 
@@ -848,24 +860,44 @@ mod tests {
         assert_eq!((wide_enough, too_narrow), (Fit::Composition, Fit::Compact));
     }
     #[test]
-    fn the_composition_shows_behind_the_queue_but_not_behind_the_full_log_or_a_compact_pane() {
+    fn the_composition_shows_behind_the_queue_but_not_behind_the_config_or_a_compact_pane() {
         // Setup
         let look = Look { mode: Mode::Night, images: Images::Kitty, cell: Cell::ASSUMED };
         let composition = Composition { mode: Mode::Night, rule: Shown::No, band: Shown::No };
         let queue = running_model(1);
-        let mut full_log = running_model(1);
-        full_log.screen = crate::model::Screen::FullLog;
+        let mut config = running_model(1);
+        config.screen = crate::model::Screen::Config;
         let shows = |model: &Model, cols: u16, rows: u16| {
             let area = Rect::new(0, 0, cols, rows);
             draw(model, &look, &composition, area, &mut Buffer::empty(area))
         };
 
         // Execute
-        let shown = (shows(&queue, 143, 76), shows(&full_log, 143, 76), shows(&queue, 80, 24));
+        let shown = (shows(&queue, 143, 76), shows(&config, 143, 76), shows(&queue, 80, 24));
 
         // Assert
         assert_eq!(shown, (Shown::Yes, Shown::No, Shown::No));
     }
+
+    #[test]
+    fn the_config_view_starts_at_its_top_line_and_drops_the_lines_above() {
+        // Setup
+        let mut model = running_model(0);
+        model.screen = crate::model::Screen::Config;
+        model.config = ["[demiurge]", "show = \"daemon\"", "# night by default", "interface_mode = \"night\""]
+            .map(str::to_owned)
+            .to_vec();
+        model.config_top = 1;
+
+        // Execute
+        let shown = text(&render_night(&model, 80, 24));
+
+        // Assert
+        assert!(!shown.contains("[demiurge]"), "{shown}");
+        assert!(shown.contains("show = \"daemon\"") && shown.contains("interface_mode = \"night\""), "{shown}");
+        assert!(shown.contains("↑ ↓ scroll"), "{shown}");
+    }
+
     #[test]
     fn the_counts_line_ends_with_the_queued_count_once_a_pass_reports_it() {
         // Setup

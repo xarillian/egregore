@@ -14,8 +14,8 @@ From its first frame, the interface shows the composition and `[egregore: initia
 3. `projects` connects each project and names them.
 4. `socket` opens the credential socket.
 5. `ledger` opens the ledger.
-6. `demiurge` reads `summoning demiurge` while it asks Herdr for the demiurge, and `demiurge summoned` with the demiurge's terminal when it finishes.
-7. `strata` tends the Strata servers.
+6. `strata` tends the Strata servers.
+7. `demiurge` reads `summoning demiurge` while it starts the demiurge beside the interface, and `demiurge summoned` with the demiurge's terminal when it finishes. It comes after `strata`, since a demiurge on a local model needs its Strata server.
 8. `daemon` starts the loop, paused.
 
 Each startup warning prints as its own line. Once startup is over, the steps become the first lines of the log, and the status line reads `the demiurge is watching` with the demiurge's terminal.
@@ -31,7 +31,7 @@ The log sits in a rectangle that stops before the bar. The queue holds three kin
 
 Below the queue, counts give the agents working, waiting, and stalled, and name each stalled agent. The queued count is the number of issues the last finished pass held back from dispatch, counted from its `IssueWaiting` events. It reads `–` until a pass finishes, so it stays unknown while the daemon is paused. Every other agent is a count, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
 
-In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 55 columns: 49 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, and the full log drops it too. The interface redraws when the pane is resized.
+In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 46 columns: 40 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, and the config view drops it too. The interface redraws when the pane is resized.
 
 ## Keys
 
@@ -40,13 +40,12 @@ The interface reads these keys:
 | Key | Action |
 |---|---|
 | `r`, `p` | Resume or pause polling, as `egregore daemon run` and `egregore daemon pause` do |
-| `d`, `a`, `s` | Open the oldest decision, approval, or spec review |
+| `a`, `s`, `d` | Open the oldest approval, spec review, or decision |
 | `1` to `9` | Answer the open decision with that option |
 | `t` | Write an answer to the open decision, sent with Enter |
 | `y`, `n` | Approve or refuse the open approval, or approve the open spec |
 | `e` | Open the open spec in `$EDITOR` and submit the saved copy as its revision |
-| `g` | Focus the demiurge's terminal in Herdr |
-| `l` | Show the full log |
+| `c` | Show the machine config, read-only, scrolled with the arrow keys or `j` and `k`, and closed with `c`, `q`, or `Esc` |
 | `Esc` | Close the open item |
 | `q`, `Ctrl+C` | Ask to stop the daemon, confirmed with `y` |
 

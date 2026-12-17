@@ -2,7 +2,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::model::{Action, Model, Phase, Prompt, Screen};
+use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
 use crate::queue::Kind;
 
 /// Returns the action `key` stands for in `model`'s current state, if any.
@@ -18,11 +18,10 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
     if model.phase != Phase::Running {
         return (key.code == KeyCode::Char('q')).then_some(Action::AskStop);
     }
-    if model.screen == Screen::FullLog {
-        return matches!(key.code, KeyCode::Char('l' | 'q') | KeyCode::Esc).then_some(Action::ToggleLog);
+    if model.screen == Screen::Config {
+        return config_view(key.code);
     }
     match (model.open, key.code) {
-        (_, KeyCode::Char('g')) => Some(Action::FocusDemiurge),
         (Some(_), KeyCode::Esc) => Some(Action::Back),
         (Some(Kind::Decision), KeyCode::Char('t')) => Some(Action::Write),
         (Some(Kind::Decision), KeyCode::Char(digit @ '1'..='9')) => {
@@ -36,10 +35,26 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
         (None, KeyCode::Char('d')) => Some(Action::Open(Kind::Decision)),
         (None, KeyCode::Char('a')) => Some(Action::Open(Kind::Approval)),
         (None, KeyCode::Char('s')) => Some(Action::Open(Kind::SpecReview)),
-        (None, KeyCode::Char('l')) => Some(Action::ToggleLog),
+        (None, KeyCode::Char('c')) => Some(Action::ShowConfig),
         (None, KeyCode::Char('q')) => Some(Action::AskStop),
         _ => None,
     }
+}
+
+fn config_view(code: KeyCode) -> Option<Action> {
+    let up = Action::Scroll(Scroll::Up);
+    let down = Action::Scroll(Scroll::Down);
+    [
+        (KeyCode::Up, up),
+        (KeyCode::Char('k'), up),
+        (KeyCode::Down, down),
+        (KeyCode::Char('j'), down),
+        (KeyCode::Char('c'), Action::HideConfig),
+        (KeyCode::Char('q'), Action::HideConfig),
+        (KeyCode::Esc, Action::HideConfig),
+    ]
+    .into_iter()
+    .find_map(|(key, action)| (key == code).then_some(action))
 }
 
 fn writing(code: KeyCode) -> Option<Action> {
@@ -51,17 +66,17 @@ fn writing(code: KeyCode) -> Option<Action> {
         .find_map(|(key, action)| (key == code).then_some(action))
 }
 
-/// Columns the widest line of key hints takes: "r resume  g demiurge  d a s answer  l log  q stop". A layout keeps
-/// this much room on one row, since the hints never wrap.
-pub(crate) const HINTS_WIDTH: u16 = 49;
+/// Columns the widest line of key hints takes: "r resume  a s d answer  c config  q stop". A layout keeps this much
+/// room on one row, since the hints never wrap.
+pub(crate) const HINTS_WIDTH: u16 = 40;
 
 /// Returns the key hints for the bottom line: each key and what it does.
 pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
     if model.phase != Phase::Running {
         return vec![("q", "stop")];
     }
-    if model.screen == Screen::FullLog {
-        return vec![("l", "back")];
+    if model.screen == Screen::Config {
+        return vec![("↑ ↓", "scroll"), ("c", "back")];
     }
     match model.open {
         Some(Kind::Decision) => vec![("1-9", "answer"), ("t", "write"), ("esc", "back")],
@@ -73,7 +88,7 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
             } else {
                 ("r", "resume")
             };
-            vec![pause, ("g", "demiurge"), ("d a s", "answer"), ("l", "log"), ("q", "stop")]
+            vec![pause, ("a s d", "answer"), ("c", "config"), ("q", "stop")]
         }
     }
 }
@@ -85,7 +100,7 @@ mod tests {
     use egregore_domain::ports::DaemonPollingState;
 
     use super::{HINTS_WIDTH, action, hints};
-    use crate::model::{Action, Model, Phase, Prompt, Screen};
+    use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
     use crate::queue::Kind;
 
     fn hints_width(model: &Model) -> usize {
@@ -107,10 +122,10 @@ mod tests {
                 states.push(model);
             }
         }
-        let mut full_log = Model::new();
-        full_log.phase = Phase::Running;
-        full_log.screen = Screen::FullLog;
-        states.push(full_log);
+        let mut config = Model::new();
+        config.phase = Phase::Running;
+        config.screen = Screen::Config;
+        states.push(config);
         states.push(Model::new());
 
         // Execute
@@ -154,6 +169,35 @@ mod tests {
 
         // Assert
         assert_eq!(typed, Some(Action::Type('q')));
+    }
+
+    #[test]
+    fn c_opens_the_config_view_where_the_arrows_scroll_and_c_goes_back() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+
+        // Execute
+        let opened = action(&model, key(KeyCode::Char('c')));
+        model.screen = Screen::Config;
+        let inside = (action(&model, key(KeyCode::Down)), action(&model, key(KeyCode::Char('c'))));
+
+        // Assert
+        assert_eq!(opened, Some(Action::ShowConfig));
+        assert_eq!(inside, (Some(Action::Scroll(Scroll::Down)), Some(Action::HideConfig)));
+    }
+
+    #[test]
+    fn g_and_l_do_nothing_on_the_main_screen() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+
+        // Execute
+        let keys = (action(&model, key(KeyCode::Char('g'))), action(&model, key(KeyCode::Char('l'))));
+
+        // Assert
+        assert_eq!(keys, (None, None));
     }
 
     #[test]
