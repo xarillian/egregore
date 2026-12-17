@@ -74,9 +74,9 @@ fn writing(code: KeyCode) -> Option<Action> {
         .find_map(|(key, action)| (key == code).then_some(action))
 }
 
-/// Columns the widest line of key hints takes: "r resume  a s d answer  ↑ ↓ log  c config  q quit". A layout keeps
-/// this much room on one row, since the hints never wrap.
-pub(crate) const HINTS_WIDTH: u16 = 49;
+/// Columns the widest line of key hints takes: "r resume  a s d answer  ↑ ↓ k j log  c config  q quit". A layout
+/// keeps this much room on one row, since the hints never wrap.
+pub(crate) const HINTS_WIDTH: u16 = 53;
 
 /// Returns the key hints for the bottom line: each key and what it does.
 pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
@@ -84,7 +84,7 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
         return vec![("q", "quit")];
     }
     if model.screen == Screen::Config {
-        return vec![("↑ ↓", "scroll"), ("c", "back")];
+        return vec![("↑ ↓ k j", "scroll"), ("c", "back")];
     }
     match model.open {
         Some(Kind::Decision) => vec![("1-9", "answer"), ("t", "write"), ("esc", "back")],
@@ -96,7 +96,7 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
             } else {
                 ("r", "resume")
             };
-            vec![pause, ("a s d", "answer"), ("↑ ↓", "log"), ("c", "config"), ("q", "quit")]
+            vec![pause, ("a s d", "answer"), ("↑ ↓ k j", "log"), ("c", "config"), ("q", "quit")]
         }
     }
 }

@@ -220,7 +220,7 @@ fn run_foreground(
     startup.finish("config", &plural(daemon_cfg.projects.len(), "project configured", "projects configured"))?;
     startup.begin("secrets", "reading secrets")?;
     let mut warnings = startup.read_secrets()?;
-    startup.finish("secrets", "held for this daemon and its agents")?;
+    startup.finish("secrets", "read from secrets.env")?;
     startup.begin("projects", "connecting projects")?;
     let loaded = load_runnable_projects(&daemon_cfg, scope)?;
     warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
@@ -279,9 +279,9 @@ fn run_foreground(
     };
 
     let keeper = StrataKeeper::new(&strata, &daemon_cfg.strata, &herdr, &log);
-    startup.begin("strata", "tending Strata servers")?;
+    startup.begin("strata", "looking for idle Strata servers")?;
     keeper.tend(Occasion::Startup)?;
-    startup.finish("strata", "Strata servers tended")?;
+    startup.finish("strata", "checked for idle Strata servers")?;
     let judge = decision_model(None, config_path);
     let deps =
         DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log, decision_model: &judge };

@@ -432,23 +432,13 @@ impl Canvas<'_> {
             return y;
         }
         let mut at = x;
-        let queued = model.queued.map_or_else(|| "–".to_owned(), |count| count.to_string());
-        for (count, label) in [
-            (model.agents.working.to_string(), "working"),
-            (model.agents.waiting.to_string(), "waiting"),
-            (model.agents.stalled.len().to_string(), "stalled"),
-            (queued, "queued"),
-        ] {
+        for (count, label) in [(model.agents.working, "working"), (model.agents.waiting, "waiting")] {
+            let count = count.to_string();
             let bold = self.bold();
             at = self.put(at, y, &count, bold, width);
             at = self.put(at + 1, y, label, Self::quiet(), width) + 2;
         }
         let mut row = y + 1;
-        if !model.agents.stalled.is_empty() && row < rect.bottom() {
-            let ink = self.ink();
-            self.put(x, row, &format!("stalled {}", model.agents.stalled.join(", ")), ink, width);
-            row += 1;
-        }
         if row < rect.bottom() {
             let watching = if model.demiurge.is_empty() {
                 "no demiurge found".to_owned()
@@ -668,7 +658,7 @@ mod tests {
         ];
         model.update(Update::Snapshot(Snapshot {
             queue: Queue::of(items),
-            agents: Agents { working: agents, waiting: 0, stalled: vec!["t1q4".to_owned()] },
+            agents: Agents { working: agents, waiting: 0 },
             polling: DaemonPollingState::Polling,
             now: 3_000,
             time: "2026-12-13T16:42:00-06:00".to_owned(),
@@ -769,7 +759,7 @@ mod tests {
         model.start_running("2026-12-13T16:40:00-06:00");
         model.update(Update::Snapshot(Snapshot {
             queue: Queue::of(vec![item(Kind::Approval, Answerable::Decision(7))]),
-            agents: Agents { working: 2, waiting: 0, stalled: Vec::new() },
+            agents: Agents { working: 2, waiting: 0 },
             polling: DaemonPollingState::Paused,
             now: 3_000,
             time: "2026-12-13T16:42:00-06:00".to_owned(),
@@ -865,7 +855,7 @@ mod tests {
         model.start_running("2026-12-13T16:40:00-06:00");
         model.update(Update::Snapshot(Snapshot {
             queue: Queue::of(vec![decision]),
-            agents: Agents { working: 0, waiting: 0, stalled: Vec::new() },
+            agents: Agents { working: 0, waiting: 0 },
             polling: DaemonPollingState::Paused,
             now: 3_000,
             time: "2026-12-13T16:42:00-06:00".to_owned(),
@@ -940,7 +930,7 @@ mod tests {
         // Assert
         assert!(!shown.contains("[demiurge]"), "{shown}");
         assert!(shown.contains("show = \"daemon\"") && shown.contains("interface_mode = \"night\""), "{shown}");
-        assert!(shown.contains("↑ ↓ scroll"), "{shown}");
+        assert!(shown.contains("↑ ↓ k j scroll"), "{shown}");
     }
 
     fn row_of(shown: &str, needle: &str) -> Option<usize> {
@@ -997,17 +987,15 @@ mod tests {
     }
 
     #[test]
-    fn the_counts_line_ends_with_the_queued_count_once_a_pass_reports_it() {
+    fn the_counts_line_names_only_working_and_waiting_agents() {
         // Setup
-        let mut model = running_model(1);
-        let before = text(&render(&model, Images::Kitty, 143, 76));
+        let model = running_model(3);
 
         // Execute
-        model.update(Update::Queued(4));
-        let after = text(&render(&model, Images::Kitty, 143, 76));
+        let shown = text(&render(&model, Images::Kitty, 143, 76));
 
         // Assert
-        assert!(before.contains("stalled  – queued"), "{before}");
-        assert!(after.contains("stalled  4 queued"), "{after}");
+        assert!(shown.contains("3 working  0 waiting"), "{shown}");
+        assert!(!shown.contains("stalled") && !shown.contains("queued"), "{shown}");
     }
 }

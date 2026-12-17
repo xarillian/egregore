@@ -14,7 +14,7 @@ From its first frame, the interface shows the composition and `[egregore: initia
 3. `projects` connects each project and names them.
 4. `socket` opens the credential socket.
 5. `ledger` opens the ledger.
-6. `strata` tends the Strata servers.
+6. `strata` looks for Strata servers that egregore started and no agent has used for their `idle_stop_minutes`, and stops them. Each server it stops gets its own log line.
 7. `demiurge` reads `summoning demiurge` while it starts the demiurge beside the interface, and `demiurge summoned` with the demiurge's terminal when it finishes. It comes after `strata`, since a demiurge on a local model needs its Strata server.
 8. `daemon` starts the loop, paused.
 
@@ -29,9 +29,9 @@ The log sits in a rectangle that stops before the bar. The queue holds three kin
 - Approvals are Bauhaus Yellow with Bauhaus Black text, marked ▲, under `approvals`.
 - Spec reviews are Bauhaus Blue, marked ●, under `specs`.
 
-Below the queue, counts give the agents working, waiting, and stalled, and name each stalled agent. The queued count is the number of issues the last finished pass held back from dispatch, counted from its `IssueWaiting` events. It reads `–` until a pass finishes, so it stays unknown while the daemon is paused. Every other agent is a count, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
+Below the queue, two counts give the factory's agents: `working`, and `waiting` for an agent whose terminal reports it idle, done, or in error. The agents are counts, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
 
-In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 55 columns: 49 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, where the log starts under the queue's last row. The config view drops the composition too. The interface redraws when the pane is resized.
+In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 59 columns: 53 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, where the log starts under the queue's last row. The config view drops the composition too. The interface redraws when the pane is resized.
 
 ## Keys
 
