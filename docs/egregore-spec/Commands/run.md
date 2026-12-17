@@ -12,7 +12,7 @@ Local dispatch and cleanup daemon. The machine config (`~/.config/egregore/confi
 
 ## Standby and polling lifecycle
 
-Bare `egregore` launches the Herdr workspace with the child `egregore` terminal running `egregore daemon run --paused --interface`, which draws the [[Daemon interface]] and keeps the daemon in standby with `DaemonPollingState::Paused` in the ledger and performs no polling or agent launches.
+Bare `egregore` runs the daemon in its own terminal behind the [[Daemon interface]], and keeps the daemon in standby with `DaemonPollingState::Paused` in the ledger and performs no polling or agent launches.
 
 - Running `egregore daemon run` when a live `egregore` terminal exists in Herdr (unless `--foreground` is set) sets `DaemonPollingState::Polling` in the ledger and exits 0. The standby daemon begins polling on its next standby check.
 - Running `egregore daemon run` without a live `egregore` terminal (or with `--foreground`) sets `DaemonPollingState::Polling` and runs the polling loop in the current terminal.

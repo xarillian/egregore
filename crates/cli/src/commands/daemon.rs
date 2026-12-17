@@ -13,7 +13,7 @@ use clap::{Args, Subcommand};
 use egregore_domain::config::ClassifierBackendKind;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model};
-use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, is_demiurge_terminal};
+use egregore_domain::demiurge::{is_daemon_terminal, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     DaemonLog as _, DaemonPollingState, DecisionReplyReader, HarnessLauncher as _, LedgerStore as _, RepoId,
@@ -26,7 +26,7 @@ use egregore_engine::daemon::{
 use egregore_interface::{Interface, Update};
 use egregore_runtime::build_stamp::BuildStamp;
 use egregore_runtime::dependency_graph_dir;
-use egregore_runtime::herdr::HerdrAdapter;
+use egregore_runtime::herdr::{DemiurgePlace, HerdrAdapter};
 use egregore_runtime::notify::discord::DiscordNotifier;
 use egregore_runtime::secrets::broker::Startup;
 use egregore_runtime::shutdown::ShutdownSignal;
@@ -34,6 +34,7 @@ use egregore_runtime::sleep::SystemSleepInhibitor;
 use egregore_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer};
 use egregore_runtime::worktree::LocalWorktreeManager;
 
+use crate::commands::workspace::summon_demiurge;
 use crate::credentials::{missing_secret, secret, serve_credentials};
 use crate::interface::{CliOperator, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
@@ -58,14 +59,6 @@ struct PausedFlag {
 }
 
 #[derive(Args)]
-struct InterfaceFlag {
-    /// Show the startup steps, the log, and what waits on the maintainer in the full-screen interface, as bare
-    /// `egregore` starts the daemon beside the demiurge.
-    #[arg(long, requires = "paused", hide = true)]
-    interface: bool,
-}
-
-#[derive(Args)]
 struct ForegroundFlag {
     /// Run the polling loop in this terminal even if a daemon terminal is already live in Herdr.
     #[arg(long, conflicts_with_all = ["once", "paused"])]
@@ -86,8 +79,6 @@ pub(crate) struct DaemonRunArgs {
     paused: PausedFlag,
     #[command(flatten)]
     foreground: ForegroundFlag,
-    #[command(flatten)]
-    interface: InterfaceFlag,
     /// Polling interval in seconds when running continuously (defaults to `poll_interval_secs`, 300s).
     #[arg(long)]
     interval_secs: Option<u64>,
@@ -118,7 +109,7 @@ fn handle_pause(ledger_path: Option<&Path>) -> Result<ExitCode> {
 }
 
 fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
-    let DaemonRunArgs { config, scope, once, paused, foreground, interface, interval_secs, ledger: ledger_path } = args;
+    let DaemonRunArgs { config, scope, once, paused, foreground, interval_secs, ledger: ledger_path } = args;
     let config_path = config.as_deref();
 
     if once {
@@ -127,13 +118,12 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
     if paused.paused {
         let ledger = open_ledger(ledger_path.as_deref())?;
         ledger.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
-        let face = if interface.interface { Face::Interface } else { Face::Console };
         return run_foreground(
             config_path,
             &scope.scope()?,
             RunMode::Loop(interval_secs.map(Duration::from_secs)),
             ledger_path.as_deref(),
-            face,
+            Face::Console,
         );
     }
 
@@ -161,9 +151,36 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
 }
 
 fn live_daemon_terminal() -> bool {
-    HerdrAdapter::default()
-        .list_terminals()
-        .is_ok_and(|terminals| terminals.iter().any(|t| t.name.as_deref() == Some(DAEMON_TERMINAL_NAME)))
+    HerdrAdapter::default().list_terminals().is_ok_and(|terminals| terminals.iter().any(is_daemon_terminal))
+}
+
+/// Runs the paused daemon in this terminal behind its interface, for bare `egregore`. The demiurge starts as one of
+/// its startup steps, in a pane beside this terminal.
+///
+/// # Errors
+///
+/// Returns configuration, ledger, and terminal errors from startup.
+pub(crate) fn run_interface(
+    config_path: Option<&Path>,
+    scope: &ProjectScope,
+    ledger_path: Option<&Path>,
+) -> Result<ExitCode> {
+    open_ledger(ledger_path)?.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
+    run_foreground(config_path, scope, RunMode::Loop(None), ledger_path, Face::Interface)
+}
+
+/// Finishes the demiurge step with the demiurge's terminal, or says that none runs.
+fn name_demiurge(startup: &mut Steps<'_>, herdr: &HerdrAdapter) -> Result<()> {
+    match herdr.list_terminals() {
+        Ok(terminals) => match terminals.iter().find(|terminal| is_demiurge_terminal(terminal)) {
+            Some(demiurge) => {
+                startup.name_demiurge(&demiurge.address);
+                startup.finish("demiurge", &format!("demiurge summoned · {}", demiurge.address))
+            }
+            None => startup.finish("demiurge", "no demiurge runs, so specs go unreviewed"),
+        },
+        Err(err) => startup.warn(&format!("Herdr did not list its terminals, so the demiurge is unknown: {err}")),
+    }
 }
 
 /// How often the running daemon looks for Strata servers that have gone unused.
@@ -229,18 +246,11 @@ fn run_foreground(
     let ledger = open_ledger(ledger_path)?;
     startup.finish("ledger", &resolve_ledger_path(ledger_path)?.display().to_string())?;
     let worktrees = LocalWorktreeManager;
-    let herdr = build_herdr_launcher(&daemon_cfg, config_path)?;
-    startup.begin("demiurge", "summoning demiurge")?;
-    match herdr.list_terminals() {
-        Ok(terminals) => match terminals.iter().find(|terminal| is_demiurge_terminal(terminal)) {
-            Some(demiurge) => {
-                startup.name_demiurge(&demiurge.address);
-                startup.finish("demiurge", &format!("demiurge summoned · {}", demiurge.address))?;
-            }
-            None => startup.finish("demiurge", "no demiurge runs, so specs go unreviewed")?,
-        },
-        Err(err) => startup.warn(&format!("Herdr did not list its terminals, so the demiurge is unknown: {err}"))?,
-    }
+    let demiurge_place = match face {
+        Face::Interface => DemiurgePlace::BesideDaemon,
+        Face::Console => DemiurgePlace::OwnTab,
+    };
+    let herdr = build_herdr_launcher(&daemon_cfg, config_path)?.with_demiurge_place(demiurge_place);
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
     let reconnect =
@@ -275,6 +285,13 @@ fn run_foreground(
     let judge = decision_model(None, config_path);
     let deps =
         DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log, decision_model: &judge };
+    startup.begin("demiurge", "summoning demiurge")?;
+    if face == Face::Interface
+        && let Err(err) = summon_demiurge(&daemon_cfg, &deps, &herdr, &start_dir, &cli_help)
+    {
+        startup.warn(&format!("the demiurge did not start: {err}"))?;
+    }
+    name_demiurge(&mut startup, &herdr)?;
     let mut inhibitor = SystemSleepInhibitor::default();
     let polling = match ledger.daemon_polling_state()? {
         DaemonPollingState::Paused => "paused · r resumes polling",

@@ -1,10 +1,10 @@
 ---
-summary: The full-screen interface the daemon draws beside the demiurge, where the maintainer answers decisions, approvals, and spec reviews.
+summary: The full-screen interface the daemon draws in the terminal bare `egregore` runs in, where the maintainer answers decisions, approvals, and spec reviews.
 tags: [egregore/daemon]
 ---
 # Daemon interface
 
-Bare `egregore` starts the daemon as `egregore daemon run --paused --interface`, a child terminal of the demiurge. Herdr shows it in a pane to the right of the demiurge's pane, in the demiurge's tab. The daemon draws its startup, its log, and what waits on the maintainer in that pane, and the maintainer answers there. The interface replaces the [[Decision panes]], which bare `egregore` no longer opens. The `egregore-interface` crate draws it with ratatui.
+Bare `egregore` runs the paused daemon in the terminal it starts in, and labels that terminal `egregore.role=daemon` until it stops. The daemon draws its startup, its log, and what waits on the maintainer there, and the maintainer answers there. The `demiurge` startup step starts the demiurge with no Herdr tab of its own and shows it in a new pane beside the interface's, in the same tab. The new pane goes right of a pane at least twice as many columns wide as it is rows tall, and below any other. It appears as soon as the demiurge's terminal starts, so a prompt it opens with can be answered there. A demiurge the daemon restarts later takes the same place. The interface replaces the [[Decision panes]], which bare `egregore` no longer opens. The `egregore-interface` crate draws it with ratatui.
 
 ## Startup
 

@@ -163,11 +163,6 @@ pub(crate) fn daemon_build() -> Result<Option<broker::DaemonBuild>> {
     broker::daemon_build(&broker::socket_path()?)
 }
 
-/// Returns what the daemon serving on this machine could not set up at startup.
-pub(crate) fn daemon_warnings() -> Result<Vec<String>> {
-    broker::startup_warnings(&broker::socket_path()?)
-}
-
 /// Returns whether a daemon is serving credentials on this machine.
 pub(crate) fn daemon_is_serving() -> Result<bool> {
     Ok(broker::is_serving(&broker::socket_path()?))

@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! The daemon's interface: a full-screen terminal view beside the demiurge in Herdr. It shows the Stair, columns
+//! The daemon's interface: a full-screen terminal view in Herdr, with the demiurge beside it. It shows the Stair, columns
 //! composition, the startup steps, the running log, what waits on the maintainer, and counts of the swarm, and lets
 //! the maintainer pause and resume polling and answer decisions, approvals, and spec reviews.
 //!

@@ -38,7 +38,7 @@ const FEED_EVERY: Duration = Duration::from_secs(2);
 pub(crate) enum Face {
     /// Plain lines in the terminal, as `egregore daemon run` prints them.
     Console,
-    /// The full-screen interface beside the demiurge.
+    /// The full-screen interface, with the demiurge beside it.
     Interface,
 }
 

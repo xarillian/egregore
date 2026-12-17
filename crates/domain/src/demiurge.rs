@@ -10,7 +10,7 @@ use crate::ports::TerminalInfo;
 /// Fixed terminal name for the long-lived demiurge agent.
 pub const DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
 
-/// Fixed terminal name for the daemon that `egregore` starts under the demiurge.
+/// Terminal name for the daemon that bare `egregore` starts in Herdr when run outside it.
 pub const DAEMON_TERMINAL_NAME: &str = "egregore";
 
 /// Terminal label key marking the demiurge role without claiming a harness slot.
@@ -18,6 +18,9 @@ pub const DEMIURGE_ROLE_LABEL: &str = "egregore.role";
 
 /// Terminal label value marking the demiurge role.
 pub const DEMIURGE_ROLE_VALUE: &str = "demiurge";
+
+/// Value of [`DEMIURGE_ROLE_LABEL`] that bare `egregore` puts on the terminal its daemon runs in.
+pub const DAEMON_ROLE_VALUE: &str = "daemon";
 
 /// Default interval in minutes between demiurge factory watch passes.
 pub const DEFAULT_WATCH_MINUTES: u64 = 15;
@@ -121,6 +124,14 @@ pub fn is_demiurge_terminal(terminal: &TerminalInfo) -> bool {
         || terminal.labels.get(DEMIURGE_ROLE_LABEL).map(String::as_str) == Some(DEMIURGE_ROLE_VALUE)
 }
 
+/// Returns whether `terminal` runs the daemon: the one bare `egregore` names when it starts outside Herdr, or the one
+/// it labels when it runs in the maintainer's own terminal.
+#[must_use]
+pub fn is_daemon_terminal(terminal: &TerminalInfo) -> bool {
+    terminal.name.as_deref() == Some(DAEMON_TERMINAL_NAME)
+        || terminal.labels.get(DEMIURGE_ROLE_LABEL).map(String::as_str) == Some(DAEMON_ROLE_VALUE)
+}
+
 /// Returns the key recording that the demiurge at `address` launched at `launched_at`.
 #[must_use]
 pub fn launch_key(address: &str, launched_at: u64) -> EffectKey {
@@ -163,9 +174,34 @@ mod tests {
     use crate::ports::{TerminalActivity, TerminalInfo};
 
     use super::{
-        DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME, DemiurgeConfig, due_watch,
-        is_demiurge_terminal, watch_key,
+        DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME, DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME,
+        DemiurgeConfig, due_watch, is_daemon_terminal, is_demiurge_terminal, watch_key,
     };
+
+    fn terminal(name: &str, labels: &[(&str, &str)]) -> TerminalInfo {
+        TerminalInfo {
+            address: "t1".to_owned(),
+            name: Some(name.to_owned()),
+            cwd: PathBuf::from("/repo"),
+            status_state: "idle".to_owned(),
+            labels: labels.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
+            activity: TerminalActivity::default(),
+        }
+    }
+
+    #[test]
+    fn a_daemon_is_found_by_its_herdr_name_or_by_the_label_on_the_maintainers_own_terminal() {
+        // Setup
+        let started_in_herdr = terminal(DAEMON_TERMINAL_NAME, &[]);
+        let own_terminal = terminal("bash", &[(DEMIURGE_ROLE_LABEL, DAEMON_ROLE_VALUE)]);
+        let demiurge = terminal("bash", &[(DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE)]);
+
+        // Execute
+        let found = [&started_in_herdr, &own_terminal, &demiurge].map(is_daemon_terminal);
+
+        // Assert
+        assert_eq!(found, [true, true, false]);
+    }
 
     #[test]
     fn no_watch_is_due_before_the_first_interval_after_launch() {
