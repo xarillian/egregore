@@ -3,6 +3,7 @@
 //! Pure domain types, validation rules, classifier scoring, and port traits for Egregore.
 
 pub mod attribution;
+pub mod compose;
 pub mod config;
 pub mod daemon;
 pub mod daemon_log;
