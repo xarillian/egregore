@@ -87,7 +87,7 @@ On Claude Code, the `spec` and `implementation` roles get the code intelligence 
 | Go | `.go` | `gopls-lsp@claude-plugins-official` |
 | Python | `.py`, `.pyi` | `pyright-lsp@claude-plugins-official` |
 
-Egregore reads the languages when it builds the launch environment. It lists the worktree's files with `git ls-files --cached --others --exclude-standard`, which gives the files git tracks and the untracked files it does not ignore. A language is used when one of those files has one of its extensions, anywhere in the tree. Files git ignores, such as build output and virtual environments, do not count. A repository root that git cannot list gets no plugin.
+Egregore reads the languages when it builds the launch environment. It lists the worktree's files with `git ls-files --cached --others --exclude-standard`, which gives the files git tracks and the untracked files it does not ignore. A language is used when one of those files has one of its extensions, anywhere in the tree. Files git ignores, such as build output and virtual environments, do not count. A repository root that git cannot list gets no plugin. A machine without git fails the launch, as worktrees need git too. The git call drops `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_INDEX_FILE`, so it reads the worktree and not a repository those variables name.
 
 The plugins go into `enabledPlugins` before the role's own `claude.settings` merge in, and that merge goes entry by entry. A role turns one detected plugin off with `enabledPlugins = { "rust-analyzer-lsp@claude-plugins-official" = false }`, and the other detected plugins stay on. The maintainer decided this on 2026-12-17, in decision 17 on #425.
 

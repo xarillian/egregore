@@ -8,6 +8,9 @@ use std::process::Command;
 use egregore_domain::daemon::roles::Role;
 use egregore_domain::error::Result;
 
+/// Variables through which git would read another repository than the one `-C` names.
+pub(super) const GIT_LOCATION_VARS: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+
 /// Each language's file extensions and the plugin that serves it.
 const LANGUAGES: [(&[&str], &str); 3] = [
     (&["rs"], "rust-analyzer-lsp@claude-plugins-official"),
@@ -22,16 +25,18 @@ const LANGUAGES: [(&[&str], &str); 3] = [
 ///
 /// # Errors
 ///
-/// Returns [`egregore_domain::error::Error::Io`] when git cannot be run.
+/// Returns [`egregore_domain::error::Error::Io`] when git cannot be run, which fails the launch: worktrees need git
+/// too.
 pub(super) fn plugins(role: Role, root: &Path) -> Result<BTreeSet<&'static str>> {
     if role == Role::Demiurge {
         return Ok(BTreeSet::new());
     }
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .output()?;
+    let mut git = Command::new("git");
+    for var in GIT_LOCATION_VARS {
+        git.env_remove(var);
+    }
+    let listed =
+        git.arg("-C").arg(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output()?;
     if !listed.status.success() {
         return Ok(BTreeSet::new());
     }

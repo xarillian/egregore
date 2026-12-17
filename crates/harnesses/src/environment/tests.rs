@@ -697,12 +697,11 @@ fn git_repository(fixture: &Fixture, files: &[&str]) {
     for file in files {
         fixture.write(&format!("repo/{file}"), "");
     }
-    let status = std::process::Command::new("git")
-        .arg("-C")
-        .arg(fixture.repo())
-        .args(["init", "-q"])
-        .status()
-        .expect("git runs");
+    let mut git = std::process::Command::new("git");
+    for var in super::code_intelligence::GIT_LOCATION_VARS {
+        git.env_remove(var);
+    }
+    let status = git.arg("-C").arg(fixture.repo()).args(["init", "-q"]).status().expect("git runs");
     assert!(status.success());
 }
 
