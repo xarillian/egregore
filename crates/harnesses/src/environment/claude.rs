@@ -10,7 +10,7 @@ use serde_json::Value;
 use egregore_domain::error::{Error, Result};
 
 use super::egregore_hooks::EgregoreHooks;
-use super::tools::removed_tools;
+use super::tools::removal_flags;
 use super::{
     Contents, Harness, LaunchPlan, Machine, Word, merge_into, read_json_object, write_file, write_json,
     write_owner_only_json,
@@ -53,11 +53,7 @@ pub(super) fn write(
         Word::plain("--append-system-prompt-file"),
         Word::entry("context.md"),
     ];
-    let removed = removed_tools(contents.environment.role, Harness::Claude);
-    if !removed.is_empty() {
-        // One comma-joined word: `--disallowedTools` is variadic, so separate words could take in the next argument.
-        flags.extend([Word::plain("--disallowedTools"), Word::Plain(removed.join(","))]);
-    }
+    flags.extend(removal_flags(contents.environment.role, Harness::Claude));
     Ok(LaunchPlan { prefix: Vec::new(), flags })
 }
 

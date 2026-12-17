@@ -180,17 +180,13 @@ mod tests {
         let named = |text: &str| -> Vec<String> {
             backticked_words(text).filter(|word| repo_skills.contains(*word)).map(str::to_owned).collect()
         };
-        let mut reached: BTreeSet<String> = BTreeSet::from(["mending".to_owned()]);
+        let mut reached = BTreeSet::new();
         let mut pending: Vec<String> =
             texts.iter().flat_map(|text| named(text)).chain(["mending".to_owned()]).collect();
         while let Some(skill) = pending.pop() {
-            let text = read(&format!("skills/{skill}/SKILL.md"));
-            for next in named(&text) {
-                if reached.insert(next.clone()) {
-                    pending.push(next);
-                }
+            if reached.insert(skill.clone()) {
+                pending.extend(named(&read(&format!("skills/{skill}/SKILL.md"))));
             }
-            reached.insert(skill);
         }
         reached
     }

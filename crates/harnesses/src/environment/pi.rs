@@ -11,7 +11,7 @@ use egregore_domain::environment::{PI_EXTENSIONS, PathKind};
 use egregore_domain::error::Result;
 
 use super::egregore_hooks::{EgregoreHooks, PI_EXTENSION, PI_EXTENSION_ENTRY};
-use super::tools::removed_tools;
+use super::tools::removal_flags;
 use super::{Contents, Harness, LaunchPlan, Machine, Word, link_entries_except, write_file, write_owner_only_json};
 
 /// Entries of pi's agent directory Egregore writes itself instead of linking.
@@ -51,10 +51,7 @@ pub(super) fn write(
     if no_mcp {
         flags.push(Word::plain("--no-mcp"));
     }
-    let removed = removed_tools(contents.environment.role, Harness::Pi);
-    if !removed.is_empty() {
-        flags.extend([Word::plain("--exclude-tools"), Word::Plain(removed.join(","))]);
-    }
+    flags.extend(removal_flags(contents.environment.role, Harness::Pi));
     let declared = contents.environment.declared.pi.as_ref().map(|pi| pi.extensions.as_slice()).unwrap_or_default();
     for extension in contents.manifest.existing_all(declared, PI_EXTENSIONS, PathKind::Any)? {
         flags.extend([Word::plain("-e"), Word::Plain(extension.display().to_string())]);

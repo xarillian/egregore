@@ -6,18 +6,30 @@
 
 use egregore_domain::daemon::roles::Role;
 
-use super::Harness;
-
-const CLAUDE_SPEC_REMOVED: &[&str] = &["Edit", "NotebookEdit"];
-const PI_SPEC_REMOVED: &[&str] = &["edit"];
+use super::{Harness, Word};
 
 /// Returns the built-in tools `role` does not get on `harness`, as the harness names them.
-pub(super) const fn removed_tools(role: Role, harness: Harness) -> &'static [&'static str] {
+const fn removed_tools(role: Role, harness: Harness) -> &'static [&'static str] {
     match (role, harness) {
-        (Role::Spec, Harness::Claude) => CLAUDE_SPEC_REMOVED,
-        (Role::Spec, Harness::Pi) => PI_SPEC_REMOVED,
+        (Role::Spec, Harness::Claude) => &["Edit", "NotebookEdit"],
+        (Role::Spec, Harness::Pi) => &["edit"],
         (Role::Spec, Harness::Antigravity) | (Role::Implementation | Role::Demiurge, _) => &[],
     }
+}
+
+/// Returns the launch flags that remove the tools `role` does not get on `harness`, or none when it keeps them all.
+///
+/// On claude, `--disallowedTools` with a bare tool name takes the tool out of the model's context, which a
+/// `permissions.deny` rule does not. The list is one comma-joined word: the flag is variadic, so separate words could
+/// take in the next argument.
+pub(super) fn removal_flags(role: Role, harness: Harness) -> Vec<Word> {
+    let removed = removed_tools(role, harness);
+    let flag = match harness {
+        Harness::Claude => "--disallowedTools",
+        Harness::Pi => "--exclude-tools",
+        Harness::Antigravity => return Vec::new(),
+    };
+    if removed.is_empty() { Vec::new() } else { vec![Word::plain(flag), Word::Plain(removed.join(","))] }
 }
 
 #[cfg(test)]
