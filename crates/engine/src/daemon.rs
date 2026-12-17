@@ -1035,6 +1035,26 @@ mod tests {
     }
 
     #[test]
+    fn the_implementing_agent_loads_commit_and_pr_skills_when_needed() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        // Assert
+        let flow = prompt.find("Load and follow `implementation-flow` at the start.").expect("flow at start");
+        let commit = prompt.find("Load `commit-standards` before your first commit").expect("commit skill");
+        let pr = prompt.find("load `pr-authoring` before you open the pull request.").expect("pr skill");
+        assert!(flow < commit && commit < pr, "skills load in workflow order: {prompt}");
+        assert!(
+            !prompt.contains("Load and follow `implementation-flow`, `commit-standards`, and `pr-authoring`."),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
     fn kickoff_prompt_reserves_egregore_ask_for_functional_questions() {
         let issue = issue();
 
