@@ -135,7 +135,6 @@ mod tests {
                 "crates/engine/src/prompts/decision_channel_answer_note.md",
                 "crates/engine/src/prompts/decision_raised_note.md",
                 "crates/domain/src/daemon/prompts/spec_review_request_message.md",
-                "crates/harnesses/src/prompts/demiurge_wait_instruction.md",
                 "crates/harnesses/src/environment/prompts/herdr_instructions.md",
             ],
         ),
