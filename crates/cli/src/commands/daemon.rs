@@ -47,7 +47,7 @@ use crate::wiring::{
 pub(crate) enum DaemonAction {
     /// Start polling and dispatching work, or resume a standby daemon running in Herdr.
     Run(DaemonRunArgs),
-    /// Pause a running daemon so it stops polling after any in-flight pass.
+    /// Pause a running daemon. The pass in progress stops before its next step.
     Pause(DaemonPauseArgs),
 }
 

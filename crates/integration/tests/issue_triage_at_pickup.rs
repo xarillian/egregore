@@ -3,13 +3,19 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::reconciler::DEFAULT_RECONCILERS;
-use egregore_domain::ports::{IssueId, RepoId};
-use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
+use egregore_domain::error::Result as EgregoreResult;
+use egregore_domain::ports::{
+    ClassificationRequest, ClassificationResponse, ClassifierBackend, ClassifierUsage, DaemonPollingState, IssueId,
+    LedgerStore as _, RepoId,
+};
+use egregore_engine::daemon::{DaemonDeps, DecisionModel, PassSummary, ProjectHandle, ReadPolicy, run_pass_with};
 use egregore_forge::github::GitHubAdapter;
 use egregore_ledger::SqliteLedger;
 use egregore_runtime::herdr::HerdrAdapter;
@@ -47,6 +53,11 @@ impl Factory {
 
     /// Runs one daemon pass with the default reconcilers and rule-only issue triage.
     fn pass(&self) -> TestResult<PassSummary> {
+        self.pass_with(&|_| Ok(None))
+    }
+
+    /// Runs one daemon pass with the default reconcilers, judging issues with `decision_model`.
+    fn pass_with(&self, decision_model: DecisionModel<'_>) -> TestResult<PassSummary> {
         let config = DaemonConfig::parse(&format!(
             "[projects.\"acme/app\"]\npath = \"{}\"\n\n\
              [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\
@@ -75,7 +86,7 @@ impl Factory {
             launcher: &launcher,
             ledger: &ledger,
             log: &log,
-            decision_model: &|_| Ok(None),
+            decision_model,
         };
         Ok(run_pass_with(&config, &projects, &deps, &DEFAULT_RECONCILERS, ReadPolicy::Strict, 14, NOW)?)
     }
@@ -86,6 +97,30 @@ impl Factory {
 
     fn log_messages(&self) -> TestResult<Vec<String>> {
         Ok(logged_messages(&self.work.path)?)
+    }
+
+    fn ledger_path(&self) -> PathBuf {
+        self.work.path.join("egregore.db")
+    }
+}
+
+/// A decision model that pauses the daemon while it judges, as the maintainer pressing `p` mid-triage does.
+struct PausingModel {
+    ledger: PathBuf,
+}
+
+impl ClassifierBackend for PausingModel {
+    fn label(&self) -> &str {
+        "pausing"
+    }
+
+    fn evaluate(&self, _request: &ClassificationRequest) -> EgregoreResult<ClassificationResponse> {
+        SqliteLedger::open(&self.ledger)?.set_daemon_polling_state(DaemonPollingState::Paused, NOW)?;
+        Ok(ClassificationResponse {
+            model: "pausing".to_owned(),
+            usage: ClassifierUsage::default(),
+            answers: BTreeMap::new(),
+        })
     }
 }
 
@@ -218,5 +253,46 @@ fn triage_at_pickup_writes_no_retired_stage_label() -> TestResult {
         let writes: Vec<_> = requests.iter().filter(|r| writes_label(r, label)).collect();
         assert!(writes.is_empty(), "{label} was written: {writes:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_pause_while_triage_judges_drops_the_verdict_and_ends_the_pass() -> TestResult {
+    // Setup
+    let factory = Factory::new("pickup-paused", CLEAR_BODY)?;
+    let ledger = factory.ledger_path();
+    let pausing = move |_: &ProjectConfig| -> EgregoreResult<Option<Box<dyn ClassifierBackend>>> {
+        Ok(Some(Box::new(PausingModel { ledger: ledger.clone() })))
+    };
+
+    // Execute
+    let summary = factory.pass_with(&pausing)?;
+
+    // Assert
+    assert_eq!(launched(&summary), [], "no agent starts");
+    let requests = factory.requests();
+    assert_eq!(github_status_moves(&requests), [], "the issue stays in Todo");
+    let posted: Vec<_> = requests.iter().filter(|r| r.method == "POST" && r.path.starts_with("/repos/")).collect();
+    assert!(posted.is_empty(), "nothing is posted: {posted:?}");
+    let messages = factory.log_messages()?;
+    assert!(!messages.iter().any(|m| m.contains("Issue triage")), "{messages:?}");
+    Ok(())
+}
+
+#[test]
+fn a_daemon_paused_before_its_pass_acts_applies_nothing_the_pass_planned() -> TestResult {
+    // Setup
+    let factory = Factory::new("pickup-paused-before", CLEAR_BODY)?;
+    SqliteLedger::open(&factory.ledger_path())?.set_daemon_polling_state(DaemonPollingState::Paused, NOW)?;
+
+    // Execute
+    let summary = factory.pass()?;
+
+    // Assert
+    assert_eq!(launched(&summary), [], "no agent starts");
+    let requests = factory.requests();
+    assert_eq!(github_status_moves(&requests), [], "the issue stays in Todo");
+    let messages = factory.log_messages()?;
+    assert!(!messages.iter().any(|m| m.contains("Issue triage")), "{messages:?}");
     Ok(())
 }

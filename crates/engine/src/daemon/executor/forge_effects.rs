@@ -10,7 +10,7 @@ use egregore_domain::ports::MergeBasis;
 use egregore_domain::ports::{BranchUpdate, ForgeComment, HeadGuarded, HeldMessage, IssueId, RepoId, Stage};
 
 use super::PassSummary;
-use crate::triage::issue::{IssueTriageOutcome, run_issue_triage};
+use crate::triage::issue::{IssueTriageOutcome, judge_issue, publish_judgement};
 
 use super::{Applied, Executor, Outcome, attempt};
 
@@ -227,15 +227,14 @@ impl Executor<'_> {
         let project = self.project(repo)?;
         let backend = attempt("triage issue", (self.deps.decision_model)(&project.config))?;
         let label = repo.to_string();
-        let triaged = run_issue_triage(
-            project.tracker,
-            backend.as_deref(),
-            &label,
-            issue_id,
-            &project.path,
-            Some(self.deps.ledger),
-        );
-        let outcome = attempt("triage issue", triaged)?;
+        let judgement =
+            attempt("triage issue", judge_issue(project.tracker, backend.as_deref(), issue_id, &project.path))?;
+        // A pause drops the verdict unposted. The classifier's cost is spent, and the next pass judges the issue again.
+        if attempt("read daemon polling state", self.paused())? {
+            return Ok(Applied::Paused);
+        }
+        let published = publish_judgement(project.tracker, &judgement, &label, Some(self.deps.ledger));
+        let outcome = attempt("triage issue", published)?;
         match outcome {
             IssueTriageOutcome::Ready => overlay.pass_triage(repo, issue_id),
             IssueTriageOutcome::NotReady(_) => overlay.send_back(repo, issue_id),
