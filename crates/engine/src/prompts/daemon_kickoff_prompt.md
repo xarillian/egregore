@@ -18,8 +18,8 @@ Save the comment to a temporary file outside the repository and run `egregore is
 
 ## Implementation
 
-1. Load and follow `implementation-flow`, `commit-standards`, and `pr-authoring`.
-2. If a `## Spec` section appears below or at the end of the issue description, use it as your implementation pathway. The issue's acceptance criteria remain the source of truth for done.
+1. Load and follow `implementation-flow` at the start. Load `commit-standards` before your first commit, and load `pr-authoring` before you open the pull request.
+2. If a `## Spec` section appears below or at the end of the issue description, use it as your implementation pathway. Treat its file tree as a starting point, and read beyond it when the work needs it. The issue's acceptance criteria remain the source of truth for done.
 3. Run the project's verification command until all checks pass.
 4. Open a single pull request (a merge request on GitLab) closing {{issue_id}} with `egregore pr open`. Advisory lints from `egregore lint --base origin/{{default_branch}}` or `egregore pr open` do not block opening it. If `egregore lint` exits `2`, local lints cannot run. Do not retry, because review triage in CI judges them.
 

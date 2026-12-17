@@ -14,6 +14,7 @@ use super::{
     Contents, LaunchPlan, Machine, Word, file_name, link_entries_except, merge_into, read_json_object, write_file,
     write_json, write_owner_only_json,
 };
+use crate::COMPACT_AT_TOKENS;
 
 /// Entries of `~/.gemini` Egregore writes itself instead of linking.
 const CONTEXT_BEARING_ROOT: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config"];
@@ -45,7 +46,14 @@ pub(super) fn write(
     let mcp = contents.mcp_config(&machine.gemini_dir.join("config/mcp_config.json"), "serverUrl", None)?;
     write_owner_only_json(&config.join("mcp_config.json"), &mcp)?;
 
-    Ok(LaunchPlan { prefix: vec![Word::plain("env"), Word::dir("ANTIGRAVITY_CONFIG_REL_DIR=")], flags: Vec::new() })
+    Ok(LaunchPlan {
+        prefix: vec![
+            Word::plain("env"),
+            Word::dir("ANTIGRAVITY_CONFIG_REL_DIR="),
+            Word::Plain(format!("AGY_CLI_AUTO_COMPACT_OVERRIDE={COMPACT_AT_TOKENS}")),
+        ],
+        flags: Vec::new(),
+    })
 }
 
 /// Returns the user's hooks with the role's hooks file merged over them.

@@ -22,7 +22,7 @@ tags: [egregore/architecture]
 
 `commands/` holds shared slash commands: `/mend` reviews recorded snags and proposes fixes, and `/test` builds a self-marking quiz from a source.
 
-Factory agents do not read skills from the machine. Eight of these skills, the ones Egregore's own workflow names, are compiled into the `egregore` binary as the baseline every agent receives. The rest reach an agent only when its role's `[agents.<role>]` table lists them. See [[Agent environments]].
+Factory agents do not read skills from the machine. Eight of these skills, the ones Egregore's own workflow names, are compiled into the `egregore` binary. Each role receives the ones its own prompts name, plus `mending`, as its baseline. The rest reach an agent only when its role's `[agents.<role>]` table lists them. See [[Agent environments]].
 
 ## See also
 

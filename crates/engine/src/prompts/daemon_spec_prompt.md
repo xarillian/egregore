@@ -5,7 +5,14 @@ Title: {{title}}
 
 ## Goal
 
-Write the implementation spec for this issue. Read the issue description below and the relevant code as it stands, then lay out a concrete pathway: the modules to change, the steps in order, the tests that prove the behavior, and any risks. Stay within the issue's scope. Do not edit code, commit, or open a pull request.
+Write the implementation spec for this issue. Read the issue description below and the relevant code as it stands, then lay out a concrete pathway for an implementing agent:
+
+- A file tree holding the files the change touches and any related files you judge important to it. Give each file a line that says why it is there and names the functions, types, or tests involved. The tree is a starting point, and the implementing agent reads beyond it when the work needs it.
+- The steps in order.
+- The tests that prove the behavior.
+- Any risks.
+
+Stay within the issue's scope. Do not edit code, commit, or open a pull request.
 
 ## Submitting or blocking
 
