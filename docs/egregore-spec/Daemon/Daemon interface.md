@@ -31,7 +31,7 @@ The log sits in a rectangle that stops before the bar. The queue holds three kin
 
 Below the queue, counts give the agents working, waiting, and stalled, and name each stalled agent. The queued count is the number of issues the last finished pass held back from dispatch, counted from its `IssueWaiting` events. It reads `–` until a pass finishes, so it stays unknown while the daemon is paused. Every other agent is a count, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
 
-In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 46 columns: 40 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, and the config view drops it too. The interface redraws when the pane is resized.
+In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 55 columns: 49 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, where the log starts under the queue's last row. The config view drops the composition too. The interface redraws when the pane is resized.
 
 ## Keys
 
@@ -47,7 +47,8 @@ The interface reads these keys:
 | `e` | Open the open spec in `$EDITOR` and submit the saved copy as its revision |
 | `c` | Show the machine config, read-only, scrolled with the arrow keys or `j` and `k`, and closed with `c`, `q`, or `Esc` |
 | `Esc` | Close the open item |
-| `q`, `Ctrl+C` | Ask to quit, which stops the daemon once confirmed with `y` |
+| `↑`, `↓`, `k`, `j` | Scroll the log back and forward, one entry at a time |
+| `q`, `Ctrl+C` | Ask to quit. A second `q` or `Ctrl+C` quits and stops the daemon, and any other key stays |
 
 The interface records answers through the same commands the [[Decision panes]] ran: `egregore decision answer <id> -- <text>`, `egregore decision answer <id> --verdict approve|refuse`, and `egregore spec review <issue> --approve` or `--revise <file>` in the project's checkout. It reads what waits every two seconds from `egregore decision list --format json` and `egregore spec pending --format json`, and counts agents from `hc ls`.
 
@@ -57,7 +58,9 @@ In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `g
 
 ## Log
 
-Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. While the daemon is paused, the status line reads `paused · hit r to begin polling`. A pause shows once in the log, as `paused` with `hit r to begin polling`, where `daemon.log` names `egregore daemon run` instead. The `daemon` startup step reads `started`, or `started, polling` when the ledger already says to poll. Lines the daemon loop writes to its error stream show as warnings in the log.
+Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. While the daemon is paused, the status line reads `paused`. A pause shows once in the log, as `paused` with `hit r to begin polling`, where `daemon.log` names `egregore daemon run` instead. The `daemon` startup step reads `started`, or `started, polling` when the ledger already says to poll. Lines the daemon loop writes to its error stream show as warnings in the log.
+
+The log follows its newest entry. A blank row comes before each `pass` line, which opens a pass, and on each side of an entry that wraps. A pass's summary line reads `done`. Scrolled back, the log's last row counts the newer entries it leaves out, as `↓ 3 newer`, and keeps showing the same entries while new ones arrive.
 
 ## See also
 

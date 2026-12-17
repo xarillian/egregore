@@ -8,17 +8,14 @@ use crate::queue::Kind;
 /// What the maintainer does to start a paused daemon, as the log's `paused` line says it.
 pub(crate) const TO_POLL: &str = "hit r to begin polling";
 
-/// The daemon's state while paused, as the status line shows it.
-pub(crate) const PAUSED: &str = "paused · hit r to begin polling";
-
 /// Returns the action `key` stands for in `model`'s current state, if any.
 pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-        return Some(Action::AskStop);
-    }
+    let interrupt = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
     match &model.prompt {
+        Prompt::ConfirmStop if interrupt || key.code == KeyCode::Char('q') => return Some(Action::Stop),
+        Prompt::ConfirmStop => return Some(Action::Cancel),
+        _ if interrupt => return Some(Action::AskStop),
         Prompt::Writing(_) => return writing(key.code),
-        Prompt::ConfirmStop => return Some(if key.code == KeyCode::Char('y') { Action::Stop } else { Action::Cancel }),
         Prompt::None => {}
     }
     if model.phase != Phase::Running {
@@ -26,6 +23,9 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
     }
     if model.screen == Screen::Config {
         return config_view(key.code);
+    }
+    if let Some(way) = scroll(key.code) {
+        return Some(Action::Scroll(way));
     }
     match (model.open, key.code) {
         (Some(_), KeyCode::Esc) => Some(Action::Back),
@@ -48,19 +48,21 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
 }
 
 fn config_view(code: KeyCode) -> Option<Action> {
-    let up = Action::Scroll(Scroll::Up);
-    let down = Action::Scroll(Scroll::Down);
+    if let Some(way) = scroll(code) {
+        return Some(Action::Scroll(way));
+    }
+    [KeyCode::Char('c'), KeyCode::Char('q'), KeyCode::Esc].contains(&code).then_some(Action::HideConfig)
+}
+
+fn scroll(code: KeyCode) -> Option<Scroll> {
     [
-        (KeyCode::Up, up),
-        (KeyCode::Char('k'), up),
-        (KeyCode::Down, down),
-        (KeyCode::Char('j'), down),
-        (KeyCode::Char('c'), Action::HideConfig),
-        (KeyCode::Char('q'), Action::HideConfig),
-        (KeyCode::Esc, Action::HideConfig),
+        (KeyCode::Up, Scroll::Up),
+        (KeyCode::Char('k'), Scroll::Up),
+        (KeyCode::Down, Scroll::Down),
+        (KeyCode::Char('j'), Scroll::Down),
     ]
     .into_iter()
-    .find_map(|(key, action)| (key == code).then_some(action))
+    .find_map(|(key, way)| (key == code).then_some(way))
 }
 
 fn writing(code: KeyCode) -> Option<Action> {
@@ -72,9 +74,9 @@ fn writing(code: KeyCode) -> Option<Action> {
         .find_map(|(key, action)| (key == code).then_some(action))
 }
 
-/// Columns the widest line of key hints takes: "r resume  a s d answer  c config  q quit". A layout keeps this much
-/// room on one row, since the hints never wrap.
-pub(crate) const HINTS_WIDTH: u16 = 40;
+/// Columns the widest line of key hints takes: "r resume  a s d answer  ↑ ↓ log  c config  q quit". A layout keeps
+/// this much room on one row, since the hints never wrap.
+pub(crate) const HINTS_WIDTH: u16 = 49;
 
 /// Returns the key hints for the bottom line: each key and what it does.
 pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
@@ -94,7 +96,7 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
             } else {
                 ("r", "resume")
             };
-            vec![pause, ("a s d", "answer"), ("c", "config"), ("q", "quit")]
+            vec![pause, ("a s d", "answer"), ("↑ ↓", "log"), ("c", "config"), ("q", "quit")]
         }
     }
 }
@@ -204,6 +206,36 @@ mod tests {
 
         // Assert
         assert_eq!(keys, (None, None));
+    }
+
+    #[test]
+    fn asked_to_quit_q_or_a_second_ctrl_c_quits_and_any_other_key_stays() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+
+        // Execute
+        let first = action(&model, ctrl_c);
+        model.prompt = Prompt::ConfirmStop;
+        let answers = [key(KeyCode::Char('q')), ctrl_c, key(KeyCode::Char('y'))].map(|pressed| action(&model, pressed));
+
+        // Assert
+        assert_eq!(first, Some(Action::AskStop));
+        assert_eq!(answers, [Some(Action::Stop), Some(Action::Stop), Some(Action::Cancel)]);
+    }
+
+    #[test]
+    fn the_arrows_scroll_the_log_on_the_main_screen() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+
+        // Execute
+        let keys = (action(&model, key(KeyCode::Up)), action(&model, key(KeyCode::Char('j'))));
+
+        // Assert
+        assert_eq!(keys, (Some(Action::Scroll(Scroll::Up)), Some(Action::Scroll(Scroll::Down))));
     }
 
     #[test]

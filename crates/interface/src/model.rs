@@ -219,6 +219,8 @@ pub(crate) struct Model {
     pub(crate) config: Vec<String>,
     /// The config line at the top of the config view.
     pub(crate) config_top: usize,
+    /// Log entries the maintainer has scrolled back past, newest first, or 0 to follow the log.
+    pub(crate) log_back: usize,
     /// The demiurge's terminal, named on the status line.
     pub(crate) demiurge: String,
     pub(crate) now: u64,
@@ -244,6 +246,7 @@ impl Model {
             screen: Screen::Main,
             config: Vec::new(),
             config_top: 0,
+            log_back: 0,
             demiurge: String::new(),
             now: 0,
             seen: BTreeSet::new(),
@@ -309,9 +312,14 @@ impl Model {
 
     fn push_log(&mut self, line: LogLine) {
         self.log.push_back(line);
+        // Hold a scrolled-back view on the same entries while new ones arrive.
+        if self.log_back > 0 {
+            self.log_back += 1;
+        }
         while self.log.len() > LOG_LINES {
             self.log.pop_front();
         }
+        self.log_back = self.log_back.min(self.log.len().saturating_sub(1));
     }
 
     /// Returns the item the maintainer has open: the oldest of the open kind.
@@ -343,7 +351,11 @@ impl Model {
                 None
             }
             Action::Scroll(way) => {
-                self.scroll(way);
+                if self.screen == Screen::Config {
+                    self.scroll_config(way);
+                } else {
+                    self.scroll_log(way);
+                }
                 None
             }
             Action::AskStop => {
@@ -390,7 +402,15 @@ impl Model {
         }
     }
 
-    fn scroll(&mut self, way: Scroll) {
+    fn scroll_log(&mut self, way: Scroll) {
+        let oldest = self.log.len().saturating_sub(1);
+        self.log_back = match way {
+            Scroll::Up => (self.log_back + 1).min(oldest),
+            Scroll::Down => self.log_back.saturating_sub(1),
+        };
+    }
+
+    fn scroll_config(&mut self, way: Scroll) {
         let last = self.config.len().saturating_sub(1);
         self.config_top = match way {
             Scroll::Up => self.config_top.saturating_sub(1),
@@ -480,6 +500,7 @@ mod tests {
     use super::{
         Action, Awaiting, Command, Model, Phase, Prompt, QueuedCount, Screen, Scroll, Snapshot, Update, Verdict,
     };
+    use crate::log::LogLine;
     use crate::queue::{Answerable, Item, Kind, Queue};
     use egregore_domain::daemon::WaitReason;
     use egregore_domain::daemon_log::{DaemonEvent, PassTally};
@@ -664,6 +685,25 @@ mod tests {
         assert_eq!(model.screen, Screen::Config);
         assert_eq!(model.config, ["[demiurge]", "show = \"daemon\""]);
         assert_eq!(model.config_top, 1);
+    }
+
+    #[test]
+    fn a_log_scrolled_back_stays_on_its_entries_while_new_ones_arrive() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        let line = |text: &str| LogLine::warning("note", text, "16:40");
+        for text in ["one", "two", "three"] {
+            model.update(Update::Log(line(text)));
+        }
+        model.apply(Action::Scroll(Scroll::Up));
+
+        // Execute
+        model.update(Update::Log(line("four")));
+
+        // Assert
+        let newest_shown = model.log.len() - model.log_back - 1;
+        assert_eq!(model.log[newest_shown].text, "two");
     }
 
     #[test]

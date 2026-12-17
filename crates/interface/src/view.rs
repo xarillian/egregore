@@ -7,7 +7,7 @@ use ratatui::text::Line;
 
 use crate::composition::{Composition, Shown};
 use crate::geometry::{Areas, Cell, Geometry};
-use crate::keys::{HINTS_WIDTH, PAUSED, hints};
+use crate::keys::{HINTS_WIDTH, hints};
 use crate::log::{LogLine, Tone};
 use crate::model::{Model, Phase, Prompt, Screen, StepState};
 use crate::palette::{
@@ -92,6 +92,17 @@ impl Layout {
         Self::stacked(&areas, cols, rows).unwrap_or_else(|| Self::compact(cols, rows))
     }
 
+    /// Returns the log's rectangle, grown up to the row after the queue's last row in a compact pane, where the queue
+    /// is given half the height but seldom fills it.
+    fn log_after(&self, queue_end: u16) -> Rect {
+        let log = self.log;
+        if self.fit != Fit::Compact || queue_end + 1 >= log.y {
+            return log;
+        }
+        let top = queue_end + 1;
+        Rect::new(log.x, top, log.width, log.bottom() - top)
+    }
+
     /// The layout for a pane too narrow for a log after the bar: the queue, the log, and the keys stacked above the
     /// bar, each as wide as its lowest row allows, so no text reaches the bar.
     fn stacked(areas: &Areas, cols: u16, rows: u16) -> Option<Self> {
@@ -145,13 +156,41 @@ pub(crate) fn draw(model: &Model, look: &Look, composition: &Composition, area: 
     }
     canvas.head(model);
     if model.phase == Phase::Running {
-        canvas.queue(layout.queue, model);
-        canvas.log(layout.log, model);
+        let queue_end = canvas.queue(layout.queue, model);
+        canvas.log(layout.log_after(queue_end), model);
     } else {
         canvas.steps(layout.log, model);
     }
     canvas.keys(layout.keys, model);
     if layout.fit == Fit::Composition { Shown::Yes } else { Shown::No }
+}
+
+/// One row of the log as drawn: an entry's first row, a wrapped row after it, or a blank row between entries.
+enum LogRow<'a> {
+    First(&'a LogLine),
+    Rest(&'a LogLine, String),
+    Gap,
+}
+
+/// The verb of the line that opens a pass, which the log sets apart from the pass before.
+const PASS_OPENS: &str = "pass";
+
+/// Returns the log's rows up to the newest entry not scrolled past, each entry's text wrapped to `text_width`.
+fn log_rows(model: &Model, text_width: usize) -> Vec<LogRow<'_>> {
+    let shown = model.log.len().saturating_sub(model.log_back);
+    let mut rows = Vec::new();
+    let mut wrapped_before = false;
+    for line in model.log.iter().take(shown) {
+        let wrapped = wrap(&line.text, text_width);
+        let wraps = wrapped.len() > 1;
+        if !rows.is_empty() && (wraps || wrapped_before || line.verb == PASS_OPENS) {
+            rows.push(LogRow::Gap);
+        }
+        rows.push(LogRow::First(line));
+        rows.extend(wrapped.into_iter().skip(1).map(|rest| LogRow::Rest(line, rest)));
+        wrapped_before = wraps;
+    }
+    rows
 }
 
 struct Canvas<'a> {
@@ -210,7 +249,7 @@ impl Canvas<'_> {
         let status = match (model.phase, model.polling) {
             (Phase::Initializing, _) => "[egregore: initializing]".to_owned(),
             (Phase::Starting, _) => "starting".to_owned(),
-            (Phase::Running, egregore_domain::ports::DaemonPollingState::Paused) => PAUSED.to_owned(),
+            (Phase::Running, egregore_domain::ports::DaemonPollingState::Paused) => "paused".to_owned(),
             (Phase::Running, egregore_domain::ports::DaemonPollingState::Polling) => model
                 .next_pass
                 .as_deref()
@@ -241,19 +280,28 @@ impl Canvas<'_> {
     }
 
     /// Draws the newest log lines that fit in `rect`, each wrapped at word breaks, its later rows indented.
+    /// Draws the log's newest entries up to `log_back` from the bottom of `rect`, with a blank row before each pass and
+    /// around each entry that wraps, and says how many newer entries a scrolled-back view leaves out.
     fn log(&mut self, rect: Rect, model: &Model) {
-        let text_width = usize::from(rect.width.saturating_sub(LOG_TEXT + 2)).max(8);
-        let mut rows: Vec<(&LogLine, Option<String>)> = Vec::new();
-        for line in &model.log {
-            let mut wrapped = wrap(&line.text, text_width).into_iter();
-            rows.push((line, None));
-            rows.extend(wrapped.by_ref().skip(1).map(|rest| (line, Some(rest))));
+        let mut rect = rect;
+        if model.log_back > 0 && rect.height > 0 {
+            rect.height -= 1;
+            let newer = format!("↓ {} newer", model.log_back);
+            self.put(
+                rect.x + LOG_TEXT + 2,
+                rect.bottom(),
+                &newer,
+                Self::quiet(),
+                rect.width.saturating_sub(LOG_TEXT + 2),
+            );
         }
+        let rows = log_rows(model, usize::from(rect.width.saturating_sub(LOG_TEXT + 2)).max(8));
         let first = rows.len().saturating_sub(usize::from(rect.height));
-        for (row, (line, rest)) in (rect.y..).zip(rows.into_iter().skip(first)) {
-            match rest {
-                None => self.log_line(rect, row, line),
-                Some(rest) => {
+        for (row, entry) in (rect.y..).zip(rows.into_iter().skip(first)) {
+            match entry {
+                LogRow::Gap => {}
+                LogRow::First(line) => self.log_line(rect, row, line),
+                LogRow::Rest(line, rest) => {
                     let style = self.text_style(line.tone);
                     self.put(rect.x + LOG_TEXT + 2, row, &rest, style, rect.width.saturating_sub(LOG_TEXT + 2));
                 }
@@ -310,14 +358,15 @@ impl Canvas<'_> {
         self.put(x, y, &format!(" {label} "), style, 40)
     }
 
-    fn queue(&mut self, rect: Rect, model: &Model) {
+    /// Draws the queue and the counts under it, and returns the row after them.
+    fn queue(&mut self, rect: Rect, model: &Model) -> u16 {
         let mut y = rect.y;
         if let Some(item) = model.open_item() {
             y = self.open_panel(rect, item, model);
         }
         let rest = Rect::new(rect.x, y, rect.width, rect.bottom().saturating_sub(y));
         y = if rect.width >= 100 || rect.height < 16 { self.columns(rest, model) } else { self.groups(rest, model) };
-        self.counts(Rect::new(rect.x, y + 1, rect.width, rect.bottom().saturating_sub(y + 1)), model);
+        self.counts(Rect::new(rect.x, y + 1, rect.width, rect.bottom().saturating_sub(y + 1)), model)
     }
 
     /// Lists each kind under its chip, one above the other, and returns the row after them.
@@ -377,10 +426,10 @@ impl Canvas<'_> {
         y
     }
 
-    fn counts(&mut self, rect: Rect, model: &Model) {
+    fn counts(&mut self, rect: Rect, model: &Model) -> u16 {
         let (x, y, width) = (rect.x, rect.y, rect.width);
         if rect.height == 0 {
-            return;
+            return y;
         }
         let mut at = x;
         let queued = model.queued.map_or_else(|| "–".to_owned(), |count| count.to_string());
@@ -407,7 +456,9 @@ impl Canvas<'_> {
                 format!("the demiurge is watching · {}", model.demiurge)
             };
             self.put(x, row, &watching, Self::quiet(), width);
+            row += 1;
         }
+        row
     }
 
     /// Draws the open item above the queue and returns the row after it.
@@ -516,13 +567,7 @@ impl Canvas<'_> {
                 return;
             }
             Prompt::ConfirmStop => {
-                self.put(
-                    rect.x,
-                    rect.y,
-                    "quit egregore? y stops the daemon, any other key keeps it running",
-                    red,
-                    rect.width,
-                );
+                self.put(rect.x, rect.y, "quit egregore? press q to quit", red, rect.width);
                 return;
             }
             Prompt::None => {}
@@ -896,6 +941,59 @@ mod tests {
         assert!(!shown.contains("[demiurge]"), "{shown}");
         assert!(shown.contains("show = \"daemon\"") && shown.contains("interface_mode = \"night\""), "{shown}");
         assert!(shown.contains("↑ ↓ scroll"), "{shown}");
+    }
+
+    fn row_of(shown: &str, needle: &str) -> Option<usize> {
+        shown.lines().position(|line| line.contains(needle))
+    }
+
+    #[test]
+    fn in_a_compact_pane_the_log_starts_right_under_the_counts() {
+        // Setup
+        let lines: Vec<String> = (0..40).map(|n| format!("entry-{n}.")).collect();
+        let model = approvals_only(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+
+        // Execute
+        let shown = text(&render_night(&model, 80, 24));
+
+        // Assert
+        let watching = row_of(&shown, "no demiurge found").expect("the demiurge line");
+        let first_entry = shown.lines().position(|line| line.contains("entry-")).expect("a log entry");
+        assert_eq!(first_entry, watching + 2, "{shown}");
+    }
+
+    #[test]
+    fn a_wrapped_entry_gets_a_blank_row_on_each_side() {
+        // Setup
+        let long = "the reconciler skipped acme/widgets because the forge answered 502 twice and then omega";
+        let model = approvals_only(&["alpha", long, "beta"]);
+
+        // Execute
+        let shown = text(&render_night(&model, 80, 24));
+
+        // Assert
+        let rows = ["alpha", "the reconciler", "omega", "beta"].map(|needle| row_of(&shown, needle));
+        let [Some(alpha), Some(first), Some(last), Some(beta)] = rows else {
+            panic!("missing a row: {rows:?}\n{shown}");
+        };
+        assert_eq!((first, beta), (alpha + 2, last + 2), "{shown}");
+    }
+
+    #[test]
+    fn a_scrolled_back_log_hides_the_newest_entries_and_counts_them() {
+        // Setup
+        let lines: Vec<String> = (0..40).map(|n| format!("entry-{n}.")).collect();
+        let mut model = approvals_only(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        for _ in 0..3 {
+            model.apply(crate::model::Action::Scroll(crate::model::Scroll::Up));
+        }
+
+        // Execute
+        let shown = text(&render_night(&model, 80, 24));
+
+        // Assert
+        assert!(shown.contains("entry-36.") && !shown.contains("entry-37."), "{shown}");
+        assert!(shown.contains("↓ 3 newer"), "{shown}");
     }
 
     #[test]
