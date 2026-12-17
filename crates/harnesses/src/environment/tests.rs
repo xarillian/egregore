@@ -572,6 +572,24 @@ fn a_role_definition_replaces_the_user_server_of_the_same_name() {
 }
 
 #[test]
+fn a_role_definition_stands_in_for_a_user_server_the_harness_lacks() {
+    // Setup
+    let fixture = Fixture::new();
+    let declared = RoleEnvironment {
+        user_mcp_servers: vec!["web".to_owned()],
+        mcp_servers: web_server("https://web"),
+        ..RoleEnvironment::default()
+    };
+    let environment = fixture.environment(Role::Spec, declared);
+
+    // Execute
+    let (servers, _) = mcp_servers_on_every_harness(&fixture, &environment);
+
+    // Assert
+    assert!(servers.iter().all(|servers| servers.get("web").is_some()), "{servers:?}");
+}
+
+#[test]
 fn claude_turns_off_account_connectors_whatever_the_role_settings_say() {
     // Setup
     let fixture = Fixture::new();

@@ -285,10 +285,13 @@ impl<'a> Contents<'a> {
         Ok(serde_json::json!({ "mcpServers": servers }))
     }
 
-    /// Returns each server `user_mcp_servers` names, copied unchanged from the `mcpServers` of `config`. The copy
-    /// keeps its name, since the harness finds the user's stored sign-in for a server by it.
+    /// Returns each server `user_mcp_servers` names and `mcp_servers` does not define, copied unchanged from the
+    /// `mcpServers` of `config`. The copy keeps its name, since the harness finds the user's stored sign-in for a server
+    /// by it.
     fn named_user_servers(&self, config: &Path) -> Result<Map<String, Value>> {
-        let names = &self.environment.declared.user_mcp_servers;
+        let declared = &self.environment.declared;
+        let names: Vec<&String> =
+            declared.user_mcp_servers.iter().filter(|name| !declared.mcp_servers.contains_key(*name)).collect();
         if names.is_empty() {
             return Ok(Map::new());
         }
@@ -308,7 +311,7 @@ impl<'a> Contents<'a> {
                     config.display()
                 )));
             };
-            named.insert(name.clone(), server.clone());
+            named.insert((*name).clone(), server.clone());
         }
         Ok(named)
     }
