@@ -691,3 +691,105 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert_eq!(flag_value(&pi_launch.flags, "--egregore-bin").map(Path::new), std::env::current_exe().ok().as_deref());
     assert!(pi_launch.flags.windows(2).any(|pair| pair[0] == "-e" && Path::new(&pair[1]) == extension));
 }
+
+/// Makes the fixture's repository a git repository holding `files`, so egregore can list its languages.
+fn git_repository(fixture: &Fixture, files: &[&str]) {
+    for file in files {
+        fixture.write(&format!("repo/{file}"), "");
+    }
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(fixture.repo())
+        .args(["init", "-q"])
+        .status()
+        .expect("git runs");
+    assert!(status.success());
+}
+
+#[test]
+fn claude_turns_on_the_plugin_of_each_language_the_repository_uses() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", "scripts/bench.py"]);
+
+    // Execute
+    let (_, dir) =
+        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({
+            "pyright-lsp@claude-plugins-official": true,
+            "rust-analyzer-lsp@claude-plugins-official": true,
+        })
+    );
+}
+
+#[test]
+fn claude_ignores_files_git_ignores_when_it_reads_the_languages() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", ".gitignore", "venv/lib/site.py"]);
+    fixture.write("repo/.gitignore", "venv/\n");
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Spec, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({ "rust-analyzer-lsp@claude-plugins-official": true })
+    );
+}
+
+#[test]
+fn claude_gives_the_demiurge_no_language_plugin() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs"]);
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Demiurge, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(json(&dir.join("settings.json")).get("enabledPlugins"), None);
+}
+
+#[test]
+fn claude_gives_no_language_plugin_for_a_root_outside_git() {
+    // Setup
+    let fixture = Fixture::new();
+    fixture.write("repo/src/lib.rs", "");
+
+    // Execute
+    let (_, dir) =
+        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(json(&dir.join("settings.json")).get("enabledPlugins"), None);
+}
+
+#[test]
+fn a_roles_own_setting_turns_one_language_plugin_off_and_keeps_the_rest() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", "cmd/main.go"]);
+    let settings = serde_json::json!({ "enabledPlugins": { "rust-analyzer-lsp@claude-plugins-official": false } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        ..RoleEnvironment::default()
+    };
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Implementation, declared), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({
+            "gopls-lsp@claude-plugins-official": true,
+            "rust-analyzer-lsp@claude-plugins-official": false,
+        })
+    );
+}
