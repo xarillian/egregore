@@ -34,10 +34,10 @@ impl Kind {
     }
 
     /// The word on the kind's chip in the log.
-    pub(crate) const fn verb(self) -> &'static str {
+    pub(crate) const fn singular(self) -> &'static str {
         match self {
-            Self::Decision => "decide",
-            Self::Approval => "approve",
+            Self::Decision => "decision",
+            Self::Approval => "approval",
             Self::SpecReview => "spec",
         }
     }

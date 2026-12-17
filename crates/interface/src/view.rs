@@ -293,7 +293,7 @@ impl Canvas<'_> {
                 Style::new().fg(BAUHAUS_RED.color()),
             ),
             Tone::Waiting(kind) => {
-                self.chip(rect.x + 6, row, kind, &format!("{} {}", kind.glyph(), kind.verb()));
+                self.chip(rect.x + 6, row, kind, &format!("{} {}", kind.glyph(), kind.singular()));
                 let ink = self.ink();
                 self.put(rect.x + LOG_TEXT, row, &first, ink, rect.width.saturating_sub(LOG_TEXT));
                 return;
@@ -806,6 +806,8 @@ mod tests {
         assert_eq!(buf[(x, y)].symbol(), " ");
         assert_eq!(buf[(x, y)].bg, BAUHAUS_BLACK.color());
         assert_eq!(buf[(x + 1, y)].bg, BAUHAUS_YELLOW.color());
+        let chip: String = (x + 1..x + 13).map(|at| buf[(at, y)].symbol()).collect();
+        assert_eq!(chip.trim(), "▲ approval");
     }
 
     #[test]
