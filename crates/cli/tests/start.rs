@@ -245,14 +245,19 @@ fn daemon_run_resumes_standby_daemon_and_daemon_pause_pauses_it() -> io::Result<
 }
 
 #[test]
-fn starting_again_leaves_the_running_demiurge_and_daemon_alone() -> io::Result<()> {
+fn starting_again_refuses_naming_the_running_daemon_and_starts_nothing() -> io::Result<()> {
+    // Setup
     let setup = Setup::new()?;
     setup.start()?;
 
+    // Execute
     let output = setup.start()?;
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(setup.hc_runs()?.len(), 2);
+    // Assert
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("egregore is already running"), "{stderr}");
+    assert_eq!(setup.hc_runs()?.len(), 2, "the first start's demiurge and daemon, and nothing more");
     Ok(())
 }
 

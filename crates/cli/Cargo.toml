@@ -11,6 +11,7 @@ egregore-domain = { workspace = true }
 egregore-engine = { workspace = true }
 egregore-forge = { workspace = true }
 egregore-harnesses = { workspace = true }
+egregore-interface = { workspace = true }
 egregore-ledger = { workspace = true }
 egregore-runtime = { workspace = true }
 serde = { workspace = true }

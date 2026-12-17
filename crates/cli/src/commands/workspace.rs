@@ -1,4 +1,4 @@
-//! Bare `egregore`: starts the demiurge, standby daemon (paused, no polling), and decision panes in Herdr.
+//! Bare `egregore`: starts the demiurge, and the paused daemon's interface in a pane to its right in Herdr.
 
 use std::env;
 use std::fs;
@@ -12,16 +12,17 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::roles::Role;
 use egregore_domain::daemon::world::PassOverlay;
-use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, DEMIURGE_TERMINAL_NAME, is_demiurge_terminal};
+use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, DEMIURGE_TERMINAL_NAME, ShownPane, is_demiurge_terminal};
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId, TerminalInfo};
+use egregore_domain::ports::{
+    DaemonPollingState, HarnessLauncher as _, LedgerStore as _, PaneManager as _, RepoId, TerminalInfo,
+};
 use egregore_engine::daemon::{DaemonDeps, ReadPolicy};
-use egregore_engine::decision_panes::restore_decision_panes;
 use egregore_engine::demiurge::{DemiurgeSite, ensure_demiurge_running};
 use egregore_engine::time::regina_hour;
 use egregore_runtime::daemon_log::DaemonLogWriter;
-use egregore_runtime::herdr::{ChildSpec, HerdrAdapter, MOD_NAME, app_home, install_mods};
+use egregore_runtime::herdr::{ChildPlace, ChildSpec, HerdrAdapter, app_home, install_mods};
 use egregore_runtime::strata::{StrataLauncher, StrataServer};
 use egregore_runtime::worktree::LocalWorktreeManager;
 
@@ -31,9 +32,11 @@ use crate::wiring::{
     build_herdr_launcher, decision_model, load_daemon_config, load_runnable_projects, now_epoch_secs, open_ledger,
 };
 
-/// Starts the demiurge, a standby (paused) daemon beneath it, and the decision panes, then shows the demiurge.
+/// Starts the demiurge, then the paused daemon beneath it, which shows its interface in a pane to the demiurge's right
+/// and answers decisions, approvals, and spec reviews there. Focuses the pane `[demiurge] show` names.
 ///
 /// Without `[demiurge]`, refuses to start and tells the maintainer how to configure it or run `egregore daemon run`.
+/// With a daemon already running, refuses too, and focuses that daemon's interface.
 pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
     if daemon_cfg.demiurge.is_none() {
@@ -51,7 +54,11 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     load_runnable_projects(&daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?;
     let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
     warn_on_failure("install the Egregore mods into Herdr", app_home().and_then(|home| install_mods(&home)))?;
-    let demiurge_was_live = launcher.list_terminals()?.iter().any(is_demiurge_terminal);
+    let terminals = launcher.list_terminals()?;
+    if let Some(daemon) = terminals.iter().find(|terminal| is_daemon_terminal(terminal)) {
+        return refuse_second(&launcher, &daemon.address);
+    }
+    let demiurge_was_live = terminals.iter().any(is_demiurge_terminal);
     ensure_demiurge(&daemon_cfg, &launcher, &cwd, ledger_path)?;
     ensure_standby_daemon(&launcher, &cwd, config_path, ledger_path)?;
     if let Err(err) = wait_for_daemon(&launcher) {
@@ -60,9 +67,32 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
         }
         return Err(err);
     }
-    warn_on_failure("reopen the decision panes", restore_panes(&launcher, ledger_path))?;
     warn_on_failure("read the daemon's startup warnings", show_daemon_warnings())?;
+    let shown = daemon_cfg.demiurge.as_ref().map(|demiurge| demiurge.show).unwrap_or_default();
+    warn_on_failure("focus the pane [demiurge] show names", show_pane(&launcher, shown))?;
     show_demiurge(&launcher)
+}
+
+/// Refuses a second `egregore` while a daemon runs, and takes the maintainer to that daemon's interface instead.
+fn refuse_second(launcher: &HerdrAdapter, daemon: &str) -> Result<ExitCode> {
+    warn_on_failure("focus the running daemon's interface", launcher.focus_terminal(daemon))?;
+    writeln!(
+        io::stderr().lock(),
+        "Error: egregore is already running. Its daemon's interface is terminal {daemon}. Stop it with q there first."
+    )?;
+    Ok(ExitCode::FAILURE)
+}
+
+/// Focuses the daemon's interface or the demiurge, whichever `shown` names.
+fn show_pane(launcher: &HerdrAdapter, shown: ShownPane) -> Result<()> {
+    let terminals = launcher.list_terminals()?;
+    let wanted = |terminal: &&TerminalInfo| match shown {
+        ShownPane::Daemon => is_daemon_terminal(terminal),
+        ShownPane::Demiurge => is_demiurge_terminal(terminal),
+    };
+    let terminal =
+        terminals.iter().find(wanted).ok_or_else(|| Error::Config("the terminal to focus is gone".to_owned()))?;
+    launcher.focus_terminal(&terminal.address)
 }
 
 /// Prints what the daemon could not set up, such as a notifier with no token, here rather than only in its tab.
@@ -74,25 +104,7 @@ fn show_daemon_warnings() -> Result<()> {
     Ok(())
 }
 
-/// Reopens whichever of the decisions, approvals, and spec review panes is missing beside the demiurge, so running
-/// `egregore` again on a running workspace brings back a pane the maintainer closed.
-fn restore_panes(launcher: &HerdrAdapter, ledger_path: Option<&Path>) -> Result<()> {
-    let terminals = launcher.list_terminals()?;
-    let demiurge = terminals
-        .iter()
-        .find(|terminal| is_demiurge_terminal(terminal))
-        .ok_or_else(|| Error::Config("no demiurge terminal is live".to_owned()))?;
-    let ledger = open_ledger(ledger_path)?;
-    let egregore = env::current_exe()?;
-    let opened = restore_decision_panes(launcher, &ledger, MOD_NAME, &demiurge.address, &egregore, now_epoch_secs())?;
-    if !opened.is_empty() {
-        let titles: Vec<&str> = opened.iter().map(|view| view.title()).collect();
-        writeln!(io::stdout().lock(), "Opened the {} pane(s) beside {DEMIURGE_TERMINAL_NAME}.", titles.join(", "))?;
-    }
-    Ok(())
-}
-
-/// Warns that `action` failed without stopping the workspace, as the panes only show what the ledger already holds.
+/// Warns that `action` failed without stopping the workspace, since the daemon runs whatever the window shows.
 fn warn_on_failure(action: &str, outcome: Result<()>) -> Result<()> {
     if let Err(err) = outcome {
         writeln!(io::stderr().lock(), "warning: could not {action}: {err}")?;
@@ -157,20 +169,42 @@ fn ensure_standby_daemon(
     config_path: Option<&Path>,
     ledger_path: Option<&Path>,
 ) -> Result<()> {
-    if launcher.list_terminals()?.iter().any(is_daemon_terminal) {
-        return Ok(());
-    }
     let ledger = open_ledger(ledger_path)?;
     ledger.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
-    let mut argv =
-        vec![env::current_exe()?.display().to_string(), "daemon".to_owned(), "run".to_owned(), "--paused".to_owned()];
+    let mut argv = vec![
+        env::current_exe()?.display().to_string(),
+        "daemon".to_owned(),
+        "run".to_owned(),
+        "--paused".to_owned(),
+        "--interface".to_owned(),
+    ];
     if let Some(config) = config_path {
         argv.extend(["--config".to_owned(), config.display().to_string()]);
     }
     if let Some(ledger) = ledger_path {
         argv.extend(["--ledger".to_owned(), ledger.display().to_string()]);
     }
-    launcher.start_child(&ChildSpec { name: DAEMON_TERMINAL_NAME, parent: DEMIURGE_TERMINAL_NAME, cwd, argv: &argv })
+    launcher.start_child(&ChildSpec {
+        name: DAEMON_TERMINAL_NAME,
+        parent: DEMIURGE_TERMINAL_NAME,
+        cwd,
+        argv: &argv,
+        place: ChildPlace::NoPane,
+    })?;
+    warn_on_failure("show the daemon's interface beside the demiurge", show_beside_demiurge(launcher))
+}
+
+/// Gives the daemon's terminal a pane to the right of the demiurge's, in the demiurge's tab.
+fn show_beside_demiurge(launcher: &HerdrAdapter) -> Result<()> {
+    let terminals = launcher.list_terminals()?;
+    let address = |is: fn(&TerminalInfo) -> bool, what: &str| {
+        terminals
+            .iter()
+            .find(|terminal| is(terminal))
+            .map(|terminal| terminal.address.clone())
+            .ok_or_else(|| Error::Config(format!("no {what} terminal is live")))
+    };
+    launcher.show_beside(&address(is_daemon_terminal, "daemon")?, &address(is_demiurge_terminal, "demiurge")?)
 }
 
 /// How long `egregore` waits for the daemon to be ready, which may include a person unlocking a password manager.
@@ -194,7 +228,7 @@ fn wait_for_daemon(launcher: &HerdrAdapter) -> Result<()> {
             writeln!(
                 io::stderr().lock(),
                 "Waiting for {DAEMON_TERMINAL_NAME} to read its secrets. If a password manager asks, answer it in the \
-                 {DAEMON_TERMINAL_NAME} tab."
+                 daemon's pane, right of the demiurge."
             )?;
             hinted = true;
         }
@@ -224,8 +258,8 @@ fn show_demiurge(launcher: &HerdrAdapter) -> Result<ExitCode> {
     if env::var_os("HC_TERMINAL_ID").is_some_and(|id| !id.is_empty()) {
         writeln!(
             io::stdout().lock(),
-            "Started {DEMIURGE_TERMINAL_NAME} with {DAEMON_TERMINAL_NAME} in standby (paused). Run `egregore daemon \
-             run` to start polling."
+            "Started {DEMIURGE_TERMINAL_NAME}, and {DAEMON_TERMINAL_NAME} paused in the pane to its right. Press r there \
+             to start polling."
         )?;
         return Ok(ExitCode::SUCCESS);
     }
