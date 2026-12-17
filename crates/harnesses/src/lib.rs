@@ -7,7 +7,7 @@ pub mod environment;
 pub mod hooks;
 pub mod identity;
 pub mod launch;
-mod tool_wrappers;
+pub mod tool_wrappers;
 pub mod usage_limit;
 
 use std::path::PathBuf;
