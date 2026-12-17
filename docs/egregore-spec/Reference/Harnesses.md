@@ -25,6 +25,16 @@ Which harness, model, and effort an agent runs on comes from its role's pool, no
 
 A harness can also act as a decision model: `[classifier] backend = "harness"` runs a command several times and votes. See [[Project manifest]].
 
+## Compaction
+
+Every agent session that Egregore launches (spec, implementation, and demiurge) compacts at 400,000 tokens. The maintainer set this limit on 2026-12-17. When a model's context window is smaller than 400,000 tokens, the session compacts at that model's own limit instead.
+
+Each harness receives the 400,000-token limit through its own mechanism:
+
+- `claude`: `--autocompact 400000` on every launch. Claude Code clamps values above the model's context window to that window.
+- `antigravity`: `AGY_CLI_AUTO_COMPACT_OVERRIDE=400000` in the `env` prefix beside `ANTIGRAVITY_CONFIG_REL_DIR`. Antigravity clamps values above the active model's context window to that window.
+- `pi`: `COMPACT_AT_TOKENS = 400_000` in `egregore-hooks.ts`. After each completed `turn_end`, the extension reads `ctx.getContextUsage()`. When `tokens` reaches 400,000, the extension calls `ctx.compact()`, skips the `stop` hook while compaction aborts the turn, and sends a continuation message once compaction finishes. Models with a smaller context window trigger pi's built-in compaction at `contextWindow - reserveTokens` before the extension threshold is reached.
+
 ## Documentation
 
 Each program documents itself. Egregore only starts it and sends it messages through `hc send`.

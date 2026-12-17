@@ -8,7 +8,7 @@ use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
 
 use crate::environment::{self, Harness, LaunchEnvironment, Machine};
 use crate::identity::{AgentIdentityConfig, wrap_with_identity};
-use crate::shell_quote;
+use crate::{COMPACT_AT_TOKENS, shell_quote};
 
 /// Pi extension that sets the terminal title to the `--egregore-heading` flag, since pi has no option for it.
 const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
@@ -81,7 +81,12 @@ fn start(launch: &LaunchEnvironment, program: &str) -> Vec<String> {
 fn claude_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     let mode = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("auto");
     let mut cmd = start(launch, "claude");
-    cmd.extend(["--permission-mode".to_owned(), mode.to_owned()]);
+    cmd.extend([
+        "--permission-mode".to_owned(),
+        mode.to_owned(),
+        "--autocompact".to_owned(),
+        COMPACT_AT_TOKENS.to_string(),
+    ]);
     if !spec.model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), spec.model.clone()]);
     }
@@ -134,7 +139,12 @@ fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path, laun
 
 fn claude_command(spec: &AgentLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     let mut cmd = start(launch, "claude");
-    cmd.extend(["--permission-mode".to_owned(), "auto".to_owned()]);
+    cmd.extend([
+        "--permission-mode".to_owned(),
+        "auto".to_owned(),
+        "--autocompact".to_owned(),
+        COMPACT_AT_TOKENS.to_string(),
+    ]);
     if !spec.model.trim().is_empty() {
         cmd.extend(["--model".to_owned(), spec.model.clone()]);
     }
@@ -260,14 +270,22 @@ mod tests {
 
     #[test]
     fn claude_passes_model_and_effort_and_names_its_session_before_the_prompt() {
-        let cmd = claude_command(&spec("claude", "opus"), &bare());
+        // Setup
+        let agent = spec("claude", "opus");
+        let launch = bare();
 
+        // Execute
+        let cmd = claude_command(&agent, &launch);
+
+        // Assert
         assert_eq!(
             cmd,
             [
                 "claude",
                 "--permission-mode",
                 "auto",
+                "--autocompact",
+                "400000",
                 "--model",
                 "opus",
                 "--effort",
@@ -281,13 +299,28 @@ mod tests {
 
     #[test]
     fn claude_leaves_a_blank_effort_to_its_own_default() {
+        // Setup
         let blank = AgentLaunchSpec { effort: " ".to_owned(), ..spec("claude", "opus") };
+        let launch = bare();
 
-        let cmd = claude_command(&blank, &bare());
+        // Execute
+        let cmd = claude_command(&blank, &launch);
 
+        // Assert
         assert_eq!(
             cmd,
-            ["claude", "--permission-mode", "auto", "--model", "opus", "--name", "(#86) Title", "Implement #86"]
+            [
+                "claude",
+                "--permission-mode",
+                "auto",
+                "--autocompact",
+                "400000",
+                "--model",
+                "opus",
+                "--name",
+                "(#86) Title",
+                "Implement #86"
+            ]
         );
     }
 
@@ -368,26 +401,70 @@ mod tests {
 
     #[test]
     fn claude_takes_its_environment_flags_right_after_the_program() {
+        // Setup
         let launch =
             LaunchEnvironment { prefix: Vec::new(), flags: vec!["--plugin-dir".to_owned(), "/env/plugin".to_owned()] };
 
+        // Execute
         let cmd = claude_command(&spec("claude", "opus"), &launch);
 
-        assert_eq!(cmd[..5], ["claude", "--plugin-dir", "/env/plugin", "--permission-mode", "auto"]);
+        // Assert
+        assert_eq!(
+            cmd[..7],
+            ["claude", "--plugin-dir", "/env/plugin", "--permission-mode", "auto", "--autocompact", "400000"]
+        );
     }
 
     #[test]
     fn antigravity_starts_behind_its_environment_prefix() {
+        // Setup
         let launch = LaunchEnvironment {
-            prefix: vec!["env".to_owned(), "ANTIGRAVITY_CONFIG_REL_DIR=/env".to_owned()],
+            prefix: vec![
+                "env".to_owned(),
+                "ANTIGRAVITY_CONFIG_REL_DIR=/env".to_owned(),
+                "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000".to_owned(),
+            ],
             flags: Vec::new(),
         };
 
+        // Execute
         let agent = antigravity_command(&spec("antigravity", "gemini"), &launch);
         let demiurge = antigravity_demiurge_command(&demiurge_spec("antigravity", "gemini", None, ""), &launch);
 
-        assert_eq!(agent[..4], ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "agy", "--mode"]);
-        assert_eq!(demiurge[..3], ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "agy"]);
+        // Assert
+        assert_eq!(
+            agent[..5],
+            ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000", "agy", "--mode"]
+        );
+        assert_eq!(
+            demiurge[..4],
+            ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000", "agy"]
+        );
+    }
+
+    #[test]
+    fn antigravity_agent_and_demiurge_carry_the_compaction_override_before_agy() {
+        // Setup
+        let root = std::env::temp_dir().join(format!("egregore-agy-compact-{}", std::process::id()));
+        drop(fs::remove_dir_all(&root));
+        let machine = Machine::new(&root.join("home"), &root.join("state"));
+
+        // Execute
+        let agent = agent_command(&spec("antigravity", "gemini"), &machine).expect("agent cmd");
+        let demiurge =
+            super::demiurge_command(&demiurge_spec("antigravity", "gemini", None, ""), &machine).expect("demiurge cmd");
+
+        // Assert
+        assert_eq!(agent[0], "env");
+        assert!(agent[1].starts_with("ANTIGRAVITY_CONFIG_REL_DIR="), "{agent:?}");
+        assert_eq!(agent[2], "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000");
+        assert_eq!(agent[3], "agy");
+        assert_eq!(demiurge[0], "env");
+        assert!(demiurge[1].starts_with("ANTIGRAVITY_CONFIG_REL_DIR="), "{demiurge:?}");
+        assert_eq!(demiurge[2], "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000");
+        assert_eq!(demiurge[3], "agy");
+
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -416,10 +493,11 @@ mod tests {
     #[test]
     fn claude_demiurge_gets_its_prompt_as_system_context_with_no_first_message() {
         // Setup
-        let spec = demiurge_spec("claude", "fable", None, "high");
+        let demiurge = demiurge_spec("claude", "fable", None, "high");
+        let launch = bare();
 
         // Execute
-        let claude = claude_demiurge_command(&spec, &bare());
+        let claude = claude_demiurge_command(&demiurge, &launch);
 
         // Assert
         assert_eq!(
@@ -428,6 +506,8 @@ mod tests {
                 "claude",
                 "--permission-mode",
                 "auto",
+                "--autocompact",
+                "400000",
                 "--model",
                 "fable",
                 "--effort",

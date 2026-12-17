@@ -477,6 +477,7 @@ mod tests {
         HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: String::new(),
+            run_id: None,
             failed_at_epoch_secs: 100,
             has_newer_run: false,
         })

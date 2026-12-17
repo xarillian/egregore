@@ -1,14 +1,16 @@
 //! Builds the directory each launched agent reads its skills, commands, context, and MCP servers from.
 //!
-//! Each harness starts with its own discovery turned off and pointed at that directory, so an agent receives the
-//! baseline plus what its role's `[agents.<role>]` tables name, and nothing else the machine has installed. MCP servers
-//! are the exception: the machine's own pass through, less the ones the role excludes.
+//! Each harness starts with its own discovery turned off and pointed at that directory, so an agent receives its
+//! role's baseline plus what its role's `[agents.<role>]` tables name, and nothing else the machine has installed. MCP
+//! servers are the exception: the machine's own pass through, less the ones the role excludes. Where the harness allows
+//! it, a role also loses the built-in tools its prompts rule out.
 
 mod antigravity;
 mod baseline;
 mod claude;
 mod egregore_hooks;
 mod pi;
+mod tools;
 
 use std::env;
 use std::fs;
@@ -24,7 +26,7 @@ use egregore_domain::environment::{
 use egregore_domain::error::{Error, Result};
 
 use crate::xdg_path;
-use baseline::BASELINE_SKILLS;
+use baseline::baseline_skills;
 use egregore_hooks::EgregoreHooks;
 
 /// The words a harness launch gains from its environment.
@@ -306,11 +308,11 @@ impl<'a> Contents<'a> {
         self.environment.declared.exclude_mcp_servers.iter().any(|excluded| excluded == name)
     }
 
-    /// Copies the baseline skills and then the manifest's into `target`, returning each skill's name.
+    /// Copies the role's baseline skills and then the manifest's into `target`, returning each skill's name.
     fn write_skills(&self, target: &Path) -> Result<Vec<String>> {
         fs::create_dir_all(target)?;
         let mut names = Vec::new();
-        for skill in BASELINE_SKILLS {
+        for skill in baseline_skills(self.environment.role) {
             for file in skill.files {
                 let path = target.join(skill.name).join(file.path);
                 write_file(&path, file.content)?;
