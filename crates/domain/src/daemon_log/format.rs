@@ -267,6 +267,11 @@ impl DaemonEvent<'_> {
                 issue_ref(repo, issue_id),
                 bypass.describe()
             ),
+            Self::StartupStep { step, outcome } => format!("Startup {step}: {outcome}."),
+            Self::StartupWarning { warning } => format!("Startup warning: {warning}"),
+            Self::AwaitingMaintainer { ask, repo, issue, title } => {
+                format!("A {} on {repo} {issue} waits on the maintainer: {title}", ask.noun())
+            }
             Self::DecisionAnsweredFromChannel { id, repo, issue_id, channel } => {
                 format!("Answered decision #{id} on {} via {channel}.", issue_ref(repo, issue_id))
             }

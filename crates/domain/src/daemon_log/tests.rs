@@ -1,7 +1,7 @@
 use crate::fingerprint::Fingerprint;
 use std::path::Path;
 
-use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, PassTally, QueueStep};
+use super::{AgentTerminal, CleanupReason, ClosedTerminal, DaemonEvent, MaintainerAsk, PassTally, QueueStep};
 use crate::config::{MergeMethod, TriageOnFail};
 use crate::daemon::WaitReason;
 use crate::daemon::comment_handover::{BranchWork, CommentBatch, SkipReason};
@@ -1090,4 +1090,30 @@ fn strata_server_lines_name_the_model_and_why() {
     );
     assert_eq!(left, "Left the Strata server for llama.cpp/qwen running, because terminal t-pi runs on its model.");
     assert_eq!(failed, "Could not stop the Strata server for llama.cpp/qwen: stop exited with 1");
+}
+
+#[test]
+fn interface_lines_name_the_startup_step_the_warning_and_what_waits() {
+    // Setup
+    let step = DaemonEvent::StartupStep { step: "ledger", outcome: "/l.db" };
+    let warning = DaemonEvent::StartupWarning { warning: "no Discord token" };
+    let waiting = DaemonEvent::AwaitingMaintainer {
+        ask: MaintainerAsk::SpecReview,
+        repo: "acme/app",
+        issue: "#512",
+        title: "spec for #512",
+    };
+
+    // Execute
+    let lines = [describe(&step), describe(&warning), describe(&waiting)];
+
+    // Assert
+    assert_eq!(
+        lines,
+        [
+            "Startup ledger: /l.db.",
+            "Startup warning: no Discord token",
+            "A spec review on acme/app #512 waits on the maintainer: spec for #512",
+        ]
+    );
 }
