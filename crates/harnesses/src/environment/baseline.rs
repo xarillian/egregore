@@ -86,9 +86,7 @@ mod tests {
             Role::Spec,
             &[
                 "crates/engine/src/prompts/daemon_spec_prompt.md",
-                "crates/engine/src/prompts/spec_landing_issue.md",
-                "crates/engine/src/prompts/spec_landing_file.md",
-                "crates/engine/src/prompts/spec_landing_both.md",
+                "crates/engine/src/prompts/spec_landing.md",
                 "crates/engine/src/prompts/reporting_section.md",
                 "crates/engine/src/prompts/demiurge_report_instruction.md",
                 "crates/engine/src/prompts/decision_answer_message.md",
