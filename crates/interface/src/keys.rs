@@ -1,0 +1,170 @@
+//! Reads the maintainer's keys as actions, which depend on what the interface shows.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::model::{Action, Model, Phase, Prompt, Screen};
+use crate::queue::Kind;
+
+/// Returns the action `key` stands for in `model`'s current state, if any.
+pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return Some(Action::AskStop);
+    }
+    match &model.prompt {
+        Prompt::Writing(_) => return writing(key.code),
+        Prompt::ConfirmStop => return Some(if key.code == KeyCode::Char('y') { Action::Stop } else { Action::Cancel }),
+        Prompt::None => {}
+    }
+    if model.phase != Phase::Running {
+        return (key.code == KeyCode::Char('q')).then_some(Action::AskStop);
+    }
+    if model.screen == Screen::FullLog {
+        return matches!(key.code, KeyCode::Char('l' | 'q') | KeyCode::Esc).then_some(Action::ToggleLog);
+    }
+    match (model.open, key.code) {
+        (_, KeyCode::Char('g')) => Some(Action::FocusDemiurge),
+        (Some(_), KeyCode::Esc) => Some(Action::Back),
+        (Some(Kind::Decision), KeyCode::Char('t')) => Some(Action::Write),
+        (Some(Kind::Decision), KeyCode::Char(digit @ '1'..='9')) => {
+            digit.to_digit(10).and_then(|n| usize::try_from(n).ok()).map(Action::Choose)
+        }
+        (Some(Kind::Approval | Kind::SpecReview), KeyCode::Char('y')) => Some(Action::Approve),
+        (Some(Kind::Approval), KeyCode::Char('n')) => Some(Action::Refuse),
+        (Some(Kind::SpecReview), KeyCode::Char('e')) => Some(Action::Revise),
+        (None, KeyCode::Char('p')) => Some(Action::Pause),
+        (None, KeyCode::Char('r')) => Some(Action::Resume),
+        (None, KeyCode::Char('d')) => Some(Action::Open(Kind::Decision)),
+        (None, KeyCode::Char('a')) => Some(Action::Open(Kind::Approval)),
+        (None, KeyCode::Char('s')) => Some(Action::Open(Kind::SpecReview)),
+        (None, KeyCode::Char('l')) => Some(Action::ToggleLog),
+        (None, KeyCode::Char('q')) => Some(Action::AskStop),
+        _ => None,
+    }
+}
+
+fn writing(code: KeyCode) -> Option<Action> {
+    if let KeyCode::Char(character) = code {
+        return Some(Action::Type(character));
+    }
+    [(KeyCode::Backspace, Action::Erase), (KeyCode::Enter, Action::Submit), (KeyCode::Esc, Action::Cancel)]
+        .into_iter()
+        .find_map(|(key, action)| (key == code).then_some(action))
+}
+
+/// Columns the widest line of key hints takes: "r resume  g demiurge  d a s answer  l log  q stop". A layout keeps
+/// this much room on one row, since the hints never wrap.
+pub(crate) const HINTS_WIDTH: u16 = 49;
+
+/// Returns the key hints for the bottom line: each key and what it does.
+pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
+    if model.phase != Phase::Running {
+        return vec![("q", "stop")];
+    }
+    if model.screen == Screen::FullLog {
+        return vec![("l", "back")];
+    }
+    match model.open {
+        Some(Kind::Decision) => vec![("1-9", "answer"), ("t", "write"), ("esc", "back")],
+        Some(Kind::Approval) => vec![("y", "approve"), ("n", "refuse"), ("esc", "back")],
+        Some(Kind::SpecReview) => vec![("y", "approve"), ("e", "revise"), ("esc", "back")],
+        None => {
+            let pause = if model.polling == egregore_domain::ports::DaemonPollingState::Polling {
+                ("p", "pause")
+            } else {
+                ("r", "resume")
+            };
+            vec![pause, ("g", "demiurge"), ("d a s", "answer"), ("l", "log"), ("q", "stop")]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use egregore_domain::ports::DaemonPollingState;
+
+    use super::{HINTS_WIDTH, action, hints};
+    use crate::model::{Action, Model, Phase, Prompt, Screen};
+    use crate::queue::Kind;
+
+    fn hints_width(model: &Model) -> usize {
+        let pairs = hints(model);
+        let spaces = 3 * pairs.len() - 2;
+        pairs.iter().map(|(key, what)| key.chars().count() + what.chars().count()).sum::<usize>() + spaces
+    }
+
+    #[test]
+    fn the_paused_hints_are_the_widest_and_fill_the_room_kept_for_them() {
+        // Setup
+        let mut states = Vec::new();
+        for polling in [DaemonPollingState::Paused, DaemonPollingState::Polling] {
+            for open in [None, Some(Kind::Decision), Some(Kind::Approval), Some(Kind::SpecReview)] {
+                let mut model = Model::new();
+                model.phase = Phase::Running;
+                model.polling = polling;
+                model.open = open;
+                states.push(model);
+            }
+        }
+        let mut full_log = Model::new();
+        full_log.phase = Phase::Running;
+        full_log.screen = Screen::FullLog;
+        states.push(full_log);
+        states.push(Model::new());
+
+        // Execute
+        let widths: Vec<usize> = states.iter().map(hints_width).collect();
+
+        // Assert
+        assert_eq!(widths.iter().max(), Some(&usize::from(HINTS_WIDTH)));
+        assert_eq!(widths[0], usize::from(HINTS_WIDTH));
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_same_key_means_different_things_with_and_without_an_open_approval() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+
+        // Execute
+        let closed = action(&model, key(KeyCode::Char('a')));
+        model.open = Some(Kind::Approval);
+        let open = (action(&model, key(KeyCode::Char('y'))), action(&model, key(KeyCode::Char('n'))));
+
+        // Assert
+        assert_eq!(closed, Some(Action::Open(Kind::Approval)));
+        assert_eq!(open, (Some(Action::Approve), Some(Action::Refuse)));
+    }
+
+    #[test]
+    fn while_writing_every_letter_is_text_even_the_ones_that_are_keys() {
+        // Setup
+        let mut model = Model::new();
+        model.phase = Phase::Running;
+        model.open = Some(Kind::Decision);
+        model.prompt = Prompt::Writing(String::new());
+
+        // Execute
+        let typed = action(&model, key(KeyCode::Char('q')));
+
+        // Assert
+        assert_eq!(typed, Some(Action::Type('q')));
+    }
+
+    #[test]
+    fn during_startup_only_stopping_is_available() {
+        // Setup
+        let model = Model::new();
+
+        // Execute
+        let keys = (action(&model, key(KeyCode::Char('p'))), action(&model, key(KeyCode::Char('q'))));
+
+        // Assert
+        assert_eq!(keys, (None, Some(Action::AskStop)));
+    }
+}
