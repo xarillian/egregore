@@ -987,6 +987,74 @@ mod tests {
     }
 
     #[test]
+    fn the_spec_prompt_asks_for_a_described_file_tree_as_a_starting_point() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = kickoff(&issue, "Add a flag.").spec_prompt();
+
+        // Assert
+        assert!(
+            prompt.contains(
+                "A file tree holding the files the change touches and any related files you judge important to it."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "Give each file a line that says why it is there and names the functions, types, or tests involved."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "The tree is a starting point, and the implementing agent reads beyond it when the work needs it."
+            ),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("the modules to change"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_treats_the_spec_file_tree_as_a_starting_point() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        // Assert
+        assert!(
+            prompt.contains("Treat its file tree as a starting point, and read beyond it when the work needs it."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("The issue's acceptance criteria remain the source of truth for done."), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_loads_commit_and_pr_skills_when_needed() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        // Assert
+        let flow = prompt.find("Load and follow `implementation-flow` at the start.").expect("flow at start");
+        let commit = prompt.find("Load `commit-standards` before your first commit").expect("commit skill");
+        let pr = prompt.find("load `pr-authoring` before you open the pull request.").expect("pr skill");
+        assert!(flow < commit && commit < pr, "skills load in workflow order: {prompt}");
+        assert!(
+            !prompt.contains("Load and follow `implementation-flow`, `commit-standards`, and `pr-authoring`."),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
     fn kickoff_prompt_reserves_egregore_ask_for_functional_questions() {
         let issue = issue();
 
