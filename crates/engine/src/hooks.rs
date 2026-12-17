@@ -12,7 +12,7 @@ use egregore_domain::hooks::{HookVerdict, validate_commit_message, validate_pr_b
 
 use crate::lint::{LintDeps, advise_on_lints};
 
-const MAX_OUTPUT_CHARS: usize = 4000;
+const OUTPUT_EDGE_CHARS: usize = 2000;
 
 /// Configures `core.hooksPath` to `.githooks` when `.githooks/` exists in `repo_path`.
 ///
@@ -140,9 +140,9 @@ pub fn run_stop(repo_path: &Path) -> Result<HookVerdict> {
         let combined =
             format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         let trimmed = combined.trim();
-        let tail = tail_chars(trimmed, MAX_OUTPUT_CHARS);
+        let shown = head_and_tail_chars(trimmed, OUTPUT_EDGE_CHARS);
         return Ok(HookVerdict::Refuse(format!(
-            "Checks failed in {}. Fix the failures below before finishing:\n\n{tail}",
+            "Checks failed in {}. Fix the failures below before finishing:\n\n{shown}",
             repo_path.display()
         )));
     }
@@ -215,13 +215,19 @@ fn worktree_tree_hash(repo_path: &Path, git_dir: &Path) -> Result<String> {
     Ok(write_res?.trim().to_owned())
 }
 
-fn tail_chars(text: &str, max_chars: usize) -> String {
+/// Returns `text` unchanged when it holds at most `2 * edge_chars` chars. Otherwise returns the first and last
+/// `edge_chars` chars with one marker line between them that gives the number of chars left out. Counts are in Unicode
+/// scalar values, so no cut splits a character.
+fn head_and_tail_chars(text: &str, edge_chars: usize) -> String {
     let count = text.chars().count();
-    if count <= max_chars {
+    let kept = edge_chars.saturating_mul(2);
+    if count <= kept {
         return text.to_owned();
     }
-    let tail: String = text.chars().skip(count - max_chars).collect();
-    format!("...\n{tail}")
+    let omitted = count - kept;
+    let head: String = text.chars().take(edge_chars).collect();
+    let tail: String = text.chars().skip(count - edge_chars).collect();
+    format!("{head}\n[... {omitted} characters omitted ...]\n{tail}")
 }
 
 fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result<String> {
@@ -236,4 +242,66 @@ fn run_git(repo_path: &Path, args: &[&str], index_file: Option<&Path>) -> Result
         return Err(Error::Git(format!("git {} failed: {}", args.join(" "), stderr.trim())));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OUTPUT_EDGE_CHARS, head_and_tail_chars};
+
+    fn lines(text: &str) -> Vec<&str> {
+        text.split('\n').collect()
+    }
+
+    #[test]
+    fn keeps_output_that_fits_the_limit() {
+        // Setup
+        let at_limit = "abcdef";
+        let short = "ab";
+
+        // Execute
+        let at_limit_shown = head_and_tail_chars(at_limit, 3);
+        let short_shown = head_and_tail_chars(short, 3);
+
+        // Assert
+        assert_eq!(at_limit_shown, at_limit);
+        assert_eq!(short_shown, short);
+    }
+
+    #[test]
+    fn keeps_head_and_tail_of_long_output() {
+        // Setup
+        let head = "a".repeat(OUTPUT_EDGE_CHARS);
+        let tail = "z".repeat(OUTPUT_EDGE_CHARS);
+        let text = format!("{head}{}{tail}", "m".repeat(500));
+
+        // Execute
+        let shown = head_and_tail_chars(&text, OUTPUT_EDGE_CHARS);
+
+        // Assert
+        assert_eq!(lines(&shown), vec![head.as_str(), "[... 500 characters omitted ...]", tail.as_str()]);
+    }
+
+    #[test]
+    fn reports_one_omitted_character() {
+        // Setup
+        let text = "abcXdef";
+
+        // Execute
+        let shown = head_and_tail_chars(text, 3);
+
+        // Assert
+        assert_eq!(shown, "abc\n[... 1 characters omitted ...]\ndef");
+    }
+
+    #[test]
+    fn cuts_multibyte_output_at_char_boundaries() {
+        // Setup
+        let text = "ab\u{e9}\u{65e5}\u{1f600}\u{65e5}\u{1f600}xy";
+
+        // Execute
+        let shown = head_and_tail_chars(text, 3);
+
+        // Assert
+        assert_eq!(shown, "ab\u{e9}\n[... 3 characters omitted ...]\n\u{1f600}xy");
+    }
 }
