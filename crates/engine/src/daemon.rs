@@ -537,8 +537,9 @@ where
 
 /// Runs continuous best-effort daemon passes until `options.keep_running` returns `false`.
 ///
-/// Survives pass, sleep inhibitor, digest, daemon log, and inter-pass wait errors by logging each failure (falling back
-/// to `options.stderr` when the log fails) and sleeping until the next interval.
+/// Survives pass, sleep inhibitor, digest, and daemon log errors by logging each failure (falling back to
+/// `options.stderr` when the log fails) and sleeping until the next interval. A failed step of the inter-pass wait is
+/// logged the same way, and the wait goes on with its next step.
 pub fn run_loop<N, S, D, C, W>(
     config: &DaemonConfig,
     projects: &[ProjectHandle<'_>],
@@ -663,8 +664,7 @@ pub fn run_loop_with_context<N, S, D, C, W>(
             break;
         }
 
-        let mut slept = Duration::ZERO;
-        let wait = wait_for_next_pass(
+        wait_for_next_pass(
             config,
             deps.launcher,
             deps.ledger,
@@ -674,19 +674,10 @@ pub fn run_loop_with_context<N, S, D, C, W>(
                 interval: options.interval,
                 poll_step: options.poll_step,
                 now_epoch_secs: &mut options.now_epoch_secs,
-                sleep_fn: |duration| {
-                    slept = slept.saturating_add(duration);
-                    (options.sleep_fn)(duration);
-                },
+                sleep_fn: &mut options.sleep_fn,
+                on_step_failure: |call, err: &Error| log_loop_failure(deps.log, &mut options.stderr, call, err),
             },
         );
-        if let Err(err) = wait {
-            log_loop_failure(deps.log, &mut options.stderr, "wait for next pass", &err);
-            let remaining = options.interval.saturating_sub(slept);
-            if !remaining.is_zero() {
-                (options.sleep_fn)(remaining);
-            }
-        }
     }
 }
 
@@ -776,16 +767,18 @@ pub enum WakeReason {
     CooldownExpired,
 }
 
-/// Timing and clock/sleep hooks for [`wait_for_next_pass`].
-pub struct WaitOptions<N, S> {
+/// Timing, clock, sleep, and failure hooks for [`wait_for_next_pass`].
+pub struct WaitOptions<N, S, F> {
     pub initial_active_runs: usize,
     pub interval: Duration,
     pub poll_step: Duration,
     pub now_epoch_secs: N,
     pub sleep_fn: S,
+    /// Receives the name of a failed wait step and its error.
+    pub on_step_failure: F,
 }
 
-impl<N, S> fmt::Debug for WaitOptions<N, S> {
+impl<N, S, F> fmt::Debug for WaitOptions<N, S, F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WaitOptions")
             .field("initial_active_runs", &self.initial_active_runs)
@@ -795,61 +788,110 @@ impl<N, S> fmt::Debug for WaitOptions<N, S> {
     }
 }
 
+/// Name of the wait step that reads a harness cooldown from the ledger.
+const READ_COOLDOWN_STEP: &str = "wait for next pass: read harness cooldown";
+/// Name of the wait step that lists live terminals.
+const LIST_TERMINALS_STEP: &str = "wait for next pass: list terminals";
+/// Name of the wait step that holds or releases the sleep inhibitor.
+const HOLD_INHIBITOR_STEP: &str = "wait for next pass: hold sleep inhibitor";
+
 /// Waits up to `options.interval`, waking early when a running slot frees up or a harness cooldown expires.
 ///
-/// # Errors
-///
-/// Returns an error if querying terminals, ledger cooldowns, or OS sleep inhibition fails.
-pub fn wait_for_next_pass<N, S>(
+/// A failed step is reported through `options.on_step_failure` with the step's name, and the wait goes on with its
+/// next step. A harness whose cooldown cannot be read before the wait is not tracked. One that cannot be read during
+/// the wait counts as still cooling down for that poll. A poll whose terminal listing fails leaves the tracked run
+/// count and the sleep inhibitor as they were.
+pub fn wait_for_next_pass<N, S, F>(
     config: &DaemonConfig,
     launcher: &dyn HarnessLauncher,
     ledger: &dyn LedgerStore,
     inhibitor: &mut dyn SleepInhibitor,
-    mut options: WaitOptions<N, S>,
-) -> Result<WakeReason>
+    mut options: WaitOptions<N, S, F>,
+) -> WakeReason
 where
     N: FnMut() -> u64,
     S: FnMut(Duration),
+    F: FnMut(&'static str, &Error),
 {
     let initial_now = (options.now_epoch_secs)();
-    let mut active_cooldowns = BTreeSet::new();
-    for pool in &config.harnesses {
-        if ledger.is_harness_in_cooldown(&pool.name, initial_now)? {
-            active_cooldowns.insert(pool.name.clone());
-        }
-    }
+    let active_cooldowns = read_initial_cooldowns(config, ledger, initial_now, &mut options.on_step_failure);
 
     let mut tracked_active = options.initial_active_runs;
     let mut remaining = options.interval;
     while !remaining.is_zero() {
         if tracked_active == 0 && active_cooldowns.is_empty() {
             (options.sleep_fn)(remaining);
-            return Ok(WakeReason::IntervalElapsed);
+            return WakeReason::IntervalElapsed;
         }
 
         let step = if options.poll_step.is_zero() { remaining } else { remaining.min(options.poll_step) };
         (options.sleep_fn)(step);
         remaining = remaining.saturating_sub(step);
 
-        let terminals = launcher.list_terminals()?;
-        let current_active = count_active_runs(&terminals);
-        update_sleep_inhibitor(inhibitor, current_active)?;
-        if current_active < tracked_active {
-            return Ok(WakeReason::SlotFreed);
+        match poll_active_runs(launcher, inhibitor, &mut options.on_step_failure) {
+            Some(current_active) if current_active < tracked_active => return WakeReason::SlotFreed,
+            Some(current_active) => tracked_active = current_active,
+            None => {}
         }
-        tracked_active = current_active;
 
         if !active_cooldowns.is_empty() {
             let now = (options.now_epoch_secs)();
-            for harness in &active_cooldowns {
-                if !ledger.is_harness_in_cooldown(harness, now)? {
-                    return Ok(WakeReason::CooldownExpired);
-                }
+            if any_cooldown_expired(ledger, &active_cooldowns, now, &mut options.on_step_failure) {
+                return WakeReason::CooldownExpired;
             }
         }
     }
 
-    Ok(WakeReason::IntervalElapsed)
+    WakeReason::IntervalElapsed
+}
+
+/// Returns the configured harnesses cooling down at `now`, leaving out any whose cooldown cannot be read.
+fn read_initial_cooldowns(
+    config: &DaemonConfig,
+    ledger: &dyn LedgerStore,
+    now: u64,
+    on_step_failure: &mut dyn FnMut(&'static str, &Error),
+) -> BTreeSet<String> {
+    config
+        .harnesses
+        .iter()
+        .filter(|pool| is_cooling_down(ledger, &pool.name, now, on_step_failure).unwrap_or(false))
+        .map(|pool| pool.name.clone())
+        .collect()
+}
+
+/// Checks whether any tracked cooldown has ended, counting a harness whose cooldown cannot be read as cooling down.
+fn any_cooldown_expired(
+    ledger: &dyn LedgerStore,
+    cooldowns: &BTreeSet<String>,
+    now: u64,
+    on_step_failure: &mut dyn FnMut(&'static str, &Error),
+) -> bool {
+    cooldowns.iter().any(|harness| is_cooling_down(ledger, harness, now, on_step_failure) == Some(false))
+}
+
+/// Reads one harness cooldown, reporting a failed read and returning `None` for it.
+fn is_cooling_down(
+    ledger: &dyn LedgerStore,
+    harness: &str,
+    now: u64,
+    on_step_failure: &mut dyn FnMut(&'static str, &Error),
+) -> Option<bool> {
+    ledger.is_harness_in_cooldown(harness, now).map_err(|err| on_step_failure(READ_COOLDOWN_STEP, &err)).ok()
+}
+
+/// Counts active runs and updates the sleep inhibitor to match, returning `None` when the terminals cannot be listed.
+fn poll_active_runs(
+    launcher: &dyn HarnessLauncher,
+    inhibitor: &mut dyn SleepInhibitor,
+    on_step_failure: &mut dyn FnMut(&'static str, &Error),
+) -> Option<usize> {
+    let terminals = launcher.list_terminals().map_err(|err| on_step_failure(LIST_TERMINALS_STEP, &err)).ok()?;
+    let active = count_active_runs(&terminals);
+    if let Err(err) = update_sleep_inhibitor(inhibitor, active) {
+        on_step_failure(HOLD_INHIBITOR_STEP, &err);
+    }
+    Some(active)
 }
 
 /// Keeps OS sleep inhibited while `active_runs > 0` and releases it once zero runs remain active.
@@ -983,6 +1025,74 @@ mod tests {
         assert!(prompt.contains("A criterion that holds only in part is not met."), "{prompt}");
         assert!(prompt.contains("evidence that satisfies it"), "{prompt}");
         assert!(prompt.contains("`egregore issue resolve 12 --file <path>`"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_spec_prompt_asks_for_a_described_file_tree_as_a_starting_point() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = kickoff(&issue, "Add a flag.").spec_prompt();
+
+        // Assert
+        assert!(
+            prompt.contains(
+                "A file tree holding the files the change touches and any related files you judge important to it."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "Give each file a line that says why it is there and names the functions, types, or tests involved."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "The tree is a starting point, and the implementing agent reads beyond it when the work needs it."
+            ),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("the modules to change"), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_treats_the_spec_file_tree_as_a_starting_point() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        // Assert
+        assert!(
+            prompt.contains("Treat its file tree as a starting point, and read beyond it when the work needs it."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("The issue's acceptance criteria remain the source of truth for done."), "{prompt}");
+        assert!(!prompt.contains("{{"), "{prompt}");
+    }
+
+    #[test]
+    fn the_implementing_agent_loads_commit_and_pr_skills_when_needed() {
+        // Setup
+        let issue = issue();
+
+        // Execute
+        let prompt = kickoff(&issue, "Add a flag.").implement_prompt();
+
+        // Assert
+        let flow = prompt.find("Load and follow `implementation-flow` at the start.").expect("flow at start");
+        let commit = prompt.find("Load `commit-standards` before your first commit").expect("commit skill");
+        let pr = prompt.find("load `pr-authoring` before you open the pull request.").expect("pr skill");
+        assert!(flow < commit && commit < pr, "skills load in workflow order: {prompt}");
+        assert!(
+            !prompt.contains("Load and follow `implementation-flow`, `commit-standards`, and `pr-authoring`."),
+            "{prompt}"
+        );
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 

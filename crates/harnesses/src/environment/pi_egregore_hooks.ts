@@ -1,7 +1,7 @@
-// Runs egregore's hooks in a pi agent egregore launched: `start` when the session starts, `guard` before each edit or
-// write, `secrets` before each tool call, `filter` after each bash command, and `stop` when the agent finishes.
-// `--egregore-hooks` names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a tool call never
-// shows in `ps`.
+// Runs egregore's hooks in a pi agent that egregore launched: `start` when the session starts, `guard` before each
+// edit or write, `secrets` before each tool call, `filter` after each bash command, and `stop` when the agent
+// finishes. Compacts the session after any completed turn whose context reaches 400,000 tokens. `--egregore-hooks`
+// names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a tool call never appears in `ps`.
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -15,6 +15,9 @@ const EDIT_TOOLS = new Set(["edit", "write"]);
 
 /** Milliseconds to wait for `stop`, which runs the project's `verify_cmd`, such as a whole test suite. */
 const STOP_TIMEOUT_MS = 1_800_000;
+
+/** Context token limit at which the extension compacts the session. Matches `COMPACT_AT_TOKENS` in Rust. */
+const COMPACT_AT_TOKENS = 400_000;
 
 // Runs a hook without blocking pi's event loop, so the session stays responsive while it runs.
 function runHook(bin: string, event: string, payload: string, timeout = 30_000): Promise<HookResult> {
@@ -62,6 +65,8 @@ export default function (pi: ExtensionAPI) {
 	};
 	// Set once `stop` sends the agent back, so the next stop lets it finish, as Claude Code's `stop_hook_active` does.
 	let sentBack = false;
+	// Stays true while threshold compaction is in flight so the aborted run skips `stop`.
+	let compacting = false;
 
 	pi.on("session_start", async (_event, ctx) => {
 		const bin = egregore();
@@ -124,7 +129,31 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	pi.on("turn_end", async (event, ctx) => {
+		if (compacting || event.outcome !== "completed") {
+			return;
+		}
+		const usage = ctx.getContextUsage();
+		if (usage === undefined || usage.tokens === null || usage.tokens < COMPACT_AT_TOKENS) {
+			return;
+		}
+		compacting = true;
+		ctx.compact({
+			onComplete: () => {
+				compacting = false;
+				pi.sendUserMessage("Context was compacted at the 400k token limit. Continue your task.");
+			},
+			onError: (error) => {
+				compacting = false;
+				ctx.ui.notify(`Compaction failed: ${error.message}`, "error");
+			},
+		});
+	});
+
 	pi.on("agent_end", async (_event, ctx) => {
+		if (compacting) {
+			return;
+		}
 		const bin = egregore();
 		if (bin === undefined || sentBack || !runs("stop")) {
 			sentBack = false;
