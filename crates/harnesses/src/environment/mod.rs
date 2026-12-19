@@ -75,6 +75,7 @@ pub struct Machine {
     pub(crate) claude_json: PathBuf,
     pub(crate) gemini_dir: PathBuf,
     pub(crate) pi_agent_dir: PathBuf,
+    pub(crate) pi_heading_extension: PathBuf,
 }
 
 impl Machine {
@@ -89,6 +90,7 @@ impl Machine {
             claude_json: home.join(".claude.json"),
             gemini_dir: home.join(".gemini"),
             pi_agent_dir: home.join(".pi/agent"),
+            pi_heading_extension: state_home.join("egregore/pi/heading.ts"),
         }
     }
 
@@ -112,6 +114,8 @@ impl Machine {
         // agy resolves a relative ANTIGRAVITY_CONFIG_REL_DIR against HOME, unlike the other two.
         machine.gemini_dir = set("ANTIGRAVITY_CONFIG_REL_DIR").map_or(machine.gemini_dir, |dir| home.join(dir));
         machine.pi_agent_dir = set("PI_CODING_AGENT_DIR").unwrap_or(machine.pi_agent_dir);
+        machine.pi_heading_extension =
+            xdg_path("XDG_STATE_HOME", &[".local", "state"], "pi/heading.ts", "the pi heading extension")?;
         Ok(machine)
     }
 }
@@ -120,7 +124,8 @@ impl Machine {
 ///
 /// The directory is named by a digest of what it holds and never changes once written, so launches of a role share
 /// it and a live agent never has its files replaced underneath it. A change to the manifest or to the user's settings
-/// gives the next launch a new directory.
+/// gives the next launch a new directory. When `extra_context` is non-blank, it is appended to the environment's
+/// context file under `# From Egregore`.
 ///
 /// # Errors
 ///
@@ -130,8 +135,9 @@ pub(crate) fn prepare(
     environment: &AgentEnvironment,
     harness: Harness,
     machine: &Machine,
+    extra_context: Option<&str>,
 ) -> Result<LaunchEnvironment> {
-    let contents = Contents::read(environment, machine)?;
+    let contents = Contents::read(environment, machine, extra_context)?;
     let hooks = EgregoreHooks::installed(environment.role)?;
     let root = environment_root(machine, environment, harness);
     let staging = root.join(format!(".staging-{}", unique_suffix()));
@@ -219,11 +225,12 @@ struct Contents<'a> {
     /// The repository's `CLAUDE.md`.
     claude_md: Option<ContextSection>,
     context_files: Vec<ContextSection>,
+    extra_context: Option<ContextSection>,
     environment: &'a AgentEnvironment,
 }
 
 impl<'a> Contents<'a> {
-    fn read(environment: &'a AgentEnvironment, machine: &'a Machine) -> Result<Self> {
+    fn read(environment: &'a AgentEnvironment, machine: &'a Machine, extra_context: Option<&str>) -> Result<Self> {
         let declared = &environment.declared;
         let manifest = ManifestPaths { environment, home: &machine.home };
         let skills = role_skills(declared, environment.role, environment.repo_root.as_deref(), &machine.home)?;
@@ -241,6 +248,9 @@ impl<'a> Contents<'a> {
             };
             Ok(Some(ContextSection { source: format!("the repository's {name}"), text: fs::read_to_string(path)? }))
         };
+        let extra_context = extra_context
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| ContextSection { source: "Egregore".to_owned(), text: text.to_owned() });
         Ok(Self {
             manifest,
             skills,
@@ -248,16 +258,18 @@ impl<'a> Contents<'a> {
             agents_md: repo_file("AGENTS.md")?,
             claude_md: repo_file("CLAUDE.md")?,
             context_files,
+            extra_context,
             environment,
         })
     }
 
     /// Returns the Herdr instructions when the user's hooks do not already give them, then `repo_files`, then the
-    /// manifest's context files.
+    /// manifest's context files, and then any extra context from Egregore.
     fn context(&self, user_hooks: &Value, program: &str, repo_files: &[&ContextSection]) -> String {
         let herdr = (!mentions_herdr(user_hooks))
             .then(|| ContextSection { source: "Herdr".to_owned(), text: baseline::herdr_instructions(program) });
-        let sections = herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files);
+        let sections =
+            herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files).chain(&self.extra_context);
         sections
             .map(|section| format!("# From {}\n\n{}\n", section.source, section.text.trim_end()))
             .collect::<Vec<_>>()

@@ -1,20 +1,17 @@
 //! Command lines that start each harness with the agent's prompt and its heading as the terminal title.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
 
 use crate::environment::{self, Harness, LaunchEnvironment, Machine};
 use crate::identity::{AgentIdentityConfig, wrap_with_identity};
-use crate::{COMPACT_AT_TOKENS, shell_quote, xdg_path};
+use crate::{COMPACT_AT_TOKENS, shell_quote};
 
 /// Pi extension that sets the terminal title to the `--egregore-heading` flag, since pi has no option for it.
 const PI_HEADING_EXTENSION: &str = include_str!("pi_heading.ts");
-
-/// Opens the demiurge's first message on harnesses that cannot take its prompt as system-level context.
-const DEMIURGE_WAIT_INSTRUCTION: &str = include_str!("prompts/demiurge_wait_instruction.md").trim_ascii_end();
 
 /// Returns the argv that starts `spec.harness` on `spec.prompt`, wrapped with `identity` when configured.
 ///
@@ -46,22 +43,26 @@ pub fn build_demiurge_command(
 /// `spec.heading`.
 pub(crate) fn agent_command(spec: &AgentLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
     let harness = harness_named(&spec.harness)?;
-    let launch = environment::prepare(&spec.environment, harness, machine)?;
+    let launch = environment::prepare(&spec.environment, harness, machine, None)?;
     match harness {
         Harness::Claude => Ok(claude_command(spec, &launch)),
         Harness::Antigravity => Ok(antigravity_command(spec, &launch)),
-        Harness::Pi => Ok(pi_command(spec, &install_pi_heading_extension()?, &launch)),
+        Harness::Pi => Ok(pi_command(spec, install_pi_heading_extension(machine)?, &launch)),
     }
 }
 
 /// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd` and its role's environment.
 pub(crate) fn demiurge_command(spec: &DemiurgeLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
     let harness = harness_named(&spec.harness)?;
-    let launch = environment::prepare(&spec.environment, harness, machine)?;
+    let extra_context = match harness {
+        Harness::Claude => None,
+        Harness::Antigravity | Harness::Pi => Some(spec.prompt.as_str()),
+    };
+    let launch = environment::prepare(&spec.environment, harness, machine, extra_context)?;
     match harness {
         Harness::Claude => Ok(claude_demiurge_command(spec, &launch)),
         Harness::Antigravity => Ok(antigravity_demiurge_command(spec, &launch)),
-        Harness::Pi => Ok(pi_demiurge_command(spec, &install_pi_heading_extension()?, &launch)),
+        Harness::Pi => Ok(pi_demiurge_command(spec, install_pi_heading_extension(machine)?, &launch)),
     }
 }
 
@@ -96,11 +97,6 @@ fn claude_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment
     cmd
 }
 
-/// Returns the demiurge's first message: the wait instruction, then the prompt it frames as standing context.
-fn demiurge_first_message(prompt: &str) -> String {
-    format!("{DEMIURGE_WAIT_INSTRUCTION}\n\n{prompt}")
-}
-
 fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     let (cli_model, cli_mode) = resolve_antigravity_model_and_mode(&spec.model, spec.mode.as_deref());
     let settings = serde_json::json!({
@@ -116,12 +112,7 @@ fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnviro
     if !spec.effort.trim().is_empty() {
         cmd.extend(["--effort".to_owned(), spec.effort.clone()]);
     }
-    cmd.extend([
-        "--settings".to_owned(),
-        settings,
-        "--prompt-interactive".to_owned(),
-        demiurge_first_message(&spec.prompt),
-    ]);
+    cmd.extend(["--settings".to_owned(), settings]);
     cmd
 }
 
@@ -143,8 +134,7 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
 }
 
 fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
-    let prompt = demiurge_first_message(&spec.prompt);
-    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), &prompt)
+    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), None)
 }
 
 fn claude_command(spec: &AgentLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
@@ -185,17 +175,17 @@ fn antigravity_command(spec: &AgentLaunchSpec, launch: &LaunchEnvironment) -> Ve
 }
 
 fn pi_command(spec: &AgentLaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
-    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), &spec.prompt)
+    pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), Some(&spec.prompt))
 }
 
 /// Returns the pi argv, passing `--model` and `--thinking` only when `model` and `effort` are set, so a blank one
-/// leaves pi on its own default.
+/// leaves pi on its own default. Appends `prompt` as a positional argument only when `Some`.
 fn pi_argv(
     launch: &LaunchEnvironment,
     heading_extension: &Path,
     heading: &str,
     (model, effort): (&str, &str),
-    prompt: &str,
+    prompt: Option<&str>,
 ) -> Vec<String> {
     let mut cmd = start(launch, "pi");
     cmd.extend([
@@ -210,15 +200,16 @@ fn pi_argv(
     if !effort.trim().is_empty() {
         cmd.extend(["--thinking".to_owned(), effort.to_owned()]);
     }
-    cmd.push(prompt.to_owned());
+    if let Some(prompt) = prompt {
+        cmd.push(prompt.to_owned());
+    }
     cmd
 }
 
-/// Writes the pi heading extension under the state directory, unless the copy there already matches.
-fn install_pi_heading_extension() -> Result<PathBuf> {
-    let path = xdg_path("XDG_STATE_HOME", &[".local", "state"], "pi/heading.ts", "the pi heading extension")?;
-    write_if_changed(&path, PI_HEADING_EXTENSION)?;
-    Ok(path)
+/// Writes the pi heading extension under `machine`'s state directory, unless the copy there already matches.
+fn install_pi_heading_extension(machine: &Machine) -> Result<&Path> {
+    write_if_changed(&machine.pi_heading_extension, PI_HEADING_EXTENSION)?;
+    Ok(&machine.pi_heading_extension)
 }
 
 /// Writes `content` to `path`, creating its directory, unless the file there already holds it.
@@ -245,11 +236,11 @@ mod tests {
     use egregore_test_support::write_executable;
 
     use crate::environment::{LaunchEnvironment, Machine};
+    use crate::flag_value;
 
     use super::{
-        DEMIURGE_WAIT_INSTRUCTION, agent_command, antigravity_command, antigravity_demiurge_command,
-        build_agent_command, claude_command, claude_demiurge_command, pi_command, pi_demiurge_command,
-        write_if_changed,
+        agent_command, antigravity_command, antigravity_demiurge_command, build_agent_command, claude_command,
+        claude_demiurge_command, demiurge_command, pi_command, pi_demiurge_command, write_if_changed,
     };
     use crate::identity::{AgentIdentityConfig, ServitorLaunch};
     use crate::shell_quote;
@@ -499,10 +490,6 @@ mod tests {
         }
     }
 
-    fn opens_with_wait_and_carries_prompt(message: &str) -> bool {
-        message.starts_with(DEMIURGE_WAIT_INSTRUCTION) && message.ends_with("Run the factory")
-    }
-
     #[test]
     fn claude_demiurge_gets_its_prompt_as_system_context_with_no_first_message() {
         // Setup
@@ -534,34 +521,44 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_demiurge_first_message_opens_with_the_wait_instruction() {
-        let agy_orch = antigravity_demiurge_command(
-            &demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high"),
-            &bare(),
-        );
+    fn antigravity_demiurge_starts_without_a_first_message() {
+        // Setup
+        let orch_spec = demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high");
+        let direct_spec = demiurge_spec("antigravity", "gemini-pro-orchestrator-neon", None, "");
 
-        assert_eq!(agy_orch[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
-        assert_eq!(agy_orch[5..7], ["--effort", "high"]);
-        assert_eq!(agy_orch[agy_orch.len() - 2], "--prompt-interactive");
-        assert!(opens_with_wait_and_carries_prompt(&agy_orch[agy_orch.len() - 1]), "{agy_orch:?}");
+        // Execute
+        let agy_orch = antigravity_demiurge_command(&orch_spec, &bare());
+        let agy_direct = antigravity_demiurge_command(&direct_spec, &bare());
 
-        let agy_direct = antigravity_demiurge_command(
-            &demiurge_spec("antigravity", "gemini-pro-orchestrator-neon", None, ""),
-            &bare(),
+        // Assert
+        assert_eq!(agy_orch.len(), 9, "{agy_orch:?}");
+        assert_eq!(
+            agy_orch[..8],
+            ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon", "--effort", "high", "--settings"]
         );
-        assert_eq!(agy_direct[0..5], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon"]);
+        let orch_settings: serde_json::Value = serde_json::from_str(&agy_orch[8]).expect("settings json");
+        assert_eq!(orch_settings["trustedWorkspaces"], serde_json::json!(["/workspace"]));
+        assert_eq!(orch_settings["title"]["command"], "printf '%s' 'egregore-demiurge'");
+        assert!(!agy_orch.iter().any(|arg| arg == "--prompt-interactive" || arg.contains("Run the factory")));
+
+        assert_eq!(agy_direct.len(), 7, "{agy_direct:?}");
+        assert_eq!(agy_direct[..6], ["agy", "--mode", "auto", "--model", "gemini-pro-orchestrator-neon", "--settings"]);
+        assert!(!agy_direct.iter().any(|arg| arg == "--prompt-interactive" || arg.contains("Run the factory")));
     }
 
     #[test]
-    fn pi_demiurge_first_message_opens_with_the_wait_instruction() {
-        let pi = pi_demiurge_command(
-            &demiurge_spec("pi", "qwen-32b", None, "medium"),
-            Path::new("/state/heading.ts"),
-            &bare(),
-        );
+    fn pi_demiurge_starts_without_a_first_message() {
+        // Setup
+        let configured = demiurge_spec("pi", "qwen-32b", None, "medium");
+        let defaults = demiurge_spec("pi", "", None, " ");
 
+        // Execute
+        let pi = pi_demiurge_command(&configured, Path::new("/state/heading.ts"), &bare());
+        let pi_defaults = pi_demiurge_command(&defaults, Path::new("/state/heading.ts"), &bare());
+
+        // Assert
         assert_eq!(
-            pi[..pi.len() - 1],
+            pi,
             [
                 "pi",
                 "-e",
@@ -574,7 +571,87 @@ mod tests {
                 "medium",
             ]
         );
-        assert!(opens_with_wait_and_carries_prompt(&pi[pi.len() - 1]), "{pi:?}");
+        assert_eq!(pi_defaults, ["pi", "-e", "/state/heading.ts", "--egregore-heading", "egregore-demiurge"]);
+    }
+
+    struct ScratchMachine {
+        root: PathBuf,
+        machine: Machine,
+    }
+
+    impl ScratchMachine {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("egregore-{label}-{}", std::process::id()));
+            drop(fs::remove_dir_all(&root));
+            let machine = Machine::new(&root.join("home"), &root.join("state"));
+            Self { root, machine }
+        }
+    }
+
+    impl Drop for ScratchMachine {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.root));
+        }
+    }
+
+    #[test]
+    fn antigravity_demiurge_command_puts_prompt_in_agents_md_and_omits_it_from_argv() {
+        // Setup
+        let scratch = ScratchMachine::new("demiurge-cmd-agy");
+        let spec = demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high");
+
+        // Execute
+        let cmd = demiurge_command(&spec, &scratch.machine).expect("antigravity demiurge command");
+
+        // Assert
+        let env_dir = cmd
+            .iter()
+            .find_map(|word| word.strip_prefix("ANTIGRAVITY_CONFIG_REL_DIR="))
+            .map(Path::new)
+            .expect("ANTIGRAVITY_CONFIG_REL_DIR");
+        let add_dir = Path::new(flag_value(&cmd, "--add-dir").expect("--add-dir"));
+        assert_eq!(add_dir, env_dir.join("context"));
+        let agents_md = fs::read_to_string(add_dir.join("AGENTS.md")).expect("context/AGENTS.md");
+        assert!(agents_md.contains("# From Egregore"), "{agents_md}");
+        assert!(agents_md.contains("Run the factory"), "{agents_md}");
+        assert!(!cmd.iter().any(|arg| arg == "--prompt-interactive" || arg.contains("Run the factory")), "{cmd:?}");
+    }
+
+    #[test]
+    fn pi_demiurge_command_puts_prompt_in_context_md_and_omits_it_from_argv() {
+        // Setup
+        let scratch = ScratchMachine::new("demiurge-cmd-pi");
+        let spec = demiurge_spec("pi", "qwen-32b", None, "medium");
+
+        // Execute
+        let cmd = demiurge_command(&spec, &scratch.machine).expect("pi demiurge command");
+
+        // Assert
+        let agent_dir = Path::new(flag_value(&cmd, "--agent-dir").expect("--agent-dir"));
+        let context_path = Path::new(flag_value(&cmd, "--append-system-prompt").expect("--append-system-prompt"));
+        assert_eq!(context_path, agent_dir.join("context.md"));
+        let context = fs::read_to_string(context_path).expect("context.md");
+        assert!(context.contains("# From Egregore"), "{context}");
+        assert!(context.contains("Run the factory"), "{context}");
+        assert!(!cmd.iter().any(|arg| arg.contains("Run the factory")), "{cmd:?}");
+    }
+
+    #[test]
+    fn claude_demiurge_command_passes_prompt_on_argv_without_duplicating_it_in_context_md() {
+        // Setup
+        let scratch = ScratchMachine::new("demiurge-cmd-claude");
+        let spec = demiurge_spec("claude", "fable", None, "high");
+
+        // Execute
+        let cmd = demiurge_command(&spec, &scratch.machine).expect("claude demiurge command");
+
+        // Assert
+        let context_file = flag_value(&cmd, "--append-system-prompt-file").expect("--append-system-prompt-file");
+        let inline_prompt = flag_value(&cmd, "--append-system-prompt").expect("--append-system-prompt");
+        assert_eq!(inline_prompt, "Run the factory");
+        let context = fs::read_to_string(context_file).expect("context.md");
+        assert!(!context.contains("Run the factory"), "{context}");
+        assert!(!context.contains("# From Egregore"), "{context}");
     }
 
     #[test]

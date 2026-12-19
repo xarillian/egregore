@@ -40,3 +40,8 @@ pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, 
 pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
+
+#[cfg(test)]
+pub(crate) fn flag_value<'a>(flags: &'a [String], flag: &str) -> Option<&'a str> {
+    flags.iter().position(|word| word == flag).and_then(|at| flags.get(at + 1)).map(String::as_str)
+}

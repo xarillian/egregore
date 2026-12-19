@@ -2,6 +2,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -74,11 +75,14 @@ fn minimal_github_server() -> std::io::Result<MockServer> {
     })
 }
 
-/// Runs one pass that launches the demiurge from inside a project whose manifest ends in `agents`, and returns the
-/// project checkout, the `hc run` argv it logged, and the daemon log's messages.
-fn launch_demiurge_with_agents(
+/// Runs one pass that launches the demiurge from inside a project whose manifest ends in `agents`, using
+/// `daemon_preamble` before `[projects."acme/app"]` and reporting terminal state `hc_state` from `hc get`, and returns
+/// the project checkout, the `hc run` argv it logged, and the daemon log's messages.
+fn launch_demiurge_with_config(
     prefix: &str,
     agents: &str,
+    daemon_preamble: &str,
+    hc_state: &str,
 ) -> Result<(TempRepo, String, Vec<String>), Box<dyn std::error::Error>> {
     let (_bare, work) = setup_repo(prefix)?;
     let manifest = fs::read_to_string(work.path.join(".agents/egregore.toml"))?;
@@ -91,7 +95,7 @@ fn launch_demiurge_with_agents(
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
-             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"working\"}},\"labels\":{{}}}}' ;;\n  \
+             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"{hc_state}\"}},\"labels\":{{}}}}' ;;\n  \
              run) shift; printf '%s\\n' \"$*\" >> '{dir}/runs.log' ;;\nesac\n"
         ),
     )?;
@@ -116,7 +120,7 @@ fn launch_demiurge_with_agents(
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let daemon_cfg = DaemonConfig::parse(&format!("[demiurge]\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
+    let daemon_cfg = DaemonConfig::parse(&format!("{daemon_preamble}\n[projects.\"acme/app\"]\npath = \"{dir}\"\n"))?;
     let ctx = PassContext { daemon_cwd: Some(&work.path), ..PassContext::default() };
 
     run_pass_with_context(&daemon_cfg, &projects, &deps, 14, 1_000, &ctx)?;
@@ -124,6 +128,13 @@ fn launch_demiurge_with_agents(
     let runs = fs::read_to_string(work.path.join("runs.log"))?;
     let messages = logged_messages(&work.path)?;
     Ok((work, runs, messages))
+}
+
+fn launch_demiurge_with_agents(
+    prefix: &str,
+    agents: &str,
+) -> Result<(TempRepo, String, Vec<String>), Box<dyn std::error::Error>> {
+    launch_demiurge_with_config(prefix, agents, "[demiurge]", "working")
 }
 
 /// A demiurge on Claude's fable alone.
@@ -136,7 +147,6 @@ fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
 
     // Execute
     let (work, runs, messages) = launch_demiurge_with_agents("demiurge-environment", manifest).expect("demiurge pass");
-
     // Assert
     let root = work.path.join("xdg-state/egregore/environments/acme__app/demiurge/antigravity");
     let prefix = format!("env ANTIGRAVITY_CONFIG_REL_DIR={}/", root.display());
@@ -145,10 +155,50 @@ fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
         .and_then(|(_, rest)| rest.split_once(" AGY_CLI_AUTO_COMPACT_OVERRIDE=400000 agy "))
         .map(|(digest, _)| digest);
     let environment = root.join(digest.expect("agy starts in an environment under the role's directory"));
-    let instructions = fs::read_to_string(environment.join("AGENTS.md")).expect("environment AGENTS.md");
+    assert!(runs.contains(&format!("--add-dir {}", environment.join("context").display())), "{runs}");
+    assert_eq!(
+        fs::read_link(environment.join("AGENTS.md")).expect("AGENTS.md symlink"),
+        Path::new("context/AGENTS.md")
+    );
+    let instructions = fs::read_to_string(environment.join("context/AGENTS.md")).expect("context/AGENTS.md");
     assert!(instructions.contains("NOTEMARK"), "{instructions}");
+    assert!(instructions.contains("# From Egregore"), "{instructions}");
+    assert!(instructions.contains("# Egregore Demiurge"), "{instructions}");
+    assert!(instructions.contains("- `acme/app`"), "{instructions}");
+    assert!(!runs.contains("--prompt-interactive"), "{runs}");
+    assert!(!runs.contains("# Egregore Demiurge"), "{runs}");
     assert!(environment.join("config/skills/mending/SKILL.md").is_file());
     assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
+}
+
+#[test]
+fn pi_demiurge_loads_its_prompt_through_the_appended_system_prompt() {
+    // Setup
+    let daemon_preamble = "[demiurge]\neffort = \"high\"\n\n\
+         [harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"qwen\"\n\n\
+         [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+    // Execute
+    let (_work, runs, _messages) = launch_demiurge_with_config(
+        "demiurge-pi-system-prompt",
+        "[agents.demiurge]\nno_context = true\n",
+        daemon_preamble,
+        "idle",
+    )
+    .expect("pi demiurge pass");
+
+    // Assert
+    let context_path = runs
+        .split_once("--append-system-prompt ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .map(Path::new)
+        .expect("--append-system-prompt path in runs.log");
+    let context = fs::read_to_string(context_path).expect("pi context.md");
+    assert!(context.contains("# From Egregore"), "{context}");
+    assert!(context.contains("# Egregore Demiurge"), "{context}");
+    assert!(context.contains("- `acme/app`"), "{context}");
+    assert!(!runs.contains("# Egregore Demiurge"), "{runs}");
+    assert!(runs.trim_end().ends_with("--thinking high"), "expected no positional prompt after flags: {runs}");
 }
 
 #[test]
@@ -290,7 +340,8 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state")));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -404,7 +455,8 @@ fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model(
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
         Duration::from_millis(10),
-    );
+    )
+    .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state")));
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
