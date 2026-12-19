@@ -1,30 +1,31 @@
-//! Owns the terminal while the interface runs: enters it, draws each change, reads keys, and hands it back.
+//! Owns the terminal while the interface runs: enters it, draws each change, reads keys and mouse clicks, flushes
+//! batched engagement events, and hands the terminal back.
 
 use std::io::{self, Write as _};
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egregore_domain::ports::DaemonPollingState;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind,
+};
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{cursor, execute};
 
+use crate::board::{BoardLinkWidget, BoardStatus, Panel, SlotWidget};
 use crate::composition::{Composition, Shown};
 use crate::geometry::Cell;
 use crate::keys::action;
-use crate::model::{Awaiting, Command, Model, Phase, StepState, Update};
-use crate::queue::Kind;
+use crate::model::{Action, Command, Model, Phase, StepState, Update};
 use crate::view::{self, Look};
 use egregore_style::kitty;
 use egregore_style::palette::ModeChoice;
 use egregore_style::probe::{self, Images};
 
-/// How often the interface looks for keys and updates.
+/// How often the interface looks for keys, mouse events, and updates.
 const TICK: Duration = Duration::from_millis(200);
-/// The longest side of the composition image in pixels. The terminal scales it to the pane, so a smaller image
-/// costs a little sharpness and saves most of the bytes sent on each resize.
-// Herdr scales the image to the pane, so a long side of 1280 keeps the wordmark sharp on a full 1440p window.
+/// The longest side of the composition image in pixels.
 const IMAGE_SIDE: u32 = 1280;
 
 /// What the interface needs to start.
@@ -42,13 +43,6 @@ pub trait Operator {
     /// Returns a message for the maintainer when the command fails.
     fn perform(&self, command: &Command) -> Result<(), String>;
 
-    /// Records in the daemon log that `item` began waiting on the maintainer. The log's line comes back as an update.
-    ///
-    /// # Errors
-    ///
-    /// Returns a message for the maintainer when the daemon log cannot be written.
-    fn awaiting(&self, item: &Awaiting) -> Result<(), String>;
-
     /// Returns the machine config's text for the config view.
     ///
     /// # Errors
@@ -63,6 +57,7 @@ pub struct Interface {
     terminal: DefaultTerminal,
     model: Model,
     look: Look,
+    slot_widget: Box<dyn SlotWidget>,
     /// The composition and pane size of the image the terminal shows, so it is sent again only when one changes.
     shown: Option<(Composition, u16, u16)>,
 }
@@ -80,9 +75,15 @@ impl Interface {
         take()?;
         let terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
         let look = Look { mode, images: probe.images, cell: Cell::ASSUMED };
-        let mut interface = Self { terminal, model: Model::new(), look, shown: None };
+        let mut interface =
+            Self { terminal, model: Model::new(), look, slot_widget: Box::new(BoardLinkWidget), shown: None };
         interface.draw()?;
         Ok(interface)
+    }
+
+    /// Replaces the default slot widget with a custom user/mod widget.
+    pub fn set_slot_widget(&mut self, widget: Box<dyn SlotWidget>) {
+        self.slot_widget = widget;
     }
 
     /// Shows startup step `label` as running, saying what it is `doing`.
@@ -120,8 +121,7 @@ impl Interface {
         self.draw()
     }
 
-    /// Hands the terminal back while `work` runs, after printing `notice`, so a program such as a password manager
-    /// can ask the maintainer something. Takes the terminal again afterwards.
+    /// Hands the terminal back while `work` runs, after printing `notice`.
     ///
     /// # Errors
     ///
@@ -138,9 +138,7 @@ impl Interface {
         Ok(outcome)
     }
 
-    /// Runs the interface until the maintainer stops it or `keep_running` turns false: draws each update from
-    /// `updates` and carries out each key's command through `operator`. Startup, stamped `time`, is over when it
-    /// is called.
+    /// Runs the interface until the maintainer stops it or `keep_running` turns false.
     ///
     /// # Errors
     ///
@@ -157,30 +155,64 @@ impl Interface {
             while let Ok(update) = updates.try_recv() {
                 self.model.update(update);
             }
-            for item in self.model.take_arrivals() {
-                if let Err(failure) = operator.awaiting(&item) {
-                    self.model.notice = Some(failure);
-                }
-            }
+            self.flush_engagement(operator, FlushMode::Due);
             self.draw()?;
             if !event::poll(TICK)? {
                 continue;
             }
-            let Event::Key(key) = event::read()? else {
-                continue;
+            let command = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    action(&self.model, key).and_then(|act| self.model.apply(act))
+                }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    let hit = self.model.board_link_rect.is_some_and(|rect| {
+                        mouse.column >= rect.x
+                            && mouse.column < rect.right()
+                            && mouse.row >= rect.y
+                            && mouse.row < rect.bottom()
+                    });
+                    if hit && self.model.phase == Phase::Running {
+                        self.model.apply(Action::SwitchPanel(Panel::Board))
+                    } else {
+                        None
+                    }
+                }
+                Event::FocusGained
+                | Event::FocusLost
+                | Event::Key(_)
+                | Event::Mouse(_)
+                | Event::Paste(_)
+                | Event::Resize(..) => None,
             };
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
-            let Some(command) = action(&self.model, key).and_then(|action| self.model.apply(action)) else {
+            self.flush_engagement(operator, FlushMode::Due);
+            let Some(command) = command else {
                 continue;
             };
             if command == Command::Stop {
+                self.flush_engagement(operator, FlushMode::Force);
                 return Ok(());
             }
             self.perform(&command, operator)?;
         }
+        self.flush_engagement(operator, FlushMode::Force);
         Ok(())
+    }
+
+    fn flush_engagement(&mut self, operator: &dyn Operator, mode: FlushMode) {
+        let now = Instant::now();
+        let events = match mode {
+            FlushMode::Force => self.model.drain_all_engagement(now),
+            FlushMode::Due => {
+                let mut batch = self.model.take_immediate_engagement();
+                batch.extend(self.model.take_due_engagement(now));
+                batch
+            }
+        };
+        if !events.is_empty()
+            && let Err(message) = operator.perform(&Command::RecordEngagement(events))
+        {
+            self.model.notice = Some(message);
+        }
     }
 
     fn perform(&mut self, command: &Command, operator: &dyn Operator) -> io::Result<()> {
@@ -189,7 +221,7 @@ impl Interface {
             return Ok(());
         }
         let outcome = if matches!(command, Command::ReviseSpec { .. }) {
-            self.suspended("Opening the spec in your editor. Save and quit to approve the revision.", || {
+            self.suspended("Opening the spec in your editor. Save and quit to save the revision.", || {
                 operator.perform(command)
             })?
         } else {
@@ -203,11 +235,11 @@ impl Interface {
 
     fn composition(&self) -> Composition {
         let running = self.model.phase == Phase::Running;
-        let decision_waits = running && self.model.queue.count(Kind::Decision) > 0;
+        let has_open = running && self.model.feed.iter().any(|t| t.status == BoardStatus::Open);
         let polling = running && self.model.polling == DaemonPollingState::Polling;
         Composition {
             mode: self.look.mode,
-            rule: if decision_waits { Shown::Yes } else { Shown::No },
+            rule: if has_open { Shown::Yes } else { Shown::No },
             band: if polling { Shown::Yes } else { Shown::No },
         }
     }
@@ -220,9 +252,13 @@ impl Interface {
             height: (pixels.1 / u32::from(size.height.max(1))).max(1),
         };
         let composition = self.composition();
-        let (model, look) = (&self.model, self.look);
+        let (model, look, widget) = (&self.model, self.look, self.slot_widget.as_ref());
         let mut shows = Shown::No;
-        self.terminal.draw(|frame| shows = view::draw(model, &look, &composition, frame.area(), frame.buffer_mut()))?;
+        let mut link_rect = None;
+        self.terminal.draw(|frame| {
+            (shows, link_rect) = view::draw(model, &look, &composition, widget, frame.area(), frame.buffer_mut());
+        })?;
+        self.model.board_link_rect = link_rect;
         if self.look.images == Images::Kitty {
             let wanted = (shows == Shown::Yes).then_some((composition, size.width, size.height));
             self.show_image(wanted, pixels)?;
@@ -230,8 +266,6 @@ impl Interface {
         Ok(())
     }
 
-    /// Replaces the image with `wanted`, the composition over that many columns and rows, or removes it for `None`.
-    /// Sends nothing while the image already shown is the one wanted.
     fn show_image(&mut self, wanted: Option<(Composition, u16, u16)>, pixels: (u32, u32)) -> io::Result<()> {
         if self.shown == wanted {
             return Ok(());
@@ -252,14 +286,19 @@ impl Interface {
         if self.look.images == Images::Kitty {
             write!(out, "{}", kitty::delete())?;
         }
-        execute!(out, LeaveAlternateScreen, cursor::Show)?;
+        execute!(out, DisableMouseCapture, LeaveAlternateScreen, cursor::Show)?;
         terminal::disable_raw_mode()
     }
 }
 
-/// Takes the alternate screen and hides the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlushMode {
+    Due,
+    Force,
+}
+
 fn take() -> io::Result<()> {
-    execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)
+    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, cursor::Hide)
 }
 
 impl Drop for Interface {
@@ -269,7 +308,6 @@ impl Drop for Interface {
     }
 }
 
-/// Returns the pane's size in pixels, as the terminal reports it, or as cells of the assumed size.
 fn pane_pixels(cols: u16, rows: u16) -> (u32, u32) {
     match terminal::window_size() {
         Ok(size) if size.width > 0 && size.height > 0 => (u32::from(size.width), u32::from(size.height)),
@@ -277,7 +315,6 @@ fn pane_pixels(cols: u16, rows: u16) -> (u32, u32) {
     }
 }
 
-/// Scales the pane's pixel size so its longer side is at most `IMAGE_SIDE`.
 fn image_size((width, height): (u32, u32)) -> (u32, u32) {
     let longest = width.max(height).max(1);
     if longest <= IMAGE_SIDE {

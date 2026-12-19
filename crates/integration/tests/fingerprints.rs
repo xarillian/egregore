@@ -92,6 +92,7 @@ esac
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger: &ledger,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };

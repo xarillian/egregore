@@ -477,8 +477,8 @@ mod tests {
 
     fn aeon_spec(harness: &str, model: &str, mode: Option<&str>, effort: &str) -> AeonLaunchSpec {
         AeonLaunchSpec {
-            name: "egregore-aeon".to_owned(),
-            heading: "egregore-aeon".to_owned(),
+            name: "aeon".to_owned(),
+            heading: "aeon".to_owned(),
             harness: harness.to_owned(),
             model: model.to_owned(),
             mode: mode.map(str::to_owned),
@@ -512,7 +512,7 @@ mod tests {
                 "--effort",
                 "high",
                 "--name",
-                "egregore-aeon",
+                "aeon",
                 "--append-system-prompt",
                 "Run the factory",
             ]
@@ -537,7 +537,7 @@ mod tests {
         );
         let orch_settings: serde_json::Value = serde_json::from_str(&agy_orch[8]).expect("settings json");
         assert_eq!(orch_settings["trustedWorkspaces"], serde_json::json!(["/workspace"]));
-        assert_eq!(orch_settings["title"]["command"], "printf '%s' 'egregore-aeon'");
+        assert_eq!(orch_settings["title"]["command"], "printf '%s' 'aeon'");
         assert!(!agy_orch.iter().any(|arg| arg == "--prompt-interactive" || arg.contains("Run the factory")));
 
         assert_eq!(agy_direct.len(), 7, "{agy_direct:?}");
@@ -563,14 +563,14 @@ mod tests {
                 "-e",
                 "/state/heading.ts",
                 "--egregore-heading",
-                "egregore-aeon",
+                "aeon",
                 "--model",
                 "qwen-32b",
                 "--thinking",
                 "medium",
             ]
         );
-        assert_eq!(pi_defaults, ["pi", "-e", "/state/heading.ts", "--egregore-heading", "egregore-aeon"]);
+        assert_eq!(pi_defaults, ["pi", "-e", "/state/heading.ts", "--egregore-heading", "aeon"]);
     }
 
     struct ScratchMachine {

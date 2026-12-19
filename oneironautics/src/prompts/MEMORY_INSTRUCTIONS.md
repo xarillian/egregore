@@ -1,22 +1,23 @@
 ## Session Memory
 
-A local SQLite log records what past sessions on this machine observed and decided. Current project: `{{project}}`.
+A local SQLite log stores past agent sessions and notes on this machine. Current project: `{{project}}`.
 
-Use `~/.agents/bin/memory` to search past context, inspect sessions, and record durable facts. Newer entries win when entries contradict each other. Supersede outdated facts with `record --supersedes <id>`.
+Use `~/.agents/bin/memory` to query past context and save notes. Newer notes take precedence when entries conflict; supersede an outdated note with `note --supersedes <id>`.
 
-### Search and read
-- `search "<words>"` (`--limit` default 10): Return matching fact and event snippets (keyword and semantic).
-  - `--meaning`: Semantic search only (when your phrasing differs from the log).
-  - `--fts`: Raw FTS5 query syntax.
-- `read <event id> [--around n]`: Read a specific event and its neighbors. Prefer a small window over a full session.
-- `read <fact id> --fact`: Read a specific fact.
+### Query first
+- `query "<sql>"`: Run a single SQL statement. Writes are restricted to `notes`, `note_sources`, and `notes.superseded_by`.
+  - Tables: `sessions(id, harness, project, cwd, title, role, parent_session_id, started_at, ended_at)`, `events(id, session_id, seq, at, kind, tool, call_id, content)`, `requests(id, session_id, request_key, at, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens)`, `notes(id, project, note, written_at, superseded_by)`, `note_sources(note_id, event_id)`, `pins(note_id, pinned_at, expires_at)`.
+  - FTS5 indexes: `events_fts(content)` (rowid = `events.id`), `notes_fts(note)` (rowid = `notes.id`).
+  - Example: `memory query "SELECT e.id, e.at, substr(e.content, 1, 140) FROM events_fts JOIN events e ON e.id = events_fts.rowid WHERE events_fts MATCH 'query_term' ORDER BY e.id DESC LIMIT 10"`
+  - Example: `memory query "SELECT id, substr(written_at, 1, 10) AS date, note FROM notes WHERE superseded_by IS NULL ORDER BY id DESC LIMIT 10"`
 
-### Browse and inspect
-- `list [--since <iso>] [--limit <n>]`: Show recent sessions with titles and opening prompts.
-- `candidates`: Surface frequently read events not yet distilled into facts.
-- `describe`: Display database schema and stats.
-- `query "<sql>"`: Run a single SQL statement (for more rows or custom order). Writes are restricted to `facts`, `fact_sources`, and `facts.superseded_by`.
+### Read and browse
+- `read <event id> [--around n]`: Read an event and its neighbors. Prefer a small window over a full session.
+- `read <note id> --note`: Read a specific note with its date and cited events.
+- `list [--since <iso>] [--limit <n>]`: List recent sessions in this project.
+- `candidates`: Surface frequently read events not yet cited by an active note.
+- `describe`: Show full SQLite schema and summary stats.
 
-### Record and pin facts
-- `record "<fact>" --from <event ids> [--supersedes <fact id>] [--pin] [--expires <days>]`: Save a durable fact linked to its source events. The `facts` table is append-only. Supersede outdated facts rather than editing them.
-- Frequently accessed facts are injected at session start. Manage pins with `pin <fact id> [--expires <days>]`, `forget <fact id>`, and `pinned`.
+### Notes and pins
+- `note "<text>" --from <event ids...> [--everywhere] [--supersedes <note id>] [--pin] [--expires <days>]`: Save an append-only note linked to source events (comma- or space-separated IDs).
+- `pin <note id> [--expires <days>]`, `forget <note id>`, `pinned`: Manage notes shown at session start.

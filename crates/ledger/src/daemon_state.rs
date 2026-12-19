@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ActivityMark, BranchUpdate, HeldMessage, IssueId, LedgerStore, ObservedPr, ProjectMirrorState, RepoId,
-    SpecReviewOutcome, StackedBase, StatusVerdict, WatchedState,
+    ActivityMark, BranchUpdate, HeldMessage, LedgerStore, ObservedPr, ProjectMirrorState, RepoId, StackedBase,
+    StatusVerdict, WatchedState,
 };
 
 use egregore_domain::ports::DaemonPollingState;
@@ -392,47 +392,6 @@ impl SqliteLedger {
             )
             .map_err(|err| Error::Database(err.to_string()))?;
         Ok(())
-    }
-
-    pub(crate) fn do_record_spec_review(
-        &self,
-        repo: &RepoId,
-        issue: &IssueId,
-        episode: u64,
-        outcome: SpecReviewOutcome,
-        reviewed_at_epoch_secs: u64,
-    ) -> Result<()> {
-        let ep = i64::try_from(episode).map_err(|err| Error::Validation(format!("episode out of range: {err}")))?;
-        let reviewed_at = epoch_to_sql(reviewed_at_epoch_secs)?;
-        self.conn
-            .execute(
-                "INSERT INTO spec_reviews (repo, issue, episode, outcome, reviewed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(repo, issue, episode) DO UPDATE SET
-                     outcome = excluded.outcome,
-                     reviewed_at = excluded.reviewed_at",
-                params![repo.to_string(), issue.to_string(), ep, outcome.as_str(), reviewed_at],
-            )
-            .map_err(|err| Error::Database(err.to_string()))?;
-        Ok(())
-    }
-
-    pub(crate) fn do_spec_reviewed(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
-        let ep = i64::try_from(episode).map_err(|err| Error::Validation(format!("episode out of range: {err}")))?;
-        let outcome: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT outcome FROM spec_reviews WHERE repo = ?1 AND issue = ?2 AND episode = ?3",
-                params![repo.to_string(), issue.to_string(), ep],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|err| Error::Database(err.to_string()))?;
-        if let Some(raw) = outcome {
-            let _outcome = SpecReviewOutcome::parse(&raw)?;
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     pub(crate) fn load_daemon_polling_state(&self) -> Result<DaemonPollingState> {

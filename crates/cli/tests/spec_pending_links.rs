@@ -1,5 +1,5 @@
-//! Runs `egregore spec pending --format json` and checks that waiting specs link to the worktree spec file and
-//! leave `issue_url` null.
+//! Runs `egregore spec pending --format json` and checks that waiting specs report `spec_id` and `revision` from
+//! `egregore.db` and leave `issue_url` null.
 
 mod isolated;
 
@@ -7,10 +7,12 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use egregore_divining_domain::NewSpec;
+use egregore_divining_store::DiviningStore;
 use egregore_domain::daemon::effect::{EffectKey, SPEC_REVIEW_REQUEST};
 use egregore_domain::ports::LedgerStore as _;
 use egregore_ledger::SqliteLedger;
@@ -18,32 +20,36 @@ use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const SPEC_FILE_NAME: &str = "2026-12-10-issue-7-add-the-thing.md";
-
 /// Holds a project with one spec waiting for review, and removes it on drop, even when the test fails.
-struct Project(PathBuf);
+struct Project(PathBuf, String);
 
 impl Project {
-    fn new(name: &str, spec_table: &str, spec_dir: &str) -> Result<Self, Box<dyn Error>> {
+    fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let root = env::temp_dir().join(format!("egregore-cli-spec-pending-{name}-{}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root)?;
         }
-        let project = Self(root);
-        let checkout = project.0.join("app");
+        let checkout = root.join("app");
         fs::create_dir_all(checkout.join(".agents"))?;
-        fs::write(checkout.join(".agents/egregore.toml"), format!("[spec]\nenabled = true\n{spec_table}"))?;
-        let worktree_spec_dir = checkout.join(".agents/worktrees/issue-7").join(spec_dir);
-        fs::create_dir_all(&worktree_spec_dir)?;
-        fs::write(worktree_spec_dir.join(SPEC_FILE_NAME), "1. Do the thing.\n")?;
+        fs::write(checkout.join(".agents/egregore.toml"), "[spec]\nenabled = true\n")?;
         for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
             assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
         }
-        fs::write(project.0.join("config.toml"), format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {checkout:?}\n"))?;
+        fs::write(root.join("config.toml"), format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {checkout:?}\n"))?;
+        let db_path = root.join("egregore.db");
+        let saved = DiviningStore::open(&db_path)?.save_spec(&NewSpec {
+            repo: "acme/app".to_owned(),
+            issue: "#7".to_owned(),
+            episode: 0,
+            commit_sha: "abc123".to_owned(),
+            author_id: "servitor".to_owned(),
+            body: "1. Do the thing.\n".to_owned(),
+            created_at: now()?,
+        })?;
         let key =
             EffectKey { kind: SPEC_REVIEW_REQUEST, subject: "acme/app 7".to_owned(), event: "episode 0".to_owned() };
-        SqliteLedger::open(&project.0.join("egregore.db"))?.record_effect(&key, now()?)?;
-        Ok(project)
+        SqliteLedger::open(&db_path)?.record_effect(&key, now()?)?;
+        Ok(Self(root, saved.id))
     }
 
     /// Returns the one spec row `egregore spec pending --format json` lists.
@@ -70,28 +76,17 @@ fn now() -> Result<u64, Box<dyn Error>> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn links_worktree_spec(row: &Value, expected_suffix: &str) -> bool {
-    row["spec_file"].as_str().is_some_and(|path| Path::new(path).ends_with(expected_suffix))
-}
-
 #[test]
-fn pending_spec_links_the_default_worktree_spec_file_and_not_the_issue() -> TestResult {
-    let project = Project::new("default", "", ".agents/specs")?;
+fn pending_spec_reports_spec_id_and_revision_from_egregore_db_and_not_the_issue() -> TestResult {
+    // Setup
+    let project = Project::new("db-backed")?;
 
+    // Execute
     let row = project.pending_row()?;
 
+    // Assert
     assert!(row["issue_url"].is_null(), "{row}");
-    assert!(links_worktree_spec(&row, &format!(".agents/worktrees/issue-7/.agents/specs/{SPEC_FILE_NAME}")), "{row}");
-    Ok(())
-}
-
-#[test]
-fn pending_spec_links_a_custom_worktree_spec_dir_and_not_the_issue() -> TestResult {
-    let project = Project::new("custom", "dir = \"docs/specs\"\n", "docs/specs")?;
-
-    let row = project.pending_row()?;
-
-    assert!(row["issue_url"].is_null(), "{row}");
-    assert!(links_worktree_spec(&row, &format!(".agents/worktrees/issue-7/docs/specs/{SPEC_FILE_NAME}")), "{row}");
+    assert_eq!(row["spec_id"].as_str(), Some(project.1.as_str()), "{row}");
+    assert_eq!(row["revision"].as_u64(), Some(1), "{row}");
     Ok(())
 }

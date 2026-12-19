@@ -161,6 +161,7 @@ impl Factory {
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };

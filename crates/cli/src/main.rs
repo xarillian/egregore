@@ -11,6 +11,7 @@ use egregore_domain::error::Result;
 
 mod commands;
 mod credentials;
+mod divining_adapter;
 mod github_token;
 mod interface;
 mod issue_command;
@@ -67,11 +68,6 @@ enum Commands {
     Board {
         #[command(subcommand)]
         action: commands::board::BoardAction,
-    },
-    /// Manage maintainer decisions (ask, list, show, answer, record, history).
-    Decision {
-        #[command(subcommand)]
-        action: commands::decision::DecisionAction,
     },
     /// Manage tracked issues (create, resolve).
     Issue {
@@ -143,7 +139,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Graph(args) => commands::graph::handle_graph(&args),
         Commands::Config { action } => commands::config::handle_config(action),
         Commands::Board { action } => commands::board::handle_board(action),
-        Commands::Decision { action } => commands::decision::handle_decision(action),
         Commands::Issue { action } => commands::issue::handle_issue(action),
         Commands::Pr { action } => commands::pr::handle_pr(action),
         Commands::Spec { action } => commands::spec::handle_spec(action),
@@ -185,7 +180,7 @@ mod tests {
     fn noun_verb_subcommands_parse() {
         assert!(Cli::try_parse_from(["egregore", "status"]).is_ok());
         assert!(Cli::try_parse_from(["egregore", "graph", "--all", "--herdr", "--dir", "/tmp/graphs"]).is_ok());
-        assert!(Cli::try_parse_from(["egregore", "decision", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["egregore", "spec", "show", "7"]).is_ok());
         assert!(
             Cli::try_parse_from([
                 "egregore",

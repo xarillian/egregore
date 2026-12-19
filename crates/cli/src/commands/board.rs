@@ -51,7 +51,7 @@ pub(crate) enum BoardAction {
 
 #[derive(Args)]
 pub(crate) struct CommonTarget {
-    /// Path to `divining.db` (defaults to `$XDG_DATA_HOME/egregore/divining.db`).
+    /// Path to `egregore.db` (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     db: Option<PathBuf>,
     /// Path to a live `divining` Unix socket (defaults to `$XDG_RUNTIME_DIR/egregore/divining.sock`).
@@ -364,6 +364,8 @@ fn build_post_request(args: &PostArgs, now: u64) -> Result<NewThread> {
                 repo: args.board.clone(),
                 issue: args.issue.clone(),
                 episode: args.episode,
+                spec_id: String::new(),
+                revision: 0,
                 spec_path: spec_path.clone(),
                 commit_sha: args.commit_sha.clone(),
             },

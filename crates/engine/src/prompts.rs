@@ -8,7 +8,6 @@ use egregore_domain::daemon::conflict_handover::ConflictRepair;
 use egregore_domain::ports::{IssueId, JobLog, RepoId};
 
 use crate::aeon::AEON_REPORT_INSTRUCTION;
-use crate::spec_folder::SpecFile;
 
 const DECISIONS_SECTION: &str = include_str!("prompts/decisions_prompt.md").trim_ascii_end();
 const DAEMON_KICKOFF_PROMPT_TEMPLATE: &str = include_str!("prompts/daemon_kickoff_prompt.md");
@@ -40,7 +39,7 @@ pub(crate) struct KickoffContext<'a> {
     pub aeon: AeonPresence,
     pub review_passes: &'a [String],
     pub spec_dir: &'a Path,
-    pub spec_file: Option<&'a SpecFile>,
+    pub spec_ref: Option<(&'a str, &'a str)>,
 }
 
 /// Renders the `## Decisions` section with `issue_arg` filled in.
@@ -49,10 +48,10 @@ pub(crate) fn render_decisions_section(issue_arg: &str) -> String {
     DECISIONS_SECTION.replace("{{issue_arg}}", issue_arg)
 }
 
-/// Renders the `## Spec` section for a spec file stored on disk.
+/// Renders the `## Spec` section for a spec stored in `egregore.db`.
 #[must_use]
-pub(crate) fn render_spec_section(path: &Path, spec: &str) -> String {
-    KICKOFF_SPEC_SECTION.replace("{{path}}", &path.display().to_string()).replace("{{spec}}", spec)
+pub(crate) fn render_spec_section(spec_ref: &str, spec: &str) -> String {
+    KICKOFF_SPEC_SECTION.replace("{{spec_ref}}", spec_ref).replace("{{spec}}", spec)
 }
 
 /// Renders the `## Review passes` section for `passes` diffed against `default_branch`.
@@ -68,10 +67,10 @@ pub(crate) fn render_reporting_section() -> String {
     REPORTING_SECTION.replace("{{report_instruction}}", AEON_REPORT_INSTRUCTION)
 }
 
-/// Renders the sentence telling a spec agent where `egregore spec submit` writes its spec.
+/// Renders the sentence telling a spec agent where `egregore spec submit` stores its spec.
 #[must_use]
-pub(crate) fn render_spec_landing(worktree: &Path, spec_dir: &Path) -> String {
-    SPEC_LANDING.replace("{{folder}}", &worktree.join(spec_dir).display().to_string())
+pub(crate) fn render_spec_landing(_worktree: &Path, _spec_dir: &Path) -> String {
+    SPEC_LANDING.to_owned()
 }
 
 /// Assembles the implementing agent kickoff prompt from `ctx`.
@@ -79,8 +78,8 @@ pub(crate) fn render_spec_landing(worktree: &Path, spec_dir: &Path) -> String {
 pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_KICKOFF_PROMPT_TEMPLATE, ctx);
     let mut extras = Vec::new();
-    if let Some(SpecFile { path, text }) = ctx.spec_file {
-        extras.push(render_spec_section(path, text));
+    if let Some((spec_ref, text)) = ctx.spec_ref {
+        extras.push(render_spec_section(spec_ref, text));
     }
     if !ctx.review_passes.is_empty() {
         extras.push(render_review_passes_section(ctx.default_branch, ctx.review_passes));
@@ -257,19 +256,18 @@ mod tests {
 
         // Execute
         let decisions = render_decisions_section("42");
-        let spec =
-            render_spec_section(Path::new("/repo/.agents/worktrees/issue-42/.agents/specs/spec.md"), "1. Step one.");
+        let spec = render_spec_section("spec-1 rev 1", "1. Step one.");
         let passes = render_review_passes_section("main", &["/simplify".to_owned(), "/code-review".to_owned()]);
         let reporting = render_reporting_section();
         let landing = render_spec_landing(worktree, spec_dir);
 
         // Assert
         assert!(decisions.starts_with("## Decisions"), "{decisions}");
-        assert!(decisions.contains("egregore decision ask 42"), "{decisions}");
+        assert!(decisions.contains("egregore board post --parent-ref 42"), "{decisions}");
         assert!(!decisions.contains("{{"), "{decisions}");
 
         assert!(spec.starts_with("## Spec"), "{spec}");
-        assert!(spec.contains("`/repo/.agents/worktrees/issue-42/.agents/specs/spec.md`"), "{spec}");
+        assert!(spec.contains("`spec-1 rev 1`"), "{spec}");
         assert!(spec.contains("1. Step one."), "{spec}");
         assert!(!spec.contains("{{"), "{spec}");
 
@@ -279,11 +277,11 @@ mod tests {
         assert!(!passes.contains("{{"), "{passes}");
 
         assert!(reporting.starts_with("## Reporting"), "{reporting}");
-        assert!(reporting.contains("hc send egregore-aeon"), "{reporting}");
+        assert!(reporting.contains("hc send aeon"), "{reporting}");
         assert!(!reporting.contains("{{"), "{reporting}");
 
-        assert!(landing.contains("/repo/.agents/worktrees/issue-42/.agents/specs"), "{landing}");
-        assert!(landing.contains("git ignores"), "{landing}");
+        assert!(landing.contains("egregore.db"), "{landing}");
+        assert!(landing.contains("spec_draft"), "{landing}");
         assert!(!landing.contains("{{"), "{landing}");
     }
 }

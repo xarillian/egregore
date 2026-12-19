@@ -213,6 +213,28 @@ struct ThreadEvent {
   }
 }
 
+struct SpecRecord {
+  id @0 :Text;
+  repo @1 :Text;
+  issue @2 :Text;
+  episode @3 :UInt64;
+  revision @4 :UInt32;
+  commitSha @5 :Text;
+  authorId @6 :Text;
+  body @7 :Text;
+  createdAt @8 :UInt64;
+}
+
+struct NewSpecRequest {
+  repo @0 :Text;
+  issue @1 :Text;
+  episode @2 :UInt64;
+  commitSha @3 :Text;
+  authorId @4 :Text;
+  body @5 :Text;
+  createdAt @6 :UInt64;
+}
+
 interface ThreadEventSink {
   onEvent @0 (event :ThreadEvent) -> (ack :Common.StreamAck);
 }
@@ -221,6 +243,7 @@ interface BoardPoster {
   postThread @0 (request :NewThreadRequest) -> (thread :ThreadDetail);
   reply @1 (threadId :Common.ThreadId, parentMessageId :Text, authorId :Text, authorRole :AuthorRole, body :Text, createdAt :UInt64) -> (message :Message);
   submitVerdict @2 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, verdict :VerdictKind, choice :Text, note :Text, resolvedAt :UInt64) -> (resolved :AttachmentVerdict);
+  saveSpec @3 (request :NewSpecRequest) -> (spec :SpecRecord);
 }
 
 interface BoardReader {
@@ -228,6 +251,8 @@ interface BoardReader {
   listThreads @1 (boardId :Text, includeResolved :Bool) -> (threads :List(ThreadSummary));
   getThread @2 (threadId :Common.ThreadId) -> (thread :ThreadDetail);
   searchThreads @3 (query :Text, limit :UInt32) -> (threads :List(ThreadSummary));
+  getSpec @4 (specId :Text) -> (spec :SpecRecord, found :Bool);
+  latestSpec @5 (repo :Text, issue :Text, hasEpisode :Bool, episode :UInt64) -> (spec :SpecRecord, found :Bool);
 }
 
 interface ThreadSubscription {
@@ -246,6 +271,8 @@ interface FeedViewer {
   recordEngagement @5 (events :List(NewEngagementEvent)) -> (lastSeq :Common.Seq);
   listProposals @6 () -> (proposals :List(WeightProposal));
   resolveProposal @7 (proposalId :Text, approve :Bool, resolvedAt :UInt64) -> (proposal :WeightProposal);
+  getSpec @8 (specId :Text) -> (spec :SpecRecord, found :Bool);
+  reviseSpec @9 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, body :Text, note :Text, resolvedAt :UInt64) -> (spec :SpecRecord, resolved :AttachmentVerdict);
 }
 
 interface AttentionLogReader {

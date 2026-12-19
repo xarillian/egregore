@@ -62,6 +62,11 @@ pub enum AttachmentPayload {
         repo: String,
         issue: String,
         episode: u64,
+        #[serde(default)]
+        spec_id: String,
+        #[serde(default)]
+        revision: u32,
+        #[serde(default)]
         spec_path: String,
         #[serde(default)]
         commit_sha: String,
@@ -113,9 +118,9 @@ impl AttachmentPayload {
                     }
                 }
             }
-            Self::SpecDraft { spec_path, .. } => {
-                if spec_path.trim().is_empty() {
-                    return Err(Error::Validation("spec_draft spec_path must not be empty".to_owned()));
+            Self::SpecDraft { spec_id, spec_path, .. } => {
+                if spec_id.trim().is_empty() && spec_path.trim().is_empty() {
+                    return Err(Error::Validation("spec_draft must name a spec_id or spec_path".to_owned()));
                 }
             }
             Self::Poll { question, options, .. } => {

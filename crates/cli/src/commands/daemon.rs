@@ -15,9 +15,7 @@ use egregore_domain::config::ClassifierBackendKind;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::decision::{DecisionChoice, choose_decision_model};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{
-    DaemonLog as _, DaemonPollingState, DecisionReplyReader, HarnessLauncher as _, LedgerStore as _, RepoId,
-};
+use egregore_domain::ports::{DaemonLog as _, DaemonPollingState, HarnessLauncher as _, LedgerStore as _, RepoId};
 use egregore_domain::secrets::Secret;
 use egregore_engine::daemon::{
     DaemonDeps, LoopOptions, ManifestRoster, PassContext, ProjectRoster as _, run_loop_with_context,
@@ -27,7 +25,6 @@ use egregore_interface::{Interface, Update};
 use egregore_runtime::build_stamp::BuildStamp;
 use egregore_runtime::dependency_graph_dir;
 use egregore_runtime::herdr::{AeonPlace, HerdrAdapter};
-use egregore_runtime::notify::discord::DiscordNotifier;
 use egregore_runtime::secrets::broker::Startup;
 use egregore_runtime::shutdown::ShutdownSignal;
 use egregore_runtime::sleep::SystemSleepInhibitor;
@@ -36,7 +33,8 @@ use egregore_runtime::worktree::LocalWorktreeManager;
 
 use crate::commands::workspace::summon_aeon;
 use crate::credentials::{missing_secret, secret, serve_credentials};
-use crate::interface::{CliOperator, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed};
+use crate::divining_adapter::DiviningSpecStore;
+use crate::interface::{CliOperator, DiviningHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed};
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::wiring::{
     LoadedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses, digest_delivery,
@@ -242,9 +240,19 @@ fn run_foreground(
             None
         }
     };
-    startup.begin("ledger", "opening the ledger")?;
-    let ledger = open_ledger(ledger_path)?;
-    startup.finish("ledger", &resolve_ledger_path(ledger_path)?.display().to_string())?;
+    startup.begin("ledger", "opening egregore.db")?;
+    let db_path = resolve_ledger_path(ledger_path)?;
+    let ledger = open_ledger(Some(&db_path))?;
+    let specs = DiviningSpecStore::open(&db_path)?;
+    let discord_bridge = match daemon_cfg.notify.as_ref().and_then(|n| n.discord.as_ref()) {
+        Some(discord) => secret(Secret::DiscordBotToken)
+            .ok()
+            .flatten()
+            .map(|tok| egregore_divining_bridge::DiscordBridge::new(tok, discord.user_id.clone())),
+        None => None,
+    };
+    let divining_host = DiviningHost::start(&db_path, discord_bridge)?;
+    startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {
         Face::Interface => AeonPlace::BesideDaemon,
@@ -258,21 +266,9 @@ fn run_foreground(
     let mut projects = ManifestRoster::new(owned, &reconnect);
     let start_dir = env::current_dir()?;
     let cli_help = crate::render_cli_help();
-    let discord_reader = match daemon_cfg.notify.as_ref().and_then(|n| n.discord.as_ref()) {
-        // A failed lookup is already among the startup warnings.
-        Some(discord) => {
-            secret(Secret::DiscordBotToken).ok().flatten().map(|tok| DiscordNotifier::new(tok, discord.user_id.clone()))
-        }
-        None => None,
-    };
-    let reply_reader: Option<&dyn DecisionReplyReader> = match &discord_reader {
-        Some(d) => Some(d),
-        None => None,
-    };
     let graph_dir = dependency_graph_dir()?;
     let context = PassContext {
         daemon_cwd: Some(&start_dir),
-        reply_reader,
         cli_help: Some(&cli_help),
         graph_dir: Some(&graph_dir),
         ..PassContext::default()
@@ -283,8 +279,14 @@ fn run_foreground(
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
     let judge = decision_model(None, config_path);
-    let deps =
-        DaemonDeps { worktrees: &worktrees, launcher: &launcher, ledger: &ledger, log: &log, decision_model: &judge };
+    let deps = DaemonDeps {
+        worktrees: &worktrees,
+        launcher: &launcher,
+        ledger: &ledger,
+        specs: &specs,
+        log: &log,
+        decision_model: &judge,
+    };
     startup.begin("aeon", "summoning aeon")?;
     if face == Face::Interface
         && let Err(err) = summon_aeon(&daemon_cfg, &deps, &herdr, &start_dir, &cli_help)
@@ -301,9 +303,9 @@ fn run_foreground(
     startup.begin("daemon", "starting the daemon")?;
     startup.finish("daemon", started)?;
     let paths = Paths {
-        egregore: env::current_exe()?,
         config: config_path.map(Path::to_path_buf),
         ledger: ledger_path.map(Path::to_path_buf),
+        socket: divining_host.socket_path().to_path_buf(),
     };
     let started = log.local_time(now_epoch_secs());
     let ran = match mode {
@@ -322,9 +324,9 @@ fn run_foreground(
                 keeper.keep(STRATA_TENDING_INTERVAL, |duration| shutdown.sleep(duration), || !shutdown.requested());
             });
             let watched = startup.into_interface().map(|ui| {
-                let (paths, shutdown, daemon_cfg, log) = (paths.clone(), &shutdown, &daemon_cfg, &log);
+                let (paths, shutdown, op_sender) = (paths.clone(), &shutdown, sender.clone());
                 scope.spawn(move || {
-                    let operator = CliOperator::new(paths, daemon_cfg, log.inner());
+                    let operator = CliOperator::new(paths, op_sender);
                     watch(ui, &started, &updates, operator, shutdown)
                 })
             });
@@ -376,7 +378,7 @@ fn watch(
     mut ui: Box<Interface>,
     started: &str,
     updates: &Receiver<Update>,
-    operator: Result<CliOperator<'_>>,
+    operator: Result<CliOperator>,
     shutdown: &ShutdownSignal,
 ) -> Result<()> {
     let outcome = match operator {

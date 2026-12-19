@@ -209,6 +209,7 @@ default_effort = "high"
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

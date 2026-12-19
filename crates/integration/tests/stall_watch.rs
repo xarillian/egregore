@@ -307,11 +307,13 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
         EffectKey { kind: CLAIM, subject: issue_subject(&repo, &IssueId::GitHub(21)), event: "episode 0".to_owned() };
     ledger.record_effect(&claim, T0 - 3_600).expect("claim");
     ledger.record_fingerprint(&repo, &IssueId::GitHub(21), &factory.fingerprint).expect("fingerprint");
+    let specs = support::spec_store::MemorySpecStore::new();
     let pass = |at: u64| {
         let deps = DaemonDeps {
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger: &ledger,
+            specs: &specs,
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -336,15 +338,9 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
     // The nudge works: the agent submits its spec and rests again.
     let cli_logs = TempRepo::new("stall-spec-cli").expect("cli log dir");
     let cli_log = daemon_log_in(&cli_logs.path).expect("cli log");
-    SpecDesk {
-        tracker: &adapter,
-        ledger: &ledger,
-        log: &cli_log,
-        spec_dir: &projects[0].config.spec.dir,
-        worktree: &factory.worktree,
-    }
-    .submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000)
-    .expect("submit");
+    SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &cli_log }
+        .submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000)
+        .expect("submit");
     factory.show_agent("t-spec", "spec", "idle", "Submitted the spec", &spec_argv).expect("agent");
 
     let handed = pass(T0 + 62 * MINUTE);
@@ -396,6 +392,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -413,6 +410,7 @@ fn an_agent_stuck_on_one_status_past_its_nudge_is_stopped_released_and_reported(
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -519,6 +517,7 @@ fn an_agent_paused_at_its_usage_limit_is_left_to_resume_and_its_harness_cools_do
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

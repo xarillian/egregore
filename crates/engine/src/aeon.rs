@@ -1,6 +1,5 @@
-//! Aeon lifecycle orchestration, prompt rendering, and read-only reply polling.
+//! Aeon lifecycle orchestration and prompt rendering.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use egregore_domain::aeon::{
@@ -11,19 +10,13 @@ use egregore_domain::daemon::world::PassOverlay;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::Result;
-use egregore_domain::ports::{
-    AeonLaunchSpec, DecisionNotificationRecord, DecisionRecord, DecisionReplyReader, LaunchOutcome, TabNaming,
-    TerminalInfo,
-};
+use egregore_domain::ports::{AeonLaunchSpec, LaunchOutcome, TabNaming, TerminalInfo};
 
-use crate::daemon::{DaemonDeps, ProjectHandle, ReadPolicy};
-use crate::decisions::{answer_decision, channel_reply};
+use crate::daemon::{DaemonDeps, ReadPolicy};
 
 const AEON_PROMPT_TEMPLATE: &str = include_str!("prompts/aeon_prompt.md");
 
 const AEON_WATCH_PROMPT: &str = include_str!("prompts/aeon_watch_prompt.md").trim_ascii_end();
-
-const DECISION_CHANNEL_ANSWER_NOTE: &str = include_str!("prompts/decision_channel_answer_note.md").trim_ascii_end();
 
 /// Stands in for the log's path in the watch prompt when the daemon writes no `daemon.log`.
 const UNKNOWN_LOG_PATH: &str = "daemon.log";
@@ -58,7 +51,7 @@ pub fn render_aeon_prompt(config: &DaemonConfig, aeon: &AeonConfig, cli_help: &s
         .replace("{{cli_help}}", cli_help.trim_end())
 }
 
-/// Ensures a live `egregore-aeon` terminal exists when `[aeon]` is configured.
+/// Ensures a live `aeon` terminal exists when `[aeon]` is configured.
 ///
 /// `clock` is `(current_hour, now_epoch_secs)`. Takes the candidates the aeon role pool opens at `current_hour`, or
 /// the `[aeon]` chain. Selects the first non-cooling
@@ -241,186 +234,11 @@ fn record_aeon_launch(deps: &DaemonDeps<'_>, address: &str, launched_at: u64) ->
     deps.check(None, "record aeon launch", deps.ledger.record_effect(&launch_key(address, launched_at), launched_at))
 }
 
-/// Polls an external notification channel read-only for maintainer replies to pending decisions.
-///
-/// Errors from reading external replies or delivering answers are logged without failing the daemon pass.
-///
-/// # Errors
-///
-/// Returns an error only if reading pending decisions from the local ledger or writing `daemon.log` fails.
-pub fn poll_decision_replies(
-    projects: &[ProjectHandle<'_>],
-    deps: &DaemonDeps<'_>,
-    reader: &dyn DecisionReplyReader,
-    now_epoch_secs: u64,
-    aeon_address: Option<&str>,
-) -> Result<()> {
-    let pending = deps.check(
-        None,
-        "list pending decisions",
-        deps.ledger.list_decisions(egregore_domain::ports::DecisionFilter::PendingOnly),
-    )?;
-    if pending.is_empty() {
-        return Ok(());
-    }
-
-    let pending_by_id: BTreeMap<u64, &DecisionRecord> = pending.iter().map(|d| (d.id, d)).collect();
-    let notifications = deps.check(
-        None,
-        "list decision notifications",
-        deps.ledger.list_decision_notifications(reader.channel_name()),
-    )?;
-
-    let mut by_channel: BTreeMap<String, Vec<DecisionNotificationRecord>> = BTreeMap::new();
-    for notif in notifications {
-        if pending_by_id.contains_key(&notif.decision_id) {
-            by_channel.entry(notif.external_channel_id.clone()).or_default().push(notif);
-        }
-    }
-    if by_channel.is_empty() {
-        return Ok(());
-    }
-
-    let mut answered_ids: BTreeSet<u64> = BTreeSet::new();
-    for (channel_id, channel_notifs) in by_channel {
-        let cursor = deps.check(
-            None,
-            "read notification cursor",
-            deps.ledger.notification_cursor(reader.channel_name(), &channel_id),
-        )?;
-        let messages = match reader.read_replies(&channel_id, cursor.as_deref()) {
-            Ok(msgs) => msgs,
-            Err(err) => {
-                deps.log.record(&DaemonEvent::CallFailed { repo: None, call: "read decision replies", error: &err })?;
-                continue;
-            }
-        };
-        if messages.is_empty() {
-            continue;
-        }
-
-        let mut latest_id = cursor.clone();
-        for msg in &messages {
-            latest_id = Some(msg.message_id.clone());
-            if msg.author_id != reader.expected_author_id() {
-                continue;
-            }
-            let content = msg.content.trim();
-            if content.is_empty() {
-                continue;
-            }
-            let active_for_channel: Vec<&DecisionNotificationRecord> =
-                channel_notifs.iter().filter(|n| !answered_ids.contains(&n.decision_id)).collect();
-            let Some((decision_id, answer_text)) =
-                match_reply(msg.reply_to_message_id.as_deref(), content, &active_for_channel)
-            else {
-                continue;
-            };
-            let Some(decision) = pending_by_id.get(&decision_id).copied() else {
-                continue;
-            };
-            if !projects.iter().any(|p| p.repo == decision.repo) {
-                continue;
-            }
-
-            let reply = channel_reply(decision, &answer_text);
-            match answer_decision(deps.ledger, deps.launcher, decision_id, reply, now_epoch_secs) {
-                Ok(_outcome) => {
-                    answered_ids.insert(decision_id);
-                    deps.log.record(&DaemonEvent::DecisionAnsweredFromChannel {
-                        id: decision_id,
-                        repo: &decision.repo,
-                        issue_id: &decision.issue,
-                        channel: reader.channel_name(),
-                    })?;
-                    if let Some(addr) = aeon_address {
-                        let note = DECISION_CHANNEL_ANSWER_NOTE
-                            .replace("{{id}}", &decision_id.to_string())
-                            .replace("{{repo}}", &decision.repo.to_string())
-                            .replace("{{issue}}", &decision.issue.to_string())
-                            .replace("{{channel}}", reader.channel_name())
-                            .replace("{{answer}}", &answer_text);
-                        if let Err(err) = deps.launcher.send(addr, &note) {
-                            deps.log.record(&DaemonEvent::CallFailed {
-                                repo: Some(&decision.repo),
-                                call: "notify aeon of channel answer",
-                                error: &err,
-                            })?;
-                        }
-                    }
-                }
-                Err(err) => {
-                    deps.log.record(&DaemonEvent::CallFailed {
-                        repo: Some(&decision.repo),
-                        call: "answer decision from channel",
-                        error: &err,
-                    })?;
-                }
-            }
-        }
-
-        if let Some(new_cursor) = latest_id
-            && Some(&new_cursor) != cursor.as_ref()
-        {
-            deps.check(
-                None,
-                "save notification cursor",
-                deps.ledger.set_notification_cursor(reader.channel_name(), &channel_id, &new_cursor),
-            )?;
-        }
-    }
-
-    Ok(())
-}
-
-fn match_reply(
-    reply_to_message_id: Option<&str>,
-    content: &str,
-    channel_notifs: &[&DecisionNotificationRecord],
-) -> Option<(u64, String)> {
-    if let Some(ref_id) = reply_to_message_id
-        && let Some(found) = channel_notifs.iter().find(|n| n.external_message_id == ref_id)
-    {
-        return Some((found.decision_id, content.to_owned()));
-    }
-    if let Some((id, rest)) = parse_id_prefix(content)
-        && channel_notifs.iter().any(|n| n.decision_id == id)
-        && !rest.is_empty()
-    {
-        return Some((id, rest));
-    }
-    if let [single] = channel_notifs {
-        return Some((single.decision_id, content.to_owned()));
-    }
-    None
-}
-
-fn parse_id_prefix(content: &str) -> Option<(u64, String)> {
-    let trimmed = content.trim();
-    let (has_hash, rest) = match trimmed.strip_prefix('#') {
-        Some(after) => (true, after),
-        None => (false, trimmed),
-    };
-    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits_len == 0 {
-        return None;
-    }
-    let id = rest.get(..digits_len)?.parse::<u64>().ok()?;
-    let after_digits = rest.get(digits_len..)?;
-    if let Some(after_colon) = after_digits.strip_prefix(':') {
-        return Some((id, after_colon.trim().to_owned()));
-    }
-    if has_hash && after_digits.starts_with(char::is_whitespace) {
-        return Some((id, after_digits.trim().to_owned()));
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use egregore_domain::daemon::DaemonConfig;
 
-    use super::{parse_id_prefix, render_aeon_prompt};
+    use super::render_aeon_prompt;
 
     fn rendered_prompt() -> String {
         let cfg = DaemonConfig::parse(
@@ -502,7 +320,7 @@ watch_minutes = 15
             "Check pull request descriptions and diffs for departures from acceptance criteria",
             "only when stuck.",
             "would be surprised by what the software does",
-            "shows no `egregore decision ask` for that issue, raise it with `egregore decision ask`",
+            "shows no `egregore board post` for that issue, raise it with `egregore board post`",
             "Never raise behavior added beyond the criteria",
         ] {
             assert!(prompt.contains(servitor_report_rule), "{prompt}");
@@ -526,7 +344,7 @@ watch_minutes = 15
 
         for watch_rule in [
             "When the daemon sends a watch prompt (every 15 minutes), inspect only what changed since the timestamp it names",
-            "egregore decision list --since <time>",
+            "egregore board list",
             "never the whole log",
             "`egregore issue create` (omit `--triage`)",
             "Unstick a servitor only for mechanical faults",
@@ -540,9 +358,9 @@ watch_minutes = 15
             "Decisions apply only to their specific issue and do not carry over across issues.",
             "appear in the daemon's interface in the Herdr pane beside you",
             "Never present a pending decision in chat",
-            "egregore decision ask <issue> --question ... --why ...",
-            "egregore decision answer <id>",
-            "Never answer an `egregore decision ask` decision or a file approval request on your own.",
+            "egregore board post --parent-ref <issue> --question ... --why ...",
+            "egregore board verdict <attachment-id>",
+            "Never submit a verdict on an `egregore board post` poll or file approval request on your own.",
             "Never record routine conversational choices into the ledger.",
             "so the operator can decide without opening anything else",
             "Scale the brief to the stakes",
@@ -582,14 +400,5 @@ watch_minutes = 15
         assert!(prompt.contains("Egregore CLI help text"), "{prompt}");
         assert!(prompt.contains("Usage: egregore <COMMAND>"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
-    }
-
-    #[test]
-    fn parses_decision_id_prefixes_from_channel_replies() {
-        assert_eq!(parse_id_prefix("#12 Use SQLite"), Some((12, "Use SQLite".to_owned())));
-        assert_eq!(parse_id_prefix("#12: Use SQLite"), Some((12, "Use SQLite".to_owned())));
-        assert_eq!(parse_id_prefix("12: Use SQLite"), Some((12, "Use SQLite".to_owned())));
-        assert_eq!(parse_id_prefix("12 Use SQLite"), None);
-        assert_eq!(parse_id_prefix("#12"), None);
     }
 }

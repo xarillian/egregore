@@ -13,7 +13,8 @@ pub use capabilities::{
     thread_subscription_client,
 };
 pub use client::{
-    rpc_get_thread, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply, rpc_search_threads,
+    rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_threads, rpc_post_thread, rpc_ranked_feed,
+    rpc_record_engagement, rpc_reply, rpc_revise_spec, rpc_save_spec, rpc_search_threads, rpc_set_reaction,
     rpc_submit_verdict,
 };
 pub use worker::StoreHandle;

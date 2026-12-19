@@ -8,7 +8,10 @@ use crate::error::{Error, Result};
 use crate::ports::TerminalInfo;
 
 /// Fixed terminal name for the long-lived aeon agent.
-pub const AEON_TERMINAL_NAME: &str = "egregore-aeon";
+pub const AEON_TERMINAL_NAME: &str = "aeon";
+
+/// Previous aeon terminal name kept for recognizing already-running terminals during upgrade.
+pub const LEGACY_AEON_TERMINAL_NAME: &str = "egregore-aeon";
 
 /// Previous terminal name kept for recognizing already-running terminals during upgrade.
 pub const LEGACY_DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
@@ -123,14 +126,17 @@ impl AeonConfig {
     }
 }
 
-/// Returns whether `terminal` is the factory's aeon terminal, including legacy `egregore-demiurge` terminals.
+/// Returns whether `terminal` is the factory's aeon terminal, including legacy `egregore-aeon` and
+/// `egregore-demiurge` terminals.
 #[must_use]
 pub fn is_aeon_terminal(terminal: &TerminalInfo) -> bool {
-    matches!(terminal.name.as_deref(), Some(AEON_TERMINAL_NAME | LEGACY_DEMIURGE_TERMINAL_NAME))
-        || matches!(
-            terminal.labels.get(AEON_ROLE_LABEL).map(String::as_str),
-            Some(AEON_ROLE_VALUE | LEGACY_DEMIURGE_ROLE_VALUE)
-        )
+    matches!(
+        terminal.name.as_deref(),
+        Some(AEON_TERMINAL_NAME | LEGACY_AEON_TERMINAL_NAME | LEGACY_DEMIURGE_TERMINAL_NAME)
+    ) || matches!(
+        terminal.labels.get(AEON_ROLE_LABEL).map(String::as_str),
+        Some(AEON_ROLE_VALUE | LEGACY_DEMIURGE_ROLE_VALUE)
+    )
 }
 
 /// Returns whether `terminal` runs the daemon: the one bare `egregore` names when it starts outside Herdr, or the one

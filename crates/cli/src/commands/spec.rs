@@ -1,4 +1,4 @@
-//! `egregore spec`: `submit`, `review`, and `pending`.
+//! `egregore spec`: `submit`, `review`, `show`, and `pending` backed by `divining` (`egregore.db`).
 
 use std::fs;
 use std::io::{self, Write as _};
@@ -11,24 +11,25 @@ use serde::Serialize;
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::stall::{LabelledAgent, Work};
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome};
-use egregore_domain::spec::issue_worktree;
+use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome, SpecStore as _};
 use egregore_engine::spec::{PendingSpecReview, SpecDesk, SpecReviewProject, pending_spec_reviews};
-use egregore_engine::spec_folder::SpecFolder;
 use egregore_engine::time::epoch_secs_to_iso;
-use egregore_runtime::git::{commit_of, main_checkout_root, origin_url};
+use egregore_runtime::git::{commit_of, origin_url};
 use egregore_runtime::herdr::HerdrAdapter;
 
 use crate::OutputFormat;
+use crate::divining_adapter::DiviningSpecStore;
 use crate::issue_command::IssueCommand;
 use crate::wiring::{load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
-    /// Write the spec to a gitignored Markdown file in the issue's worktree, or send the issue back.
+    /// Save the spec in `egregore.db` and post a `spec_draft` thread, or send the issue back.
     Submit(SubmitArgs),
     /// Approve or revise a submitted spec before hand-over to an implementing agent.
     Review(ReviewArgs),
+    /// Print the latest stored spec for an issue from `egregore.db`.
+    Show(ShowArgs),
     /// List the specs waiting for the aeon's review, with the time left in each review window.
     Pending(PendingArgs),
 }
@@ -41,7 +42,7 @@ pub(crate) struct PendingArgs {
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    /// Path to the SQLite database (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
@@ -60,7 +61,7 @@ pub(crate) struct SubmitArgs {
     /// Checkout of the project the issue belongs to.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    /// Path to the SQLite database (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
@@ -73,13 +74,28 @@ pub(crate) struct ReviewArgs {
     /// Approve the submitted spec as written.
     #[arg(long)]
     approve: bool,
-    /// Replace the issue's worktree spec file with this Markdown file and approve it.
+    /// Save this Markdown file as a new revision in `egregore.db` and approve it.
     #[arg(long)]
     revise: Option<PathBuf>,
     /// Checkout of the project the issue belongs to.
     #[arg(long, default_value = ".")]
     repo_path: PathBuf,
-    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    /// Path to the SQLite database (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct ShowArgs {
+    /// Issue number, or a Linear identifier like `ENG-123`.
+    issue: String,
+    /// Optional claim episode to inspect (defaults to latest).
+    #[arg(long)]
+    episode: Option<u64>,
+    /// Checkout of the project the issue belongs to.
+    #[arg(long, default_value = ".")]
+    repo_path: PathBuf,
+    /// Path to the SQLite database (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
     #[arg(long)]
     ledger: Option<PathBuf>,
 }
@@ -88,8 +104,23 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
     match action {
         SpecAction::Submit(args) => submit(args),
         SpecAction::Review(args) => review(args),
+        SpecAction::Show(args) => show(&args),
         SpecAction::Pending(args) => pending(&args),
     }
+}
+
+fn show(args: &ShowArgs) -> Result<ExitCode> {
+    let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
+    let origin = origin_url(&args.repo_path)?;
+    let repo = RepoId::from_remote_url(&origin)?;
+    let config = ProjectConfig::load_from_repo(&args.repo_path)?;
+    let issue = IssueId::parse_for_tracker(&args.issue, config.tracker.kind)?;
+    let specs = DiviningSpecStore::open(&ledger_path)?;
+    let spec = specs
+        .latest_spec(&repo, &issue, args.episode)?
+        .ok_or_else(|| Error::Validation(format!("no stored spec found for {repo} {issue}")))?;
+    writeln!(io::stdout().lock(), "{}", spec.body)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn pending(args: &PendingArgs) -> Result<ExitCode> {
@@ -109,18 +140,20 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
         })
         .collect();
     let ledger = open_ledger(Some(&ledger_path))?;
+    let specs = DiviningSpecStore::open(&ledger_path)?;
     let now = now_epoch_secs();
-    let reviews = pending_spec_reviews(&ledger, &windows, now)?;
+    let reviews = pending_spec_reviews(&ledger, &specs, &windows, now)?;
     let agents = if reviews.is_empty() { Vec::new() } else { live_agents()? };
     let views = reviews
         .iter()
         .map(|review| {
-            let project = projects.iter().find(|p| p.repo == review.repo);
+            let stored = specs.latest_spec(&review.repo, &review.issue, Some(review.episode)).ok().flatten();
             SpecReviewView {
                 repo: review.repo.to_string(),
                 issue: review.issue.to_string(),
                 issue_url: None,
-                spec_file: project.and_then(|p| p.spec_file(&review.issue)),
+                spec_id: stored.as_ref().map(|s| s.id.clone()),
+                revision: stored.map(|s| s.revision),
                 episode: review.episode,
                 agent: spec_agent(&agents, review),
                 requested_at: epoch_secs_to_iso(review.requested_at_epoch_secs),
@@ -185,7 +218,6 @@ fn print_pending(format: OutputFormat, ledger: &Path, views: &[SpecReviewView]) 
 }
 
 struct ProjectLinks {
-    path: PathBuf,
     repo: RepoId,
     config: ProjectConfig,
 }
@@ -193,27 +225,7 @@ struct ProjectLinks {
 impl ProjectLinks {
     fn read(path: &Path) -> Result<Self> {
         let origin = origin_url(path)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            repo: RepoId::from_remote_url(&origin)?,
-            config: ProjectConfig::load_from_repo(path)?,
-        })
-    }
-
-    fn spec_file(&self, issue: &IssueId) -> Option<String> {
-        match self.find_spec_file(issue) {
-            Ok(file) => file,
-            Err(err) => {
-                drop(writeln!(io::stderr().lock(), "warning: no link to the spec file of {issue}: {err}"));
-                None
-            }
-        }
-    }
-
-    fn find_spec_file(&self, issue: &IssueId) -> Result<Option<String>> {
-        let worktree = issue_worktree(&main_checkout_root(&self.path)?, issue);
-        let folder = SpecFolder::new(&worktree, &self.config.spec.dir);
-        Ok(folder.read(issue)?.map(|file| file.path.display().to_string()))
+        Ok(Self { repo: RepoId::from_remote_url(&origin)?, config: ProjectConfig::load_from_repo(path)? })
     }
 }
 
@@ -222,7 +234,8 @@ struct SpecReviewView {
     repo: String,
     issue: String,
     issue_url: Option<String>,
-    spec_file: Option<String>,
+    spec_id: Option<String>,
+    revision: Option<u32>,
     episode: u64,
     agent: Option<String>,
     requested_at: String,
@@ -232,17 +245,11 @@ struct SpecReviewView {
 
 fn submit(args: SubmitArgs) -> Result<ExitCode> {
     let SubmitArgs { issue, file, blocked, repo_path, ledger } = args;
+    let ledger_path = resolve_ledger_path(ledger.as_deref())?;
     let IssueCommand { root, repo, config, issue, tracker, ledger, log } =
-        IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
-    let checkout = main_checkout_root(&root)?;
-    let worktree = issue_worktree(&checkout, &issue);
-    let desk = SpecDesk {
-        tracker: tracker.as_ref(),
-        ledger: &ledger,
-        log: &log,
-        spec_dir: &config.spec.dir,
-        worktree: &worktree,
-    };
+        IssueCommand::open(&repo_path, &issue, Some(&ledger_path))?;
+    let specs = DiviningSpecStore::open(&ledger_path)?;
+    let desk = SpecDesk { tracker: tracker.as_ref(), ledger: &ledger, specs: &specs, log: &log };
 
     match (file, blocked) {
         (_, Some(reason)) => {
@@ -262,17 +269,11 @@ fn submit(args: SubmitArgs) -> Result<ExitCode> {
 
 fn review(args: ReviewArgs) -> Result<ExitCode> {
     let ReviewArgs { issue, approve, revise, repo_path, ledger } = args;
-    let IssueCommand { root, repo, config, issue, tracker, ledger, log } =
-        IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
-    let checkout = main_checkout_root(&root)?;
-    let worktree = issue_worktree(&checkout, &issue);
-    let desk = SpecDesk {
-        tracker: tracker.as_ref(),
-        ledger: &ledger,
-        log: &log,
-        spec_dir: &config.spec.dir,
-        worktree: &worktree,
-    };
+    let ledger_path = resolve_ledger_path(ledger.as_deref())?;
+    let IssueCommand { root: _, repo, config: _, issue, tracker, ledger, log } =
+        IssueCommand::open(&repo_path, &issue, Some(&ledger_path))?;
+    let specs = DiviningSpecStore::open(&ledger_path)?;
+    let desk = SpecDesk { tracker: tracker.as_ref(), ledger: &ledger, specs: &specs, log: &log };
     let now = now_epoch_secs();
     let result = match (approve, revise) {
         (true, None) => desk.review_approve(&repo, &issue, now)?,

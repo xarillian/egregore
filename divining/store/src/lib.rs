@@ -1,12 +1,14 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! SQLite WAL persistence layer for `divining.db`, including FK-safe reactions, active rank
-//! weights, append-only attention log, cursor-based thread events, and legacy migration.
+//! SQLite WAL persistence layer for `divining` tables in `egregore.db`, including FK-safe reactions,
+//! versioned factory issue specs, active rank weights, append-only attention log, cursor-based thread
+//! events, and legacy migration.
 
 mod attention;
 mod links;
 mod migrate;
 mod schema;
+mod specs;
 mod threads;
 mod weights;
 
@@ -32,7 +34,7 @@ impl fmt::Debug for DiviningStore {
 }
 
 impl DiviningStore {
-    /// Opens or initializes `divining.db` at `path` in WAL mode with foreign keys enabled.
+    /// Opens or initializes `egregore.db` (`divining` tables) at `path` in WAL mode with foreign keys enabled.
     ///
     /// # Errors
     ///
@@ -59,13 +61,13 @@ impl DiviningStore {
         Ok(Self { conn })
     }
 
-    /// Returns the default XDG path (`$XDG_DATA_HOME/egregore/divining.db`).
+    /// Returns the default XDG path (`$XDG_DATA_HOME/egregore/egregore.db`).
     ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] if both `XDG_DATA_HOME` and `HOME` are unset.
     pub fn default_path() -> Result<PathBuf> {
-        xdg_path("XDG_DATA_HOME", &[".local", "share"], "divining.db", "the divining database")
+        xdg_path("XDG_DATA_HOME", &[".local", "share"], "egregore.db", "the egregore database")
     }
 }
 
@@ -364,5 +366,84 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(cursor.as_deref(), Some("msg-7"));
         assert_eq!(threads.len(), 3);
+    }
+
+    #[test]
+    fn specs_version_revisions_and_revise_spec_draft_attachments() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let v1 = store
+            .save_spec(&egregore_divining_domain::NewSpec {
+                repo: "acme/app".to_owned(),
+                issue: "#42".to_owned(),
+                episode: 1,
+                commit_sha: "abc123".to_owned(),
+                author_id: "spec-42".to_owned(),
+                body: "# Spec v1".to_owned(),
+                created_at: 100,
+            })
+            .expect("save v1");
+        let v2 = store
+            .save_spec(&egregore_divining_domain::NewSpec {
+                repo: "acme/app".to_owned(),
+                issue: "#42".to_owned(),
+                episode: 1,
+                commit_sha: "abc123".to_owned(),
+                author_id: "spec-42".to_owned(),
+                body: "# Spec v2".to_owned(),
+                created_at: 110,
+            })
+            .expect("save v2");
+        let thread = store
+            .post_thread(&NewThread {
+                id: None,
+                board_id: BoardId::parse("acme-app").expect("board"),
+                author_id: "spec-42".to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: "Spec draft #42".to_owned(),
+                body: v2.body.clone(),
+                urgency: Urgency::Blocking,
+                parent_ref: Some("acme/app#42".to_owned()),
+                attachments: vec![NewAttachment {
+                    id: None,
+                    payload: AttachmentPayload::SpecDraft {
+                        repo: "acme/app".to_owned(),
+                        issue: "#42".to_owned(),
+                        episode: 1,
+                        spec_id: v2.id.clone(),
+                        revision: v2.revision,
+                        spec_path: String::new(),
+                        commit_sha: "abc123".to_owned(),
+                    },
+                }],
+                created_at: 120,
+            })
+            .expect("post draft");
+
+        // Execute
+        let (v3, verdict) = store
+            .revise_spec_attachment(
+                &thread.attachments[0].id,
+                "maintainer",
+                AuthorRole::Maintainer,
+                "# Spec v3 revised",
+                "tightened scope",
+                130,
+            )
+            .expect("revise");
+        let by_id = store.get_spec(&v1.id).expect("get v1").expect("present");
+        let latest_ep = store.latest_spec("acme/app", "#42", Some(1)).expect("latest ep").expect("present");
+        let latest_any = store.latest_spec("acme/app", "#42", None).expect("latest any").expect("present");
+        let all = store.list_spec_revisions("acme/app", "#42", 1).expect("list");
+
+        // Assert
+        assert_eq!(v1.revision, 1);
+        assert_eq!(v2.revision, 2);
+        assert_eq!(v3.revision, 3);
+        assert_eq!(verdict.verdict, VerdictKind::Revise);
+        assert_eq!(by_id.body, "# Spec v1");
+        assert_eq!(latest_ep.id, v3.id);
+        assert_eq!(latest_any.body, "# Spec v3 revised");
+        assert_eq!(all.len(), 3);
     }
 }

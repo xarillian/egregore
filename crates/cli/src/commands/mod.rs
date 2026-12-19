@@ -4,7 +4,6 @@ pub(crate) mod board;
 pub(crate) mod brief;
 pub(crate) mod config;
 pub(crate) mod daemon;
-pub(crate) mod decision;
 pub(crate) mod diagnose;
 pub(crate) mod graph;
 pub(crate) mod hook;

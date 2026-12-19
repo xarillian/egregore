@@ -327,6 +327,7 @@ default_effort = "high"
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -650,6 +651,7 @@ fn linear_pass(
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -807,6 +809,7 @@ fn daemon_pass_logs_the_failed_call_that_stops_it() {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

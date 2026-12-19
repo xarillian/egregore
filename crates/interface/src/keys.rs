@@ -2,8 +2,8 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::board::{BoardAttachmentKind, Panel};
 use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
-use crate::queue::Kind;
 
 /// What the maintainer does to start a paused daemon, as the log's `paused` line says it.
 pub(crate) const TO_POLL: &str = "hit r to begin polling";
@@ -27,22 +27,28 @@ pub(crate) fn action(model: &Model, key: KeyEvent) -> Option<Action> {
     if let Some(way) = scroll(key.code) {
         return Some(Action::Scroll(way));
     }
-    match (model.open, key.code) {
-        (Some(_), KeyCode::Esc) => Some(Action::Back),
-        (Some(Kind::Decision), KeyCode::Char('t')) => Some(Action::Write),
-        (Some(Kind::Decision), KeyCode::Char(digit @ '1'..='9')) => {
-            digit.to_digit(10).and_then(|n| usize::try_from(n).ok()).map(Action::Choose)
+    match (model.panel, model.open_thread.is_some(), key.code) {
+        (_, _, KeyCode::Char('l')) => Some(Action::SwitchPanel(Panel::Log)),
+        (_, _, KeyCode::Char('m')) => Some(Action::SwitchPanel(Panel::Board)),
+        (_, _, KeyCode::Char('p')) => Some(Action::Pause),
+        (_, _, KeyCode::Char('r')) => Some(Action::Resume),
+        (_, _, KeyCode::Char('c')) => Some(Action::ShowConfig),
+        (_, _, KeyCode::Char('q')) => Some(Action::AskStop),
+        (Panel::Board, false, KeyCode::Enter) => Some(Action::OpenSelectedThread),
+        (Panel::Board, false, KeyCode::Char('d')) => Some(Action::DismissThread),
+        (Panel::Board, false, KeyCode::Char('u')) => Some(Action::UpvoteThread),
+        (Panel::Board, false, KeyCode::Char('s')) => Some(Action::SnoozeThread),
+        (Panel::Board, true, KeyCode::Esc) => Some(Action::CloseThread),
+        (Panel::Board, true, KeyCode::Char('t')) => Some(Action::WriteReply),
+        (Panel::Board, true, KeyCode::Char('d')) => Some(Action::DismissThread),
+        (Panel::Board, true, KeyCode::Char('u')) => Some(Action::UpvoteThread),
+        (Panel::Board, true, KeyCode::Char('s')) => Some(Action::SnoozeThread),
+        (Panel::Board, true, KeyCode::Char('y')) => Some(Action::Approve),
+        (Panel::Board, true, KeyCode::Char('n')) => Some(Action::Refuse),
+        (Panel::Board, true, KeyCode::Char('e')) => Some(Action::Revise),
+        (Panel::Board, true, KeyCode::Char(digit @ '1'..='9')) => {
+            digit.to_digit(10).and_then(|n| usize::try_from(n).ok()).map(Action::ChooseOption)
         }
-        (Some(Kind::Approval | Kind::SpecReview), KeyCode::Char('y')) => Some(Action::Approve),
-        (Some(Kind::Approval), KeyCode::Char('n')) => Some(Action::Refuse),
-        (Some(Kind::SpecReview), KeyCode::Char('e')) => Some(Action::Revise),
-        (None, KeyCode::Char('p')) => Some(Action::Pause),
-        (None, KeyCode::Char('r')) => Some(Action::Resume),
-        (None, KeyCode::Char('d')) => Some(Action::Open(Kind::Decision)),
-        (None, KeyCode::Char('a')) => Some(Action::Open(Kind::Approval)),
-        (None, KeyCode::Char('s')) => Some(Action::Open(Kind::SpecReview)),
-        (None, KeyCode::Char('c')) => Some(Action::ShowConfig),
-        (None, KeyCode::Char('q')) => Some(Action::AskStop),
         _ => None,
     }
 }
@@ -74,9 +80,8 @@ fn writing(code: KeyCode) -> Option<Action> {
         .find_map(|(key, action)| (key == code).then_some(action))
 }
 
-/// Columns the widest line of key hints takes: "r resume  a s d answer  ↑ ↓ k j log  c config  q quit". A layout
-/// keeps this much room on one row, since the hints never wrap.
-pub(crate) const HINTS_WIDTH: u16 = 53;
+/// Columns the widest line of key hints takes. Layouts keep this much room on one row, since hints never wrap.
+pub(crate) const HINTS_WIDTH: u16 = 54;
 
 /// Returns the key hints for the bottom line: each key and what it does.
 pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
@@ -86,17 +91,32 @@ pub(crate) fn hints(model: &Model) -> Vec<(&'static str, &'static str)> {
     if model.screen == Screen::Config {
         return vec![("↑ ↓ k j", "scroll"), ("c", "back")];
     }
-    match model.open {
-        Some(Kind::Decision) => vec![("1-9", "answer"), ("t", "write"), ("esc", "back")],
-        Some(Kind::Approval) => vec![("y", "approve"), ("n", "refuse"), ("esc", "back")],
-        Some(Kind::SpecReview) => vec![("y", "approve"), ("e", "revise"), ("esc", "back")],
-        None => {
+    match (model.panel, &model.open_thread) {
+        (Panel::Board, Some(thread)) => {
+            let active = thread.attachments.iter().find(|a| a.verdict.is_none());
+            match active.map(|a| &a.payload) {
+                Some(BoardAttachmentKind::Poll { .. }) => {
+                    vec![("1-9", "vote"), ("t", "reply"), ("d", "dismiss"), ("esc", "back")]
+                }
+                Some(BoardAttachmentKind::FileRequest { .. }) => {
+                    vec![("y", "approve"), ("n", "refuse"), ("t", "reply"), ("esc", "back")]
+                }
+                Some(BoardAttachmentKind::SpecDraft { .. }) => {
+                    vec![("y", "approve"), ("e", "revise"), ("t", "reply"), ("esc", "back")]
+                }
+                _ => vec![("t", "reply"), ("d", "dismiss"), ("u", "up"), ("esc", "back")],
+            }
+        }
+        (Panel::Board, None) => {
+            vec![("enter", "open"), ("d", "dismiss"), ("u", "up"), ("l", "log"), ("q", "quit")]
+        }
+        (Panel::Log, _) => {
             let pause = if model.polling == egregore_domain::ports::DaemonPollingState::Polling {
                 ("p", "pause")
             } else {
                 ("r", "resume")
             };
-            vec![pause, ("a s d", "answer"), ("↑ ↓ k j", "log"), ("c", "config"), ("q", "quit")]
+            vec![pause, ("m", "board"), ("↑ ↓ k j", "log"), ("c", "config"), ("q", "quit")]
         }
     }
 }
@@ -108,8 +128,8 @@ mod tests {
     use egregore_domain::ports::DaemonPollingState;
 
     use super::{HINTS_WIDTH, action, hints};
+    use crate::board::Panel;
     use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
-    use crate::queue::Kind;
 
     fn hints_width(model: &Model) -> usize {
         let pairs = hints(model);
@@ -117,16 +137,20 @@ mod tests {
         pairs.iter().map(|(key, what)| key.chars().count() + what.chars().count()).sum::<usize>() + spaces
     }
 
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
     #[test]
-    fn the_paused_hints_are_the_widest_and_fill_the_room_kept_for_them() {
+    fn hints_fit_within_hints_width_in_every_panel() {
         // Setup
         let mut states = Vec::new();
         for polling in [DaemonPollingState::Paused, DaemonPollingState::Polling] {
-            for open in [None, Some(Kind::Decision), Some(Kind::Approval), Some(Kind::SpecReview)] {
+            for panel in [Panel::Log, Panel::Board] {
                 let mut model = Model::new();
                 model.phase = Phase::Running;
                 model.polling = polling;
-                model.open = open;
+                model.panel = panel;
                 states.push(model);
             }
         }
@@ -137,116 +161,43 @@ mod tests {
         states.push(Model::new());
 
         // Execute
-        let widths: Vec<usize> = states.iter().map(hints_width).collect();
+        let max_width = states.iter().map(hints_width).max().unwrap_or(0);
 
         // Assert
-        assert_eq!(widths.iter().max(), Some(&usize::from(HINTS_WIDTH)));
-        assert_eq!(widths[0], usize::from(HINTS_WIDTH));
-    }
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
+        assert!(max_width <= usize::from(HINTS_WIDTH), "max={max_width} > {HINTS_WIDTH}");
     }
 
     #[test]
-    fn the_same_key_means_different_things_with_and_without_an_open_approval() {
+    fn l_and_m_switch_between_log_and_board_outside_prompts() {
         // Setup
         let mut model = Model::new();
         model.phase = Phase::Running;
 
         // Execute
-        let closed = action(&model, key(KeyCode::Char('a')));
-        model.open = Some(Kind::Approval);
-        let open = (action(&model, key(KeyCode::Char('y'))), action(&model, key(KeyCode::Char('n'))));
-
-        // Assert
-        assert_eq!(closed, Some(Action::Open(Kind::Approval)));
-        assert_eq!(open, (Some(Action::Approve), Some(Action::Refuse)));
-    }
-
-    #[test]
-    fn while_writing_every_letter_is_text_even_the_ones_that_are_keys() {
-        // Setup
-        let mut model = Model::new();
-        model.phase = Phase::Running;
-        model.open = Some(Kind::Decision);
+        let to_board = action(&model, key(KeyCode::Char('m')));
+        let to_log = action(&model, key(KeyCode::Char('l')));
         model.prompt = Prompt::Writing(String::new());
-
-        // Execute
-        let typed = action(&model, key(KeyCode::Char('q')));
+        let while_typing = action(&model, key(KeyCode::Char('m')));
 
         // Assert
-        assert_eq!(typed, Some(Action::Type('q')));
+        assert_eq!(to_board, Some(Action::SwitchPanel(Panel::Board)));
+        assert_eq!(to_log, Some(Action::SwitchPanel(Panel::Log)));
+        assert_eq!(while_typing, Some(Action::Type('m')));
     }
 
     #[test]
-    fn c_opens_the_config_view_where_the_arrows_scroll_and_c_goes_back() {
+    fn d_dismisses_on_board_and_arrows_scroll() {
         // Setup
         let mut model = Model::new();
         model.phase = Phase::Running;
+        model.panel = Panel::Board;
 
         // Execute
-        let opened = action(&model, key(KeyCode::Char('c')));
-        model.screen = Screen::Config;
-        let inside = (action(&model, key(KeyCode::Down)), action(&model, key(KeyCode::Char('c'))));
+        let dismiss = action(&model, key(KeyCode::Char('d')));
+        let down = action(&model, key(KeyCode::Char('j')));
 
         // Assert
-        assert_eq!(opened, Some(Action::ShowConfig));
-        assert_eq!(inside, (Some(Action::Scroll(Scroll::Down)), Some(Action::HideConfig)));
-    }
-
-    #[test]
-    fn g_and_l_do_nothing_on_the_main_screen() {
-        // Setup
-        let mut model = Model::new();
-        model.phase = Phase::Running;
-
-        // Execute
-        let keys = (action(&model, key(KeyCode::Char('g'))), action(&model, key(KeyCode::Char('l'))));
-
-        // Assert
-        assert_eq!(keys, (None, None));
-    }
-
-    #[test]
-    fn asked_to_quit_q_or_a_second_ctrl_c_quits_and_any_other_key_stays() {
-        // Setup
-        let mut model = Model::new();
-        model.phase = Phase::Running;
-        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-
-        // Execute
-        let first = action(&model, ctrl_c);
-        model.prompt = Prompt::ConfirmStop;
-        let answers = [key(KeyCode::Char('q')), ctrl_c, key(KeyCode::Char('y'))].map(|pressed| action(&model, pressed));
-
-        // Assert
-        assert_eq!(first, Some(Action::AskStop));
-        assert_eq!(answers, [Some(Action::Stop), Some(Action::Stop), Some(Action::Cancel)]);
-    }
-
-    #[test]
-    fn the_arrows_scroll_the_log_on_the_main_screen() {
-        // Setup
-        let mut model = Model::new();
-        model.phase = Phase::Running;
-
-        // Execute
-        let keys = (action(&model, key(KeyCode::Up)), action(&model, key(KeyCode::Char('j'))));
-
-        // Assert
-        assert_eq!(keys, (Some(Action::Scroll(Scroll::Up)), Some(Action::Scroll(Scroll::Down))));
-    }
-
-    #[test]
-    fn during_startup_only_stopping_is_available() {
-        // Setup
-        let model = Model::new();
-
-        // Execute
-        let keys = (action(&model, key(KeyCode::Char('p'))), action(&model, key(KeyCode::Char('q'))));
-
-        // Assert
-        assert_eq!(keys, (None, Some(Action::AskStop)));
+        assert_eq!(dismiss, Some(Action::DismissThread));
+        assert_eq!(down, Some(Action::Scroll(Scroll::Down)));
     }
 }

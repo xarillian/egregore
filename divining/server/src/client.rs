@@ -5,13 +5,14 @@ use egregore_contracts::error::Result;
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::wire::write_thread_id;
 use egregore_divining_domain::{
-    AttachmentVerdict, Message, NewReply, NewThread, NewVerdict, ThreadDetail, ThreadFilter, ThreadSummary,
+    AttachmentId, AttachmentVerdict, AuthorRole, Message, NewEngagementEvent, NewReply, NewSpec, NewThread, NewVerdict,
+    ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadFilter, ThreadSummary,
 };
 use egregore_divining_rank::RankedThread;
 
 use crate::wire::{
-    read_detail, read_message, read_ranked, read_summary, read_verdict, to_capnp_role, to_capnp_verdict_kind,
-    write_new_thread_request,
+    read_detail, read_message, read_ranked, read_spec, read_summary, read_verdict, to_capnp_reaction_kind,
+    to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec, write_new_thread_request,
 };
 
 /// Requests a `BoardPoster` capability and posts a new thread.
@@ -155,4 +156,136 @@ pub async fn rpc_submit_verdict(
     req.get().set_resolved_at(verdict.resolved_at);
     let resp = req.send().promise.await?;
     read_verdict(resp.get()?.get_resolved()?)
+}
+
+/// Requests a `BoardPoster` capability and saves a new factory issue spec revision.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails.
+pub async fn rpc_save_spec(service: &dc::divining_service::Client, spec: &NewSpec) -> Result<SpecRecord> {
+    let mut poster_req = service.board_poster_request();
+    poster_req.get().set_allow_verdicts(false);
+    let poster = poster_req.send().promise.await?.get()?.get_poster()?;
+
+    let mut req = poster.save_spec_request();
+    write_new_spec(req.get().init_request(), spec);
+    let resp = req.send().promise.await?;
+    read_spec(resp.get()?.get_spec()?)
+}
+
+/// Requests a `FeedViewer` capability and fetches a spec revision by ID.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails.
+pub async fn rpc_get_spec(service: &dc::divining_service::Client, spec_id: &str) -> Result<Option<SpecRecord>> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.get_spec_request();
+    req.get().set_spec_id(spec_id);
+    let resp = req.send().promise.await?;
+    let res = resp.get()?;
+    if res.get_found() { Ok(Some(read_spec(res.get_spec()?)?)) } else { Ok(None) }
+}
+
+/// Requests a `BoardReader` capability and fetches the latest spec revision for `(repo, issue)`.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails.
+pub async fn rpc_latest_spec(
+    service: &dc::divining_service::Client,
+    repo: &str,
+    issue: &str,
+    episode: Option<u64>,
+) -> Result<Option<SpecRecord>> {
+    let reader = service.board_reader_request().send().promise.await?.get()?.get_reader()?;
+    let mut req = reader.latest_spec_request();
+    req.get().set_repo(repo);
+    req.get().set_issue(issue);
+    req.get().set_has_episode(episode.is_some());
+    req.get().set_episode(episode.unwrap_or(0));
+    let resp = req.send().promise.await?;
+    let res = resp.get()?;
+    if res.get_found() { Ok(Some(read_spec(res.get_spec()?)?)) } else { Ok(None) }
+}
+
+/// Requests a `FeedViewer` capability, saves a revised spec, and records a `revise` verdict.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] or [`egregore_contracts::Error::Validation`] if the RPC fails.
+pub async fn rpc_revise_spec(
+    service: &dc::divining_service::Client,
+    attachment_id: &AttachmentId,
+    actor_id: &str,
+    actor_role: AuthorRole,
+    body: &str,
+    note: &str,
+    resolved_at: u64,
+) -> Result<(SpecRecord, AttachmentVerdict)> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.revise_spec_request();
+    req.get().set_attachment_id(attachment_id.as_str());
+    req.get().set_actor_id(actor_id);
+    req.get().set_actor_role(to_capnp_role(actor_role));
+    req.get().set_body(body);
+    req.get().set_note(note);
+    req.get().set_resolved_at(resolved_at);
+    let resp = req.send().promise.await?;
+    let res = resp.get()?;
+    Ok((read_spec(res.get_spec()?)?, read_verdict(res.get_resolved()?)?))
+}
+
+/// Requests a `FeedViewer` capability and records a reaction on a thread or message.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails.
+pub async fn rpc_set_reaction(
+    service: &dc::divining_service::Client,
+    target: &ReactionTarget,
+    actor_id: &str,
+    kind: ReactionKind,
+    created_at: u64,
+) -> Result<()> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.set_reaction_request();
+    match target {
+        ReactionTarget::Thread(tid) => {
+            req.get().set_thread_id(tid.as_str());
+            req.get().set_message_id("");
+        }
+        ReactionTarget::Message(mid) => {
+            req.get().set_thread_id("");
+            req.get().set_message_id(mid.as_str());
+        }
+    }
+    req.get().set_actor_id(actor_id);
+    req.get().set_kind(to_capnp_reaction_kind(kind));
+    req.get().set_created_at(created_at);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Requests a `FeedViewer` capability and appends a batch of engagement events.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails.
+pub async fn rpc_record_engagement(
+    service: &dc::divining_service::Client,
+    events: &[NewEngagementEvent],
+) -> Result<Seq> {
+    let viewer = service.feed_viewer_request().send().promise.await?.get()?.get_viewer()?;
+    let mut req = viewer.record_engagement_request();
+    let len = u32::try_from(events.len()).unwrap_or(u32::MAX);
+    let mut list = req.get().init_events(len);
+    for (idx, ev) in events.iter().enumerate() {
+        if let Ok(i) = u32::try_from(idx) {
+            write_new_engagement(list.reborrow().get(i), ev);
+        }
+    }
+    let resp = req.send().promise.await?;
+    Ok(egregore_contracts::wire::read_seq(resp.get()?.get_last_seq()?))
 }

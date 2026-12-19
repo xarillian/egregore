@@ -419,6 +419,7 @@ fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResul
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

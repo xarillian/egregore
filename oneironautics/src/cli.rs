@@ -5,23 +5,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use rusqlite::Connection;
 
 use crate::context::{HOT_DAYS, PINNED_PER_SCOPE, hot_line, pinned_line, session_context, shown_by_scope};
-use crate::embeddings::{ChorusEmbedder, embed_new_text};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::harnesses::{ActiveEnvSession, HarnessKind, antigravity, current_session_from_env};
 use crate::ingest::{ingest, start_session};
 use crate::log::{
-    EVERYWHERE, RecordFactInput, default_db_path, fact_of, forget_fact, migrate_redis_pins, open_log, pin_fact,
-    prune_expired_pins, record_fact, scope_title,
+    EVERYWHERE, WriteNoteInput, default_db_path, forget_note, note_of, open_log, pin_note, prune_expired_pins,
+    scope_title, short_date, write_note,
 };
 use crate::mask::BetterleaksMasker;
 use crate::project::project_of;
 use crate::query::run_query;
 use crate::recall::{
-    SearchMode, SearchResults, active_facts_citing, describe, event_read_sessions, event_window, facts_citing,
-    hot_uncited_events, list_sessions, record_access, record_event_read, search_fts, search_words, supersedes,
+    active_notes_citing, describe, event_read_sessions, event_window, hot_uncited_events, list_sessions, record_access,
+    record_event_read, supersedes,
 };
 use crate::time::{format_date, iso_days_ago, iso_offset_days, now_epoch_secs, now_iso};
 
@@ -32,7 +30,7 @@ const PREVIEW_CHARS: usize = 120;
 const CANDIDATE_CHARS: usize = 140;
 
 #[derive(Debug, Parser)]
-#[command(name = "oneironautics", version, about = "Session log, FTS5/vector recall, and durable facts")]
+#[command(name = "oneironautics", version, about = "Session log, FTS5 SQL query recall, and dated notes")]
 struct Cli {
     /// Path to SQLite memory database (defaults to `$ONEIRONAUTICS_DB` or `~/.agents/insights/memory.db`).
     #[arg(long, global = true)]
@@ -44,37 +42,20 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Search past facts and session events by keyword and meaning.
-    Search {
-        words: String,
-        /// Use raw SQLite FTS5 match syntax.
-        #[arg(long, conflicts_with = "meaning")]
-        fts: bool,
-        /// Rank by semantic similarity alone (omit keyword matches).
-        #[arg(long)]
-        meaning: bool,
-        /// Search across all projects.
-        #[arg(long)]
-        everywhere: bool,
-        /// Maximum number of matches to return.
-        #[arg(long, default_value_t = 10)]
-        limit: usize,
-    },
-    /// Read a stored event window or a single fact (`--fact`).
+    /// Run a single authorizer-guarded SQL query over `memory.db`.
+    Query { sql: String },
+    /// Read a stored event window or a single note (`--note`).
     Read {
         id: i64,
         /// Number of neighboring events to include before and after `<id>`.
         #[arg(long, default_value_t = 0)]
         around: i64,
-        /// Treat `<id>` as a fact ID instead of an event ID.
+        /// Treat `<id>` as a note ID instead of an event ID.
         #[arg(long)]
-        fact: bool,
+        note: bool,
     },
-    /// List recent recorded sessions.
+    /// List recent recorded sessions in the current project.
     List {
-        /// List sessions across all projects.
-        #[arg(long)]
-        everywhere: bool,
         /// Only include sessions starting at or after this ISO date/timestamp.
         #[arg(long)]
         since: Option<String>,
@@ -82,11 +63,8 @@ enum Commands {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
-    /// Surface frequently read events not yet distilled into active facts.
+    /// Surface frequently read events not yet cited by an active note.
     Candidates {
-        /// Check events across all projects.
-        #[arg(long)]
-        everywhere: bool,
         /// Minimum distinct sessions that read the event.
         #[arg(long, default_value_t = 2)]
         min: i64,
@@ -94,19 +72,19 @@ enum Commands {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
-    /// Record an append-only fact citing one or more source event IDs.
-    Record {
-        fact: String,
-        /// Comma-separated source event IDs.
-        #[arg(long, value_delimiter = ',')]
+    /// Save an append-only note citing one or more source event IDs.
+    Note {
+        text: String,
+        /// Source event IDs (comma- or space-separated).
+        #[arg(long, num_args = 1.., value_delimiter = ',')]
         from: Vec<i64>,
         /// Store under `everywhere` instead of the current project.
         #[arg(long)]
         everywhere: bool,
-        /// Mark an outdated fact as superseded by this new fact.
+        /// Mark an outdated note as superseded by this new note.
         #[arg(long)]
         supersedes: Option<i64>,
-        /// Pin the newly recorded fact so it is injected into new sessions.
+        /// Pin the newly saved note so it is shown at session start.
         #[arg(long)]
         pin: bool,
         /// Pin expiration in days (implies `--pin`).
@@ -115,61 +93,51 @@ enum Commands {
     },
     /// Show SQLite schema and summary statistics.
     Describe,
-    /// Run a single authorizer-guarded SQL query over `memory.db`.
-    Query { sql: String },
-    /// Pin an existing fact into SQLite so it is always injected at session start.
+    /// Pin an existing note in SQLite so it is shown at session start.
     Pin {
         id: i64,
-        /// Optional expiration in days.
+        /// Optional pin expiration in days.
         #[arg(long)]
         expires: Option<f64>,
     },
-    /// Unpin a fact.
-    Forget {
-        id: i64,
-        /// Accepted for CLI parity; SQLite pins are keyed globally by fact ID.
-        #[arg(long)]
-        everywhere: bool,
-    },
-    /// List active pinned and hot facts that would be injected at session start.
+    /// Remove a pin from a note in SQLite.
+    Forget { id: i64 },
+    /// List currently pinned and frequently read notes for the current project.
     Pinned,
-    /// Hook entrypoint: ingest unread JSONL transcript lines from stdin.
+    /// Hook handler: ingest new transcript lines for `harness`.
     Ingest {
-        #[arg(long, value_enum)]
+        #[arg(value_enum)]
         harness: CliHarness,
     },
-    /// Hook entrypoint: register session start and print injected fact context.
+    /// Hook handler: emit session-start memory context for `harness`.
     Context {
-        #[arg(long, value_enum)]
+        #[arg(value_enum)]
         harness: CliHarness,
     },
-    /// Import existing `memory:pinned:*` entries from a running local Redis into SQLite `pins`.
-    MigrateRedis,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliHarness {
     Claude,
-    Pi,
     Antigravity,
+    Pi,
 }
 
 impl From<CliHarness> for HarnessKind {
     fn from(value: CliHarness) -> Self {
         match value {
             CliHarness::Claude => Self::Claude,
-            CliHarness::Pi => Self::Pi,
             CliHarness::Antigravity => Self::Antigravity,
+            CliHarness::Pi => Self::Pi,
         }
     }
 }
 
-/// Runs the `oneironautics` CLI from process arguments and returns an exit code.
+/// Runs the `oneironautics` CLI entrypoint and returns its process exit code.
 #[must_use]
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
-    let db_override = cli.db;
-    match execute(db_override.as_deref(), cli.command) {
+    match dispatch(cli) {
         Ok(code) => code,
         Err(err) => {
             let _res = writeln!(io::stderr().lock(), "memory: {err}");
@@ -178,35 +146,23 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn resolve_db(db_override: Option<&Path>) -> Result<PathBuf> {
-    match db_override {
-        Some(path) => Ok(path.to_path_buf()),
-        None => default_db_path(),
-    }
-}
-
 fn current_project() -> Result<String> {
     let cwd = std::env::current_dir()?;
     Ok(project_of(&cwd).to_string_lossy().into_owned())
 }
 
-fn open_current_log(db_path: &Path) -> Result<(Connection, Option<ActiveEnvSession>)> {
-    let mut conn = open_log(db_path)?;
-    let session = current_session_from_env();
-    if let Some(active) = &session
-        && let Ok(cwd) = std::env::current_dir()
-    {
-        let masker = BetterleaksMasker::new();
-        ingest(&mut conn, &masker, active.harness, &active.transcript, &active.session_id, &cwd)?;
-    }
-    Ok((conn, session))
+fn active_session() -> Option<ActiveEnvSession> {
+    current_session_from_env()
 }
 
-fn execute(db_override: Option<&Path>, command: Commands) -> Result<ExitCode> {
-    let db_path = resolve_db(db_override)?;
+fn dispatch(cli: Cli) -> Result<ExitCode> {
+    let db_path = match cli.db {
+        Some(path) => path,
+        None => default_db_path()?,
+    };
     let mut out = io::stdout().lock();
 
-    match command {
+    match cli.command {
         Commands::Ingest { harness } => {
             handle_hook(harness.into(), &db_path, HookAction::Ingest, &mut out)?;
             Ok(ExitCode::SUCCESS)
@@ -215,282 +171,8 @@ fn execute(db_override: Option<&Path>, command: Commands) -> Result<ExitCode> {
             handle_hook(harness.into(), &db_path, HookAction::Context, &mut out)?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::MigrateRedis => {
-            let mut conn = open_log(&db_path)?;
-            let iso = now_iso()?;
-            let count = migrate_redis_pins(&mut conn, &iso)?;
-            writeln!(out, "Imported {count} pinned fact(s) from Redis into {}.", db_path.display())?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Search { words, fts, meaning, everywhere, limit } => {
-            let (mut conn, _) = open_current_log(&db_path)?;
-            let proj = if everywhere { None } else { Some(current_project()?) };
-            let results = if fts {
-                search_fts(&conn, &words, proj.as_deref(), limit).map_err(|err| {
-                    Error::Validation(format!(
-                        "FTS5 could not parse the query ({err}). Quote words with punctuation: '\"feature-flag\"'."
-                    ))
-                })?
-            } else {
-                let mode = if meaning { SearchMode::MeaningOnly } else { SearchMode::Hybrid };
-                search_by_meaning(&mut conn, &words, proj.as_deref(), limit, mode, &mut out)?
-            };
-
-            if results.facts.is_empty() && results.events.is_empty() {
-                match proj.as_deref() {
-                    Some(p) => {
-                        writeln!(out, "No matches in {}. Add --everywhere to search every project.", scope_title(p))?
-                    }
-                    None => writeln!(out, "No matches.")?,
-                }
-                return Ok(ExitCode::SUCCESS);
-            }
-            for fact in &results.facts {
-                let replaced = fact.superseded_by.map_or_else(String::new, |id| format!(", superseded by fact {id}"));
-                writeln!(
-                    out,
-                    "fact {}  {}{}\n    {}",
-                    fact.id,
-                    scope_title(&fact.project),
-                    replaced,
-                    single_line(&fact.snippet)
-                )?;
-            }
-            for ev in &results.events {
-                let heading = format_event_heading(
-                    ev.id,
-                    &ev.at,
-                    &ev.session_id,
-                    ev.seq,
-                    &ev.project,
-                    &ev.kind,
-                    ev.tool.as_deref(),
-                );
-                writeln!(out, "{heading}\n    {}", single_line(&ev.snippet))?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Read { id, around, fact } => {
-            let (conn, session) = open_current_log(&db_path)?;
-            let session_id = session.as_ref().map(|s| s.session_id.as_str());
-            if fact {
-                let Some(record) = fact_of(&conn, id)? else {
-                    return Err(Error::Validation(format!("no fact {id}")));
-                };
-                let replaced = supersedes(&conn, id)?;
-                writeln!(
-                    out,
-                    "fact {}  {}  written {}",
-                    record.id,
-                    scope_title(&record.project),
-                    format_date(Some(&record.written_at))
-                )?;
-                writeln!(out, "{}", record.fact)?;
-                let cited = if record.sources.is_empty() {
-                    "none".to_owned()
-                } else {
-                    record.sources.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
-                };
-                writeln!(out, "cites events {cited}")?;
-                if let Some(next_id) = record.superseded_by {
-                    writeln!(out, "superseded by fact {next_id}")?;
-                }
-                if !replaced.is_empty() {
-                    let list = replaced.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
-                    writeln!(out, "supersedes fact {list}")?;
-                }
-                if let Some(sid) = session_id {
-                    let iso = now_iso()?;
-                    record_access(&conn, &[id], sid, &iso)?;
-                }
-            } else {
-                let window = event_window(&conn, id, around)?;
-                if window.is_empty() {
-                    return Err(Error::Validation(format!("no event {id}")));
-                }
-                for ev in &window {
-                    let heading = format_event_heading(
-                        ev.id,
-                        &ev.at,
-                        &ev.session_id,
-                        ev.seq,
-                        &ev.project,
-                        &ev.kind,
-                        ev.tool.as_deref(),
-                    );
-                    let limit = if ev.id == id { FOCUS_CHARS } else { NEIGHBOUR_CHARS };
-                    writeln!(out, "{heading}\n{}\n", truncate_output(&ev.content, limit))?;
-                }
-                if let Some(sid) = session_id {
-                    let epoch = now_epoch_secs()?;
-                    let iso = now_iso()?;
-                    record_event_read(&conn, id, sid, &iso)?;
-                    if active_facts_citing(&conn, id)?.is_empty() {
-                        let since = iso_days_ago(epoch, HOT_DAYS)?;
-                        let read_count = event_read_sessions(&conn, id, &since)?;
-                        if read_count >= 2 {
-                            writeln!(
-                                out,
-                                "[read in {read_count} sessions with no fact; distill with: memory record \"<fact>\" --from {id}]"
-                            )?;
-                        }
-                    }
-                    let citing = facts_citing(&conn, &[id])?;
-                    if !citing.is_empty() {
-                        record_access(&conn, &citing, sid, &iso)?;
-                    }
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::List { everywhere, since, limit } => {
-            let (conn, _) = open_current_log(&db_path)?;
-            let proj = if everywhere { None } else { Some(current_project()?) };
-            for s in list_sessions(&conn, proj.as_deref(), since.as_deref(), limit)? {
-                let parent =
-                    s.parent_session_id.as_deref().map_or_else(String::new, |p| format!("  (subagent of {p})"));
-                let title = s.title.as_deref().map_or_else(String::new, |t| format!("  \"{}\"", single_line(t)));
-                writeln!(
-                    out,
-                    "{}  {}  {}  {}  {} events{}{}",
-                    s.id,
-                    format_date(s.started_at.as_deref()),
-                    s.harness,
-                    scope_title(&s.project),
-                    s.events,
-                    parent,
-                    title
-                )?;
-                if let Some(first) = s.first_prompt.as_deref() {
-                    let preview = preview_text(first, PREVIEW_CHARS);
-                    if !preview.is_empty() {
-                        writeln!(out, "    {preview}")?;
-                    }
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Candidates { everywhere, min, limit } => {
-            if min <= 0 {
-                return Err(Error::Validation("--min must be a positive integer".to_owned()));
-            }
-            let (conn, _) = open_current_log(&db_path)?;
-            let proj = if everywhere { None } else { Some(current_project()?) };
-            let since = iso_days_ago(now_epoch_secs()?, HOT_DAYS)?;
-            let events = hot_uncited_events(&conn, proj.as_deref(), &since, min, limit)?;
-            if events.is_empty() {
-                match proj.as_deref() {
-                    Some(p) => writeln!(
-                        out,
-                        "No uncited events in {} read in at least {min} sessions. Add --everywhere to check every project.",
-                        scope_title(p)
-                    )?,
-                    None => writeln!(out, "No uncited events read in at least {min} sessions.")?,
-                }
-                return Ok(ExitCode::SUCCESS);
-            }
-            for ev in &events {
-                let heading = format_event_heading(
-                    ev.id,
-                    &ev.at,
-                    &ev.session_id,
-                    ev.seq,
-                    &ev.project,
-                    &ev.kind,
-                    ev.tool.as_deref(),
-                );
-                let noun = if ev.sessions == 1 { "session" } else { "sessions" };
-                writeln!(out, "{heading}  ({} {noun})", ev.sessions)?;
-                writeln!(out, "    {}", preview_text(&ev.content, CANDIDATE_CHARS))?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Record { fact, from, everywhere, supersedes: supersedes_id, pin, expires } => {
-            let (mut conn, session) = open_current_log(&db_path)?;
-            let project = if everywhere { EVERYWHERE.to_owned() } else { current_project()? };
-            let epoch = now_epoch_secs()?;
-            let iso = crate::time::format_epoch_secs(epoch)?;
-            let expires_at = match expires {
-                Some(days) => Some(iso_offset_days(epoch, days)?),
-                None => None,
-            };
-
-            let masker = BetterleaksMasker::new();
-            let recorded = record_fact(
-                &mut conn,
-                &masker,
-                &RecordFactInput {
-                    project: &project,
-                    fact: &fact,
-                    sources: &from,
-                    supersedes_id,
-                    session_id: session.as_ref().map(|s| s.session_id.as_str()),
-                    at: &iso,
-                },
-            )?;
-
-            let will_pin = pin || expires_at.is_some();
-            if will_pin {
-                pin_fact(&conn, recorded.id, &iso, expires_at.as_deref(), &iso)?;
-            }
-
-            let mut notes = Vec::new();
-            if let Some(target_id) = supersedes_id {
-                notes.push(format!("supersedes fact {target_id}"));
-            }
-            if will_pin {
-                notes.push("pinned".to_owned());
-            }
-            let suffix = if notes.is_empty() { String::new() } else { format!(" [{}]", notes.join(", ")) };
-            let sources_str = recorded.sources.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
-            writeln!(
-                out,
-                "Recorded fact {} for {} (cites events {sources_str}){suffix}.",
-                recorded.id,
-                scope_title(&project)
-            )?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Describe => {
-            let (conn, _) = open_current_log(&db_path)?;
-            let stats = describe(&conn)?;
-            writeln!(out, "{};", stats.tables.join(";\n\n"))?;
-            writeln!(
-                out,
-                "\nevents_fts and facts_fts are FTS5 indexes over events.content and facts.fact: WHERE events_fts MATCH '<query>', joined ON events.id = events_fts.rowid."
-            )?;
-            writeln!(
-                out,
-                "event_vectors and fact_vectors hold unit-length float32 embeddings of user, assistant and thinking events (in 2,000-character chunks) and of facts."
-            )?;
-            writeln!(
-                out,
-                "usage_by_role sums requests and tokens by project, role, harness, and model; session_context gives each session's first and largest context; session_roles gives each session's role, a subagent taking its parent's."
-            )?;
-            let kinds_str = if stats.kinds.is_empty() {
-                "none yet".to_owned()
-            } else {
-                stats.kinds.iter().map(|k| format!("{} {}", k.kind, k.events)).collect::<Vec<_>>().join(", ")
-            };
-            writeln!(out, "\nEvents by kind: {kinds_str}")?;
-            for p in &stats.projects {
-                writeln!(
-                    out,
-                    "{} ({}): {} sessions, {} to {}",
-                    p.project,
-                    p.harness,
-                    p.sessions,
-                    format_date(Some(&p.first)),
-                    format_date(Some(&p.last))
-                )?;
-            }
-            for f in &stats.facts {
-                writeln!(out, "{}: {} facts, {} superseded", scope_title(&f.project), f.facts, f.superseded)?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
         Commands::Query { sql } => {
-            let (mut conn, _) = open_current_log(&db_path)?;
+            let mut conn = open_log(&db_path)?;
             let masker = BetterleaksMasker::new();
             let result = run_query(&mut conn, &sql, &masker)?;
             if let Some(rows) = result.rows {
@@ -505,6 +187,177 @@ fn execute(db_override: Option<&Path>, command: Commands) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Read { id, around, note } => {
+            let conn = open_log(&db_path)?;
+            let session = active_session();
+            let iso = now_iso()?;
+            if note {
+                let Some(entry) = note_of(&conn, id)? else {
+                    writeln!(out, "No note {id}.")?;
+                    return Ok(ExitCode::SUCCESS);
+                };
+                if let Some(s) = &session {
+                    record_access(&conn, &[id], &s.session_id, &iso)?;
+                }
+                let date = short_date(&entry.written_at);
+                writeln!(out, "note {}  {date}  {}", entry.id, scope_title(&entry.project))?;
+                writeln!(out, "{}", entry.note)?;
+                if !entry.sources.is_empty() {
+                    let cited: Vec<String> = entry.sources.iter().map(i64::to_string).collect();
+                    writeln!(out, "sources: events {}", cited.join(", "))?;
+                }
+                if let Some(next_id) = entry.superseded_by {
+                    writeln!(out, "superseded by note {next_id}")?;
+                }
+                let replaced = supersedes(&conn, id)?;
+                if !replaced.is_empty() {
+                    let list: Vec<String> = replaced.iter().map(i64::to_string).collect();
+                    writeln!(out, "supersedes: notes {}", list.join(", "))?;
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            let window = event_window(&conn, id, around.max(0))?;
+            if window.is_empty() {
+                writeln!(out, "No event {id}.")?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            let epoch = now_epoch_secs()?;
+            let since = iso_days_ago(epoch, HOT_DAYS)?;
+            if let Some(s) = &session {
+                record_event_read(&conn, id, &s.session_id, &iso)?;
+                let cited = active_notes_citing(&conn, id)?;
+                if !cited.is_empty() {
+                    record_access(&conn, &cited, &s.session_id, &iso)?;
+                }
+            }
+            let readers = event_read_sessions(&conn, id, &since)?;
+            for ev in window {
+                let heading = format_event_heading(
+                    ev.id,
+                    &ev.at,
+                    &ev.session_id,
+                    ev.seq,
+                    &ev.project,
+                    &ev.kind,
+                    ev.tool.as_deref(),
+                );
+                let marker = if ev.id == id { " (focus)" } else { "" };
+                writeln!(out, "{heading}{marker}")?;
+                let limit = if ev.id == id { FOCUS_CHARS } else { NEIGHBOUR_CHARS };
+                writeln!(out, "{}", truncate_output(&ev.content, limit))?;
+            }
+            if readers > 0 {
+                let noun = if readers == 1 { "session" } else { "sessions" };
+                writeln!(out, "[read in {readers} {noun} over the last {HOT_DAYS} days]")?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::List { since, limit } => {
+            let conn = open_log(&db_path)?;
+            let proj = current_project()?;
+            let sessions = list_sessions(&conn, Some(&proj), since.as_deref(), limit)?;
+            if sessions.is_empty() {
+                writeln!(out, "No sessions recorded for {}.", scope_title(&proj))?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            for s in sessions {
+                let title = s.title.as_deref().unwrap_or("(untitled)");
+                let start = format_date(s.started_at.as_deref());
+                writeln!(out, "{}  {start}  {}  {} events  {title}", s.id, s.harness, s.events)?;
+                if let Some(prompt) = &s.first_prompt {
+                    writeln!(out, "  {}", preview_text(prompt, PREVIEW_CHARS))?;
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Candidates { min, limit } => {
+            let conn = open_log(&db_path)?;
+            let proj = current_project()?;
+            let epoch = now_epoch_secs()?;
+            let since = iso_days_ago(epoch, HOT_DAYS)?;
+            let candidates = hot_uncited_events(&conn, Some(&proj), &since, min.max(1), limit)?;
+            if candidates.is_empty() {
+                writeln!(out, "No uncited events read in at least {min} sessions for {}.", scope_title(&proj))?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            for c in candidates {
+                let date = format_date(Some(&c.at));
+                let preview = preview_text(&c.content, CANDIDATE_CHARS);
+                writeln!(out, "event {}  {date}  {} sessions  {}  {preview}", c.id, c.sessions, c.kind)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Note { text, from, everywhere, supersedes: supersedes_id, pin, expires } => {
+            let mut conn = open_log(&db_path)?;
+            let masker = BetterleaksMasker::new();
+            let scope = if everywhere { EVERYWHERE.to_owned() } else { current_project()? };
+            let epoch = now_epoch_secs()?;
+            let iso = crate::time::format_epoch_secs(epoch)?;
+            let session = active_session();
+            let written = write_note(
+                &mut conn,
+                &masker,
+                &WriteNoteInput {
+                    project: &scope,
+                    note: &text,
+                    sources: &from,
+                    supersedes_id,
+                    session_id: session.as_ref().map(|s| s.session_id.as_str()),
+                    at: &iso,
+                },
+            )?;
+            let cited: Vec<String> = written.sources.iter().map(i64::to_string).collect();
+            writeln!(
+                out,
+                "Saved note {} for {} [events {}].",
+                written.id,
+                scope_title(&written.project),
+                cited.join(", ")
+            )?;
+            if let Some(target_id) = supersedes_id {
+                writeln!(out, "Superseded note {target_id}.")?;
+            }
+            if pin || expires.is_some() {
+                let expires_at = match expires {
+                    Some(days) => Some(iso_offset_days(epoch, days)?),
+                    None => None,
+                };
+                pin_note(&conn, written.id, &iso, expires_at.as_deref(), &iso)?;
+                writeln!(out, "Pinned note {} for {}.", written.id, scope_title(&written.project))?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Describe => {
+            let conn = open_log(&db_path)?;
+            let stats = describe(&conn)?;
+            writeln!(out, "Schema")?;
+            for ddl in &stats.tables {
+                writeln!(out, "{ddl};")?;
+            }
+            writeln!(out, "\nFTS5 indexes: events_fts(content) rowid=events.id; notes_fts(note) rowid=notes.id.")?;
+            writeln!(out, "\nEvent kinds")?;
+            for k in &stats.kinds {
+                writeln!(out, "  {}: {}", k.kind, k.events)?;
+            }
+            writeln!(out, "\nSessions")?;
+            for p in &stats.projects {
+                writeln!(
+                    out,
+                    "  {} ({}): {} sessions ({} .. {})",
+                    scope_title(&p.project),
+                    p.harness,
+                    p.sessions,
+                    format_date(Some(&p.first)),
+                    format_date(Some(&p.last))
+                )?;
+            }
+            writeln!(out, "\nNotes")?;
+            for n in &stats.notes {
+                writeln!(out, "  {}: {} ({} superseded)", scope_title(&n.project), n.notes, n.superseded)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Pin { id, expires } => {
             let conn = open_log(&db_path)?;
             let epoch = now_epoch_secs()?;
@@ -513,18 +366,18 @@ fn execute(db_override: Option<&Path>, command: Commands) -> Result<ExitCode> {
                 Some(days) => Some(iso_offset_days(epoch, days)?),
                 None => None,
             };
-            let fact = pin_fact(&conn, id, &iso, expires_at.as_deref(), &iso)?;
-            writeln!(out, "Pinned fact {id} for {}.", scope_title(&fact.project))?;
+            let entry = pin_note(&conn, id, &iso, expires_at.as_deref(), &iso)?;
+            writeln!(out, "Pinned note {id} for {}.", scope_title(&entry.project))?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Forget { id, .. } => {
+        Commands::Forget { id } => {
             let conn = open_log(&db_path)?;
-            let scope = fact_of(&conn, id)?.map_or_else(current_project, |f| Ok(f.project))?;
-            let forgot = forget_fact(&conn, id)?;
+            let scope = note_of(&conn, id)?.map_or_else(current_project, |n| Ok(n.project))?;
+            let forgot = forget_note(&conn, id)?;
             if forgot {
-                writeln!(out, "Forgot fact {id} for {}.", scope_title(&scope))?;
+                writeln!(out, "Forgot note {id} for {}.", scope_title(&scope))?;
             } else {
-                writeln!(out, "No fact {id} pinned for {}.", scope_title(&scope))?;
+                writeln!(out, "No note {id} pinned for {}.", scope_title(&scope))?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -556,25 +409,6 @@ fn execute(db_override: Option<&Path>, command: Commands) -> Result<ExitCode> {
 enum HookAction {
     Context,
     Ingest,
-}
-
-fn search_by_meaning(
-    conn: &mut Connection,
-    words: &str,
-    project: Option<&str>,
-    limit: usize,
-    mode: SearchMode,
-    out: &mut io::StdoutLock<'_>,
-) -> Result<SearchResults> {
-    let embedder = ChorusEmbedder::discover();
-    match embed_new_text(conn, &embedder) {
-        Ok(()) => search_words(conn, words, project, limit, Some(&embedder), mode),
-        Err(Error::EmbedderUnavailable(msg)) if mode == SearchMode::Hybrid => {
-            writeln!(out, "[keyword matches only: {msg}]")?;
-            search_words(conn, words, project, limit, None, SearchMode::Hybrid)
-        }
-        Err(err) => Err(err),
-    }
 }
 
 fn handle_hook(harness: HarnessKind, db_path: &Path, action: HookAction, out: &mut io::StdoutLock<'_>) -> Result<()> {

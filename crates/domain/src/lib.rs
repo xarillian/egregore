@@ -9,7 +9,6 @@ pub mod config;
 pub mod daemon;
 pub mod daemon_log;
 pub mod decision;
-pub mod decision_scheme;
 pub mod dependency_graph;
 pub mod diff;
 pub mod environment;

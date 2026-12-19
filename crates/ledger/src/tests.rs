@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
 
-use egregore_domain::config::ForgeKind;
 use egregore_domain::config::TrackerKind;
 use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
-    ActivityMark, BranchUpdate, ClassifierOverrideStat, DecisionLinks, HeldMessage, IssueId, LedgerStore, NewDecision,
-    ObservedPr, OverrideRecord, ProjectMirrorState, RepoId, RequestedFile, Resolution, SpecSubmission, StackedBase,
-    StatusVerdict, TriageVerdictRecord, WatchedState,
+    ActivityMark, BranchUpdate, ClassifierOverrideStat, HeldMessage, IssueId, LedgerStore, ObservedPr, OverrideRecord,
+    ProjectMirrorState, RepoId, Resolution, StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
 };
 
 use super::SqliteLedger;
@@ -39,67 +37,6 @@ fn fingerprints_recorded_under_another_tracker_stay_out_of_the_list() {
     let listed = ledger.fingerprints(&repo, TrackerKind::Linear).expect("list after a tracker change");
 
     assert_eq!(listed, [(IssueId::Linear("OPS-3".to_owned()), linear)]);
-}
-
-fn approval_request() -> NewDecision {
-    NewDecision {
-        repo: RepoId::parse("acme/app").expect("repo"),
-        issue: IssueId::GitHub(7),
-        terminal: "t10".to_owned(),
-        question: "Approve changes to 1 file?".to_owned(),
-        why: String::new(),
-        options: vec!["Approve".to_owned(), "Refuse".to_owned()],
-        recommendation: String::new(),
-        context: "The pane mod runs commands".to_owned(),
-        files: vec![RequestedFile { path: ".agents/guardrails".to_owned(), reason: "Guard herdr/mods/".to_owned() }],
-        links: DecisionLinks {
-            forge: Some(ForgeKind::GitLab),
-            repo_web_url: Some("https://gitlab.example.com/acme/app".to_owned()),
-            issue_url: Some("https://gitlab.example.com/acme/app/-/issues/7".to_owned()),
-            issue_title: Some("Guard the pane mod".to_owned()),
-        },
-        asked_at_epoch_secs: 100,
-    }
-}
-
-#[test]
-fn an_approval_request_keeps_its_files_why_and_links() {
-    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
-    let request = approval_request();
-
-    let id = ledger.record_decision(&request).expect("record");
-
-    let stored = ledger.get_decision(id).expect("get").expect("stored");
-    assert_eq!(stored.files, request.files);
-    assert_eq!(stored.links, request.links);
-    assert_eq!(stored.why, request.why);
-    assert!(stored.is_approval());
-}
-
-#[test]
-fn a_decision_asked_before_the_scheme_reads_back_with_no_why_files_or_links() {
-    let path = std::env::temp_dir().join(format!("egregore-old-decisions-{}.db", std::process::id()));
-    let old = rusqlite::Connection::open(&path).expect("old ledger");
-    old.execute_batch(
-        "CREATE TABLE decisions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, tracker_kind TEXT NOT NULL,
-            issue TEXT NOT NULL, terminal TEXT NOT NULL, question TEXT NOT NULL, options_json TEXT NOT NULL,
-            recommendation TEXT NOT NULL, context TEXT NOT NULL, asked_at INTEGER NOT NULL, answer TEXT,
-            answered_at INTEGER, delivery TEXT);
-         INSERT INTO decisions (repo, tracker_kind, issue, terminal, question, options_json, recommendation,
-            context, asked_at) VALUES ('acme/app', 'github', '7', 't10', 'Where?', '[\"A\",\"B\"]', 'A', '', 100);",
-    )
-    .expect("old schema");
-    drop(old);
-
-    let ledger = SqliteLedger::open(&path).expect("migrated ledger");
-    let stored = ledger.get_decision(1).expect("get").expect("stored");
-    std::fs::remove_file(&path).expect("remove scratch ledger");
-
-    assert_eq!(stored.question, "Where?");
-    assert_eq!(stored.why, "");
-    assert!(stored.files.is_empty());
-    assert_eq!(stored.links, DecisionLinks::default());
 }
 
 fn open_pull_request(number: u64, head_ref: &str) -> ObservedPr {
@@ -170,31 +107,6 @@ fn a_handed_over_verdict_replaces_the_last_one_for_its_head_only() {
     assert_eq!(ledger.handed_over_verdict("acme/app", 106, "sha-1").expect("read"), Some(bypassed));
     assert_eq!(ledger.handed_over_verdict("acme/app", 106, "sha-2").expect("read"), Some(held));
     assert_eq!(ledger.handed_over_verdict("acme/app", 107, "sha-1").expect("read"), None);
-}
-
-#[test]
-fn a_spec_submission_counts_only_for_its_own_issue_and_claim_episode() {
-    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
-    let repo = RepoId::parse("acme/app").expect("repo");
-    let submission = |commit: &str| SpecSubmission {
-        repo: repo.clone(),
-        issue: IssueId::GitHub(7),
-        episode: 1,
-        commit: commit.to_owned(),
-    };
-
-    ledger.record_spec_submission(&submission("aaa")).expect("first submission");
-    ledger.record_spec_submission(&submission("bbb")).expect("resubmission replaces it");
-
-    assert!(ledger.spec_submitted(&repo, &IssueId::GitHub(7), 1).expect("query"));
-    assert!(!ledger.spec_submitted(&repo, &IssueId::GitHub(7), 0).expect("earlier episode"));
-    assert!(!ledger.spec_submitted(&repo, &IssueId::GitHub(8), 1).expect("other issue"));
-    let commits: Vec<String> = ledger
-        .conn
-        .prepare("SELECT commit_sha FROM spec_submissions")
-        .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
-        .expect("rows");
-    assert_eq!(commits, ["bbb"]);
 }
 
 #[test]
@@ -474,124 +386,22 @@ fn records_verdicts_and_aggregates_classifier_override_stats() {
 }
 
 #[test]
-fn decisions_round_trip_oldest_first_and_preserve_tracker_issue_variants() {
-    use egregore_domain::ports::{DecisionFilter, DeliveryStatus, NewDecision};
-
-    let ledger = SqliteLedger::open_in_memory().expect("in-memory ledger");
-    let gh_repo = RepoId::parse("acme/gh").expect("gh repo");
-    let gl_repo = RepoId::parse("acme/gl").expect("gl repo");
-    let lin_repo = RepoId::parse("linear/workspace").expect("lin repo");
-
-    let d1 = ledger
-        .record_decision(&NewDecision {
-            repo: gh_repo.clone(),
-            issue: IssueId::GitHub(42),
-            terminal: "t10".to_owned(),
-            question: "First?".to_owned(),
-            why: String::new(),
-            options: vec!["A".to_owned(), "B".to_owned()],
-            recommendation: "A".to_owned(),
-            context: "Context 1".to_owned(),
-            files: Vec::new(),
-            links: egregore_domain::ports::DecisionLinks::default(),
-            asked_at_epoch_secs: 200,
-        })
-        .expect("d1");
-    let d2 = ledger
-        .record_decision(&NewDecision {
-            repo: gl_repo,
-            issue: IssueId::GitLab(42),
-            terminal: "t11".to_owned(),
-            question: "Earlier?".to_owned(),
-            why: String::new(),
-            options: vec!["X".to_owned(), "Y".to_owned()],
-            recommendation: "Y".to_owned(),
-            context: "Context 2".to_owned(),
-            files: Vec::new(),
-            links: egregore_domain::ports::DecisionLinks::default(),
-            asked_at_epoch_secs: 100,
-        })
-        .expect("d2");
-    let d3 = ledger
-        .record_decision(&NewDecision {
-            repo: lin_repo,
-            issue: IssueId::Linear("ENG-7".to_owned()),
-            terminal: "t12".to_owned(),
-            question: "Third?".to_owned(),
-            why: String::new(),
-            options: vec!["P".to_owned(), "Q".to_owned()],
-            recommendation: "P".to_owned(),
-            context: String::new(),
-            files: Vec::new(),
-            links: egregore_domain::ports::DecisionLinks::default(),
-            asked_at_epoch_secs: 300,
-        })
-        .expect("d3");
-
-    assert_eq!(ledger.pending_decisions_count(&gh_repo, &IssueId::GitHub(42)).expect("count"), 1);
-
-    let pending = ledger.list_decisions(DecisionFilter::PendingOnly).expect("pending");
-    let ids: Vec<u64> = pending.iter().map(|d| d.id).collect();
-    assert_eq!(ids, [d2, d1, d3]);
-    assert_eq!(pending[0].issue, IssueId::GitLab(42));
-    assert_eq!(pending[1].issue, IssueId::GitHub(42));
-    assert_eq!(pending[2].issue, IssueId::Linear("ENG-7".to_owned()));
-
-    ledger.record_decision_answer(d1, "Pick A", 500, DeliveryStatus::Undelivered).expect("answer d1");
-    assert_eq!(ledger.pending_decisions_count(&gh_repo, &IssueId::GitHub(42)).expect("count after answer"), 0);
-    assert!(ledger.record_decision_answer(d1, "Pick B", 510, DeliveryStatus::Delivered).is_err());
-
-    ledger.set_decision_delivery(d1, DeliveryStatus::Delivered).expect("deliver d1");
-    let fetched = ledger.get_decision(d1).expect("get").expect("present");
-    let ans = fetched.answer.expect("answered");
-    assert_eq!(ans.text, "Pick A");
-    assert_eq!(ans.answered_at_epoch_secs, 500);
-    assert_eq!(ans.delivery, DeliveryStatus::Delivered);
-
-    let pending_after = ledger.list_decisions(DecisionFilter::PendingOnly).expect("pending after");
-    assert_eq!(pending_after.iter().map(|d| d.id).collect::<Vec<_>>(), [d2, d3]);
-
-    let all = ledger.list_decisions(DecisionFilter::All).expect("all");
-    assert_eq!(all.iter().map(|d| d.id).collect::<Vec<_>>(), [d2, d1, d3]);
-}
-
-#[test]
-fn model_cooldowns_spec_reviews_and_notification_tables_round_trip() {
-    use egregore_domain::ports::{DecisionNotificationRecord, SpecReviewOutcome};
-
+fn model_cooldowns_round_trip() {
+    // Setup
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
 
-    assert!(!ledger.is_model_in_cooldown("claude", "fable", 1_000).expect("initially clear"));
+    // Execute
+    let initial = ledger.is_model_in_cooldown("claude", "fable", 1_000).expect("initially clear");
     ledger.set_model_cooldown("claude", "fable", 1_500, "usage allowance").expect("set cooldown");
-    assert!(ledger.is_model_in_cooldown("claude", "fable", 1_499).expect("before deadline"));
-    assert!(!ledger.is_model_in_cooldown("claude", "fable", 1_500).expect("at deadline"));
-    assert!(!ledger.is_model_in_cooldown("claude", "opus", 1_100).expect("other model clear"));
+    let before = ledger.is_model_in_cooldown("claude", "fable", 1_499).expect("before deadline");
+    let at_deadline = ledger.is_model_in_cooldown("claude", "fable", 1_500).expect("at deadline");
+    let other_model = ledger.is_model_in_cooldown("claude", "opus", 1_100).expect("other model clear");
 
-    let repo = RepoId::parse("acme/app").expect("repo");
-    let issue = IssueId::GitHub(125);
-    assert!(!ledger.spec_reviewed(&repo, &issue, 2).expect("not reviewed"));
-    ledger.record_spec_review(&repo, &issue, 2, SpecReviewOutcome::Revised, 2_000).expect("revise");
-    assert!(ledger.spec_reviewed(&repo, &issue, 2).expect("reviewed"));
-    ledger.record_spec_review(&repo, &issue, 2, SpecReviewOutcome::Approved, 2_100).expect("approve");
-    assert!(ledger.spec_reviewed(&repo, &issue, 2).expect("still reviewed"));
-
-    ledger
-        .record_decision_notification(&DecisionNotificationRecord {
-            decision_id: 7,
-            channel: "discord".to_owned(),
-            external_channel_id: "dm-1".to_owned(),
-            external_message_id: "msg-100".to_owned(),
-        })
-        .expect("record notif");
-    let list = ledger.list_decision_notifications("discord").expect("list");
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0].external_message_id, "msg-100");
-
-    assert_eq!(ledger.notification_cursor("discord", "dm-1").expect("empty cursor"), None);
-    ledger.set_notification_cursor("discord", "dm-1", "msg-100").expect("set cursor");
-    assert_eq!(ledger.notification_cursor("discord", "dm-1").expect("cursor").as_deref(), Some("msg-100"));
-    ledger.set_notification_cursor("discord", "dm-1", "msg-101").expect("update cursor");
-    assert_eq!(ledger.notification_cursor("discord", "dm-1").expect("updated").as_deref(), Some("msg-101"));
+    // Assert
+    assert!(!initial);
+    assert!(before);
+    assert!(!at_deadline);
+    assert!(!other_model);
 }
 
 #[test]

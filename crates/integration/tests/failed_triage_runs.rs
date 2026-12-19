@@ -78,6 +78,7 @@ impl Factory {
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger: &ledger,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -446,6 +447,7 @@ fn a_gitlab_project_says_once_that_its_failed_triage_runs_are_not_reported() -> 
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger: &ledger,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };

@@ -1,13 +1,16 @@
 //! What the interface knows and shows, and how each action of the maintainer's changes it.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::time::Instant;
 
 use egregore_domain::daemon::world::STAGE_LABEL;
-use egregore_domain::daemon_log::MaintainerAsk;
 use egregore_domain::ports::{DaemonPollingState, TerminalInfo};
 
+use crate::board::{
+    BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
+    BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, board_counts,
+};
 use crate::log::{LogLine, Tone};
-use crate::queue::{Answerable, Item, Kind, Queue};
 
 /// Lines of log the interface keeps. `daemon.log` keeps them all.
 const LOG_LINES: usize = 500;
@@ -60,9 +63,9 @@ impl Agents {
 }
 
 /// What the daemon's feed reports every few seconds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
-    pub queue: Queue,
+    pub feed: Vec<BoardFeedItem>,
     pub agents: Agents,
     pub polling: DaemonPollingState,
     /// Unix seconds when the snapshot was taken.
@@ -72,76 +75,69 @@ pub struct Snapshot {
 }
 
 /// What reaches the interface from the daemon while it runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Log(LogLine),
     Snapshot(Snapshot),
+    ThreadLoaded(BoardThreadDetail),
     /// When the next pass starts, as local RFC 3339, or `None` when none is planned.
     NextPass(Option<String>),
 }
 
-/// An item that began waiting on the maintainer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Awaiting {
-    pub ask: MaintainerAsk,
-    /// The repository, as `owner/name`.
-    pub repo: String,
-    pub issue: String,
-    pub title: String,
-}
-
-impl Awaiting {
-    fn of(item: &Item) -> Self {
-        Self { ask: item.kind.into(), repo: item.repo.clone(), issue: item.issue.clone(), title: item.title.clone() }
-    }
-}
-
-/// An answer to an approval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    Approve,
-    Refuse,
-}
-
-/// Something the interface asks the daemon or Herdr to do.
+/// Something the interface asks the daemon or `divining` RPC to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SetPolling(DaemonPollingState),
     /// Reads the machine config for the config view.
     ReadConfig,
-    Answer {
-        id: u64,
-        text: String,
+    /// Fetches a full thread via `FeedViewer::get_thread`.
+    OpenThread {
+        thread_id: String,
     },
-    Judge {
-        id: u64,
-        verdict: Verdict,
+    /// Posts a reply via `FeedViewer::reply`.
+    ReplyThread {
+        thread_id: String,
+        body: String,
     },
-    ApproveSpec {
-        repo: String,
-        issue: String,
+    /// Submits a typed verdict via `FeedViewer::submit_verdict`.
+    SubmitVerdict {
+        attachment_id: String,
+        verdict: BoardVerdict,
+        choice: Option<String>,
+        note: String,
     },
-    /// Opens the spec in the maintainer's editor and, once they save it, approves the revised spec.
+    /// Fetches the spec body via `FeedViewer::get_spec`, opens `$EDITOR` on a temp file, and calls `revise_spec`.
     ReviseSpec {
-        repo: String,
+        attachment_id: String,
+        spec_id: String,
         issue: String,
-        spec_file: Option<String>,
     },
+    /// Sets a reaction on a thread via `FeedViewer::set_reaction`.
+    ReactThread {
+        thread_id: String,
+        reaction: BoardReaction,
+    },
+    /// Records engagement events via `FeedViewer::record_engagement`.
+    RecordEngagement(Vec<BoardEngagement>),
     Stop,
 }
 
-/// What the maintainer did, read from a key.
+/// What the maintainer did, read from a key or click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Pause,
     Resume,
-    Open(Kind),
-    Back,
-    Choose(usize),
-    Write,
+    SwitchPanel(Panel),
+    OpenSelectedThread,
+    CloseThread,
+    ChooseOption(usize),
+    WriteReply,
     Approve,
     Refuse,
     Revise,
+    DismissThread,
+    UpvoteThread,
+    SnoozeThread,
     ShowConfig,
     HideConfig,
     Scroll(Scroll),
@@ -157,7 +153,7 @@ pub(crate) enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Prompt {
     None,
-    /// The maintainer writes an answer to the open decision.
+    /// The maintainer writes a reply to the open thread.
     Writing(String),
     ConfirmStop,
 }
@@ -168,7 +164,7 @@ pub(crate) enum Screen {
     Config,
 }
 
-/// Which way the config view moves.
+/// Which way a list or log scrolls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scroll {
     Up,
@@ -176,16 +172,18 @@ pub(crate) enum Scroll {
 }
 
 /// Everything the interface shows.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Model {
     pub(crate) phase: Phase,
     pub(crate) steps: Vec<Step>,
     pub(crate) log: VecDeque<LogLine>,
-    pub(crate) queue: Queue,
+    pub(crate) feed: Vec<BoardFeedItem>,
+    pub(crate) selected: usize,
+    pub(crate) open_thread: Option<BoardThreadDetail>,
+    pub(crate) panel: Panel,
     pub(crate) agents: Agents,
     pub(crate) polling: DaemonPollingState,
     pub(crate) next_pass: Option<String>,
-    pub(crate) open: Option<Kind>,
     pub(crate) prompt: Prompt,
     pub(crate) notice: Option<String>,
     pub(crate) screen: Screen,
@@ -198,9 +196,11 @@ pub(crate) struct Model {
     /// The aeon's terminal, named on the status line.
     pub(crate) aeon: String,
     pub(crate) now: u64,
-    seen: BTreeSet<Answerable>,
-    /// Items that began waiting and the daemon log has not recorded yet.
-    arrived: Vec<Awaiting>,
+    pub(crate) seen_threads: BTreeSet<String>,
+    pub(crate) engagement: EngagementBuffer,
+    immediate_engagement: Vec<BoardEngagement>,
+    /// Last rendered clickable board-link region from the slot widget.
+    pub(crate) board_link_rect: Option<ratatui::layout::Rect>,
 }
 
 impl Model {
@@ -209,11 +209,13 @@ impl Model {
             phase: Phase::Initializing,
             steps: Vec::new(),
             log: VecDeque::new(),
-            queue: Queue::default(),
+            feed: Vec::new(),
+            selected: 0,
+            open_thread: None,
+            panel: Panel::Log,
             agents: Agents::default(),
             polling: DaemonPollingState::Paused,
             next_pass: None,
-            open: None,
             prompt: Prompt::None,
             notice: None,
             screen: Screen::Main,
@@ -222,9 +224,16 @@ impl Model {
             log_back: 0,
             aeon: String::new(),
             now: 0,
-            seen: BTreeSet::new(),
-            arrived: Vec::new(),
+            seen_threads: BTreeSet::new(),
+            engagement: EngagementBuffer::new(),
+            immediate_engagement: Vec::new(),
+            board_link_rect: None,
         }
+    }
+
+    /// Returns `(unread_posts, new_posts)` for the default slot widget.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        board_counts(&self.feed, &self.seen_threads)
     }
 
     /// Shows step `label` as running, saying what it is `doing`.
@@ -259,27 +268,37 @@ impl Model {
         match update {
             Update::Log(line) => self.push_log(line),
             Update::NextPass(at) => self.next_pass = at,
-            Update::Snapshot(snapshot) => self.take_snapshot(snapshot),
+            Update::Snapshot(snapshot) => {
+                self.feed = snapshot.feed;
+                if self.selected >= self.feed.len() {
+                    self.selected = self.feed.len().saturating_sub(1);
+                }
+                self.agents = snapshot.agents;
+                self.polling = snapshot.polling;
+                self.now = snapshot.now;
+            }
+            Update::ThreadLoaded(detail) => {
+                self.seen_threads.insert(detail.id.clone());
+                self.open_thread = Some(detail);
+            }
         }
     }
 
-    fn take_snapshot(&mut self, snapshot: Snapshot) {
-        let arrived: Vec<Awaiting> =
-            snapshot.queue.items().iter().filter(|item| !self.seen.contains(&item.answer)).map(Awaiting::of).collect();
-        for item in snapshot.queue.items() {
-            self.seen.insert(item.answer.clone());
-        }
-        self.arrived.extend(arrived);
-        self.queue = snapshot.queue;
-        self.agents = snapshot.agents;
-        self.polling = snapshot.polling;
-        self.now = snapshot.now;
-        self.close_when_empty();
+    /// Returns any immediate engagement events queued by actions.
+    pub(crate) fn take_immediate_engagement(&mut self) -> Vec<BoardEngagement> {
+        std::mem::take(&mut self.immediate_engagement)
     }
 
-    /// Returns the items that began waiting since the last call, for the daemon log to record.
-    pub(crate) fn take_arrivals(&mut self) -> Vec<Awaiting> {
-        std::mem::take(&mut self.arrived)
+    /// Returns buffered high-frequency events when the flush interval or size cap has been reached.
+    pub(crate) fn take_due_engagement(&mut self, now: Instant) -> Vec<BoardEngagement> {
+        if self.engagement.should_flush(now) { self.engagement.take_all(now) } else { Vec::new() }
+    }
+
+    /// Drains any remaining high-frequency events (used on panel switch and exit).
+    pub(crate) fn drain_all_engagement(&mut self, now: Instant) -> Vec<BoardEngagement> {
+        let mut all = self.take_immediate_engagement();
+        all.extend(self.engagement.take_all(now));
+        all
     }
 
     fn push_log(&mut self, line: LogLine) {
@@ -294,23 +313,24 @@ impl Model {
         self.log_back = self.log_back.min(self.log.len().saturating_sub(1));
     }
 
-    /// Returns the item the maintainer has open: the oldest of the open kind.
-    pub(crate) fn open_item(&self) -> Option<&Item> {
-        self.open.and_then(|kind| self.queue.of_kind(kind).next())
+    fn selected_item(&self) -> Option<&BoardFeedItem> {
+        self.feed.get(self.selected)
     }
 
-    /// Applies `action` and returns what the daemon or Herdr must do for it, if anything.
+    fn active_unresolved_attachment(&self) -> Option<&BoardAttachment> {
+        self.open_thread.as_ref()?.attachments.iter().find(|att| att.verdict.is_none())
+    }
+
+    /// Applies `action` and returns what the daemon or RPC client must do for it, if anything.
     pub(crate) fn apply(&mut self, action: Action) -> Option<Command> {
         self.notice = None;
         match action {
             Action::Pause => self.set_polling(DaemonPollingState::Paused),
             Action::Resume => self.set_polling(DaemonPollingState::Polling),
-            Action::Open(kind) => {
-                self.open_kind(kind);
-                None
-            }
-            Action::Back => {
-                self.open = None;
+            Action::SwitchPanel(target) => self.switch_panel(target),
+            Action::OpenSelectedThread => self.open_selected_thread(),
+            Action::CloseThread => {
+                self.open_thread = None;
                 None
             }
             Action::ShowConfig => {
@@ -325,7 +345,9 @@ impl Model {
             Action::Scroll(way) => {
                 if self.screen == Screen::Config {
                     self.scroll_config(way);
-                } else {
+                } else if self.panel == Panel::Board && self.open_thread.is_none() {
+                    self.scroll_board(way);
+                } else if self.panel == Panel::Log {
                     self.scroll_log(way);
                 }
                 None
@@ -339,7 +361,7 @@ impl Model {
                 self.prompt = Prompt::None;
                 None
             }
-            Action::Write => {
+            Action::WriteReply => {
                 self.prompt = Prompt::Writing(String::new());
                 None
             }
@@ -355,11 +377,16 @@ impl Model {
                 }
                 None
             }
-            Action::Submit => self.submit_writing(),
-            Action::Choose(number) => self.choose(number),
-            Action::Approve => self.judge(Verdict::Approve),
-            Action::Refuse => self.judge(Verdict::Refuse),
-            Action::Revise => self.revise(),
+            Action::Submit => self.submit_reply(),
+            Action::ChooseOption(number) => self.choose_poll_option(number),
+            Action::Approve => self.judge_attachment(BoardVerdict::Approve),
+            Action::Refuse => self.judge_attachment(BoardVerdict::Refuse),
+            Action::Revise => self.revise_spec_attachment(),
+            Action::DismissThread => {
+                self.react_active_thread(BoardReaction::Dismiss, EngagementEventKind::ThreadDismissed)
+            }
+            Action::UpvoteThread => self.react_active_thread(BoardReaction::Upvote, EngagementEventKind::ReactionSet),
+            Action::SnoozeThread => self.react_active_thread(BoardReaction::Snooze, EngagementEventKind::ThreadSnoozed),
         }
     }
 
@@ -374,12 +401,72 @@ impl Model {
         }
     }
 
+    fn switch_panel(&mut self, target: Panel) -> Option<Command> {
+        let was_board = self.panel == Panel::Board;
+        self.panel = target;
+        self.screen = Screen::Main;
+        if target == Panel::Board {
+            for item in &self.feed {
+                self.engagement.push_high_frequency(BoardEngagement {
+                    kind: EngagementEventKind::FeedImpression,
+                    thread_id: Some(item.id.clone()),
+                    board_id: Some(item.board_id.clone()),
+                    dwell_ms: 0,
+                    created_at: self.now,
+                });
+            }
+            return None;
+        }
+        if was_board {
+            let events = self.engagement.take_all(Instant::now());
+            if !events.is_empty() {
+                return Some(Command::RecordEngagement(events));
+            }
+        }
+        None
+    }
+
+    fn open_selected_thread(&mut self) -> Option<Command> {
+        let item = self.selected_item()?.clone();
+        self.seen_threads.insert(item.id.clone());
+        self.immediate_engagement.push(BoardEngagement {
+            kind: EngagementEventKind::ThreadOpened,
+            thread_id: Some(item.id.clone()),
+            board_id: Some(item.board_id),
+            dwell_ms: 0,
+            created_at: self.now,
+        });
+        Some(Command::OpenThread { thread_id: item.id })
+    }
+
     fn scroll_log(&mut self, way: Scroll) {
         let oldest = self.log.len().saturating_sub(1);
         self.log_back = match way {
             Scroll::Up => (self.log_back + 1).min(oldest),
             Scroll::Down => self.log_back.saturating_sub(1),
         };
+    }
+
+    fn scroll_board(&mut self, way: Scroll) {
+        if self.feed.is_empty() {
+            return;
+        }
+        let previous = self.selected;
+        self.selected = match way {
+            Scroll::Up => self.selected.saturating_sub(1),
+            Scroll::Down => (self.selected + 1).min(self.feed.len() - 1),
+        };
+        if self.selected != previous
+            && let Some(skipped) = self.feed.get(previous)
+        {
+            self.engagement.push_high_frequency(BoardEngagement {
+                kind: EngagementEventKind::ScrollSkip,
+                thread_id: Some(skipped.id.clone()),
+                board_id: Some(skipped.board_id.clone()),
+                dwell_ms: 0,
+                created_at: self.now,
+            });
+        }
     }
 
     fn scroll_config(&mut self, way: Scroll) {
@@ -395,106 +482,141 @@ impl Model {
         Some(Command::SetPolling(polling))
     }
 
-    fn open_kind(&mut self, kind: Kind) {
-        if self.queue.count(kind) == 0 {
-            self.notice = Some(format!("no {} waits", kind.noun()));
-            return;
-        }
-        self.open = Some(kind);
-        self.screen = Screen::Main;
-    }
-
-    fn choose(&mut self, number: usize) -> Option<Command> {
-        let item = self.open_item().filter(|item| item.kind == Kind::Decision)?;
-        let text = item.options.get(number.checked_sub(1)?)?.clone();
-        let Answerable::Decision(id) = item.answer else {
+    fn choose_poll_option(&mut self, number: usize) -> Option<Command> {
+        let att = self.active_unresolved_attachment()?;
+        let BoardAttachmentKind::Poll { options, .. } = &att.payload else {
             return None;
         };
-        self.answered(&Answerable::Decision(id));
-        Some(Command::Answer { id, text })
+        let choice = options.get(number.checked_sub(1)?)?.clone();
+        let attachment_id = att.id.clone();
+        self.mark_open_attachment_resolved(&attachment_id, BoardVerdict::Choice, Some(choice.clone()));
+        Some(Command::SubmitVerdict {
+            attachment_id,
+            verdict: BoardVerdict::Choice,
+            choice: Some(choice),
+            note: String::new(),
+        })
     }
 
-    fn submit_writing(&mut self) -> Option<Command> {
+    fn submit_reply(&mut self) -> Option<Command> {
         let Prompt::Writing(text) = std::mem::replace(&mut self.prompt, Prompt::None) else {
             return None;
         };
-        let Some(Answerable::Decision(id)) = self.open_item().map(|item| item.answer.clone()) else {
-            return None;
-        };
+        let thread = self.open_thread.as_ref()?;
         if text.trim().is_empty() {
             return None;
         }
-        self.answered(&Answerable::Decision(id));
-        Some(Command::Answer { id, text })
+        self.immediate_engagement.push(BoardEngagement {
+            kind: EngagementEventKind::ReplySent,
+            thread_id: Some(thread.id.clone()),
+            board_id: Some(thread.board_id.clone()),
+            dwell_ms: 0,
+            created_at: self.now,
+        });
+        Some(Command::ReplyThread { thread_id: thread.id.clone(), body: text })
     }
 
-    fn judge(&mut self, verdict: Verdict) -> Option<Command> {
-        let answer = self.open_item()?.answer.clone();
-        let command = match (&answer, verdict) {
-            (Answerable::Decision(id), _) if self.open == Some(Kind::Approval) => Command::Judge { id: *id, verdict },
-            (Answerable::Spec { repo, issue }, Verdict::Approve) => {
-                Command::ApproveSpec { repo: repo.clone(), issue: issue.clone() }
-            }
-            (Answerable::Decision(_) | Answerable::Spec { .. }, Verdict::Approve | Verdict::Refuse) => return None,
-        };
-        self.answered(&answer);
-        Some(command)
+    fn judge_attachment(&mut self, verdict: BoardVerdict) -> Option<Command> {
+        let att = self.active_unresolved_attachment()?;
+        let allowed = matches!(
+            (&att.payload, verdict),
+            (BoardAttachmentKind::FileRequest { .. }, BoardVerdict::Approve | BoardVerdict::Refuse)
+                | (BoardAttachmentKind::SpecDraft { .. }, BoardVerdict::Approve)
+                | (BoardAttachmentKind::Note { .. }, BoardVerdict::Ack)
+        );
+        if !allowed {
+            return None;
+        }
+        let attachment_id = att.id.clone();
+        self.mark_open_attachment_resolved(&attachment_id, verdict, None);
+        Some(Command::SubmitVerdict { attachment_id, verdict, choice: None, note: String::new() })
     }
 
-    fn revise(&mut self) -> Option<Command> {
-        let item = self.open_item()?;
-        let Answerable::Spec { repo, issue } = item.answer.clone() else {
+    fn revise_spec_attachment(&mut self) -> Option<Command> {
+        let att = self.active_unresolved_attachment()?;
+        let BoardAttachmentKind::SpecDraft { spec_id, issue, .. } = &att.payload else {
             return None;
         };
-        let spec_file = item.spec_file.clone();
-        self.answered(&Answerable::Spec { repo: repo.clone(), issue: issue.clone() });
-        Some(Command::ReviseSpec { repo, issue, spec_file })
+        if spec_id.trim().is_empty() {
+            self.notice = Some("this spec_draft has no stored spec revision".to_owned());
+            return None;
+        }
+        let (attachment_id, spec_id, issue) = (att.id.clone(), spec_id.clone(), issue.clone());
+        self.mark_open_attachment_resolved(&attachment_id, BoardVerdict::Revise, None);
+        Some(Command::ReviseSpec { attachment_id, spec_id, issue })
     }
 
-    /// Takes an answered item out of the queue at once, so the next one shows before the feed catches up.
-    fn answered(&mut self, answer: &Answerable) {
-        self.queue.remove(answer);
-        self.close_when_empty();
+    fn react_active_thread(&mut self, reaction: BoardReaction, event_kind: EngagementEventKind) -> Option<Command> {
+        let (thread_id, board_id) = match &self.open_thread {
+            Some(detail) => (detail.id.clone(), detail.board_id.clone()),
+            None => {
+                let item = self.selected_item()?;
+                (item.id.clone(), item.board_id.clone())
+            }
+        };
+        self.immediate_engagement.push(BoardEngagement {
+            kind: event_kind,
+            thread_id: Some(thread_id.clone()),
+            board_id: Some(board_id),
+            dwell_ms: 0,
+            created_at: self.now,
+        });
+        if reaction == BoardReaction::Dismiss {
+            self.feed.retain(|item| item.id != thread_id);
+            if self.open_thread.as_ref().is_some_and(|d| d.id == thread_id) {
+                self.open_thread = None;
+            }
+            if self.selected >= self.feed.len() {
+                self.selected = self.feed.len().saturating_sub(1);
+            }
+        }
+        Some(Command::ReactThread { thread_id, reaction })
     }
 
-    fn close_when_empty(&mut self) {
-        if self.open.is_some_and(|kind| self.queue.count(kind) == 0) {
-            self.open = None;
+    fn mark_open_attachment_resolved(&mut self, attachment_id: &str, verdict: BoardVerdict, choice: Option<String>) {
+        if let Some(detail) = &mut self.open_thread
+            && let Some(att) = detail.attachments.iter_mut().find(|a| a.id == attachment_id)
+        {
+            att.verdict = Some(crate::board::ResolvedVerdict {
+                actor_id: "maintainer".to_owned(),
+                verdict,
+                choice,
+                note: String::new(),
+                resolved_at: self.now,
+            });
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use egregore_domain::daemon_log::MaintainerAsk;
     use egregore_domain::ports::DaemonPollingState;
 
-    use super::{Action, Awaiting, Command, Model, Phase, Prompt, Screen, Scroll, Snapshot, Update, Verdict};
+    use super::{Action, Command, Model, Phase, Prompt, Screen, Scroll, Snapshot, Update};
+    use crate::board::{
+        BoardAttachment, BoardAttachmentKind, BoardFeedItem, BoardReaction, BoardStatus, BoardThreadDetail,
+        BoardUrgency, BoardVerdict, EngagementEventKind, Panel,
+    };
     use crate::log::LogLine;
-    use crate::queue::{Answerable, Item, Kind, Queue};
 
-    fn item(kind: Kind, answer: Answerable, options: &[&str]) -> Item {
-        Item {
-            kind,
-            answer,
-            repo: "a/b".to_owned(),
-            issue: "#423".to_owned(),
-            title: "daemon sleep guard".to_owned(),
-            since: Some(0),
-            asker: "t9b".to_owned(),
-            question: "Keep the alias?".to_owned(),
-            why: String::new(),
-            background: String::new(),
-            options: options.iter().map(|option| (*option).to_owned()).collect(),
-            recommendation: None,
-            files: Vec::new(),
-            spec_file: None,
+    fn sample_feed_item(id: &str, status: BoardStatus) -> BoardFeedItem {
+        BoardFeedItem {
+            id: id.to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "servitor-1".to_owned(),
+            title: "Need review".to_owned(),
+            status,
+            urgency: BoardUrgency::Blocking,
+            reply_count: 1,
+            unresolved_attachments: 1,
+            last_activity_at: 100,
+            score: 42.0,
         }
     }
 
-    fn snapshot(items: Vec<Item>) -> Update {
+    fn snapshot(feed: Vec<BoardFeedItem>) -> Update {
         Update::Snapshot(Snapshot {
-            queue: Queue::of(items),
+            feed,
             agents: super::Agents::default(),
             polling: DaemonPollingState::Paused,
             now: 60,
@@ -503,101 +625,115 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_that_starts_waiting_arrives_once_however_many_snapshots_show_it() {
+    fn switching_to_board_records_impressions_and_opening_thread_marks_it_seen() {
         // Setup
         let mut model = Model::new();
-        let decision = item(Kind::Decision, Answerable::Decision(3), &["Remove it", "Keep it"]);
+        model.phase = Phase::Running;
+        model.update(snapshot(vec![sample_feed_item("thr-1", BoardStatus::Open)]));
 
         // Execute
-        model.update(snapshot(vec![decision.clone()]));
-        let first = model.take_arrivals();
-        model.update(snapshot(vec![decision]));
-        let second = model.take_arrivals();
+        let before = model.counts();
+        model.apply(Action::SwitchPanel(Panel::Board));
+        let cmd = model.apply(Action::OpenSelectedThread);
+        let after = model.counts();
+        let immediate = model.take_immediate_engagement();
 
         // Assert
-        let expected = Awaiting {
-            ask: MaintainerAsk::Decision,
-            repo: "a/b".to_owned(),
-            issue: "#423".to_owned(),
-            title: "daemon sleep guard".to_owned(),
-        };
-        assert_eq!(first, vec![expected]);
-        assert!(second.is_empty());
+        assert_eq!(before, (1, 1));
+        assert_eq!(cmd, Some(Command::OpenThread { thread_id: "thr-1".to_owned() }));
+        assert_eq!(after, (1, 0));
+        assert_eq!(immediate.len(), 1);
+        assert_eq!(immediate[0].kind, EngagementEventKind::ThreadOpened);
     }
 
     #[test]
-    fn choosing_an_option_answers_the_open_decision_with_its_text_and_closes_an_empty_kind() {
+    fn poll_choice_and_file_request_verdicts_emit_commands() {
         // Setup
         let mut model = Model::new();
-        model.update(snapshot(vec![item(Kind::Decision, Answerable::Decision(3), &["Remove it", "Keep it"])]));
-        model.apply(Action::Open(Kind::Decision));
+        model.update(Update::ThreadLoaded(BoardThreadDetail {
+            id: "thr-1".to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "s".to_owned(),
+            title: "Which?".to_owned(),
+            body: "body".to_owned(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Urgent,
+            messages: Vec::new(),
+            attachments: vec![BoardAttachment {
+                id: "att-1".to_owned(),
+                payload: BoardAttachmentKind::Poll {
+                    question: "Pick".to_owned(),
+                    why_now: "now".to_owned(),
+                    options: vec!["One".to_owned(), "Two".to_owned()],
+                    recommendation: "One".to_owned(),
+                },
+                verdict: None,
+            }],
+        }));
 
         // Execute
-        let command = model.apply(Action::Choose(2));
+        let cmd = model.apply(Action::ChooseOption(2));
 
         // Assert
-        assert_eq!(command, Some(Command::Answer { id: 3, text: "Keep it".to_owned() }));
-        assert_eq!(model.open, None);
+        assert_eq!(
+            cmd,
+            Some(Command::SubmitVerdict {
+                attachment_id: "att-1".to_owned(),
+                verdict: BoardVerdict::Choice,
+                choice: Some("Two".to_owned()),
+                note: String::new(),
+            })
+        );
     }
 
     #[test]
-    fn a_written_answer_goes_to_the_open_decision_and_an_empty_one_goes_nowhere() {
+    fn dismissing_thread_removes_it_from_feed_and_records_reaction() {
         // Setup
         let mut model = Model::new();
-        model.update(snapshot(vec![item(Kind::Decision, Answerable::Decision(3), &[])]));
-        model.apply(Action::Open(Kind::Decision));
-        model.apply(Action::Write);
+        model.panel = Panel::Board;
+        model.update(snapshot(vec![sample_feed_item("thr-1", BoardStatus::Open)]));
+
+        // Execute
+        let cmd = model.apply(Action::DismissThread);
+
+        // Assert
+        assert_eq!(cmd, Some(Command::ReactThread { thread_id: "thr-1".to_owned(), reaction: BoardReaction::Dismiss }));
+        assert!(model.feed.is_empty());
+    }
+
+    #[test]
+    fn reply_writing_ignores_empty_and_sends_non_empty() {
+        // Setup
+        let mut model = Model::new();
+        model.update(Update::ThreadLoaded(BoardThreadDetail {
+            id: "thr-9".to_owned(),
+            board_id: "b".to_owned(),
+            author_id: "s".to_owned(),
+            title: "Hi".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        }));
+        model.apply(Action::WriteReply);
 
         // Execute
         let empty = model.apply(Action::Submit);
-        model.apply(Action::Write);
-        for character in "no".chars() {
-            model.apply(Action::Type(character));
+        model.apply(Action::WriteReply);
+        for c in "ok".chars() {
+            model.apply(Action::Type(c));
         }
-        let written = model.apply(Action::Submit);
+        let sent = model.apply(Action::Submit);
 
         // Assert
         assert_eq!(empty, None);
-        assert_eq!(written, Some(Command::Answer { id: 3, text: "no".to_owned() }));
+        assert_eq!(sent, Some(Command::ReplyThread { thread_id: "thr-9".to_owned(), body: "ok".to_owned() }));
         assert_eq!(model.prompt, Prompt::None);
     }
 
     #[test]
-    fn an_approval_is_judged_and_a_spec_review_is_approved_by_repository_and_issue() {
-        // Setup
-        let spec = Answerable::Spec { repo: "a/b".to_owned(), issue: "#512".to_owned() };
-        let mut model = Model::new();
-        model.update(snapshot(vec![
-            item(Kind::Approval, Answerable::Decision(7), &[]),
-            item(Kind::SpecReview, spec, &[]),
-        ]));
-
-        // Execute
-        model.apply(Action::Open(Kind::Approval));
-        let refused = model.apply(Action::Refuse);
-        model.apply(Action::Open(Kind::SpecReview));
-        let approved = model.apply(Action::Approve);
-
-        // Assert
-        assert_eq!(refused, Some(Command::Judge { id: 7, verdict: Verdict::Refuse }));
-        assert_eq!(approved, Some(Command::ApproveSpec { repo: "a/b".to_owned(), issue: "#512".to_owned() }));
-    }
-
-    #[test]
-    fn opening_a_kind_with_nothing_waiting_says_so_and_opens_nothing() {
-        // Setup
-        let mut model = Model::new();
-
-        // Execute
-        let command = model.apply(Action::Open(Kind::Approval));
-
-        // Assert
-        assert_eq!((command, model.open), (None, None));
-        assert_eq!(model.notice.as_deref(), Some("no approval waits"));
-    }
-
-    #[test]
-    fn the_config_view_asks_for_the_config_and_scrolls_no_further_than_its_last_line() {
+    fn config_view_scrolls_and_reports_read_errors() {
         // Setup
         let mut model = Model::new();
         model.phase = Phase::Running;
@@ -608,16 +744,17 @@ mod tests {
         for _ in 0..5 {
             model.apply(Action::Scroll(Scroll::Down));
         }
+        model.config_read(Err("no such file".to_owned()));
 
         // Assert
         assert_eq!(asked, Some(Command::ReadConfig));
-        assert_eq!(model.screen, Screen::Config);
-        assert_eq!(model.config, ["[aeon]", "show = \"daemon\""]);
         assert_eq!(model.config_top, 1);
+        assert_eq!(model.screen, Screen::Main);
+        assert_eq!(model.notice.as_deref(), Some("no such file"));
     }
 
     #[test]
-    fn a_log_scrolled_back_stays_on_its_entries_while_new_ones_arrive() {
+    fn log_scrollback_holds_position_when_new_lines_arrive() {
         // Setup
         let mut model = Model::new();
         model.phase = Phase::Running;
@@ -633,33 +770,5 @@ mod tests {
         // Assert
         let newest_shown = model.log.len() - model.log_back - 1;
         assert_eq!(model.log[newest_shown].text, "two");
-    }
-
-    #[test]
-    fn a_config_that_cannot_be_read_closes_the_view_and_says_why() {
-        // Setup
-        let mut model = Model::new();
-        model.apply(Action::ShowConfig);
-
-        // Execute
-        model.config_read(Err("no such file".to_owned()));
-
-        // Assert
-        assert_eq!(model.screen, Screen::Main);
-        assert_eq!(model.notice.as_deref(), Some("no such file"));
-    }
-
-    #[test]
-    fn pausing_shows_paused_at_once_and_asks_the_daemon_to_pause() {
-        // Setup
-        let mut model = Model::new();
-        model.polling = DaemonPollingState::Polling;
-
-        // Execute
-        let command = model.apply(Action::Pause);
-
-        // Assert
-        assert_eq!(command, Some(Command::SetPolling(DaemonPollingState::Paused)));
-        assert_eq!(model.polling, DaemonPollingState::Paused);
     }
 }

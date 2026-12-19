@@ -557,7 +557,7 @@ fn load_ledger_snapshot(
                             if deps.check(
                                 Some(&project.repo),
                                 "read spec review",
-                                deps.ledger.spec_reviewed(&project.repo, &issue.issue_id, episode),
+                                deps.specs.spec_reviewed(&project.repo, &issue.issue_id, episode),
                             )? {
                                 spec_reviewed.insert((project.repo.clone(), issue.issue_id.clone(), episode));
                             }
@@ -688,7 +688,7 @@ fn spec_progress(deps: &DaemonDeps<'_>, repo: &RepoId, issue_id: &IssueId) -> Re
     else {
         return Ok(SpecProgress::Unclaimed);
     };
-    let submitted = deps.ledger.spec_submitted(repo, issue_id, episode);
+    let submitted = deps.specs.spec_submitted(repo, issue_id, episode);
     if !deps.check(Some(repo), "read spec submissions", submitted)? {
         return Ok(SpecProgress::Unspecced(episode));
     }

@@ -11,24 +11,18 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
 use egregore_domain::fingerprint::Fingerprint;
-use egregore_domain::notify::HerdrNotifyAction;
-use egregore_domain::ports::{
-    DaemonLog, DecisionFilter, DecisionNotification, DecisionReplyReader, DeliveryStatus, IssueId, LedgerStore,
-    Notifier, RepoId, SleepInhibitor, WorktreeManager as _,
-};
+use egregore_domain::ports::{DaemonLog, IssueId, LedgerStore, RepoId, SleepInhibitor, WorktreeManager as _};
 use egregore_engine::daemon::{
     DaemonDeps, PassContext, ProjectHandle, count_active_runs, run_once_with_context, run_pass_with_context,
 };
-use egregore_engine::decisions::{AskRequest, ask_decision_and_notify};
 use egregore_engine::spec::SpecDesk;
 use egregore_forge::github::GitHubAdapter;
 use egregore_harnesses::environment::Machine;
 use egregore_ledger::SqliteLedger;
 use egregore_runtime::herdr::HerdrAdapter;
-use egregore_runtime::notify::discord::DiscordNotifier;
-use egregore_runtime::notify::herdr::HerdrNotifier;
 use egregore_runtime::sleep::SystemSleepInhibitor;
 use egregore_runtime::worktree::LocalWorktreeManager;
+use support::spec_store::MemorySpecStore;
 use support::{
     ClassifierSet, MockServer, TempRepo, create_executable_script, daemon_log_in, logged_messages,
     write_standard_classifiers,
@@ -117,6 +111,7 @@ fn launch_aeon_with_config(
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -235,7 +230,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         &format!(
             "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
              get) echo '{{\"address\":\"t-aeon\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ready\"}},\"labels\":{{\"egregore.role\":\"aeon\"}}}}' ;;\n  \
-             run) printf '%s\\n' \"$*\" >> '{dir}/runs.log'\n       cat > '{dir}/terminals.json' <<'JSON'\n{{\"terminals\":[{{\"address\":\"t-aeon\",\"name\":\"egregore-aeon\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}\nJSON\n       ;;\n  \
+             run) printf '%s\\n' \"$*\" >> '{dir}/runs.log'\n       cat > '{dir}/terminals.json' <<'JSON'\n{{\"terminals\":[{{\"address\":\"t-aeon\",\"name\":\"aeon\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}\nJSON\n       ;;\n  \
              kill|rm|send) exit 0 ;;\nesac\n",
             daemon_cwd = daemon_dir.display()
         ),
@@ -261,6 +256,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -272,7 +268,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     run_pass_with_context(&no_aeon, &projects, &deps, 14, 1_000, &ctx).expect("pass without aeon");
     assert!(!runs_log.exists(), "no aeon launched without [aeon]");
 
-    // 2. With [aeon], pass 1 launches egregore-aeon with default antigravity/gemini-pro-orchestrator-neon,
+    // 2. With [aeon], pass 1 launches aeon with default antigravity/gemini-pro-orchestrator-neon,
     //    without egregore.harness, and holds 0 active runs / sleep block.
     let with_aeon =
         DaemonConfig::parse(&format!("[aeon]\n[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))
@@ -284,8 +280,8 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     assert!(!inhibitor.is_active(), "aeon holds no sleep block");
 
     let runs_content = fs::read_to_string(&runs_log).expect("runs log");
-    assert_eq!(runs_content.matches("--name egregore-aeon").count(), 1, "{runs_content}");
-    assert!(runs_content.contains("--name egregore-aeon"), "{runs_content}");
+    assert_eq!(runs_content.matches("--name aeon").count(), 1, "{runs_content}");
+    assert!(runs_content.contains("--name aeon"), "{runs_content}");
     assert!(runs_content.contains(&format!("--cwd {}", daemon_dir.display())), "{runs_content}");
     assert!(runs_content.contains("egregore.role=aeon"), "{runs_content}");
     assert!(!runs_content.contains(HARNESS_LABEL), "{runs_content}");
@@ -294,7 +290,7 @@ fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
     // 3. Pass 2 sees the live aeon terminal and leaves it alone (no second launch).
     let summary2 = run_pass_with_context(&with_aeon, &projects, &deps, 14, 1_060, &ctx).expect("pass 2");
     assert_eq!(summary2.active_runs, 0);
-    assert_eq!(fs::read_to_string(&runs_log).expect("runs").matches("--name egregore-aeon").count(), 1);
+    assert_eq!(fs::read_to_string(&runs_log).expect("runs").matches("--name aeon").count(), 1);
 
     let live_aeon = egregore_domain::ports::TerminalInfo {
         address: "t-aeon".to_owned(),
@@ -343,6 +339,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -389,6 +386,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         worktrees: &LocalWorktreeManager,
         launcher: &pre_launcher,
         ledger: &pre_ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -416,6 +414,7 @@ fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_ti
         worktrees: &LocalWorktreeManager,
         launcher: &slow_launcher,
         ledger: &slow_ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -458,6 +457,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -466,7 +466,7 @@ fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
     run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("daytime pass");
 
     let runs = fs::read_to_string(&runs_log).expect("runs");
-    assert_eq!(runs.matches("--name egregore-aeon").count(), 1, "{runs}");
+    assert_eq!(runs.matches("--name aeon").count(), 1, "{runs}");
     assert!(runs.contains("--model qwen"), "the daytime entry on pi runs the aeon: {runs}");
     assert!(!runs.contains("fable"), "the claude entry has no daytime slot: {runs}");
     assert!(!runs.contains(HARNESS_LABEL), "the aeon still holds no harness slot: {runs}");
@@ -491,7 +491,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[\
-             {{\"address\":\"t-aeon\",\"name\":\"egregore-aeon\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}},\
+             {{\"address\":\"t-aeon\",\"name\":\"aeon\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}},\
              {{\"address\":\"t-spec\",\"name\":\"spec-5\",\"cwd\":\"{dir}\",\"status\":\"done\",\"labels\":{{\"egregore.repo\":\"acme/app\",\"egregore.harness\":\"claude\",\"egregore.issue\":\"#5\",\"egregore.stage\":\"spec\",\"{FINGERPRINT_LABEL}\":\"{fingerprint}\"}}}}\
              ]}}' ;;\n  \
              get) echo '{{\"address\":\"t-impl\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"go\"}},\"labels\":{{}}}}' ;;\n  \
@@ -581,11 +581,13 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         Duration::from_millis(10),
     );
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let specs = MemorySpecStore::new();
     let log = daemon_log_in(&work.path).expect("log");
     let deps = DaemonDeps {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: &specs,
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -601,13 +603,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         )
         .expect("claim");
     ledger.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
-    let desk = SpecDesk {
-        tracker: &adapter,
-        ledger: &ledger,
-        log: &log,
-        spec_dir: &projects[0].config.spec.dir,
-        worktree: &worktree,
-    };
+    let desk = SpecDesk { tracker: &adapter, ledger: &ledger, specs: &specs, log: &log };
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
     // Pass 1: requests spec review from aeon and waits (no implementing agent launched).
@@ -625,17 +621,19 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     let runs = fs::read_to_string(&runs_log).expect("runs");
     assert!(runs.contains("Revised spec covering AC1 thoroughly."), "{runs}");
     assert!(runs.contains("/code-review xhigh"), "{runs}");
-    assert!(runs.contains("hc send egregore-aeon"), "{runs}");
+    assert!(runs.contains("hc send aeon"), "{runs}");
     assert!(runs.contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{runs}");
     assert_eq!(server.requests().iter().filter(|r| r.method == "PATCH").count(), 0, "no issue body writes");
 
     // Also verify timeout path (episode 1 not reviewed after spec_review_minutes -> hands over with log line).
     let ledger_timeout = SqliteLedger::open_in_memory().expect("ledger");
+    let specs_timeout = MemorySpecStore::new();
     let log_timeout = daemon_log_in(&work.path).expect("log");
     let deps_timeout = DaemonDeps {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger_timeout,
+        specs: &specs_timeout,
         log: &log_timeout,
         decision_model: &|_| Ok(None),
     };
@@ -646,13 +644,8 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         )
         .expect("claim");
     ledger_timeout.record_fingerprint(&repo, &issue_id, &fingerprint).expect("fingerprint");
-    let desk_timeout = SpecDesk {
-        tracker: &adapter,
-        ledger: &ledger_timeout,
-        log: &log_timeout,
-        spec_dir: &projects[0].config.spec.dir,
-        worktree: &worktree,
-    };
+    let desk_timeout =
+        SpecDesk { tracker: &adapter, ledger: &ledger_timeout, specs: &specs_timeout, log: &log_timeout };
     desk_timeout.submit(&repo, &issue_id, "Timeout spec for AC1.", "deadbeef", 1_700_000_000).expect("submit timeout");
     run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_000, &ctx).expect("timeout pass 1 requests review");
     run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_900, &ctx).expect("timeout pass 2 hands over");
@@ -666,202 +659,6 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     );
 }
 
-#[test]
-fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
-    let discord_requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
-    let req_log = Arc::clone(&discord_requests);
-    let server = MockServer::github(move |req| {
-        req_log.lock().expect("lock").push((req.method.clone(), req.path.clone()));
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/users/@me/channels") => (200, r#"{"id":"dm-99"}"#.to_owned()),
-            ("POST", "/channels/dm-99/messages") => (200, r#"{"id":"1000"}"#.to_owned()),
-            ("GET", p) if p.starts_with("/channels/dm-99/messages") => (
-                200,
-                serde_json::json!([
-                    {
-                        "id": "1001",
-                        "content": "ignore stranger",
-                        "author": { "id": "999999" }
-                    },
-                    {
-                        "id": "1002",
-                        "content": "Use SQLite",
-                        "author": { "id": "149367034700890113" },
-                        "message_reference": { "message_id": "1000" }
-                    }
-                ])
-                .to_string(),
-            ),
-            ("GET", p) if p.contains("/actions/runs") => green_ci(),
-            ("DELETE", p) if p.contains("awaiting-decision") => (204, String::new()),
-            ("POST", p) if p.ends_with("/labels") => (200, "[]".to_owned()),
-            ("POST", "/graphql") if req.body.contains("pullRequests(") => {
-                (200, r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#.to_owned())
-            }
-            ("POST", "/graphql") => (200, r#"{"data":{"search":{"nodes":[]}}}"#.to_owned()),
-            ("GET", p)
-                if p.contains("/pulls?state=closed")
-                    || p.contains("/issues?state=closed")
-                    || p.contains("/comments") =>
-            {
-                (200, "[]".to_owned())
-            }
-            _ => (404, "{}".to_owned()),
-        }
-    })
-    .expect("mock");
-
-    let (_bare, work) = setup_repo("aeon-notify").expect("repo");
-    let app_log = work.path.join("herdr_app.log");
-    let sends_log = work.path.join("sends.log");
-    let dir = work.path.display();
-    create_executable_script(
-        &work.path,
-        "fake_hc.sh",
-        &format!(
-            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[{{\"address\":\"t-dem\",\"name\":\"egregore-aeon\",\"cwd\":\"{dir}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}' ;;\n  \
-             get) echo '{{\"address\":\"t-dem\"}}' ;;\n  \
-             send) printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\n  *) exit 0 ;;\nesac\n"
-        ),
-    )
-    .expect("fake hc");
-    create_executable_script(
-        &work.path,
-        "fake_app.sh",
-        &format!("#!/usr/bin/env sh\nprintf '%s\\n' \"$*\" >> '{dir}/herdr_app.log'\n"),
-    )
-    .expect("fake herdr-app");
-
-    let repo = RepoId::parse("acme/app").expect("repo");
-    let adapter =
-        GitHubAdapter::with_urls(repo.clone(), &server.base_url, format!("{}/graphql", server.base_url), "tok");
-    let project_cfg = ProjectConfig::load_from_repo(&work.path).expect("cfg");
-    let projects = [ProjectHandle {
-        repo: repo.clone(),
-        path: work.path.clone(),
-        config: project_cfg,
-        tracker: &adapter,
-        forge: &adapter,
-    }];
-    let ledger = SqliteLedger::open_in_memory().expect("ledger");
-    let log = daemon_log_in(&work.path).expect("log");
-    let launcher = HerdrAdapter::with_bin(
-        work.path.join("fake_hc.sh").display().to_string(),
-        Duration::from_secs(1),
-        Duration::from_millis(10),
-    );
-    let discord = DiscordNotifier::with_api_base(&server.base_url, "bot-tok", "149367034700890113");
-    let herdr = HerdrNotifier::with_bins(
-        HerdrNotifyAction::Focus,
-        work.path.join("fake_hc.sh").display().to_string(),
-        work.path.join("fake_app.sh").display().to_string(),
-        AEON_TERMINAL_NAME,
-    );
-
-    let opts = vec!["Use SQLite".to_owned(), "Use JSON".to_owned()];
-    let notifiers: [&dyn Notifier; 2] = [&discord, &herdr];
-    let ask_out = ask_decision_and_notify(
-        &ledger,
-        Some(&launcher),
-        &notifiers,
-        Some(&log),
-        &AskRequest {
-            repo: &repo,
-            issue: &IssueId::GitHub(12),
-            terminal: Some("t-worker"),
-            question: "Which store?",
-            why: "The schema blocks the next step.",
-            options: &opts,
-            recommendation: "Use SQLite",
-            context: "",
-            files: &[],
-            links: &egregore_domain::ports::DecisionLinks::default(),
-            now_epoch_secs: 100,
-        },
-    )
-    .expect("ask");
-    assert!(ask_out.notified_aeon);
-    assert!(ask_out.notification_errors.is_empty());
-    assert!(fs::read_to_string(&app_log).expect("app log").contains("do agent.focus --terminal t-dem"));
-
-    // ask_decision_and_notify succeeds with no launcher and no notifiers.
-    let quiet_ask = ask_decision_and_notify(
-        &ledger,
-        None,
-        &[],
-        None,
-        &AskRequest {
-            repo: &repo,
-            issue: &IssueId::GitHub(13),
-            terminal: Some("t-worker-2"),
-            question: "Which cache?",
-            why: "The schema blocks the next step.",
-            options: &opts,
-            recommendation: "Use SQLite",
-            context: "",
-            files: &[],
-            links: &egregore_domain::ports::DecisionLinks::default(),
-            now_epoch_secs: 105,
-        },
-    )
-    .expect("quiet ask");
-    assert!(!quiet_ask.notified_aeon);
-    assert!(quiet_ask.notification_errors.is_empty());
-
-    let reqs_before_poll = discord_requests.lock().expect("lock").len();
-    let cfg = DaemonConfig::parse("").expect("cfg");
-    let deps = DaemonDeps {
-        worktrees: &LocalWorktreeManager,
-        launcher: &launcher,
-        ledger: &ledger,
-        log: &log,
-        decision_model: &|_| Ok(None),
-    };
-    let reader: &dyn DecisionReplyReader = &discord;
-    let ctx = PassContext { daemon_cwd: Some(&work.path), reply_reader: Some(reader), ..PassContext::default() };
-    run_pass_with_context(&cfg, &projects, &deps, 14, 200, &ctx).expect("poll pass");
-
-    // Polling only performed GET requests to Discord (strictly read-only).
-    let poll_reqs: Vec<(String, String)> = discord_requests.lock().expect("lock")[reqs_before_poll..].to_vec();
-    assert!(poll_reqs.iter().any(|(m, p)| m == "GET" && p.starts_with("/channels/dm-99/messages")), "{poll_reqs:?}");
-    assert!(
-        !poll_reqs.iter().any(|(m, p)| m == "POST" && (p.starts_with("/channels") || p.starts_with("/users"))),
-        "Discord poll must be read-only: {poll_reqs:?}"
-    );
-
-    let stored = ledger.get_decision(ask_out.id).expect("get").expect("present");
-    let ans = stored.answer.expect("answered via Discord reply");
-    assert_eq!(ans.text, "Use SQLite");
-    assert_eq!(ans.delivery, DeliveryStatus::Delivered);
-    assert_eq!(ledger.notification_cursor("discord", "dm-99").expect("cursor").as_deref(), Some("1002"));
-    assert_eq!(ledger.list_decisions(DecisionFilter::PendingOnly).expect("pending").len(), 1);
-
-    let sends = fs::read_to_string(&sends_log).expect("sends");
-    assert!(sends.contains("t-worker Decision #1 for acme/app #12 answered."), "{sends}");
-    assert!(sends.contains("t-dem Decision #1 (acme/app #12) answered via discord: Use SQLite"), "{sends}");
-
-    // Verify HerdrNotifier::Peek and NotificationReceipt coverage on a minimal payload.
-    let peek = HerdrNotifier::with_bins(
-        HerdrNotifyAction::Peek,
-        work.path.join("fake_hc.sh").display().to_string(),
-        work.path.join("fake_app.sh").display().to_string(),
-        AEON_TERMINAL_NAME,
-    );
-    peek.notify(&DecisionNotification {
-        decision_id: 99,
-        repo,
-        issue: IssueId::GitHub(1),
-        question: "Q?".to_owned(),
-        why: String::new(),
-        options: opts,
-        recommendation: "Use SQLite".to_owned(),
-        context: String::new(),
-        files: Vec::new(),
-    })
-    .expect("peek");
-    assert!(fs::read_to_string(&app_log).expect("app log").contains("do terminal.peek --terminal t-dem"));
-}
-
 /// Whether the fake `hc` shows the aeon live before any pass launches it.
 enum AeonAtStart {
     Absent,
@@ -872,7 +669,7 @@ enum AeonAtStart {
 fn watch_hc(temp: &TempRepo, at_start: &AeonAtStart) -> std::io::Result<HerdrAdapter> {
     let dir = temp.path.display();
     let live = format!(
-        "{{\"terminals\":[{{\"address\":\"t-aeon\",\"name\":\"egregore-aeon\",\"cwd\":\"{dir}\",\"status\":\"idle\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}"
+        "{{\"terminals\":[{{\"address\":\"t-aeon\",\"name\":\"aeon\",\"cwd\":\"{dir}\",\"status\":\"idle\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}"
     );
     let initial = match at_start {
         AeonAtStart::Absent => r#"{"terminals":[]}"#.to_owned(),
@@ -916,6 +713,7 @@ fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -958,6 +756,7 @@ fn a_aeon_first_seen_live_counts_as_launched_then() {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -983,6 +782,7 @@ fn without_an_aeon_table_no_watch_prompt_is_sent() {
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -1027,6 +827,7 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -1037,5 +838,5 @@ fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_dupli
     run_pass_with_context(&cfg, &[], &deps, 14, 50_000, &ctx).expect("pass 1");
 
     // Assert
-    assert!(!temp.path.join("runs.log").exists(), "must not spawn a duplicate egregore-aeon");
+    assert!(!temp.path.join("runs.log").exists(), "must not spawn a duplicate aeon");
 }

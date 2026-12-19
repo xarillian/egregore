@@ -15,9 +15,9 @@ use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
 
 use crate::wire::{
-    capnp_err, from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_new_engagement,
+    capnp_err, from_capnp_reaction_kind, from_capnp_role, from_capnp_verdict_kind, read_new_engagement, read_new_spec,
     read_new_thread_request, read_weights, text_str, write_board, write_detail, write_engagement, write_event,
-    write_message, write_proposal, write_ranked, write_summary, write_verdict, write_weights,
+    write_message, write_proposal, write_ranked, write_spec, write_summary, write_verdict, write_weights,
 };
 use crate::worker::StoreHandle;
 
@@ -290,6 +290,20 @@ impl dc::board_poster::Server for BoardPosterServer {
         write_verdict(results.get().init_resolved(), &resolved);
         Ok(())
     }
+
+    async fn save_spec(
+        self: Rc<Self>,
+        params: dc::board_poster::SaveSpecParams,
+        mut results: dc::board_poster::SaveSpecResults,
+    ) -> capnp::Result<()> {
+        let mut req = read_new_spec(params.get()?.get_request()?).map_err(|e| capnp_err(&e))?;
+        if let Some(agent_id) = &self.pinned_agent_id {
+            req.author_id.clone_from(agent_id);
+        }
+        let saved = self.handle.save_spec(req).await.map_err(|e| capnp_err(&e))?;
+        write_spec(results.get().init_spec(), &saved);
+        Ok(())
+    }
 }
 
 struct BoardReaderServer {
@@ -364,6 +378,43 @@ impl dc::board_reader::Server for BoardReaderServer {
             if let Ok(i) = u32::try_from(idx) {
                 write_summary(out.reborrow().get(i), summary);
             }
+        }
+        Ok(())
+    }
+
+    async fn get_spec(
+        self: Rc<Self>,
+        params: dc::board_reader::GetSpecParams,
+        mut results: dc::board_reader::GetSpecResults,
+    ) -> capnp::Result<()> {
+        let spec_id = text_str(params.get()?.get_spec_id()?).map_err(|e| capnp_err(&e))?.to_owned();
+        match self.handle.get_spec(spec_id).await.map_err(|e| capnp_err(&e))? {
+            Some(spec) => {
+                let mut res = results.get();
+                res.set_found(true);
+                write_spec(res.init_spec(), &spec);
+            }
+            None => results.get().set_found(false),
+        }
+        Ok(())
+    }
+
+    async fn latest_spec(
+        self: Rc<Self>,
+        params: dc::board_reader::LatestSpecParams,
+        mut results: dc::board_reader::LatestSpecResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let repo = text_str(p.get_repo()?).map_err(|e| capnp_err(&e))?.to_owned();
+        let issue = text_str(p.get_issue()?).map_err(|e| capnp_err(&e))?.to_owned();
+        let episode = p.get_has_episode().then_some(p.get_episode());
+        match self.handle.latest_spec(repo, issue, episode).await.map_err(|e| capnp_err(&e))? {
+            Some(spec) => {
+                let mut res = results.get();
+                res.set_found(true);
+                write_spec(res.init_spec(), &spec);
+            }
+            None => results.get().set_found(false),
         }
         Ok(())
     }
@@ -653,6 +704,46 @@ impl dc::feed_viewer::Server for FeedViewerServer {
             .await
             .map_err(|e| capnp_err(&e))?;
         write_proposal(results.get().init_proposal(), &resolved);
+        Ok(())
+    }
+
+    async fn get_spec(
+        self: Rc<Self>,
+        params: dc::feed_viewer::GetSpecParams,
+        mut results: dc::feed_viewer::GetSpecResults,
+    ) -> capnp::Result<()> {
+        let spec_id = text_str(params.get()?.get_spec_id()?).map_err(|e| capnp_err(&e))?.to_owned();
+        match self.handle.get_spec(spec_id).await.map_err(|e| capnp_err(&e))? {
+            Some(spec) => {
+                let mut res = results.get();
+                res.set_found(true);
+                write_spec(res.init_spec(), &spec);
+            }
+            None => results.get().set_found(false),
+        }
+        Ok(())
+    }
+
+    async fn revise_spec(
+        self: Rc<Self>,
+        params: dc::feed_viewer::ReviseSpecParams,
+        mut results: dc::feed_viewer::ReviseSpecResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let attachment_id = AttachmentId::parse(text_str(p.get_attachment_id()?).map_err(|e| capnp_err(&e))?)
+            .map_err(|e| capnp_err(&e))?;
+        let actor_id = text_str(p.get_actor_id()?).map_err(|e| capnp_err(&e))?.to_owned();
+        let actor_role = from_capnp_role(p.get_actor_role()?);
+        let body = text_str(p.get_body()?).map_err(|e| capnp_err(&e))?.to_owned();
+        let note = text_str(p.get_note()?).map_err(|e| capnp_err(&e))?.to_owned();
+        let (spec, resolved) = self
+            .handle
+            .revise_spec(attachment_id, actor_id, actor_role, body, note, p.get_resolved_at())
+            .await
+            .map_err(|e| capnp_err(&e))?;
+        let mut res = results.get();
+        write_spec(res.reborrow().init_spec(), &spec);
+        write_verdict(res.init_resolved(), &resolved);
         Ok(())
     }
 }

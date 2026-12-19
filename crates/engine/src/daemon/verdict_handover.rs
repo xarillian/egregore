@@ -259,8 +259,8 @@ mod tests {
              a failing lint or fixed-rule failure."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
-        assert!(!unlinked.contains("hc send egregore-aeon"), "{unlinked}");
-        assert!(with_aeon.contains("hc send egregore-aeon"), "{with_aeon}");
+        assert!(!unlinked.contains("hc send aeon"), "{unlinked}");
+        assert!(with_aeon.contains("hc send aeon"), "{with_aeon}");
     }
 
     #[test]

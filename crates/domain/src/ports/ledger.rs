@@ -7,10 +7,7 @@ use crate::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use crate::error::Result;
 use crate::fingerprint::Fingerprint;
 
-use super::{
-    ActivityMark, BranchUpdate, DecisionFilter, DecisionNotificationRecord, DecisionRecord, DeliveryStatus,
-    HeldMessage, IssueId, NewDecision, ObservedPr, RepoId, SpecReviewOutcome, StackedBase, StatusVerdict,
-};
+use super::{ActivityMark, BranchUpdate, HeldMessage, IssueId, ObservedPr, RepoId, StackedBase, StatusVerdict};
 
 /// Whether the daemon is actively polling trackers or paused in standby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,20 +261,6 @@ pub trait LedgerStore {
         verdict: &StatusVerdict,
     ) -> Result<()>;
 
-    /// Records `submission`, replacing an earlier submission for the same issue and claim episode.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on write failure.
-    fn record_spec_submission(&self, submission: &SpecSubmission) -> Result<()>;
-
-    /// Returns whether a spec was submitted for `issue` in `repo` during claim `episode`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
-
     /// Records `resolution`, replacing an earlier resolution for the same issue and claim episode.
     ///
     /// # Errors
@@ -434,54 +417,6 @@ pub trait LedgerStore {
     /// Returns [`crate::error::Error::Database`] on query failure.
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot>;
 
-    /// Records a new pending decision from an agent and returns its assigned ID.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on storage failure.
-    fn record_decision(&self, decision: &NewDecision) -> Result<u64>;
-
-    /// Returns the decision with `id`, or `None` when no row exists.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query or decode failure.
-    fn get_decision(&self, id: u64) -> Result<Option<DecisionRecord>>;
-
-    /// Lists recorded decisions matching `filter`, ordered oldest first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query or decode failure.
-    fn list_decisions(&self, filter: DecisionFilter) -> Result<Vec<DecisionRecord>>;
-
-    /// Counts pending decisions for `issue` in `repo`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn pending_decisions_count(&self, repo: &RepoId, issue: &IssueId) -> Result<u64>;
-
-    /// Records an answer on a pending decision.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] if the row is missing, already answered, or cannot be updated.
-    fn record_decision_answer(
-        &self,
-        id: u64,
-        answer: &str,
-        answered_at_epoch_secs: u64,
-        delivery: DeliveryStatus,
-    ) -> Result<()>;
-
-    /// Updates the delivery status of an answered decision.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] if the row is missing, unanswered, or cannot be updated.
-    fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()>;
-
     /// Returns the number of the open pull request the last mirror pass saw on `branch` in `repo`, if any.
     ///
     /// # Errors
@@ -509,55 +444,6 @@ pub trait LedgerStore {
     ///
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
-
-    /// Records that the aeon reviewed the spec for `(repo, issue, episode)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on write failure.
-    fn record_spec_review(
-        &self,
-        repo: &RepoId,
-        issue: &IssueId,
-        episode: u64,
-        outcome: SpecReviewOutcome,
-        reviewed_at_epoch_secs: u64,
-    ) -> Result<()>;
-
-    /// Returns whether the spec for `(repo, issue, episode)` has been reviewed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn spec_reviewed(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool>;
-
-    /// Records external notification metadata for a decision so replies can be matched back to it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on write failure.
-    fn record_decision_notification(&self, record: &DecisionNotificationRecord) -> Result<()>;
-
-    /// Lists recorded notifications for `channel`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn list_decision_notifications(&self, channel: &str) -> Result<Vec<DecisionNotificationRecord>>;
-
-    /// Returns the last processed message cursor for `(channel, external_channel_id)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on query failure.
-    fn notification_cursor(&self, channel: &str, external_channel_id: &str) -> Result<Option<String>>;
-
-    /// Persists the last processed message cursor for `(channel, external_channel_id)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Database`] on write failure.
-    fn set_notification_cursor(&self, channel: &str, external_channel_id: &str, cursor: &str) -> Result<()>;
 
     /// Returns whether the daemon is currently set to poll trackers or stay paused in standby.
     ///

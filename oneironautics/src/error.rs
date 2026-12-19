@@ -10,8 +10,6 @@ pub enum Error {
     Sqlite(rusqlite::Error),
     Json(serde_json::Error),
     Mask(String),
-    EmbedderUnavailable(String),
-    EmbedderFailed(String),
     Validation(String),
     Usage(String),
 }
@@ -25,11 +23,7 @@ impl fmt::Display for Error {
             Self::Io(err) => write!(f, "{err}"),
             Self::Sqlite(err) => write!(f, "{err}"),
             Self::Json(err) => write!(f, "{err}"),
-            Self::Mask(msg)
-            | Self::EmbedderUnavailable(msg)
-            | Self::EmbedderFailed(msg)
-            | Self::Validation(msg)
-            | Self::Usage(msg) => f.write_str(msg),
+            Self::Mask(msg) | Self::Validation(msg) | Self::Usage(msg) => f.write_str(msg),
         }
     }
 }

@@ -11,7 +11,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{IssueId, RepoId, Stage, StageStore};
 
 use crate::SqliteLedger;
-use crate::decisions::issue_tracker_kind;
+use crate::issue_tracker_kind;
 
 /// Ledger-backed stage store for a tracker whose forge cannot hold an issue's stage.
 ///

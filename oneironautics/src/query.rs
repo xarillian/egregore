@@ -1,4 +1,4 @@
-//! Authorizer-guarded ad-hoc SQL queries over `memory.db`.
+//! Authorizer-guarded ad-hoc SQL queries over `memory.db` with schema hints on missing tables/columns.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,10 +7,23 @@ use rusqlite::Connection;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::log::table_columns;
 use crate::mask::Masker;
 
 const READABLE_PRAGMAS: [&str; 5] = ["data_version", "table_info", "table_xinfo", "foreign_key_list", "index_list"];
+const CORE_TABLES: [&str; 10] = [
+    "sessions",
+    "events",
+    "events_fts",
+    "requests",
+    "notes",
+    "notes_fts",
+    "note_sources",
+    "pins",
+    "accesses",
+    "event_reads",
+];
 
 /// Result returned by [`run_query`].
 #[derive(Debug, Clone, PartialEq)]
@@ -22,12 +35,12 @@ pub struct QueryResult {
 
 /// Executes one authorizer-guarded SQL statement over `conn`.
 ///
-/// Permits read queries, inserts into `facts`/`fact_sources`, and updates to `facts.superseded_by`
+/// Permits read queries, inserts into `notes`/`note_sources`, and updates to `notes.superseded_by`
 /// (plus FTS5 shadow triggers). Secrets are masked inside write SQL before execution.
 ///
 /// # Errors
 ///
-/// Returns [`crate::error::Error::Sqlite`] or [`crate::error::Error::Mask`] if preparation,
+/// Returns [`Error::Sqlite`], [`Error::Validation`], or [`Error::Mask`] if preparation,
 /// authorization, secret masking, or execution fails.
 pub fn run_query(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<QueryResult> {
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
@@ -40,7 +53,10 @@ pub fn run_query(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Resul
 fn run_guarded(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<QueryResult> {
     let writes_flag = install_authorizer(conn)?;
     let mut effective_sql = sql.to_owned();
-    let mut stmt = conn.prepare(&effective_sql)?;
+    let mut stmt = match conn.prepare(&effective_sql) {
+        Ok(stmt) => stmt,
+        Err(err) => return Err(enrich_schema_error(conn, &err)),
+    };
 
     if writes_flag.load(Ordering::Relaxed) {
         let masked = masker.mask_secrets(&[effective_sql.clone()])?;
@@ -50,7 +66,10 @@ fn run_guarded(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<
             drop(stmt);
             effective_sql = m;
             writes_flag.store(false, Ordering::Relaxed);
-            stmt = conn.prepare(&effective_sql)?;
+            stmt = match conn.prepare(&effective_sql) {
+                Ok(stmt) => stmt,
+                Err(err) => return Err(enrich_schema_error(conn, &err)),
+            };
         }
     }
 
@@ -75,6 +94,26 @@ fn run_guarded(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<
     Ok(QueryResult { rows: None, changes, wrote })
 }
 
+fn enrich_schema_error(conn: &Connection, err: &rusqlite::Error) -> Error {
+    let msg = err.to_string();
+    if !msg.contains("no such column") && !msg.contains("no such table") {
+        return Error::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            Some(msg),
+        ));
+    }
+    let mut lines = vec![msg, "Available tables and columns:".to_owned()];
+    for table in CORE_TABLES {
+        if let Ok(cols) = table_columns(conn, table)
+            && !cols.is_empty()
+        {
+            lines.push(format!("  {table}({})", cols.join(", ")));
+        }
+    }
+    lines.push("Run 'memory describe' for full DDL.".to_owned());
+    Error::Validation(lines.join("\n"))
+}
+
 fn install_authorizer(conn: &mut Connection) -> Result<Arc<AtomicBool>> {
     let writes = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&writes);
@@ -94,17 +133,13 @@ fn authorize_action(ctx: &AuthContext<'_>, writes: &AtomicBool) -> Authorization
     {
         return Authorization::Allow;
     }
-    if let AuthAction::Insert { table_name } = ctx.action {
-        if matches!(table_name, "facts" | "fact_sources") {
-            writes.store(true, Ordering::Relaxed);
-            return Authorization::Allow;
-        }
-        if table_name == "fact_changes" && ctx.accessor == Some("facts_changed") {
-            writes.store(true, Ordering::Relaxed);
-            return Authorization::Allow;
-        }
+    if let AuthAction::Insert { table_name } = ctx.action
+        && matches!(table_name, "notes" | "note_sources")
+    {
+        writes.store(true, Ordering::Relaxed);
+        return Authorization::Allow;
     }
-    if matches!(ctx.action, AuthAction::Update { table_name: "facts", column_name: "superseded_by" }) {
+    if matches!(ctx.action, AuthAction::Update { table_name: "notes", column_name: "superseded_by" }) {
         writes.store(true, Ordering::Relaxed);
         return Authorization::Allow;
     }
@@ -112,7 +147,7 @@ fn authorize_action(ctx: &AuthContext<'_>, writes: &AtomicBool) -> Authorization
         && let AuthAction::Insert { table_name }
         | AuthAction::Update { table_name, .. }
         | AuthAction::Delete { table_name } = ctx.action
-        && (table_name.starts_with("facts_fts_") || (table_name == "facts_fts" && ctx.accessor.is_some()))
+        && (table_name.starts_with("notes_fts_") || (table_name == "notes_fts" && ctx.accessor.is_some()))
     {
         return Authorization::Allow;
     }

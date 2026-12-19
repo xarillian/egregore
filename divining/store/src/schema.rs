@@ -1,4 +1,4 @@
-//! SQLite WAL schema initialization for `divining.db`.
+//! SQLite WAL schema initialization for `divining` tables inside `egregore.db`.
 
 use egregore_contracts::error::{Error, Result};
 use egregore_divining_domain::RankWeights;
@@ -6,7 +6,31 @@ use rusqlite::{Connection, params};
 
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    component TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    applied_at INTEGER NOT NULL,
+    PRIMARY KEY (component, version)
+);
+
+CREATE TABLE IF NOT EXISTS specs (
+    id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    episode INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    author_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(repo, issue, episode, revision)
+);
+
+CREATE INDEX IF NOT EXISTS idx_specs_lookup ON specs(repo, issue, episode, revision DESC);
 
 CREATE TABLE IF NOT EXISTS boards (
     id TEXT PRIMARY KEY,
@@ -146,9 +170,14 @@ CREATE TABLE IF NOT EXISTS subscription_checkpoints (
 );
 ";
 
-/// Initializes the `divining.db` schema and seeds default active `rank_weights` when empty.
+/// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 1, 0)",
+        [],
+    )
+    .map_err(|err| Error::Database(err.to_string()))?;
     let active_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))
         .map_err(|err| Error::Database(err.to_string()))?;

@@ -14,8 +14,8 @@ use egregore_domain::daemon::world::{
 use egregore_domain::daemon::{DaemonConfig, DispatchForecast, QueuedIssue};
 use egregore_domain::error::Result;
 use egregore_domain::ports::{
-    AgentStage, CommitMessage, DaemonPollingState, DecisionFilter, DecisionRecord, FailedTriageRun, HeldMessage,
-    OpenPullRequest, RepoId, Stage, TerminalInfo,
+    AgentStage, CommitMessage, DaemonPollingState, FailedTriageRun, HeldMessage, OpenPullRequest, RepoId, Stage,
+    TerminalInfo,
 };
 
 /// Order of agents in the pass summary; agents without a stage come after these.
@@ -40,7 +40,6 @@ pub struct ProjectStatus {
     pub default_branch_green: bool,
     pub stalled: Vec<StalledIssue>,
     pub held: Vec<WaitingMessage>,
-    pub awaiting_decision: Vec<AwaitingDecisionIssue>,
     /// The repository's failed Egregore workflow runs, newest first.
     pub failed_runs: Vec<FailedTriageRun>,
     /// `None` when the issues could not be read, so nothing can be counted.
@@ -53,21 +52,6 @@ pub struct ProjectStatus {
 pub enum PickupLine {
     Passing(usize),
     Missing,
-}
-
-/// Issue carrying `egregore:awaiting-decision`, paired with any matching pending decisions from the ledger.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AwaitingDecisionIssue {
-    pub issue: QueuedIssue,
-    pub pending: Vec<PendingDecisionSummary>,
-}
-
-/// Summary of one pending ledger decision shown under `egregore status`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingDecisionSummary {
-    pub id: u64,
-    pub age_secs: u64,
-    pub question: String,
 }
 
 /// Message the daemon holds for an idle agent until its harness has a slot, and how long it has waited.
@@ -155,15 +139,13 @@ pub fn collect_status(
     };
     let forecast = forecast_dispatch(&view);
     let daemon_polling = deps.check(None, "read daemon polling state", deps.ledger.daemon_polling_state())?;
-    let pending_decisions =
-        deps.check(None, "list pending decisions", deps.ledger.list_decisions(DecisionFilter::PendingOnly))?;
     let projects = observed
         .snapshot
         .projects
         .iter()
         .map(|project| {
             let config = projects.iter().find(|handle| handle.repo == project.repo).map(|handle| &handle.config);
-            project_status(project, config, &view, &forecast, &pending_decisions, deps)
+            project_status(project, config, &view, &forecast, deps)
         })
         .collect::<Result<_>>()?;
     Ok(FactoryStatus {
@@ -180,7 +162,6 @@ fn project_status(
     config: Option<&ProjectConfig>,
     view: &WorldView<'_>,
     forecast: &DispatchForecast,
-    pending_decisions: &[DecisionRecord],
     deps: &DaemonDeps<'_>,
 ) -> Result<ProjectStatus> {
     let agents: Vec<&TerminalInfo> = view.snapshot.terminals.iter().filter(|t| is_agent_of(t, &project.repo)).collect();
@@ -188,7 +169,6 @@ fn project_status(
         default_branch_green: matches!(project.default_branch_failure, Observed::Fresh(None)),
         stalled: stalled_issues(project, &agents, deps)?,
         held: held_messages(project, view.snapshot.now_epoch_secs, deps)?,
-        awaiting_decision: awaiting_decision_issues(project, pending_decisions, view.snapshot.now_epoch_secs),
         failed_runs: project.failed_runs.as_ref().map_or_else(Vec::new, Vec::clone),
         pickup: config.and_then(|config| pickup_line(project, config)),
         outlook: ProjectOutlook::new(project, agents.into_iter(), view, forecast),
@@ -204,31 +184,6 @@ fn pickup_line(project: &ProjectWorld, config: &ProjectConfig) -> Option<PickupL
     let issues = project.issues.as_ref()?;
     let filtered = |stage: Stage| Stage::OPEN.contains(&stage) && !stage.is_claimed();
     Some(PickupLine::Passing(issues.iter().filter(|issue| filtered(issue.stage)).count()))
-}
-
-fn awaiting_decision_issues(
-    project: &ProjectWorld,
-    pending_decisions: &[DecisionRecord],
-    now_epoch_secs: u64,
-) -> Vec<AwaitingDecisionIssue> {
-    let Some(issues) = project.issues.as_ref() else {
-        return Vec::new();
-    };
-    issues
-        .iter()
-        .filter_map(|issue| {
-            let pending: Vec<PendingDecisionSummary> = pending_decisions
-                .iter()
-                .filter(|d| d.repo == project.repo && d.issue == issue.issue_id)
-                .map(|d| PendingDecisionSummary {
-                    id: d.id,
-                    age_secs: now_epoch_secs.saturating_sub(d.asked_at_epoch_secs),
-                    question: d.question.split_whitespace().collect::<Vec<_>>().join(" "),
-                })
-                .collect();
-            (!pending.is_empty()).then(|| AwaitingDecisionIssue { issue: issue.clone(), pending })
-        })
-        .collect()
 }
 
 fn held_messages(project: &ProjectWorld, now_epoch_secs: u64, deps: &DaemonDeps<'_>) -> Result<Vec<WaitingMessage>> {
@@ -436,7 +391,6 @@ impl ProjectStatus {
         lines.extend(self.pickup.map(|pickup| format!("  {}", pickup.line(repo))));
         section(&mut lines, "Agents", agents.iter().map(|agent| vec![agent.line()]));
         section(&mut lines, "Held messages", self.held.iter().map(|held| vec![held.line()]));
-        section(&mut lines, "Awaiting decision", self.awaiting_decision.iter().map(|awaiting| vec![awaiting.line()]));
         section(&mut lines, "Stalled", self.stalled.iter().map(StalledIssue::lines));
         section(&mut lines, "Queue", self.outlook.queue_lines().into_iter().map(|line| vec![line]));
         section(&mut lines, "Pull requests", pull_requests.iter().map(|pr| self.pull_request_lines(pr)));
@@ -522,21 +476,6 @@ impl WaitingMessage {
     fn line(&self) -> String {
         let HeldMessage { terminal, about, reason } = &self.message;
         format!("{terminal}: {about}: {reason}, held for {}", format_duration(self.held_secs))
-    }
-}
-
-impl AwaitingDecisionIssue {
-    fn line(&self) -> String {
-        let head = format!("{} {}: awaiting decision", self.issue.issue_id, self.issue.title);
-        if self.pending.is_empty() {
-            return head;
-        }
-        let entries: Vec<String> = self
-            .pending
-            .iter()
-            .map(|p| format!("#{}, {}: {}", p.id, format_duration(p.age_secs), p.question))
-            .collect();
-        format!("{head} ({})", entries.join("; "))
     }
 }
 

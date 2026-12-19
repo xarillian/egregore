@@ -5,7 +5,8 @@ use std::process::Command;
 use egregore_contracts::error::{Error, Result};
 use serde::Deserialize;
 
-const AEON_TERMINAL_NAME: &str = "egregore-aeon";
+const AEON_TERMINAL_NAME: &str = "aeon";
+const LEGACY_AEON_TERMINAL_NAME: &str = "egregore-aeon";
 const LEGACY_DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
 
 /// Action `herdr-app do` performs on the aeon terminal for maintainer notifications.
@@ -27,19 +28,19 @@ impl HerdrFocusAction {
     }
 }
 
-/// Notifies the maintainer inside Herdr by focusing or peeking the `egregore-aeon` terminal,
-/// falling back to a still-running legacy `egregore-demiurge` terminal during upgrades.
+/// Notifies the maintainer inside Herdr by focusing or peeking the `aeon` terminal,
+/// falling back to still-running legacy `egregore-aeon` or `egregore-demiurge` terminals during upgrades.
 #[derive(Debug, Clone)]
 pub struct HerdrBridge {
     action: HerdrFocusAction,
     hc_bin: String,
     app_bin: String,
     target_name: String,
-    fallback_name: Option<String>,
+    fallback_names: Vec<String>,
 }
 
 impl HerdrBridge {
-    /// Creates a Herdr bridge targeting `egregore-aeon` with `egregore-demiurge` fallback.
+    /// Creates a Herdr bridge targeting `aeon` with `egregore-aeon` and `egregore-demiurge` fallbacks.
     #[must_use]
     pub fn new(action: HerdrFocusAction) -> Self {
         Self {
@@ -47,7 +48,7 @@ impl HerdrBridge {
             hc_bin: "hc".to_owned(),
             app_bin: "herdr-app".to_owned(),
             target_name: AEON_TERMINAL_NAME.to_owned(),
-            fallback_name: Some(LEGACY_DEMIURGE_TERMINAL_NAME.to_owned()),
+            fallback_names: vec![LEGACY_AEON_TERMINAL_NAME.to_owned(), LEGACY_DEMIURGE_TERMINAL_NAME.to_owned()],
         }
     }
 
@@ -64,14 +65,14 @@ impl HerdrBridge {
             hc_bin: hc_bin.into(),
             app_bin: app_bin.into(),
             target_name: target_name.into(),
-            fallback_name: None,
+            fallback_names: Vec::new(),
         }
     }
 
-    /// Sets a fallback terminal name tried when the primary lookup fails.
+    /// Appends a fallback terminal name tried when the primary lookup fails.
     #[must_use]
     pub fn with_fallback(mut self, fallback_name: impl Into<String>) -> Self {
-        self.fallback_name = Some(fallback_name.into());
+        self.fallback_names.push(fallback_name.into());
         self
     }
 
@@ -98,10 +99,10 @@ impl HerdrBridge {
         if primary.is_ok() {
             return primary;
         }
-        if let Some(fallback) = &self.fallback_name
-            && let Ok(address) = self.lookup_address(fallback)
-        {
-            return Ok(address);
+        for fallback in &self.fallback_names {
+            if let Ok(address) = self.lookup_address(fallback) {
+                return Ok(address);
+            }
         }
         primary
     }
@@ -151,13 +152,10 @@ mod tests {
         )
         .expect("hc");
         write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", log.display())).expect("app");
-        let bridge = HerdrBridge::with_bins(
-            HerdrFocusAction::Peek,
-            hc.display().to_string(),
-            app.display().to_string(),
-            "egregore-aeon",
-        )
-        .with_fallback("egregore-demiurge");
+        let bridge =
+            HerdrBridge::with_bins(HerdrFocusAction::Peek, hc.display().to_string(), app.display().to_string(), "aeon")
+                .with_fallback("egregore-aeon")
+                .with_fallback("egregore-demiurge");
 
         // Execute
         bridge.notify_maintainer().expect("notify");

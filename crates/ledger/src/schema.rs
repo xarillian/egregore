@@ -4,7 +4,16 @@ use egregore_domain::error::{Error, Result};
 
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    component TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    applied_at INTEGER NOT NULL,
+    PRIMARY KEY (component, version)
+);
 
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,15 +109,6 @@ CREATE TABLE IF NOT EXISTS daemon_actions (
     PRIMARY KEY (kind, subject, event)
 );
 
-CREATE TABLE IF NOT EXISTS spec_submissions (
-    repo TEXT NOT NULL,
-    issue TEXT NOT NULL,
-    episode INTEGER NOT NULL,
-    commit_sha TEXT NOT NULL,
-    submitted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    PRIMARY KEY (repo, issue, episode)
-);
-
 CREATE TABLE IF NOT EXISTS agent_activity (
     terminal TEXT PRIMARY KEY,
     state TEXT NOT NULL,
@@ -187,52 +187,12 @@ CREATE TABLE IF NOT EXISTS held_messages (
     held_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS decisions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    repo TEXT NOT NULL,
-    tracker_kind TEXT NOT NULL,
-    issue TEXT NOT NULL,
-    terminal TEXT NOT NULL,
-    question TEXT NOT NULL,
-    options_json TEXT NOT NULL,
-    recommendation TEXT NOT NULL,
-    context TEXT NOT NULL,
-    asked_at INTEGER NOT NULL,
-    answer TEXT,
-    answered_at INTEGER,
-    delivery TEXT
-);
-
 CREATE TABLE IF NOT EXISTS model_cooldowns (
     harness TEXT NOT NULL,
     model TEXT NOT NULL,
     cooldown_until INTEGER NOT NULL,
     last_error TEXT NOT NULL,
     PRIMARY KEY (harness, model)
-);
-
-CREATE TABLE IF NOT EXISTS spec_reviews (
-    repo TEXT NOT NULL,
-    issue TEXT NOT NULL,
-    episode INTEGER NOT NULL,
-    outcome TEXT NOT NULL,
-    reviewed_at INTEGER NOT NULL,
-    PRIMARY KEY (repo, issue, episode)
-);
-
-CREATE TABLE IF NOT EXISTS decision_notifications (
-    decision_id INTEGER NOT NULL,
-    channel TEXT NOT NULL,
-    external_channel_id TEXT NOT NULL,
-    external_message_id TEXT NOT NULL,
-    PRIMARY KEY (decision_id, channel)
-);
-
-CREATE TABLE IF NOT EXISTS notification_cursors (
-    channel TEXT NOT NULL,
-    external_channel_id TEXT NOT NULL,
-    cursor TEXT NOT NULL,
-    PRIMARY KEY (channel, external_channel_id)
 );
 
 CREATE TABLE IF NOT EXISTS issue_stages (
@@ -254,15 +214,14 @@ CREATE TABLE IF NOT EXISTS daemon_state (
 /// Runs the baseline schema and idempotently adds columns introduced in newer releases.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('ledger', 1, 0)",
+        [],
+    )
+    .map_err(|err| Error::Database(err.to_string()))?;
     ensure_column(conn, "verdict_handovers", "creator", "TEXT")?;
     ensure_column(conn, "observed_prs", "review_triage_creator", "TEXT")?;
     ensure_column(conn, "branch_updates", "was_approved", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "decisions", "why", "TEXT NOT NULL DEFAULT ''")?;
-    ensure_column(conn, "decisions", "files_json", "TEXT NOT NULL DEFAULT '[]'")?;
-    ensure_column(conn, "decisions", "forge", "TEXT")?;
-    ensure_column(conn, "decisions", "repo_web_url", "TEXT")?;
-    ensure_column(conn, "decisions", "issue_url", "TEXT")?;
-    ensure_column(conn, "decisions", "issue_title", "TEXT")?;
     Ok(())
 }
 

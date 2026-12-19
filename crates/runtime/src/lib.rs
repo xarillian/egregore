@@ -12,7 +12,6 @@ pub mod email;
 pub mod git;
 pub mod herdr;
 mod logged_command;
-pub mod notify;
 pub mod secrets;
 pub mod shutdown;
 pub mod sleep;

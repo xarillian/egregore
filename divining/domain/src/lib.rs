@@ -9,6 +9,7 @@ pub mod events;
 pub mod ids;
 pub mod model;
 pub mod reaction;
+pub mod spec;
 pub mod weights;
 
 pub use attachment::{
@@ -24,4 +25,5 @@ pub use model::{
     ThreadStatus, ThreadSummary, Urgency,
 };
 pub use reaction::{Reaction, ReactionKind, ReactionTarget};
+pub use spec::{NewSpec, SpecRecord};
 pub use weights::{ActiveRankWeights, ProposalDecision, ProposalStatus, RankWeights, WeightProposal};

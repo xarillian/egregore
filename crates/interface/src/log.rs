@@ -1,9 +1,8 @@
-//! The interface's running log: one line per daemon event, including each item that starts waiting on the maintainer.
+//! The interface's running log: one line per daemon event.
 
 use egregore_domain::daemon_log::DaemonEvent;
 
 use crate::keys::TO_POLL;
-use crate::queue::Kind;
 
 /// How a log line is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,8 +13,6 @@ pub enum Tone {
     Quiet,
     /// Something that failed or needs a look, in Bauhaus Red.
     Warning,
-    /// An item that now waits on the maintainer, as its kind's chip.
-    Waiting(Kind),
 }
 
 /// One line of the running log.
@@ -68,7 +65,7 @@ fn clock(time: &str) -> String {
 fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, Tone) {
     match event {
         DaemonEvent::PullRequestMerged { .. } => ("merged", Tone::Plain),
-        DaemonEvent::AwaitingMaintainer { ask, .. } => (ask.noun(), Tone::Waiting(Kind::from(*ask))),
+        DaemonEvent::AwaitingMaintainer { .. } => ("board", Tone::Plain),
         DaemonEvent::StartupStep { .. } => ("started", Tone::Quiet),
         DaemonEvent::StartupWarning { .. } => ("warning", Tone::Warning),
         DaemonEvent::PrOpened { .. } => ("opened", Tone::Plain),
@@ -150,10 +147,9 @@ mod tests {
     use egregore_domain::ports::RepoId;
 
     use super::{LogLine, Tone};
-    use crate::queue::Kind;
 
     #[test]
-    fn an_approval_that_starts_waiting_is_a_line_in_its_kind_naming_the_issue() {
+    fn a_waiting_item_is_a_plain_board_line_naming_the_issue() {
         // Setup
         let event = DaemonEvent::AwaitingMaintainer {
             ask: MaintainerAsk::Approval,
@@ -170,9 +166,9 @@ mod tests {
             line,
             LogLine {
                 time: "16:42".to_owned(),
-                verb: "approval".to_owned(),
+                verb: "board".to_owned(),
                 text: "#461 status as json".to_owned(),
-                tone: Tone::Waiting(Kind::Approval)
+                tone: Tone::Plain
             }
         );
     }

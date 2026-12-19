@@ -15,12 +15,7 @@ use egregore_divining_server::{
     rpc_submit_verdict, spawn_divining_uds_server,
 };
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
-use egregore_domain::ports::{
-    DecisionLinks, DecisionNotificationRecord, DeliveryStatus, IssueId, LedgerStore as _, NewDecision, RepoId,
-    RequestedFile as LegacyRequestedFile, SpecReviewOutcome,
-};
 use egregore_ipc::rpc::connect_uds;
-use egregore_ledger::SqliteLedger;
 use tokio::task::LocalSet;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -39,53 +34,57 @@ fn migrates_real_sqlite_ledger_tables_into_divining_store_idempotently() {
     fs::create_dir_all(&dir).expect("create temp dir");
     let legacy_path = dir.join("egregore.db");
     let divining_path = dir.join("divining.db");
-    let ledger = SqliteLedger::open(&legacy_path).expect("open legacy ledger");
-    let repo = RepoId::parse("acme/widgets").expect("repo");
-
-    let poll_id = ledger
-        .record_decision(&NewDecision {
-            repo: repo.clone(),
-            issue: IssueId::GitHub(42),
-            terminal: "t1".to_owned(),
-            question: "Which cache?".to_owned(),
-            why: "Need to pick".to_owned(),
-            options: vec!["Memory".to_owned(), "Disk".to_owned()],
-            recommendation: "Memory".to_owned(),
-            context: "Latency matters".to_owned(),
-            files: Vec::new(),
-            links: DecisionLinks::default(),
-            asked_at_epoch_secs: 1_000,
-        })
-        .expect("record poll");
-    ledger.record_decision_answer(poll_id, "Memory", 1_050, DeliveryStatus::Delivered).expect("answer poll");
-    ledger
-        .record_decision_notification(&DecisionNotificationRecord {
-            decision_id: poll_id,
-            channel: "discord".to_owned(),
-            external_channel_id: "dm-1".to_owned(),
-            external_message_id: "msg-99".to_owned(),
-        })
-        .expect("notification");
-    ledger.set_notification_cursor("discord", "dm-1", "msg-99").expect("cursor");
-
-    let _approval_id = ledger
-        .record_decision(&NewDecision {
-            repo: repo.clone(),
-            issue: IssueId::GitHub(43),
-            terminal: "t2".to_owned(),
-            question: "Approve edit?".to_owned(),
-            why: String::new(),
-            options: vec!["Approve".to_owned(), "Refuse".to_owned()],
-            recommendation: String::new(),
-            context: String::new(),
-            files: vec![LegacyRequestedFile { path: "Cargo.toml".to_owned(), reason: "add dep".to_owned() }],
-            links: DecisionLinks::default(),
-            asked_at_epoch_secs: 1_060,
-        })
-        .expect("record approval");
-
-    ledger.record_spec_review(&repo, &IssueId::GitHub(42), 1, SpecReviewOutcome::Approved, 1_100).expect("spec review");
-    drop(ledger);
+    {
+        let conn = rusqlite::Connection::open(&legacy_path).expect("open legacy sqlite");
+        conn.execute_batch(
+            "CREATE TABLE decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                repo TEXT NOT NULL,
+                tracker_kind TEXT NOT NULL,
+                issue TEXT NOT NULL,
+                terminal TEXT NOT NULL,
+                question TEXT NOT NULL,
+                why TEXT NOT NULL DEFAULT '',
+                options_json TEXT NOT NULL,
+                recommendation TEXT NOT NULL,
+                context TEXT NOT NULL,
+                files_json TEXT NOT NULL DEFAULT '[]',
+                asked_at INTEGER NOT NULL,
+                answer TEXT,
+                answered_at INTEGER,
+                delivery TEXT
+            );
+            CREATE TABLE decision_notifications (
+                decision_id INTEGER NOT NULL,
+                channel TEXT NOT NULL,
+                external_channel_id TEXT NOT NULL,
+                external_message_id TEXT NOT NULL,
+                PRIMARY KEY (decision_id, channel)
+            );
+            CREATE TABLE notification_cursors (
+                channel TEXT NOT NULL,
+                external_channel_id TEXT NOT NULL,
+                cursor TEXT NOT NULL,
+                PRIMARY KEY (channel, external_channel_id)
+            );
+            CREATE TABLE spec_reviews (
+                repo TEXT NOT NULL,
+                issue TEXT NOT NULL,
+                episode INTEGER NOT NULL,
+                outcome TEXT NOT NULL,
+                reviewed_at INTEGER NOT NULL,
+                PRIMARY KEY (repo, issue, episode)
+            );
+            INSERT INTO decisions (id, repo, tracker_kind, issue, terminal, question, why, options_json, recommendation, context, files_json, asked_at, answer, answered_at, delivery)
+                VALUES (1, 'acme/widgets', 'github', '42', 't1', 'Which cache?', 'Need to pick', '[\"Memory\",\"Disk\"]', 'Memory', 'Latency matters', '[]', 1000, 'Memory', 1050, 'delivered');
+            INSERT INTO decisions (id, repo, tracker_kind, issue, terminal, question, why, options_json, recommendation, context, files_json, asked_at)
+                VALUES (2, 'acme/widgets', 'github', '43', 't2', 'Approve edit?', '', '[\"Approve\",\"Refuse\"]', '', '', '[{\"path\":\"Cargo.toml\",\"reason\":\"add dep\"}]', 1060);
+            INSERT INTO decision_notifications VALUES (1, 'discord', 'dm-1', 'msg-99');
+            INSERT INTO notification_cursors VALUES ('discord', 'dm-1', 'msg-99');
+            INSERT INTO spec_reviews VALUES ('acme/widgets', '42', 1, 'approved', 1100);",
+        )
+        .expect("seed legacy sqlite");
+    }
 
     // Execute
     let store = DiviningStore::open(&divining_path).expect("open divining store");

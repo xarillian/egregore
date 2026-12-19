@@ -306,6 +306,8 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
                     repo: repo.clone(),
                     issue: issue.clone(),
                     episode: ep,
+                    spec_id: String::new(),
+                    revision: 0,
                     spec_path: format!("migrated/{issue}/episode-{ep}.md"),
                     commit_sha: String::new(),
                 },

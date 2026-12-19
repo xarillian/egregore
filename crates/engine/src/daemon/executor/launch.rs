@@ -23,7 +23,6 @@ use crate::aeon::AEON_REPORT_INSTRUCTION;
 use crate::prompts::{
     AeonPresence, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
 };
-use crate::spec_folder::SpecFolder;
 
 use super::{Applied, Executor, Outcome, attempt};
 
@@ -211,10 +210,11 @@ impl Executor<'_> {
         } else {
             Vec::new()
         };
-        let spec_file = match stage {
+        let spec_ref = match stage {
             AgentStage::Spec => None,
             AgentStage::Implement | AgentStage::Repair => {
-                attempt("read spec file", SpecFolder::new(&worktree, &project.config.spec.dir).read(&issue.issue_id))?
+                attempt("read stored spec", self.deps.specs.latest_spec(&issue.repo, &issue.issue_id, None))?
+                    .map(|spec| (format!("{} rev {}", spec.id, spec.revision), spec.body))
             }
         };
         let kickoff = IssueKickoff {
@@ -226,7 +226,7 @@ impl Executor<'_> {
             aeon_live: is_aeon_live(snapshot, overlay),
             review_passes,
             spec_dir: &project.config.spec.dir,
-            spec_file,
+            spec_ref,
         };
         let (work, prompt) = match stage {
             AgentStage::Spec => (AgentWork::Spec(issue.issue_id.clone()), kickoff.spec_prompt()),

@@ -276,7 +276,7 @@ mod tests {
             &[],
             AeonPresence::Absent,
         );
-        assert!(!prompt.contains("hc send egregore-aeon"), "{prompt}");
+        assert!(!prompt.contains("hc send aeon"), "{prompt}");
 
         let with_aeon = assemble_ci_repair_prompt(
             &candidate,
@@ -285,12 +285,12 @@ mod tests {
             &[],
             AeonPresence::Live,
         );
-        assert!(with_aeon.contains("hc send egregore-aeon"), "{with_aeon}");
+        assert!(with_aeon.contains("hc send aeon"), "{with_aeon}");
 
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
-        let ask = prompt.find("To ask a blocking question, run `egregore decision ask <issue>").expect("ask syntax");
+        let ask = prompt.find("To ask a blocking question, run `egregore board post").expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("note non-obvious ones in the pull request description"), "{prompt}");
         assert!(prompt.contains("genuine product or behavioral ambiguity"), "{prompt}");

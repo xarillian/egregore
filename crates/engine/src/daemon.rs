@@ -20,15 +20,14 @@ use egregore_domain::daemon_log::{DaemonEvent, PassTally};
 use egregore_domain::environment::{AgentEnvironment, AgentsConfig};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    ClassifierBackend, CodeForge, DaemonLog, DaemonPollingState, DecisionReplyReader, HarnessLauncher, HeldMessage,
-    IssueId, IssueTracker, LedgerStore, NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
+    ClassifierBackend, CodeForge, DaemonLog, DaemonPollingState, HarnessLauncher, HeldMessage, IssueId, IssueTracker,
+    LedgerStore, NamedTab, RepoId, SleepInhibitor, SpecStore, TerminalInfo, WorktreeManager,
 };
 
-use crate::aeon::{AeonSite, ensure_aeon_running, poll_decision_replies, prompt_aeon_watch};
+use crate::aeon::{AeonSite, ensure_aeon_running, prompt_aeon_watch};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
 use crate::prompts::{AeonPresence, KickoffContext, assemble_kickoff_prompt, assemble_spec_prompt};
-use crate::spec_folder::SpecFile;
 use crate::status::ProjectOutlook;
 
 mod executor;
@@ -65,6 +64,7 @@ pub struct DaemonDeps<'a> {
     pub worktrees: &'a dyn WorktreeManager,
     pub launcher: &'a dyn HarnessLauncher,
     pub ledger: &'a dyn LedgerStore,
+    pub specs: &'a dyn SpecStore,
     pub log: &'a dyn DaemonLog,
     /// Judges the issues the daemon triages at pickup.
     pub decision_model: DecisionModel<'a>,
@@ -140,7 +140,6 @@ pub struct PassContext<'a> {
     pub reconcilers: &'a [&'a dyn Reconciler],
     pub policy: ReadPolicy,
     pub daemon_cwd: Option<&'a Path>,
-    pub reply_reader: Option<&'a dyn DecisionReplyReader>,
     pub cli_help: Option<&'a str>,
     /// Folder each project's dependency graph is kept current in, or `None` to leave the graphs alone.
     pub graph_dir: Option<&'a Path>,
@@ -152,7 +151,6 @@ impl Default for PassContext<'_> {
             reconcilers: &DEFAULT_RECONCILERS,
             policy: ReadPolicy::Strict,
             daemon_cwd: None,
-            reply_reader: None,
             cli_help: None,
             graph_dir: None,
         }
@@ -269,10 +267,6 @@ pub fn run_pass_with_context(
         overlay: &start_overlay,
     };
     let aeon = start_view.active_aeon();
-    if let Some(reader) = context.reply_reader {
-        let aeon_addr = aeon.map(|t| t.address.as_str());
-        poll_decision_replies(projects, deps, reader, now_epoch_secs, aeon_addr)?;
-    }
     prompt_aeon_watch(config, deps, aeon, now_epoch_secs, &mut initial_overlay)?;
     let mut slots = Slots::from_world(&start_view);
     for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
@@ -908,10 +902,10 @@ struct IssueKickoff<'a> {
     default_branch: &'a str,
     aeon_live: bool,
     review_passes: Vec<String>,
-    /// Relative directory inside the worktree that holds the spec file.
+    /// Relative directory inside the worktree (retained for prompt context compatibility).
     spec_dir: &'a Path,
-    /// The issue's spec as its worktree file holds it.
-    spec_file: Option<SpecFile>,
+    /// The issue's latest spec stored in `egregore.db`: `(reference, body)`.
+    spec_ref: Option<(String, String)>,
 }
 
 impl IssueKickoff<'_> {
@@ -935,7 +929,7 @@ impl IssueKickoff<'_> {
             aeon: if self.aeon_live { AeonPresence::Live } else { AeonPresence::Absent },
             review_passes: &self.review_passes,
             spec_dir: self.spec_dir,
-            spec_file: self.spec_file.as_ref(),
+            spec_ref: self.spec_ref.as_ref().map(|(r, b)| (r.as_str(), b.as_str())),
         }
     }
 }
@@ -979,7 +973,7 @@ mod tests {
             aeon_live: false,
             review_passes: Vec::new(),
             spec_dir: Path::new(DEFAULT_SPEC_DIR),
-            spec_file: None,
+            spec_ref: None,
         }
     }
 
@@ -1098,7 +1092,7 @@ mod tests {
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
             .expect("agent decides by default");
-        let ask = prompt.find("To ask a blocking question, run `egregore decision ask 12").expect("ask syntax");
+        let ask = prompt.find("To ask a blocking question, run `egregore board post").expect("ask syntax");
         assert!(decide < ask, "deciding comes before asking: {prompt}");
         assert!(prompt.contains("Decisions are local to this issue and do not carry over across issues."), "{prompt}");
         assert!(prompt.contains("rather than recording them in the ledger"), "{prompt}");
@@ -1157,16 +1151,16 @@ mod tests {
         live.review_passes = vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()];
 
         let impl_live = live.implement_prompt();
-        assert!(impl_live.contains("hc send egregore-aeon"), "{impl_live}");
+        assert!(impl_live.contains("hc send aeon"), "{impl_live}");
         assert!(impl_live.contains("## Review passes"), "{impl_live}");
 
         let spec_live = live.spec_prompt();
-        assert!(spec_live.contains("hc send egregore-aeon"), "{spec_live}");
+        assert!(spec_live.contains("hc send aeon"), "{spec_live}");
 
         let quiet = kickoff(&issue, "Add flag.");
-        assert!(!quiet.implement_prompt().contains("hc send egregore-aeon"));
+        assert!(!quiet.implement_prompt().contains("hc send aeon"));
         assert!(!quiet.implement_prompt().contains("## Review passes"));
-        assert!(!quiet.spec_prompt().contains("hc send egregore-aeon"));
+        assert!(!quiet.spec_prompt().contains("hc send aeon"));
     }
 
     #[test]
@@ -1245,11 +1239,10 @@ mod tests {
         use egregore_domain::error::Result;
         use egregore_domain::fingerprint::Fingerprint;
         use egregore_domain::ports::{
-            ActivityMark, BranchUpdate, ClassifierOverrideStat, DaemonLog, DaemonPollingState, DecisionFilter,
-            DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DigestSnapshot, HarnessLauncher, HeldMessage,
-            IssueId, LaunchOutcome, LedgerStore, NamedTab, NewDecision, OverrideRecord, ProjectMirrorState, RepoId,
-            Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecReviewOutcome, SpecSubmission,
-            StackedBase, StatusVerdict, TerminalInfo, TriageVerdictRecord, WorktreeManager,
+            ActivityMark, BranchUpdate, ClassifierOverrideStat, DaemonLog, DaemonPollingState, DigestSnapshot,
+            HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, OverrideRecord,
+            ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, StackedBase,
+            StatusVerdict, TerminalInfo, TriageVerdictRecord, WorktreeManager,
         };
 
         #[derive(Default)]
@@ -1309,12 +1302,6 @@ mod tests {
             }
             fn record_handed_over_verdict(&self, _: &str, _: u64, _: &str, _: &StatusVerdict) -> Result<()> {
                 Ok(())
-            }
-            fn record_spec_submission(&self, _: &SpecSubmission) -> Result<()> {
-                Ok(())
-            }
-            fn spec_submitted(&self, _: &RepoId, _: &IssueId, _: u64) -> Result<bool> {
-                Ok(false)
             }
             fn record_resolution(&self, _: &Resolution) -> Result<()> {
                 Ok(())
@@ -1382,24 +1369,6 @@ mod tests {
             fn digest_snapshot(&self, _: Option<&str>) -> Result<DigestSnapshot> {
                 Ok(DigestSnapshot::default())
             }
-            fn record_decision(&self, _: &NewDecision) -> Result<u64> {
-                Ok(1)
-            }
-            fn get_decision(&self, _: u64) -> Result<Option<DecisionRecord>> {
-                Ok(None)
-            }
-            fn list_decisions(&self, _: DecisionFilter) -> Result<Vec<DecisionRecord>> {
-                Ok(Vec::new())
-            }
-            fn pending_decisions_count(&self, _: &RepoId, _: &IssueId) -> Result<u64> {
-                Ok(0)
-            }
-            fn record_decision_answer(&self, _: u64, _: &str, _: u64, _: DeliveryStatus) -> Result<()> {
-                Ok(())
-            }
-            fn set_decision_delivery(&self, _: u64, _: DeliveryStatus) -> Result<()> {
-                Ok(())
-            }
             fn open_pull_request_on_branch(&self, _: &RepoId, _: &str) -> Result<Option<u64>> {
                 Ok(None)
             }
@@ -1410,24 +1379,6 @@ mod tests {
                 Ok(false)
             }
             fn set_model_cooldown(&self, _: &str, _: &str, _: u64, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn record_spec_review(&self, _: &RepoId, _: &IssueId, _: u64, _: SpecReviewOutcome, _: u64) -> Result<()> {
-                Ok(())
-            }
-            fn spec_reviewed(&self, _: &RepoId, _: &IssueId, _: u64) -> Result<bool> {
-                Ok(false)
-            }
-            fn record_decision_notification(&self, _: &DecisionNotificationRecord) -> Result<()> {
-                Ok(())
-            }
-            fn list_decision_notifications(&self, _: &str) -> Result<Vec<DecisionNotificationRecord>> {
-                Ok(Vec::new())
-            }
-            fn notification_cursor(&self, _: &str, _: &str) -> Result<Option<String>> {
-                Ok(None)
-            }
-            fn set_notification_cursor(&self, _: &str, _: &str, _: &str) -> Result<()> {
                 Ok(())
             }
         }
@@ -1535,10 +1486,72 @@ mod tests {
         let launcher = CountingLauncher::default();
         let log = CaptureLog::default();
         let judge = |_: &ProjectConfig| Ok(None);
+        struct TestSpecStore;
+        impl egregore_domain::ports::SpecStore for TestSpecStore {
+            fn save_spec(
+                &self,
+                spec: &egregore_domain::ports::NewStoredSpec,
+            ) -> egregore_domain::error::Result<egregore_domain::ports::StoredSpec> {
+                Ok(egregore_domain::ports::StoredSpec {
+                    id: "spec-1".to_owned(),
+                    repo: spec.repo.clone(),
+                    issue: spec.issue.clone(),
+                    episode: spec.episode,
+                    revision: 1,
+                    commit_sha: spec.commit_sha.clone(),
+                    author_id: spec.author_id.clone(),
+                    body: spec.body.clone(),
+                    created_at: spec.created_at,
+                })
+            }
+            fn latest_spec(
+                &self,
+                _: &egregore_domain::ports::RepoId,
+                _: &egregore_domain::ports::IssueId,
+                _: Option<u64>,
+            ) -> egregore_domain::error::Result<Option<egregore_domain::ports::StoredSpec>> {
+                Ok(None)
+            }
+            fn spec_submitted(
+                &self,
+                _: &egregore_domain::ports::RepoId,
+                _: &egregore_domain::ports::IssueId,
+                _: u64,
+            ) -> egregore_domain::error::Result<bool> {
+                Ok(false)
+            }
+            fn post_spec_draft(
+                &self,
+                _: &egregore_domain::ports::StoredSpec,
+                _: &str,
+            ) -> egregore_domain::error::Result<()> {
+                Ok(())
+            }
+            fn record_spec_verdict(
+                &self,
+                _: &egregore_domain::ports::RepoId,
+                _: &egregore_domain::ports::IssueId,
+                _: u64,
+                _: egregore_domain::ports::SpecReviewOutcome,
+                _: u64,
+            ) -> egregore_domain::error::Result<()> {
+                Ok(())
+            }
+            fn spec_reviewed(
+                &self,
+                _: &egregore_domain::ports::RepoId,
+                _: &egregore_domain::ports::IssueId,
+                _: u64,
+            ) -> egregore_domain::error::Result<bool> {
+                Ok(false)
+            }
+        }
+        let specs = TestSpecStore;
         let deps = DaemonDeps {
             worktrees: &worktrees,
             launcher: &launcher,
             ledger: &ledger,
+            specs: &specs,
             log: &log,
             decision_model: &judge,
         };

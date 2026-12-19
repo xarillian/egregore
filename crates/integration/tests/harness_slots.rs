@@ -12,9 +12,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::daemon::world::FINGERPRINT_LABEL;
 use egregore_domain::fingerprint::{Fingerprint, with_marker};
-use egregore_domain::ports::{
-    DaemonPollingState, HeldMessage, IssueId, LedgerStore, RepoId, SpecSubmission, WorktreeManager,
-};
+use egregore_domain::ports::{DaemonPollingState, HeldMessage, IssueId, LedgerStore, RepoId, WorktreeManager};
 use egregore_engine::daemon::{DaemonDeps, PassSummary, ProjectHandle, run_pass};
 use egregore_engine::status::collect_status;
 use egregore_forge::github::GitHubAdapter;
@@ -84,15 +82,35 @@ impl Factory {
     }
 
     fn pass(&self, ledger: &SqliteLedger) -> TestResult<PassSummary> {
+        let specs = support::spec_store::MemorySpecStore::new();
+        self.pass_with_specs(ledger, &specs)
+    }
+
+    fn pass_with_specs(
+        &self,
+        ledger: &SqliteLedger,
+        specs: &support::spec_store::MemorySpecStore,
+    ) -> TestResult<PassSummary> {
         let harness = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
                        default_model = \"claude-sonnet\"\ndefault_effort = \"high\"\n";
-        self.with(ledger, harness, |config, projects, deps| run_pass(config, projects, deps, 14, NOW))
+        self.with_specs(ledger, specs, harness, |config, projects, deps| run_pass(config, projects, deps, 14, NOW))
     }
 
     /// Runs `act` against acme/app with the machine config's harness and role pool tables set to `slots`.
     fn with<T>(
         &self,
         ledger: &SqliteLedger,
+        slots: &str,
+        act: impl FnOnce(&DaemonConfig, &[ProjectHandle<'_>], &DaemonDeps<'_>) -> egregore_domain::error::Result<T>,
+    ) -> TestResult<T> {
+        let specs = support::spec_store::MemorySpecStore::new();
+        self.with_specs(ledger, &specs, slots, act)
+    }
+
+    fn with_specs<T>(
+        &self,
+        ledger: &SqliteLedger,
+        specs: &support::spec_store::MemorySpecStore,
         slots: &str,
         act: impl FnOnce(&DaemonConfig, &[ProjectHandle<'_>], &DaemonDeps<'_>) -> egregore_domain::error::Result<T>,
     ) -> TestResult<T> {
@@ -125,6 +143,7 @@ impl Factory {
             worktrees: &LocalWorktreeManager,
             launcher: &launcher,
             ledger,
+            specs,
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -339,13 +358,23 @@ fn with_one_slot_the_ci_repair_goes_out_and_the_spec_handover_and_the_ready_issu
     let (repo, issue) = (RepoId::parse("acme/app")?, IssueId::GitHub(6));
     let claim = EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue), event: "episode 0".to_owned() };
     ledger.record_effect(&claim, NOW - 3_600)?;
-    ledger.record_spec_submission(&SpecSubmission { repo, issue, episode: 0, commit: "abc".to_owned() })?;
+    let specs = support::spec_store::MemorySpecStore::new();
+    use egregore_domain::ports::SpecStore as _;
+    specs.save_spec(&egregore_domain::ports::NewStoredSpec {
+        repo,
+        issue,
+        episode: 0,
+        commit_sha: "abc".to_owned(),
+        author_id: "servitor".to_owned(),
+        body: "1. Do it.\n".to_owned(),
+        created_at: NOW - 3_600,
+    })?;
     factory.set_terminals(&[
         agent("t22", &repairing, "idle", "implement", 22)?,
         agent("t6", &specced, "done", "spec", 6)?,
     ])?;
 
-    let summary = factory.pass(&ledger)?;
+    let summary = factory.pass_with_specs(&ledger, &specs)?;
 
     let sends = factory.sends()?;
     assert_eq!(sends.len(), 1, "{sends:?}");

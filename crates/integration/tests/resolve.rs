@@ -441,6 +441,7 @@ fn a_failed_comparison_with_the_default_branch_keeps_the_resolved_worktree_and_s
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -517,6 +518,7 @@ fn a_resolved_issue_leaves_status_and_its_clean_worktree_goes_while_work_or_a_re
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

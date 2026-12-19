@@ -11,9 +11,10 @@ use super::{
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 /// Agent name Claude Code records for the aeon, set by `--name` at launch.
-const AEON_AGENT_NAME: &str = "egregore-aeon";
+const AEON_AGENT_NAME: &str = "aeon";
 
-/// Previous agent name kept for recognizing older demiurge transcripts.
+/// Previous agent names kept for recognizing older aeon and demiurge transcripts.
+const LEGACY_AEON_AGENT_NAME: &str = "egregore-aeon";
 const LEGACY_DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
 
 #[must_use]
@@ -218,7 +219,7 @@ pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
 #[must_use]
 pub fn names_aeon(record: &serde_json::Value) -> bool {
     str_at(record, "type") == "agent-name"
-        && matches!(str_at(record, "agentName"), AEON_AGENT_NAME | LEGACY_DEMIURGE_AGENT_NAME)
+        && matches!(str_at(record, "agentName"), AEON_AGENT_NAME | LEGACY_AEON_AGENT_NAME | LEGACY_DEMIURGE_AGENT_NAME)
 }
 
 #[must_use]
@@ -314,14 +315,15 @@ mod tests {
     #[test]
     fn names_aeon_matches_aeon_and_legacy_demiurge_agent_names() {
         // Setup
-        let aeon = serde_json::json!({"type": "agent-name", "agentName": "egregore-aeon"});
+        let aeon = serde_json::json!({"type": "agent-name", "agentName": "aeon"});
+        let legacy_aeon = serde_json::json!({"type": "agent-name", "agentName": "egregore-aeon"});
         let legacy = serde_json::json!({"type": "agent-name", "agentName": "egregore-demiurge"});
         let other = serde_json::json!({"type": "agent-name", "agentName": "(#415) Record token usage"});
 
         // Execute
-        let found = (names_aeon(&aeon), names_aeon(&legacy), names_aeon(&other));
+        let found = (names_aeon(&aeon), names_aeon(&legacy_aeon), names_aeon(&legacy), names_aeon(&other));
 
         // Assert
-        assert_eq!(found, (true, true, false));
+        assert_eq!(found, (true, true, true, false));
     }
 }

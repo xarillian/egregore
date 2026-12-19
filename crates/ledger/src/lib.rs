@@ -3,7 +3,6 @@
 //! SQLite operational ledger implementing [`LedgerStore`].
 
 mod daemon_state;
-mod decisions;
 mod runs;
 mod schema;
 mod snags;
@@ -25,10 +24,9 @@ use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
-    ActivityMark, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DecisionFilter, DecisionNotificationRecord,
-    DecisionRecord, DeliveryStatus, DigestSnapshot, HeldMessage, IssueId, LedgerStore, NewDecision, OverrideRecord,
-    ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, SpecReviewOutcome, SpecSubmission,
-    StackedBase, StatusVerdict, TriageVerdictRecord, WatchedState,
+    ActivityMark, BranchUpdate, ClassifierOverrideStat, DaemonPollingState, DigestSnapshot, HeldMessage, IssueId,
+    LedgerStore, OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SnagInput, SnagRecord, StackedBase,
+    StatusVerdict, TriageVerdictRecord, WatchedState,
 };
 
 pub use stage_store::SqliteStageStore;
@@ -133,6 +131,15 @@ pub(crate) fn sql_to_opt_epoch(raw: Option<i64>) -> Result<Option<u64>> {
     raw.map(sql_to_epoch).transpose()
 }
 
+pub(crate) fn issue_tracker_kind(issue: &IssueId) -> TrackerKind {
+    match issue {
+        IssueId::GitHub(_) => TrackerKind::GitHub,
+        IssueId::GitLab(_) => TrackerKind::GitLab,
+        IssueId::Forgejo(_) => TrackerKind::Forgejo,
+        IssueId::Linear(_) => TrackerKind::Linear,
+    }
+}
+
 pub(crate) fn sql_to_epoch(at: i64) -> Result<u64> {
     u64::try_from(at).map_err(|err| Error::Database(format!("timestamp out of range: {err}")))
 }
@@ -189,12 +196,6 @@ impl LedgerStore for SqliteLedger {
         verdict: &StatusVerdict,
     ) -> Result<()> {
         self.do_record_handed_over_verdict(repo, pr_number, head_sha, verdict)
-    }
-    fn record_spec_submission(&self, submission: &SpecSubmission) -> Result<()> {
-        self.do_record_spec_submission(submission)
-    }
-    fn spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
-        self.do_spec_submitted(repo, issue, episode)
     }
     fn record_resolution(&self, resolution: &Resolution) -> Result<()> {
         self.do_record_resolution(resolution)
@@ -262,30 +263,6 @@ impl LedgerStore for SqliteLedger {
     fn digest_snapshot(&self, since_iso: Option<&str>) -> Result<DigestSnapshot> {
         self.do_digest_snapshot(since_iso)
     }
-    fn record_decision(&self, decision: &NewDecision) -> Result<u64> {
-        self.do_record_decision(decision)
-    }
-    fn get_decision(&self, id: u64) -> Result<Option<DecisionRecord>> {
-        self.do_get_decision(id)
-    }
-    fn list_decisions(&self, filter: DecisionFilter) -> Result<Vec<DecisionRecord>> {
-        self.do_list_decisions(filter)
-    }
-    fn pending_decisions_count(&self, repo: &RepoId, issue: &IssueId) -> Result<u64> {
-        self.do_pending_decisions_count(repo, issue)
-    }
-    fn record_decision_answer(
-        &self,
-        id: u64,
-        answer: &str,
-        answered_at_epoch_secs: u64,
-        delivery: DeliveryStatus,
-    ) -> Result<()> {
-        self.do_record_decision_answer(id, answer, answered_at_epoch_secs, delivery)
-    }
-    fn set_decision_delivery(&self, id: u64, delivery: DeliveryStatus) -> Result<()> {
-        self.do_set_decision_delivery(id, delivery)
-    }
     fn open_pull_request_on_branch(&self, repo: &RepoId, branch: &str) -> Result<Option<u64>> {
         self.do_open_pull_request_on_branch(repo, branch)
     }
@@ -297,31 +274,6 @@ impl LedgerStore for SqliteLedger {
     }
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
         self.do_set_model_cooldown(harness, model, until_epoch_secs, reason)
-    }
-    fn record_spec_review(
-        &self,
-        repo: &RepoId,
-        issue: &IssueId,
-        episode: u64,
-        outcome: SpecReviewOutcome,
-        reviewed_at_epoch_secs: u64,
-    ) -> Result<()> {
-        self.do_record_spec_review(repo, issue, episode, outcome, reviewed_at_epoch_secs)
-    }
-    fn spec_reviewed(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
-        self.do_spec_reviewed(repo, issue, episode)
-    }
-    fn record_decision_notification(&self, record: &DecisionNotificationRecord) -> Result<()> {
-        self.do_record_decision_notification(record)
-    }
-    fn list_decision_notifications(&self, channel: &str) -> Result<Vec<DecisionNotificationRecord>> {
-        self.do_list_decision_notifications(channel)
-    }
-    fn notification_cursor(&self, channel: &str, external_channel_id: &str) -> Result<Option<String>> {
-        self.do_notification_cursor(channel, external_channel_id)
-    }
-    fn set_notification_cursor(&self, channel: &str, external_channel_id: &str, cursor: &str) -> Result<()> {
-        self.do_set_notification_cursor(channel, external_channel_id, cursor)
     }
     fn daemon_polling_state(&self) -> Result<DaemonPollingState> {
         self.load_daemon_polling_state()

@@ -21,6 +21,7 @@ egregore-ledger = { workspace = true }
 egregore-runtime = { workspace = true }
 egregore-test-support = { workspace = true }
 jiff = { workspace = true }
+rusqlite = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
 tokio = { workspace = true }

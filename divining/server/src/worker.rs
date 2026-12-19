@@ -6,9 +6,9 @@ use std::thread;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{
-    AttachmentId, AttachmentVerdict, Board, EngagementEvent, Message, NewEngagementEvent, NewReply, NewThread,
-    NewVerdict, ProposalDecision, RankWeights, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent,
-    ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
+    AttachmentId, AttachmentVerdict, AuthorRole, Board, EngagementEvent, Message, NewEngagementEvent, NewReply,
+    NewSpec, NewThread, NewVerdict, ProposalDecision, RankWeights, ReactionKind, ReactionTarget, SpecRecord,
+    ThreadDetail, ThreadEvent, ThreadEventBody, ThreadFilter, ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::{AttentionSignals, RankedThread, rank};
 use egregore_divining_store::DiviningStore;
@@ -124,6 +124,29 @@ enum StoreCommand {
         decision: ProposalDecision,
         resolved_at: u64,
         reply: oneshot::Sender<Result<WeightProposal>>,
+    },
+    SaveSpec {
+        request: NewSpec,
+        reply: oneshot::Sender<Result<SpecRecord>>,
+    },
+    GetSpec {
+        spec_id: String,
+        reply: oneshot::Sender<Result<Option<SpecRecord>>>,
+    },
+    LatestSpec {
+        repo: String,
+        issue: String,
+        episode: Option<u64>,
+        reply: oneshot::Sender<Result<Option<SpecRecord>>>,
+    },
+    ReviseSpec {
+        attachment_id: AttachmentId,
+        actor_id: String,
+        actor_role: AuthorRole,
+        body: String,
+        note: String,
+        resolved_at: u64,
+        reply: oneshot::Sender<Result<(SpecRecord, AttachmentVerdict)>>,
     },
 }
 
@@ -385,6 +408,59 @@ impl StoreHandle {
     ) -> Result<WeightProposal> {
         self.call(|reply| StoreCommand::ResolveProposal { proposal_id, decision, resolved_at, reply }).await
     }
+
+    /// Saves a new factory issue spec revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
+    pub async fn save_spec(&self, request: NewSpec) -> Result<SpecRecord> {
+        self.call(|reply| StoreCommand::SaveSpec { request, reply }).await
+    }
+
+    /// Fetches a spec revision by its `spec_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn get_spec(&self, spec_id: String) -> Result<Option<SpecRecord>> {
+        self.call(|reply| StoreCommand::GetSpec { spec_id, reply }).await
+    }
+
+    /// Fetches the latest spec revision for `(repo, issue)` and optional `episode`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub async fn latest_spec(&self, repo: String, issue: String, episode: Option<u64>) -> Result<Option<SpecRecord>> {
+        self.call(|reply| StoreCommand::LatestSpec { repo, issue, episode, reply }).await
+    }
+
+    /// Saves a revised spec and records a `revise` verdict on the referencing `spec_draft` attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] or [`Error::Database`] on invalid input or SQLite failure.
+    pub async fn revise_spec(
+        &self,
+        attachment_id: AttachmentId,
+        actor_id: String,
+        actor_role: AuthorRole,
+        body: String,
+        note: String,
+        resolved_at: u64,
+    ) -> Result<(SpecRecord, AttachmentVerdict)> {
+        self.call(|reply| StoreCommand::ReviseSpec {
+            attachment_id,
+            actor_id,
+            actor_role,
+            body,
+            note,
+            resolved_at,
+            reply,
+        })
+        .await
+    }
 }
 
 fn dispatch_command(store: &DiviningStore, events_tx: &broadcast::Sender<ThreadEvent>, cmd: StoreCommand) {
@@ -453,6 +529,25 @@ fn dispatch_command(store: &DiviningStore, events_tx: &broadcast::Sender<ThreadE
         StoreCommand::ListProposals(reply) => drop(reply.send(store.list_weight_proposals())),
         StoreCommand::ResolveProposal { proposal_id, decision, resolved_at, reply } => {
             drop(reply.send(store.resolve_weight_proposal(&proposal_id, decision, resolved_at)));
+        }
+        StoreCommand::SaveSpec { request, reply } => drop(reply.send(store.save_spec(&request))),
+        StoreCommand::GetSpec { spec_id, reply } => drop(reply.send(store.get_spec(&spec_id))),
+        StoreCommand::LatestSpec { repo, issue, episode, reply } => {
+            drop(reply.send(store.latest_spec(&repo, &issue, episode)));
+        }
+        StoreCommand::ReviseSpec { attachment_id, actor_id, actor_role, body, note, resolved_at, reply } => {
+            let result = store.revise_spec_attachment(&attachment_id, &actor_id, actor_role, &body, &note, resolved_at);
+            if let Ok((_, ref verdict)) = result
+                && let Ok(Some(thread_id)) = store.attachment_thread_id(&verdict.attachment_id)
+            {
+                drop(events_tx.send(ThreadEvent {
+                    seq: verdict.seq,
+                    thread_id,
+                    created_at: verdict.resolved_at,
+                    body: ThreadEventBody::AttachmentResolved(verdict.clone()),
+                }));
+            }
+            drop(reply.send(result));
         }
     }
 }

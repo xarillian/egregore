@@ -1,20 +1,24 @@
-//! SQLite schema, append-only fact logging, and native `pins` persistence.
+//! SQLite schema, legacy `facts` -> `notes` migration, append-only note logging, and native `pins` persistence.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
-use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::mask::Masker;
 
-/// Shared cross-project scope name used with `--everywhere`.
+/// Shared cross-project scope name used with `memory note --everywhere`.
 pub const EVERYWHERE: &str = "everywhere";
 
 const SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  component TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (component, version)
+);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   harness TEXT NOT NULL,
@@ -60,36 +64,36 @@ CREATE TABLE IF NOT EXISTS watermarks (
   source TEXT PRIMARY KEY,
   offset INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS facts (
+CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY,
   project TEXT NOT NULL,
-  fact TEXT NOT NULL,
+  note TEXT NOT NULL,
   written_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  superseded_by INTEGER REFERENCES facts(id)
+  superseded_by INTEGER REFERENCES notes(id)
 );
-CREATE TABLE IF NOT EXISTS fact_sources (
-  fact_id INTEGER NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS note_sources (
+  note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   event_id INTEGER NOT NULL REFERENCES events(id),
-  PRIMARY KEY (fact_id, event_id)
+  PRIMARY KEY (note_id, event_id)
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
-  fact, content='facts', content_rowid='id', tokenize='porter unicode61'
+CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+  note, content='notes', content_rowid='id', tokenize='porter unicode61'
 );
-CREATE TRIGGER IF NOT EXISTS facts_fts_insert AFTER INSERT ON facts BEGIN
-  INSERT INTO facts_fts (rowid, fact) VALUES (new.id, new.fact);
+CREATE TRIGGER IF NOT EXISTS notes_fts_insert AFTER INSERT ON notes BEGIN
+  INSERT INTO notes_fts (rowid, note) VALUES (new.id, new.note);
 END;
-CREATE TRIGGER IF NOT EXISTS facts_fts_delete AFTER DELETE ON facts BEGIN
-  INSERT INTO facts_fts (facts_fts, rowid, fact) VALUES ('delete', old.id, old.fact);
+CREATE TRIGGER IF NOT EXISTS notes_fts_delete AFTER DELETE ON notes BEGIN
+  INSERT INTO notes_fts (notes_fts, rowid, note) VALUES ('delete', old.id, old.note);
 END;
-CREATE TRIGGER IF NOT EXISTS facts_fts_update AFTER UPDATE ON facts BEGIN
-  INSERT INTO facts_fts (facts_fts, rowid, fact) VALUES ('delete', old.id, old.fact);
-  INSERT INTO facts_fts (rowid, fact) VALUES (new.id, new.fact);
+CREATE TRIGGER IF NOT EXISTS notes_fts_update AFTER UPDATE ON notes BEGIN
+  INSERT INTO notes_fts (notes_fts, rowid, note) VALUES ('delete', old.id, old.note);
+  INSERT INTO notes_fts (rowid, note) VALUES (new.id, new.note);
 END;
 CREATE TABLE IF NOT EXISTS accesses (
-  fact_id INTEGER NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
+  note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   session_id TEXT NOT NULL,
   at TEXT NOT NULL,
-  PRIMARY KEY (fact_id, session_id)
+  PRIMARY KEY (note_id, session_id)
 );
 CREATE TABLE IF NOT EXISTS event_reads (
   event_id INTEGER NOT NULL REFERENCES events(id),
@@ -97,42 +101,24 @@ CREATE TABLE IF NOT EXISTS event_reads (
   at TEXT NOT NULL,
   PRIMARY KEY (event_id, session_id)
 );
-CREATE TABLE IF NOT EXISTS event_vectors (
-  event_id INTEGER NOT NULL REFERENCES events(id),
-  chunk INTEGER NOT NULL,
-  model TEXT NOT NULL,
-  vector BLOB NOT NULL,
-  PRIMARY KEY (event_id, chunk, model)
-);
-CREATE TABLE IF NOT EXISTS fact_vectors (
-  fact_id INTEGER NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
-  model TEXT NOT NULL,
-  vector BLOB NOT NULL,
-  PRIMARY KEY (fact_id, model)
-);
-CREATE TABLE IF NOT EXISTS fact_changes (
-  fact_id INTEGER NOT NULL,
-  project TEXT NOT NULL
-);
-CREATE TRIGGER IF NOT EXISTS facts_changed AFTER UPDATE ON facts BEGIN
-  INSERT INTO fact_changes (fact_id, project) VALUES (old.id, old.project);
-END;
-CREATE TRIGGER IF NOT EXISTS facts_deleted AFTER DELETE ON facts BEGIN
-  INSERT INTO fact_changes (fact_id, project) VALUES (old.id, old.project);
-END;
 CREATE TABLE IF NOT EXISTS pins (
-  fact_id INTEGER PRIMARY KEY REFERENCES facts(id) ON DELETE CASCADE,
+  note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
   pinned_at TEXT NOT NULL,
   expires_at TEXT
 );
 ";
 
+const INDEXES: &str = r"
+CREATE INDEX IF NOT EXISTS idx_note_sources_event ON note_sources (event_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_project_started ON sessions (project, started_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions (parent_session_id);
+CREATE INDEX IF NOT EXISTS idx_notes_project_active ON notes (project, superseded_by);
+CREATE INDEX IF NOT EXISTS idx_notes_superseded ON notes (superseded_by);
+CREATE INDEX IF NOT EXISTS idx_accesses_at ON accesses (at);
+CREATE INDEX IF NOT EXISTS idx_event_reads_at ON event_reads (at);
+";
+
 /// Usage report views, created after column migrations because they read `sessions.role`.
-///
-/// `CREATE VIEW IF NOT EXISTS` leaves an existing view as it is, so a change to a view's SQL also needs
-/// a `DROP VIEW` for databases that already hold the old view. `session_roles` gives each session its
-/// effective role: a subagent session takes its parent's. Context is the whole prompt of a request:
-/// uncached input, cache reads, and cache writes.
 const VIEWS: &str = r"
 CREATE VIEW IF NOT EXISTS session_roles AS
 SELECT s.id AS session_id, s.project AS project, s.harness AS harness,
@@ -166,45 +152,46 @@ JOIN session_roles sr ON sr.session_id = r.session_id
 GROUP BY sr.session_id;
 ";
 
-/// Stored fact record joined with its cited event IDs.
+/// Stored note record joined with its cited event IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fact {
+pub struct Note {
     pub id: i64,
     pub project: String,
-    pub fact: String,
+    pub note: String,
     pub written_at: String,
     pub superseded_by: Option<i64>,
     pub sources: Vec<i64>,
 }
 
-/// Active pinned fact returned for session injection or `memory pinned`.
+/// Active pinned note returned for session injection or `memory pinned`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinnedFact {
+pub struct PinnedNote {
     pub id: i64,
     pub project: String,
-    pub fact: String,
+    pub note: String,
+    pub written_at: String,
     pub sources: Vec<i64>,
     pub pinned_at: String,
     pub expires_at: Option<String>,
 }
 
-/// Parameters for [`record_fact`].
+/// Parameters for [`write_note`].
 #[derive(Debug, Clone)]
-pub struct RecordFactInput<'a> {
+pub struct WriteNoteInput<'a> {
     pub project: &'a str,
-    pub fact: &'a str,
+    pub note: &'a str,
     pub sources: &'a [i64],
     pub supersedes_id: Option<i64>,
     pub session_id: Option<&'a str>,
     pub at: &'a str,
 }
 
-/// Outcome returned by [`record_fact`].
+/// Outcome returned by [`write_note`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordedFact {
+pub struct WrittenNote {
     pub id: i64,
     pub project: String,
-    pub fact: String,
+    pub note: String,
     pub sources: Vec<i64>,
     pub superseded_project: Option<String>,
 }
@@ -225,7 +212,7 @@ pub fn default_db_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".agents").join("insights").join("memory.db"))
 }
 
-/// Opens (or initializes) the memory SQLite database at `path` in WAL mode with foreign keys enabled.
+/// Opens (or initializes) the memory SQLite database at `path`, migrating legacy `facts` schemas to `notes`.
 ///
 /// # Errors
 ///
@@ -236,12 +223,115 @@ pub fn open_log(path: &Path) -> Result<Connection> {
     {
         fs::create_dir_all(parent)?;
     }
-    let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")?;
+    let mut conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
+    )?;
+    if table_exists(&conn, "facts")? {
+        migrate_facts_to_notes(&mut conn)?;
+    }
+    drop_legacy_artifacts(&conn)?;
     conn.execute_batch(SCHEMA)?;
     add_missing_columns(&conn)?;
+    conn.execute_batch(INDEXES)?;
     conn.execute_batch(VIEWS)?;
+    conn.execute("INSERT OR IGNORE INTO schema_migrations (component, version) VALUES ('oneironautics', 2)", [])?;
     Ok(conn)
+}
+
+fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [name], |r| r.get(0))
+        .optional()?;
+    Ok(found.is_some())
+}
+
+fn drop_legacy_artifacts(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "DROP TRIGGER IF EXISTS facts_changed;
+         DROP TRIGGER IF EXISTS facts_deleted;
+         DROP TABLE IF EXISTS fact_changes;
+         DROP TABLE IF EXISTS event_vectors;
+         DROP TABLE IF EXISTS fact_vectors;",
+    )?;
+    Ok(())
+}
+
+fn migrate_facts_to_notes(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let outcome = (|| -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS facts_fts_insert;
+             DROP TRIGGER IF EXISTS facts_fts_delete;
+             DROP TRIGGER IF EXISTS facts_fts_update;
+             DROP TRIGGER IF EXISTS facts_changed;
+             DROP TRIGGER IF EXISTS facts_deleted;
+             DROP TABLE IF EXISTS facts_fts;
+             DROP TABLE IF EXISTS fact_changes;
+             DROP TABLE IF EXISTS event_vectors;
+             DROP TABLE IF EXISTS fact_vectors;
+
+             CREATE TABLE IF NOT EXISTS notes (
+               id INTEGER PRIMARY KEY,
+               project TEXT NOT NULL,
+               note TEXT NOT NULL,
+               written_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+               superseded_by INTEGER REFERENCES notes(id)
+             );
+             CREATE TABLE IF NOT EXISTS note_sources (
+               note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+               event_id INTEGER NOT NULL REFERENCES events(id),
+               PRIMARY KEY (note_id, event_id)
+             );
+             INSERT OR IGNORE INTO notes (id, project, note, written_at, superseded_by)
+               SELECT id, project, fact, written_at, superseded_by FROM facts;
+             INSERT OR IGNORE INTO note_sources (note_id, event_id)
+               SELECT fact_id, event_id FROM fact_sources;",
+        )?;
+
+        if table_exists(&tx, "pins")? && table_columns(&tx, "pins")?.iter().any(|c| c == "fact_id") {
+            tx.execute_batch(
+                "CREATE TABLE pins_new (
+                   note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+                   pinned_at TEXT NOT NULL,
+                   expires_at TEXT
+                 );
+                 INSERT OR IGNORE INTO pins_new (note_id, pinned_at, expires_at)
+                   SELECT fact_id, pinned_at, expires_at FROM pins;
+                 DROP TABLE pins;
+                 ALTER TABLE pins_new RENAME TO pins;",
+            )?;
+        }
+
+        if table_exists(&tx, "accesses")? && table_columns(&tx, "accesses")?.iter().any(|c| c == "fact_id") {
+            tx.execute_batch(
+                "CREATE TABLE accesses_new (
+                   note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                   session_id TEXT NOT NULL,
+                   at TEXT NOT NULL,
+                   PRIMARY KEY (note_id, session_id)
+                 );
+                 INSERT OR IGNORE INTO accesses_new (note_id, session_id, at)
+                   SELECT fact_id, session_id, at FROM accesses;
+                 DROP TABLE accesses;
+                 ALTER TABLE accesses_new RENAME TO accesses;",
+            )?;
+        }
+
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS fact_sources;
+             DROP TABLE IF EXISTS facts;
+             CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+               note, content='notes', content_rowid='id', tokenize='porter unicode61'
+             );
+             INSERT INTO notes_fts (notes_fts) VALUES ('rebuild');",
+        )?;
+        tx.commit()?;
+        Ok(())
+    })();
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    outcome
 }
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {
@@ -252,14 +342,23 @@ fn add_missing_columns(conn: &Connection) -> Result<()> {
     if !session_cols.iter().any(|c| c == "role") {
         conn.execute_batch("ALTER TABLE sessions ADD COLUMN role TEXT")?;
     }
-    let fact_cols = table_columns(conn, "facts")?;
-    if !fact_cols.iter().any(|c| c == "superseded_by") {
-        conn.execute_batch("ALTER TABLE facts ADD COLUMN superseded_by INTEGER REFERENCES facts(id)")?;
+    if !session_cols.iter().any(|c| c == "parent_session_id") {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT")?;
+    }
+    if !session_cols.iter().any(|c| c == "started_at") {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN started_at TEXT")?;
+    }
+    if !session_cols.iter().any(|c| c == "ended_at") {
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN ended_at TEXT")?;
+    }
+    let note_cols = table_columns(conn, "notes")?;
+    if !note_cols.iter().any(|c| c == "superseded_by") {
+        conn.execute_batch("ALTER TABLE notes ADD COLUMN superseded_by INTEGER REFERENCES notes(id)")?;
     }
     Ok(())
 }
 
-fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
+pub(crate) fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     let pragma = format!("PRAGMA table_info({table})");
     let mut stmt = conn.prepare(&pragma)?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -279,14 +378,20 @@ pub fn scope_title(scope: &str) -> &str {
     Path::new(scope).file_name().and_then(|s| s.to_str()).unwrap_or(scope)
 }
 
-/// Loads a fact by ID along with its cited source event IDs.
+/// Returns the `YYYY-MM-DD` date prefix of an ISO-8601 timestamp.
+#[must_use]
+pub fn short_date(iso: &str) -> &str {
+    iso.get(..10).unwrap_or(iso)
+}
+
+/// Loads a note by ID along with its cited source event IDs.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Sqlite`] if querying fails.
-pub fn fact_of(conn: &Connection, id: i64) -> Result<Option<Fact>> {
+pub fn note_of(conn: &Connection, id: i64) -> Result<Option<Note>> {
     let row = conn
-        .query_row("SELECT id, project, fact, written_at, superseded_by FROM facts WHERE id = ?1", [id], |r| {
+        .query_row("SELECT id, project, note, written_at, superseded_by FROM notes WHERE id = ?1", [id], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -297,21 +402,21 @@ pub fn fact_of(conn: &Connection, id: i64) -> Result<Option<Fact>> {
         })
         .optional()?;
 
-    let Some((fact_id, project, fact, written_at, superseded_by)) = row else {
+    let Some((note_id, project, note, written_at, superseded_by)) = row else {
         return Ok(None);
     };
-    let sources = sources_of(conn, fact_id)?;
-    Ok(Some(Fact { id: fact_id, project, fact, written_at, superseded_by, sources }))
+    let sources = sources_of(conn, note_id)?;
+    Ok(Some(Note { id: note_id, project, note, written_at, superseded_by, sources }))
 }
 
-/// Lists event IDs cited by `fact_id` in ascending order.
+/// Lists event IDs cited by `note_id` in ascending order.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Sqlite`] if querying fails.
-pub fn sources_of(conn: &Connection, fact_id: i64) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare("SELECT event_id FROM fact_sources WHERE fact_id = ?1 ORDER BY event_id")?;
-    let rows = stmt.query_map([fact_id], |r| r.get::<_, i64>(0))?;
+pub fn sources_of(conn: &Connection, note_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT event_id FROM note_sources WHERE note_id = ?1 ORDER BY event_id")?;
+    let rows = stmt.query_map([note_id], |r| r.get::<_, i64>(0))?;
     let mut out = Vec::new();
     for id in rows {
         out.push(id?);
@@ -319,15 +424,15 @@ pub fn sources_of(conn: &Connection, fact_id: i64) -> Result<Vec<i64>> {
     Ok(out)
 }
 
-/// Inserts an append-only fact citing existing events, optionally superseding an older fact.
+/// Inserts an append-only note citing existing events, optionally superseding an older note.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Validation`], [`Error::Mask`], or [`Error::Sqlite`] when validation or writes fail.
-pub fn record_fact(conn: &mut Connection, masker: &dyn Masker, input: &RecordFactInput<'_>) -> Result<RecordedFact> {
-    let text = input.fact.trim();
+pub fn write_note(conn: &mut Connection, masker: &dyn Masker, input: &WriteNoteInput<'_>) -> Result<WrittenNote> {
+    let text = input.note.trim();
     if text.is_empty() {
-        return Err(Error::Validation("fact text cannot be empty".to_owned()));
+        return Err(Error::Validation("note text cannot be empty".to_owned()));
     }
 
     let mut seen = HashSet::new();
@@ -361,101 +466,101 @@ pub fn record_fact(conn: &mut Connection, masker: &dyn Masker, input: &RecordFac
     let mut superseded_project = None;
     if let Some(target_id) = input.supersedes_id {
         let target: Option<(String, Option<i64>)> = conn
-            .query_row("SELECT project, superseded_by FROM facts WHERE id = ?1", [target_id], |r| {
+            .query_row("SELECT project, superseded_by FROM notes WHERE id = ?1", [target_id], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
         let Some((proj, replaced_by)) = target else {
-            return Err(Error::Validation(format!("no fact {target_id}")));
+            return Err(Error::Validation(format!("no note {target_id}")));
         };
         if let Some(next_id) = replaced_by {
-            return Err(Error::Validation(format!("fact {target_id} is already superseded by fact {next_id}")));
+            return Err(Error::Validation(format!("note {target_id} is already superseded by note {next_id}")));
         }
         superseded_project = Some(proj);
     }
 
     let masked = masker.mask_secrets(&[text.to_owned()])?;
-    let masked_fact = masked.into_iter().next().unwrap_or_default();
+    let masked_note = masked.into_iter().next().unwrap_or_default();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let fact_id: i64 = tx.query_row(
-        "INSERT INTO facts (project, fact) VALUES (?1, ?2) RETURNING id",
-        params![input.project, &masked_fact],
+    let note_id: i64 = tx.query_row(
+        "INSERT INTO notes (project, note) VALUES (?1, ?2) RETURNING id",
+        params![input.project, &masked_note],
         |r| r.get(0),
     )?;
 
     {
-        let mut insert_source = tx.prepare("INSERT INTO fact_sources (fact_id, event_id) VALUES (?1, ?2)")?;
+        let mut insert_source = tx.prepare("INSERT INTO note_sources (note_id, event_id) VALUES (?1, ?2)")?;
         for &event_id in &unique_sources {
-            insert_source.execute(params![fact_id, event_id])?;
+            insert_source.execute(params![note_id, event_id])?;
         }
     }
 
     if let Some(target_id) = input.supersedes_id {
-        tx.execute("UPDATE facts SET superseded_by = ?1 WHERE id = ?2", params![fact_id, target_id])?;
+        tx.execute("UPDATE notes SET superseded_by = ?1 WHERE id = ?2", params![note_id, target_id])?;
     }
 
     tx.execute(
-        "INSERT OR IGNORE INTO accesses (fact_id, session_id, at)
+        "INSERT OR IGNORE INTO accesses (note_id, session_id, at)
          SELECT ?1, session_id, MAX(at)
          FROM event_reads
          WHERE event_id IN (SELECT value FROM json_each(?2))
          GROUP BY session_id",
-        params![fact_id, &sources_json],
+        params![note_id, &sources_json],
     )?;
 
     if let Some(sid) = input.session_id {
         tx.execute(
-            "INSERT INTO accesses (fact_id, session_id, at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (fact_id, session_id) DO UPDATE SET at = excluded.at",
-            params![fact_id, sid, input.at],
+            "INSERT INTO accesses (note_id, session_id, at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (note_id, session_id) DO UPDATE SET at = excluded.at",
+            params![note_id, sid, input.at],
         )?;
     }
 
     tx.commit()?;
-    Ok(RecordedFact {
-        id: fact_id,
+    Ok(WrittenNote {
+        id: note_id,
         project: input.project.to_owned(),
-        fact: masked_fact,
+        note: masked_note,
         sources: unique_sources,
         superseded_project,
     })
 }
 
-/// Pins an active fact in SQLite with an optional expiration timestamp.
+/// Pins an active note in SQLite with an optional expiration timestamp.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if the fact is missing or superseded, or [`Error::Sqlite`] on DB error.
-pub fn pin_fact(
+/// Returns [`Error::Validation`] if the note is missing or superseded, or [`Error::Sqlite`] on DB error.
+pub fn pin_note(
     conn: &Connection,
-    fact_id: i64,
+    note_id: i64,
     pinned_at: &str,
     expires_at: Option<&str>,
     now_iso: &str,
-) -> Result<Fact> {
-    let Some(fact) = fact_of(conn, fact_id)? else {
-        return Err(Error::Validation(format!("no fact {fact_id}")));
+) -> Result<Note> {
+    let Some(note) = note_of(conn, note_id)? else {
+        return Err(Error::Validation(format!("no note {note_id}")));
     };
-    if let Some(next_id) = fact.superseded_by {
-        return Err(Error::Validation(format!("fact {fact_id} is superseded by fact {next_id}; pin that one")));
+    if let Some(next_id) = note.superseded_by {
+        return Err(Error::Validation(format!("note {note_id} is superseded by note {next_id}; pin that one")));
     }
     prune_expired_pins(conn, now_iso)?;
     conn.execute(
-        "INSERT INTO pins (fact_id, pinned_at, expires_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT (fact_id) DO UPDATE SET pinned_at = excluded.pinned_at, expires_at = excluded.expires_at",
-        params![fact_id, pinned_at, expires_at],
+        "INSERT INTO pins (note_id, pinned_at, expires_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (note_id) DO UPDATE SET pinned_at = excluded.pinned_at, expires_at = excluded.expires_at",
+        params![note_id, pinned_at, expires_at],
     )?;
-    Ok(fact)
+    Ok(note)
 }
 
-/// Removes a pin on `fact_id` and returns whether a pin row existed.
+/// Removes a pin on `note_id` and returns whether a pin row existed.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Sqlite`] if deletion fails.
-pub fn forget_fact(conn: &Connection, fact_id: i64) -> Result<bool> {
-    let changed = conn.execute("DELETE FROM pins WHERE fact_id = ?1", [fact_id])?;
+pub fn forget_note(conn: &Connection, note_id: i64) -> Result<bool> {
+    let changed = conn.execute("DELETE FROM pins WHERE note_id = ?1", [note_id])?;
     Ok(changed > 0)
 }
 
@@ -474,16 +579,16 @@ pub fn prune_expired_pins(conn: &Connection, now_iso: &str) -> Result<usize> {
 /// # Errors
 ///
 /// Returns [`Error::Sqlite`] if querying fails.
-pub fn pinned_in(conn: &Connection, scope: &str, now_iso: &str, limit: usize) -> Result<Vec<PinnedFact>> {
+pub fn pinned_in(conn: &Connection, scope: &str, now_iso: &str, limit: usize) -> Result<Vec<PinnedNote>> {
     let limit_i = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut stmt = conn.prepare(
-        "SELECT f.id, f.project, f.fact, p.pinned_at, p.expires_at
+        "SELECT n.id, n.project, n.note, n.written_at, p.pinned_at, p.expires_at
          FROM pins p
-         JOIN facts f ON f.id = p.fact_id
-         WHERE f.project = ?1
-           AND f.superseded_by IS NULL
+         JOIN notes n ON n.id = p.note_id
+         WHERE n.project = ?1
+           AND n.superseded_by IS NULL
            AND (p.expires_at IS NULL OR p.expires_at > ?2)
-         ORDER BY p.pinned_at DESC, f.id DESC
+         ORDER BY p.pinned_at DESC, n.id DESC
          LIMIT ?3",
     )?;
     let rows = stmt.query_map(params![scope, now_iso, limit_i], |r| {
@@ -492,75 +597,16 @@ pub fn pinned_in(conn: &Connection, scope: &str, now_iso: &str, limit: usize) ->
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
-            r.get::<_, Option<String>>(4)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, Option<String>>(5)?,
         ))
     })?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (id, project, fact, pinned_at, expires_at) = row?;
+        let (id, project, note, written_at, pinned_at, expires_at) = row?;
         let sources = sources_of(conn, id)?;
-        out.push(PinnedFact { id, project, fact, sources, pinned_at, expires_at });
+        out.push(PinnedNote { id, project, note, written_at, sources, pinned_at, expires_at });
     }
     Ok(out)
-}
-
-#[derive(Debug, Deserialize)]
-struct RedisPinnedEntry {
-    pinned_at: String,
-    expires_at: Option<String>,
-}
-
-/// Imports existing `memory:pinned:*` entries from a running local Redis into SQLite `pins`.
-///
-/// # Errors
-///
-/// Returns [`Error::Validation`], [`Error::Json`], or [`Error::Sqlite`] if `redis-cli` or DB writes fail.
-pub fn migrate_redis_pins(conn: &mut Connection, now_iso: &str) -> Result<usize> {
-    let keys_out = run_redis_json(&["KEYS", "memory:pinned:*"])?;
-    let keys: Vec<String> = serde_json::from_str(&keys_out)?;
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut imported = 0usize;
-
-    for key in keys {
-        let entries_out = run_redis_json(&["HGETALL", &key])?;
-        let map: BTreeMap<String, String> = serde_json::from_str(&entries_out)?;
-        for (raw_id, raw_json) in map {
-            let Ok(fact_id) = raw_id.parse::<i64>() else {
-                continue;
-            };
-            let entry: RedisPinnedEntry = serde_json::from_str(&raw_json)?;
-            if entry.expires_at.as_deref().is_some_and(|exp| exp <= now_iso) {
-                continue;
-            }
-            let active: Option<Option<i64>> =
-                tx.query_row("SELECT superseded_by FROM facts WHERE id = ?1", [fact_id], |r| r.get(0)).optional()?;
-            if !matches!(active, Some(None)) {
-                continue;
-            }
-            let rows = tx.execute(
-                "INSERT INTO pins (fact_id, pinned_at, expires_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (fact_id) DO NOTHING",
-                params![fact_id, entry.pinned_at, entry.expires_at],
-            )?;
-            imported += rows;
-        }
-    }
-
-    tx.commit()?;
-    Ok(imported)
-}
-
-fn run_redis_json(args: &[&str]) -> Result<String> {
-    let output = Command::new("redis-cli")
-        .args(["-3", "--json"])
-        .args(args)
-        .output()
-        .map_err(|err| Error::Validation(format!("failed to execute redis-cli: {err}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Validation(format!("redis-cli {} failed: {}", args.join(" "), stderr.trim())));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

@@ -1,10 +1,9 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
-//! Session transcript log, SQLite FTS5 + semantic recall, and persistent pinned/hot facts.
+//! Session transcript log, SQLite FTS5 query recall, and non-binding dated notes.
 
 pub mod cli;
 pub mod context;
-pub mod embeddings;
 pub mod error;
 pub mod harnesses;
 pub mod ingest;

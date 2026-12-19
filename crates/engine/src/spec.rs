@@ -1,7 +1,6 @@
-//! `egregore spec submit`: a spec agent hands its spec, or the reason it cannot write one, back to the factory.
+//! `egregore spec submit` and `review`: store and review factory issue specs in `divining` (`egregore.db`).
 
 use std::fmt;
-use std::path::Path;
 
 use egregore_domain::config::{TrackerKind, TriageOnFail};
 use egregore_domain::daemon::comment_handover::AgentMarker;
@@ -9,12 +8,11 @@ use egregore_domain::daemon::effect::SPEC_REVIEW_REQUEST;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    DaemonLog, IssueId, IssueTracker, LedgerStore, RepoId, SentBackBy, SpecReviewOutcome, SpecSubmission,
+    DaemonLog, IssueId, IssueTracker, LedgerStore, NewStoredSpec, RepoId, SentBackBy, SpecReviewOutcome, SpecStore,
 };
 use egregore_domain::spec::{SpecCheckReport, check_spec_alignment};
 
 use crate::claim::current_episode;
-use crate::spec_folder::SpecFolder;
 
 /// Spec the daemon asked the aeon to review, still unreviewed and inside its review window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,9 +39,10 @@ pub struct SpecReviewProject {
 ///
 /// # Errors
 ///
-/// Returns ledger errors.
+/// Returns ledger or spec store errors.
 pub fn pending_spec_reviews(
     ledger: &dyn LedgerStore,
+    specs: &dyn SpecStore,
     projects: &[SpecReviewProject],
     now_epoch_secs: u64,
 ) -> Result<Vec<PendingSpecReview>> {
@@ -59,7 +58,7 @@ pub fn pending_spec_reviews(
             continue;
         };
         let closes_at_epoch_secs = request.applied_at.saturating_add(project.window_minutes.saturating_mul(60));
-        if now_epoch_secs >= closes_at_epoch_secs || ledger.spec_reviewed(&project.repo, &issue, episode)? {
+        if now_epoch_secs >= closes_at_epoch_secs || specs.spec_reviewed(&project.repo, &issue, episode)? {
             continue;
         }
         pending.push(PendingSpecReview {
@@ -85,11 +84,8 @@ pub struct SpecReviewResult {
 pub struct SpecDesk<'a> {
     pub tracker: &'a dyn IssueTracker,
     pub ledger: &'a dyn LedgerStore,
+    pub specs: &'a dyn SpecStore,
     pub log: &'a dyn DaemonLog,
-    /// Relative directory inside the worktree that holds the spec file.
-    pub spec_dir: &'a Path,
-    /// The issue's worktree.
-    pub worktree: &'a Path,
 }
 
 impl fmt::Debug for SpecDesk<'_> {
@@ -99,23 +95,29 @@ impl fmt::Debug for SpecDesk<'_> {
 }
 
 impl SpecDesk<'_> {
-    /// Writes `spec` to the issue's worktree spec file and records it against the issue's current claim episode and
-    /// `commit`, the default-branch commit the spec was written against. Returns the episode.
+    /// Stores `spec` in `divining` (`egregore.db`) against the issue's current claim episode and `commit`, posts a
+    /// `spec_draft` thread onto the board, and returns the episode.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] for an empty spec, a missing worktree, or an issue the daemon never claimed, and
-    /// any tracker, file, ledger, or log failure.
+    /// Returns [`Error::Validation`] for an empty spec or an issue the daemon never claimed, and any tracker,
+    /// ledger, spec store, or log failure.
     pub fn submit(&self, repo: &RepoId, issue: &IssueId, spec: &str, commit: &str, now_epoch_secs: u64) -> Result<u64> {
         if spec.trim().is_empty() {
             return Err(Error::Validation("the spec is empty".to_owned()));
         }
         let episode = current_episode(self.ledger, repo, issue)?;
         let title = self.tracker.get_issue(issue)?.title;
-        self.folder().write(issue, &title, now_epoch_secs, spec)?;
-        let submission =
-            SpecSubmission { repo: repo.clone(), issue: issue.clone(), episode, commit: commit.to_owned() };
-        self.ledger.record_spec_submission(&submission)?;
+        let saved = self.specs.save_spec(&NewStoredSpec {
+            repo: repo.clone(),
+            issue: issue.clone(),
+            episode,
+            commit_sha: commit.to_owned(),
+            author_id: format!("spec-{issue}"),
+            body: spec.to_owned(),
+            created_at: now_epoch_secs,
+        })?;
+        self.specs.post_spec_draft(&saved, &title)?;
         self.log.record(&DaemonEvent::SpecSubmitted { repo, issue_id: issue, episode, commit })?;
         Ok(episode)
     }
@@ -141,35 +143,33 @@ impl SpecDesk<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if no spec was submitted or none exists in the worktree, or tracker, ledger, or
-    /// log failures.
+    /// Returns [`Error::Validation`] if no spec was submitted, or tracker, ledger, spec store, or log failures.
     pub fn review_approve(&self, repo: &RepoId, issue: &IssueId, now_epoch_secs: u64) -> Result<SpecReviewResult> {
         let episode = self.require_submitted_episode(repo, issue)?;
         let body = self.tracker.get_issue(issue)?.body.unwrap_or_default();
-        let folder = self.folder();
-        let spec = folder
-            .read(issue)?
+        let spec = self
+            .specs
+            .latest_spec(repo, issue, Some(episode))?
             .ok_or_else(|| {
                 Error::Validation(format!(
-                    "{repo} {issue} has no spec file in {}; pass --revise <file>",
-                    folder.dir().display()
+                    "{repo} {issue} has no stored spec in episode {episode}; pass --revise <file>"
                 ))
             })?
-            .text;
+            .body;
         let check = check_spec_alignment(&body, &spec);
         let outcome = SpecReviewOutcome::Approved;
-        self.ledger.record_spec_review(repo, issue, episode, outcome, now_epoch_secs)?;
+        self.specs.record_spec_verdict(repo, issue, episode, outcome, now_epoch_secs)?;
         self.log.record(&DaemonEvent::SpecReviewed { repo, issue_id: issue, episode, outcome })?;
         Ok(SpecReviewResult { episode, outcome, check })
     }
 
-    /// Replaces `issue`'s worktree spec file with `revised_spec` and records the spec as reviewed for the current claim
+    /// Stores `revised_spec` as a new revision in `egregore.db` and records the spec as reviewed for the current claim
     /// episode.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if `revised_spec` is empty, no spec was submitted, or the worktree is missing, or
-    /// tracker, ledger, or log failures.
+    /// Returns [`Error::Validation`] if `revised_spec` is empty or no spec was submitted, or tracker, ledger, spec
+    /// store, or log failures.
     pub fn review_revise(
         &self,
         repo: &RepoId,
@@ -182,21 +182,26 @@ impl SpecDesk<'_> {
         }
         let episode = self.require_submitted_episode(repo, issue)?;
         let fetched = self.tracker.get_issue(issue)?;
+        let commit_sha = self.specs.latest_spec(repo, issue, Some(episode))?.map(|s| s.commit_sha).unwrap_or_default();
         let check = check_spec_alignment(fetched.body.as_deref().unwrap_or_default(), revised_spec);
-        self.folder().write(issue, &fetched.title, now_epoch_secs, revised_spec)?;
+        self.specs.save_spec(&NewStoredSpec {
+            repo: repo.clone(),
+            issue: issue.clone(),
+            episode,
+            commit_sha,
+            author_id: "maintainer".to_owned(),
+            body: revised_spec.to_owned(),
+            created_at: now_epoch_secs,
+        })?;
         let outcome = SpecReviewOutcome::Revised;
-        self.ledger.record_spec_review(repo, issue, episode, outcome, now_epoch_secs)?;
+        self.specs.record_spec_verdict(repo, issue, episode, outcome, now_epoch_secs)?;
         self.log.record(&DaemonEvent::SpecReviewed { repo, issue_id: issue, episode, outcome })?;
         Ok(SpecReviewResult { episode, outcome, check })
     }
 
-    fn folder(&self) -> SpecFolder {
-        SpecFolder::new(self.worktree, self.spec_dir)
-    }
-
     fn require_submitted_episode(&self, repo: &RepoId, issue: &IssueId) -> Result<u64> {
         let episode = current_episode(self.ledger, repo, issue)?;
-        if !self.ledger.spec_submitted(repo, issue, episode)? {
+        if !self.specs.spec_submitted(repo, issue, episode)? {
             return Err(Error::Validation(format!("{repo} {issue} has no submitted spec in claim episode {episode}")));
         }
         Ok(episode)

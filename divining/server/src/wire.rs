@@ -9,8 +9,9 @@ use egregore_contracts::wire::{
 };
 use egregore_divining_domain::{
     Attachment, AttachmentId, AttachmentKind, AttachmentPayload, AttachmentVerdict, AuthorRole, Board, EngagementEvent,
-    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewThread, ProposalStatus, RankWeights, ReactionKind,
-    ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency, VerdictKind, WeightProposal,
+    EngagementKind, Message, NewAttachment, NewEngagementEvent, NewSpec, NewThread, ProposalStatus, RankWeights,
+    ReactionKind, SpecRecord, ThreadDetail, ThreadEvent, ThreadEventBody, ThreadStatus, ThreadSummary, Urgency,
+    VerdictKind, WeightProposal,
 };
 use egregore_divining_rank::RankedThread;
 
@@ -519,4 +520,72 @@ pub(crate) fn read_new_thread_request(r: dc::new_thread_request::Reader<'_>) -> 
         attachments,
         created_at: r.get_created_at(),
     })
+}
+
+pub(crate) fn write_spec(mut b: dc::spec_record::Builder<'_>, spec: &SpecRecord) {
+    b.set_id(&spec.id);
+    b.set_repo(&spec.repo);
+    b.set_issue(&spec.issue);
+    b.set_episode(spec.episode);
+    b.set_revision(spec.revision);
+    b.set_commit_sha(&spec.commit_sha);
+    b.set_author_id(&spec.author_id);
+    b.set_body(&spec.body);
+    b.set_created_at(spec.created_at);
+}
+
+pub(crate) fn read_spec(r: dc::spec_record::Reader<'_>) -> Result<SpecRecord> {
+    Ok(SpecRecord {
+        id: text_str(r.get_id()?)?.to_owned(),
+        repo: text_str(r.get_repo()?)?.to_owned(),
+        issue: text_str(r.get_issue()?)?.to_owned(),
+        episode: r.get_episode(),
+        revision: r.get_revision(),
+        commit_sha: text_str(r.get_commit_sha()?)?.to_owned(),
+        author_id: text_str(r.get_author_id()?)?.to_owned(),
+        body: text_str(r.get_body()?)?.to_owned(),
+        created_at: r.get_created_at(),
+    })
+}
+
+pub(crate) fn write_new_spec(mut b: dc::new_spec_request::Builder<'_>, spec: &NewSpec) {
+    b.set_repo(&spec.repo);
+    b.set_issue(&spec.issue);
+    b.set_episode(spec.episode);
+    b.set_commit_sha(&spec.commit_sha);
+    b.set_author_id(&spec.author_id);
+    b.set_body(&spec.body);
+    b.set_created_at(spec.created_at);
+}
+
+pub(crate) fn read_new_spec(r: dc::new_spec_request::Reader<'_>) -> Result<NewSpec> {
+    Ok(NewSpec {
+        repo: text_str(r.get_repo()?)?.to_owned(),
+        issue: text_str(r.get_issue()?)?.to_owned(),
+        episode: r.get_episode(),
+        commit_sha: text_str(r.get_commit_sha()?)?.to_owned(),
+        author_id: text_str(r.get_author_id()?)?.to_owned(),
+        body: text_str(r.get_body()?)?.to_owned(),
+        created_at: r.get_created_at(),
+    })
+}
+
+pub(crate) fn to_capnp_reaction_kind(kind: ReactionKind) -> dc::ReactionKind {
+    match kind {
+        ReactionKind::Upvote => dc::ReactionKind::Upvote,
+        ReactionKind::Downvote => dc::ReactionKind::Downvote,
+        ReactionKind::Pin => dc::ReactionKind::Pin,
+        ReactionKind::Bookmark => dc::ReactionKind::Bookmark,
+        ReactionKind::Dismiss => dc::ReactionKind::Dismiss,
+        ReactionKind::Snooze => dc::ReactionKind::Snooze,
+    }
+}
+
+pub(crate) fn write_new_engagement(mut b: dc::new_engagement_event::Builder<'_>, ev: &NewEngagementEvent) {
+    b.set_kind(to_capnp_engagement_kind(ev.kind));
+    b.set_thread_id(ev.thread_id.as_ref().map_or("", ThreadId::as_str));
+    b.set_board_id(ev.board_id.as_ref().map_or("", BoardId::as_str));
+    b.set_dwell_ms(ev.dwell_ms);
+    b.set_metadata_json(&ev.metadata_json);
+    b.set_created_at(ev.created_at);
 }

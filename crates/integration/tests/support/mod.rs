@@ -1,6 +1,7 @@
 #![allow(dead_code, reason = "test support helpers are shared selectively across integration test binaries")]
 
 pub(crate) mod pickup_fakes;
+pub(crate) mod spec_store;
 
 use std::collections::BTreeMap;
 use std::fs;

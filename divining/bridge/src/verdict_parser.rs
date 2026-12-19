@@ -124,7 +124,9 @@ mod tests {
             repo: "acme/app".to_owned(),
             issue: "42".to_owned(),
             episode: 1,
-            spec_path: ".agents/specs/x.md".to_owned(),
+            spec_id: "spec-1".to_owned(),
+            revision: 1,
+            spec_path: String::new(),
             commit_sha: "abc".to_owned(),
         };
         let poll = AttachmentPayload::Poll {

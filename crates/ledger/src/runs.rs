@@ -3,10 +3,10 @@ use rusqlite::{OptionalExtension as _, params};
 use egregore_domain::config::TrackerKind;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
-use egregore_domain::ports::{IssueId, RepoId, Resolution, RunRecord, SpecSubmission};
+use egregore_domain::ports::{IssueId, RepoId, Resolution, RunRecord};
 
 use super::SqliteLedger;
-use super::decisions::issue_tracker_kind;
+use super::issue_tracker_kind;
 
 impl SqliteLedger {
     pub(crate) fn do_record_run_start(&self, record: &RunRecord) -> Result<()> {
@@ -138,34 +138,6 @@ impl SqliteLedger {
             )
             .map_err(|err| Error::Database(err.to_string()))?;
         u32::try_from(updated).map_err(|err| Error::Database(format!("repair attempt count overflow: {err}")))
-    }
-
-    pub(crate) fn do_record_spec_submission(&self, submission: &SpecSubmission) -> Result<()> {
-        let SpecSubmission { repo, issue, episode, commit } = submission;
-        let episode =
-            i64::try_from(*episode).map_err(|err| Error::Database(format!("claim episode overflow: {err}")))?;
-        self.conn
-            .execute(
-                "INSERT INTO spec_submissions (repo, issue, episode, commit_sha) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(repo, issue, episode) DO UPDATE SET
-                     commit_sha = excluded.commit_sha,
-                     submitted_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-                params![repo.to_string(), issue.to_string(), episode, commit],
-            )
-            .map_err(|err| Error::Database(err.to_string()))?;
-        Ok(())
-    }
-
-    pub(crate) fn do_spec_submitted(&self, repo: &RepoId, issue: &IssueId, episode: u64) -> Result<bool> {
-        let episode =
-            i64::try_from(episode).map_err(|err| Error::Database(format!("claim episode overflow: {err}")))?;
-        self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM spec_submissions WHERE repo = ?1 AND issue = ?2 AND episode = ?3)",
-                params![repo.to_string(), issue.to_string(), episode],
-                |r| r.get(0),
-            )
-            .map_err(|err| Error::Database(err.to_string()))
     }
 
     pub(crate) fn do_record_resolution(&self, resolution: &Resolution) -> Result<()> {

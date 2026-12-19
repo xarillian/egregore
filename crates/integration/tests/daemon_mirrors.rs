@@ -160,6 +160,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             worktrees: &wt_mgr,
             launcher: &launcher,
             ledger: &ledger,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -177,6 +178,7 @@ fn restart_after_failed_claim_retries_claim_without_relaunching() {
             worktrees: &wt_mgr,
             launcher: &launcher,
             ledger: &reopened,
+            specs: support::spec_store::empty_specs(),
             log: &log,
             decision_model: &|_| Ok(None),
         };
@@ -262,6 +264,7 @@ fn failed_reconciler_skips_remaining_project_intents_while_other_project_proceed
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -361,6 +364,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger1,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -376,6 +380,7 @@ fn extra_reconciler_adds_zero_forge_calls_and_worktrees_reuse_open_prs() {
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger2,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -451,6 +456,7 @@ fn best_effort_read_policy_isolates_failing_project_and_logs_source_failure() {
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -580,6 +586,7 @@ fn world_diff_reports_ci_triage_and_close_transitions_across_passes() {
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -766,6 +773,7 @@ fn claim_release_removes_stage_labels_from_closed_gitlab_issues_once() {
         worktrees: &wt_mgr,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };
@@ -851,6 +859,7 @@ fn a_label_change_on_a_claimed_issue_between_passes_is_logged_naming_who_changed
         worktrees: &LocalWorktreeManager,
         launcher: &launcher,
         ledger: &ledger,
+        specs: support::spec_store::empty_specs(),
         log: &log,
         decision_model: &|_| Ok(None),
     };

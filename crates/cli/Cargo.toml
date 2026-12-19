@@ -8,6 +8,7 @@ license.workspace = true
 clap = { workspace = true }
 egregore-classify = { workspace = true }
 egregore-contracts = { workspace = true }
+egregore-divining-bridge = { workspace = true }
 egregore-divining-domain = { workspace = true }
 egregore-divining-rank = { workspace = true }
 egregore-divining-server = { workspace = true }

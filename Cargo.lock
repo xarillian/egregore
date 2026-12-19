@@ -472,6 +472,7 @@ dependencies = [
  "clap",
  "egregore-classify",
  "egregore-contracts",
+ "egregore-divining-bridge",
  "egregore-divining-domain",
  "egregore-divining-rank",
  "egregore-divining-server",
@@ -646,6 +647,7 @@ dependencies = [
  "egregore-runtime",
  "egregore-test-support",
  "jiff",
+ "rusqlite",
  "serde_json",
  "serde_yaml_ng",
  "tokio",
@@ -658,8 +660,6 @@ dependencies = [
  "egregore-domain",
  "egregore-style",
  "ratatui",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1296,7 +1296,6 @@ dependencies = [
  "clap",
  "egregore-betterleaks",
  "rusqlite",
- "serde",
  "serde_json",
 ]
 
