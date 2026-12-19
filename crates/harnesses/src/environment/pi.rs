@@ -1,7 +1,7 @@
 //! pi reads its environment from `--agent-dir`, a copy of its agent directory whose instructions, skills, prompt
-//! templates, and MCP servers Egregore writes. The MCP servers are the machine's own with the role's added, less the
-//! ones the role excludes. Everything else, the user's packages and extensions included, links back
-//! to the machine's: pi's hooks are extensions, and the baseline keeps every hook.
+//! templates, and MCP servers Egregore writes. The MCP servers are the machine's own that the role names, with the
+//! role's added. Everything else, the user's packages and extensions included, links back to the machine's: pi's hooks
+//! are extensions, and the baseline keeps every hook.
 
 use std::path::Path;
 
