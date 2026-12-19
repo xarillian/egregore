@@ -66,14 +66,6 @@
               },
               "type": "array"
             },
-            "exclude_mcp_servers": {
-              "default": [],
-              "description": "Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
             "exclude_skills": {
               "default": [],
               "description": "Skills, or directories of them, taken back out of what `skills` gives.",
@@ -127,7 +119,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.",
+              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
               "type": "object"
             },
             "no_context": {
@@ -156,6 +148,14 @@
             "skills": {
               "default": [],
               "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "user_mcp_servers": {
+              "default": [],
+              "description": "Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.",
               "items": {
                 "type": "string"
               },
@@ -223,14 +223,6 @@
               },
               "type": "array"
             },
-            "exclude_mcp_servers": {
-              "default": [],
-              "description": "Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
             "exclude_skills": {
               "default": [],
               "description": "Skills, or directories of them, taken back out of what `skills` gives.",
@@ -284,7 +276,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.",
+              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
               "type": "object"
             },
             "no_context": {
@@ -313,6 +305,14 @@
             "skills": {
               "default": [],
               "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "user_mcp_servers": {
+              "default": [],
+              "description": "Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.",
               "items": {
                 "type": "string"
               },
@@ -380,14 +380,6 @@
               },
               "type": "array"
             },
-            "exclude_mcp_servers": {
-              "default": [],
-              "description": "Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
             "exclude_skills": {
               "default": [],
               "description": "Skills, or directories of them, taken back out of what `skills` gives.",
@@ -441,7 +433,7 @@
                 },
                 "type": "object"
               },
-              "description": "MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives.",
+              "description": "MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`.",
               "type": "object"
             },
             "no_context": {
@@ -470,6 +462,14 @@
             "skills": {
               "default": [],
               "description": "Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "user_mcp_servers": {
+              "default": [],
+              "description": "Names of MCP servers from the harness's own setup that the role receives, signed in as the user is.",
               "items": {
                 "type": "string"
               },
