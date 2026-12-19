@@ -5,8 +5,10 @@ use std::process::Command;
 
 fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
-    // Rebuild when a commit or checkout moves `HEAD`, since the index changes with both.
-    for file in ["HEAD", "index"] {
+    // Rebuild when a checkout moves `HEAD` or a commit moves the branch it names. A commit leaves `HEAD` alone, and
+    // the index too when a pre-commit hook has already built from it.
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]);
+    for file in ["HEAD", "index"].into_iter().chain(branch.as_deref()) {
         if let Some(path) = git(&["rev-parse", "--git-path", file]) {
             writeln!(out, "cargo:rerun-if-changed={path}")?;
         }
