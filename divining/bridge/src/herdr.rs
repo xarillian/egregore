@@ -1,0 +1,170 @@
+//! Herdr focus/peek notification bridge for `divining` (never invokes `hc send`).
+
+use std::process::Command;
+
+use egregore_contracts::error::{Error, Result};
+use serde::Deserialize;
+
+const AEON_TERMINAL_NAME: &str = "egregore-aeon";
+const LEGACY_DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
+
+/// Action `herdr-app do` performs on the aeon terminal for maintainer notifications.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HerdrFocusAction {
+    #[default]
+    Focus,
+    Peek,
+}
+
+impl HerdrFocusAction {
+    /// Returns the `herdr-app do` action string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Focus => "agent.focus",
+            Self::Peek => "terminal.peek",
+        }
+    }
+}
+
+/// Notifies the maintainer inside Herdr by focusing or peeking the `egregore-aeon` terminal,
+/// falling back to a still-running legacy `egregore-demiurge` terminal during upgrades.
+#[derive(Debug, Clone)]
+pub struct HerdrBridge {
+    action: HerdrFocusAction,
+    hc_bin: String,
+    app_bin: String,
+    target_name: String,
+    fallback_name: Option<String>,
+}
+
+impl HerdrBridge {
+    /// Creates a Herdr bridge targeting `egregore-aeon` with `egregore-demiurge` fallback.
+    #[must_use]
+    pub fn new(action: HerdrFocusAction) -> Self {
+        Self {
+            action,
+            hc_bin: "hc".to_owned(),
+            app_bin: "herdr-app".to_owned(),
+            target_name: AEON_TERMINAL_NAME.to_owned(),
+            fallback_name: Some(LEGACY_DEMIURGE_TERMINAL_NAME.to_owned()),
+        }
+    }
+
+    /// Creates a Herdr bridge with custom binary paths and target terminal name (for tests).
+    #[must_use]
+    pub fn with_bins(
+        action: HerdrFocusAction,
+        hc_bin: impl Into<String>,
+        app_bin: impl Into<String>,
+        target_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            action,
+            hc_bin: hc_bin.into(),
+            app_bin: app_bin.into(),
+            target_name: target_name.into(),
+            fallback_name: None,
+        }
+    }
+
+    /// Sets a fallback terminal name tried when the primary lookup fails.
+    #[must_use]
+    pub fn with_fallback(mut self, fallback_name: impl Into<String>) -> Self {
+        self.fallback_name = Some(fallback_name.into());
+        self
+    }
+
+    /// Focuses or peeks the resolved aeon terminal in Herdr.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] or [`Error::Io`] if lookup or `herdr-app do` fails.
+    pub fn notify_maintainer(&self) -> Result<()> {
+        let address = self.resolve_aeon_address()?;
+        let action = self.action.as_str();
+        let output = Command::new(&self.app_bin).args(["do", action, "--terminal", &address]).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+            return Err(Error::Config(format!("`{} do {action} --terminal {address}` failed: {detail}", self.app_bin)));
+        }
+        Ok(())
+    }
+
+    fn resolve_aeon_address(&self) -> Result<String> {
+        let primary = self.lookup_address(&self.target_name);
+        if primary.is_ok() {
+            return primary;
+        }
+        if let Some(fallback) = &self.fallback_name
+            && let Ok(address) = self.lookup_address(fallback)
+        {
+            return Ok(address);
+        }
+        primary
+    }
+
+    fn lookup_address(&self, name: &str) -> Result<String> {
+        let output = Command::new(&self.hc_bin).args(["get", "--json", name]).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Config(format!("`{} get --json {name}` failed: {}", self.hc_bin, stderr.trim())));
+        }
+        let detail: TerminalAddress = serde_json::from_slice(&output.stdout)
+            .map_err(|err| Error::Config(format!("invalid `{} get --json {name}` output: {err}", self.hc_bin)))?;
+        Ok(detail.address)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TerminalAddress {
+    address: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use egregore_test_support::write_executable;
+
+    use super::{HerdrBridge, HerdrFocusAction};
+
+    #[test]
+    fn falls_back_to_legacy_demiurge_terminal_when_aeon_is_absent() {
+        // Setup
+        let dir = std::env::temp_dir().join(format!("egregore-divining-herdr-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("dir");
+        let hc = dir.join("fake-hc");
+        let app = dir.join("fake-app");
+        let log = dir.join("app.log");
+        write_executable(
+            &hc,
+            "#!/bin/sh\n\
+             if [ \"$3\" = \"egregore-demiurge\" ]; then\n\
+               echo '{\"address\":\"t-legacy\"}'\n\
+               exit 0\n\
+             fi\n\
+             exit 1\n",
+        )
+        .expect("hc");
+        write_executable(&app, &format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", log.display())).expect("app");
+        let bridge = HerdrBridge::with_bins(
+            HerdrFocusAction::Peek,
+            hc.display().to_string(),
+            app.display().to_string(),
+            "egregore-aeon",
+        )
+        .with_fallback("egregore-demiurge");
+
+        // Execute
+        bridge.notify_maintainer().expect("notify");
+        let recorded = fs::read_to_string(&log).expect("log");
+
+        // Assert
+        drop(fs::remove_dir_all(&dir));
+        assert_eq!(recorded.trim(), "do terminal.peek --terminal t-legacy");
+    }
+}

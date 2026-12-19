@@ -7,16 +7,23 @@ publish = false
 
 [dev-dependencies]
 egregore-classify = { workspace = true }
+egregore-contracts = { workspace = true }
+egregore-divining-domain = { workspace = true }
+egregore-divining-rank = { workspace = true }
+egregore-divining-server = { workspace = true }
+egregore-divining-store = { workspace = true }
 egregore-domain = { workspace = true }
 egregore-engine = { workspace = true }
 egregore-forge = { workspace = true }
 egregore-harnesses = { workspace = true }
+egregore-ipc = { workspace = true }
 egregore-ledger = { workspace = true }
 egregore-runtime = { workspace = true }
 egregore-test-support = { workspace = true }
 jiff = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

@@ -97,17 +97,17 @@ macro_rules! opaque_id {
 }
 
 opaque_id!(
-    /// Identifier for a `channelling` board.
+    /// Identifier for a `divining` board.
     BoardId,
     "board ID"
 );
 opaque_id!(
-    /// Identifier for a `channelling` thread.
+    /// Identifier for a `divining` thread.
     ThreadId,
     "thread ID"
 );
 opaque_id!(
-    /// Identifier for a message within a `channelling` thread.
+    /// Identifier for a message within a `divining` thread.
     MessageId,
     "message ID"
 );

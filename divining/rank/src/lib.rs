@@ -1,0 +1,368 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! Pure heuristic feed ranker for `divining`.
+
+use std::collections::BTreeMap;
+
+use egregore_contracts::ids::{BoardId, ThreadId};
+use egregore_divining_domain::{EngagementEvent, EngagementKind, RankWeights, ThreadSummary, Urgency};
+
+/// Two-variant flag replacing `bool` fields on [`ThreadSnapshot`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FlagState {
+    Present,
+    #[default]
+    Absent,
+}
+
+impl FlagState {
+    /// Returns whether this flag is [`FlagState::Present`].
+    #[must_use]
+    pub const fn is_present(self) -> bool {
+        matches!(self, Self::Present)
+    }
+}
+
+/// Snapshot of a thread and its current reaction flags passed into [`rank`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSnapshot {
+    pub summary: ThreadSummary,
+    pub recent_reply_count: u32,
+    pub pinned: FlagState,
+    pub dismissed: FlagState,
+    pub snoozed: FlagState,
+    pub unresolved_mention: FlagState,
+}
+
+/// Aggregated engagement signals derived from `attention_log`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AttentionSignals {
+    pub board_affinity: BTreeMap<BoardId, f64>,
+    pub author_affinity: BTreeMap<String, f64>,
+    pub thread_opens: BTreeMap<ThreadId, u32>,
+    pub thread_skips: BTreeMap<ThreadId, u32>,
+}
+
+impl AttentionSignals {
+    /// Builds affinity and open/skip counts from historical [`EngagementEvent`] records.
+    #[must_use]
+    pub fn from_events(events: &[EngagementEvent], thread_authors: &BTreeMap<ThreadId, String>) -> Self {
+        let mut signals = Self::default();
+        for event in events {
+            let delta = match event.kind {
+                EngagementKind::ThreadOpened => {
+                    if let Some(tid) = &event.thread_id {
+                        let count = signals.thread_opens.entry(tid.clone()).or_insert(0);
+                        *count = count.saturating_add(1);
+                    }
+                    1.0
+                }
+                EngagementKind::ReplySent => 1.5,
+                EngagementKind::ReactionSet => 0.5,
+                EngagementKind::ScrollSkip => {
+                    if let Some(tid) = &event.thread_id {
+                        let count = signals.thread_skips.entry(tid.clone()).or_insert(0);
+                        *count = count.saturating_add(1);
+                    }
+                    -0.5
+                }
+                EngagementKind::ThreadDismissed => -1.5,
+                EngagementKind::ThreadSnoozed => -0.75,
+                EngagementKind::FeedImpression | EngagementKind::DwellSample => 0.0,
+            };
+            if delta == 0.0 {
+                continue;
+            }
+            if let Some(board_id) = &event.board_id {
+                let score = signals.board_affinity.entry(board_id.clone()).or_insert(0.0);
+                *score += delta;
+            }
+            if let Some(tid) = &event.thread_id
+                && let Some(author) = thread_authors.get(tid)
+            {
+                let score = signals.author_affinity.entry(author.clone()).or_insert(0.0);
+                *score += delta;
+            }
+        }
+        signals
+    }
+}
+
+/// Thread summary paired with its computed score and human-readable scoring breakdown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RankedThread {
+    pub summary: ThreadSummary,
+    pub score: f64,
+    pub reasons: Vec<String>,
+}
+
+/// Ranks `threads` deterministically by heuristic score (highest first), breaking ties by newest
+/// `last_activity_at` and then ascending thread ID.
+#[must_use]
+pub fn rank(
+    threads: &[ThreadSnapshot],
+    attention: &AttentionSignals,
+    weights: &RankWeights,
+    now_epoch_secs: u64,
+) -> Vec<RankedThread> {
+    let mut ranked: Vec<RankedThread> =
+        threads.iter().map(|snap| score_thread(snap, attention, weights, now_epoch_secs)).collect();
+    ranked.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.summary.last_activity_at.cmp(&a.summary.last_activity_at))
+            .then_with(|| a.summary.id.cmp(&b.summary.id))
+    });
+    ranked
+}
+
+fn score_thread(
+    snapshot: &ThreadSnapshot,
+    attention: &AttentionSignals,
+    weights: &RankWeights,
+    now_epoch_secs: u64,
+) -> RankedThread {
+    let s = &snapshot.summary;
+    let mut score = 0.0;
+    let mut reasons = Vec::new();
+
+    match s.urgency {
+        Urgency::Normal => {}
+        Urgency::Blocking => {
+            score += weights.urgency_blocking;
+            reasons.push(format!("blocking (+{:.1})", weights.urgency_blocking));
+        }
+        Urgency::Urgent => {
+            score += weights.urgency_urgent;
+            reasons.push(format!("urgent (+{:.1})", weights.urgency_urgent));
+        }
+    }
+
+    if s.unresolved_attachments > 0 {
+        let delta = f64::from(s.unresolved_attachments) * weights.unresolved_attachment;
+        score += delta;
+        reasons.push(format!("unresolved_attachments={} (+{delta:.1})", s.unresolved_attachments));
+    }
+
+    if let Some(&affinity) = attention.author_affinity.get(&s.author_id) {
+        let delta = affinity * weights.author_affinity;
+        if delta != 0.0 {
+            score += delta;
+            reasons.push(format!("author_affinity ({delta:+.1})"));
+        }
+    }
+
+    if let Some(&affinity) = attention.board_affinity.get(&s.board_id) {
+        let delta = affinity * weights.board_affinity;
+        if delta != 0.0 {
+            score += delta;
+            reasons.push(format!("board_affinity ({delta:+.1})"));
+        }
+    }
+
+    if snapshot.recent_reply_count > 0 {
+        let delta = f64::from(snapshot.recent_reply_count) * weights.reply_velocity;
+        score += delta;
+        reasons.push(format!("reply_velocity={} (+{delta:.1})", snapshot.recent_reply_count));
+    }
+
+    if snapshot.unresolved_mention.is_present() {
+        score += weights.unresolved_mention;
+        reasons.push(format!("unresolved_mention (+{:.1})", weights.unresolved_mention));
+    }
+
+    let age_secs = u32::try_from(now_epoch_secs.saturating_sub(s.last_activity_at)).unwrap_or(u32::MAX);
+    let recency = if weights.recency_half_life_secs > 0.0 {
+        weights.recency_weight * 0.5_f64.powf(f64::from(age_secs) / weights.recency_half_life_secs)
+    } else {
+        0.0
+    };
+    score += recency;
+    reasons.push(format!("recency (+{recency:.1})"));
+
+    if let Some(&opens) = attention.thread_opens.get(&s.id) {
+        let delta = f64::from(opens) * weights.open_boost;
+        score += delta;
+        reasons.push(format!("opens={opens} (+{delta:.1})"));
+    }
+
+    if let Some(&skips) = attention.thread_skips.get(&s.id) {
+        let delta = f64::from(skips) * weights.skip_penalty;
+        score -= delta;
+        reasons.push(format!("skips={skips} (-{delta:.1})"));
+    }
+
+    if snapshot.pinned.is_present() {
+        score += weights.pin_boost;
+        reasons.push(format!("pinned (+{:.1})", weights.pin_boost));
+    }
+
+    if snapshot.dismissed.is_present() {
+        score -= weights.dismiss_penalty;
+        reasons.push(format!("dismissed (-{:.1})", weights.dismiss_penalty));
+    }
+
+    if snapshot.snoozed.is_present() {
+        score -= weights.snooze_penalty;
+        reasons.push(format!("snoozed (-{:.1})", weights.snooze_penalty));
+    }
+
+    RankedThread { summary: s.clone(), score, reasons }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use egregore_contracts::ids::{BoardId, Seq, ThreadId};
+    use egregore_divining_domain::{
+        AuthorRole, EngagementEvent, EngagementKind, RankWeights, ThreadStatus, ThreadSummary, Urgency,
+    };
+
+    use super::{AttentionSignals, FlagState, ThreadSnapshot, rank};
+
+    fn snapshot(id: &str, board: &str, author: &str, urgency: Urgency, last_activity_at: u64) -> ThreadSnapshot {
+        ThreadSnapshot {
+            summary: ThreadSummary {
+                id: ThreadId::parse(id).expect("thread id"),
+                board_id: BoardId::parse(board).expect("board id"),
+                author_id: author.to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: format!("Title {id}"),
+                body: String::new(),
+                status: ThreadStatus::Open,
+                urgency,
+                parent_ref: None,
+                created_at: last_activity_at,
+                updated_at: last_activity_at,
+                last_activity_at,
+                reply_count: 0,
+                unresolved_attachments: 0,
+            },
+            recent_reply_count: 0,
+            pinned: FlagState::Absent,
+            dismissed: FlagState::Absent,
+            snoozed: FlagState::Absent,
+            unresolved_mention: FlagState::Absent,
+        }
+    }
+
+    #[test]
+    fn ranks_urgent_pinned_and_recent_threads_above_dismissed_or_stale_ones() {
+        // Setup
+        let now = 100_000;
+        let weights = RankWeights::default();
+        let urgent = snapshot("t-urgent", "acme", "s1", Urgency::Urgent, now - 10);
+        let pinned = ThreadSnapshot {
+            pinned: FlagState::Present,
+            ..snapshot("t-pinned", "acme", "s1", Urgency::Normal, now - 1_000)
+        };
+        let fresh = snapshot("t-fresh", "acme", "s2", Urgency::Normal, now - 5);
+        let stale = snapshot("t-stale", "acme", "s2", Urgency::Normal, now - 50_000);
+        let dismissed = ThreadSnapshot {
+            dismissed: FlagState::Present,
+            ..snapshot("t-dismissed", "acme", "s2", Urgency::Normal, now - 5)
+        };
+        let threads = [dismissed, stale, fresh, urgent, pinned];
+
+        // Execute
+        let ranked = rank(&threads, &AttentionSignals::default(), &weights, now);
+        let ids: Vec<&str> = ranked.iter().map(|r| r.summary.id.as_str()).collect();
+
+        // Assert
+        assert_eq!(ids, ["t-pinned", "t-urgent", "t-fresh", "t-stale", "t-dismissed"]);
+        assert!(ranked[0].reasons.iter().any(|r| r.contains("pinned")));
+        assert!(ranked[1].reasons.iter().any(|r| r.contains("urgent")));
+        assert!(ranked[4].reasons.iter().any(|r| r.contains("dismissed")));
+    }
+
+    #[test]
+    fn attention_signals_float_opened_boards_and_authors_above_skipped_ones() {
+        // Setup
+        let now = 10_000;
+        let weights = RankWeights::default();
+        let t_open = snapshot("t-a", "board-hot", "alice", Urgency::Normal, now);
+        let t_skip = snapshot("t-b", "board-cold", "bob", Urgency::Normal, now);
+        let events = vec![
+            EngagementEvent {
+                seq: Seq::new(1),
+                kind: EngagementKind::ThreadOpened,
+                thread_id: Some(ThreadId::parse("t-a").expect("tid")),
+                board_id: Some(BoardId::parse("board-hot").expect("bid")),
+                dwell_ms: 0,
+                metadata_json: "{}".to_owned(),
+                created_at: now - 10,
+            },
+            EngagementEvent {
+                seq: Seq::new(2),
+                kind: EngagementKind::ReplySent,
+                thread_id: Some(ThreadId::parse("t-a").expect("tid")),
+                board_id: Some(BoardId::parse("board-hot").expect("bid")),
+                dwell_ms: 0,
+                metadata_json: "{}".to_owned(),
+                created_at: now - 5,
+            },
+            EngagementEvent {
+                seq: Seq::new(3),
+                kind: EngagementKind::ScrollSkip,
+                thread_id: Some(ThreadId::parse("t-b").expect("tid")),
+                board_id: Some(BoardId::parse("board-cold").expect("bid")),
+                dwell_ms: 0,
+                metadata_json: "{}".to_owned(),
+                created_at: now - 2,
+            },
+        ];
+        let mut authors = BTreeMap::new();
+        authors.insert(ThreadId::parse("t-a").expect("tid"), "alice".to_owned());
+        authors.insert(ThreadId::parse("t-b").expect("tid"), "bob".to_owned());
+
+        // Execute
+        let signals = AttentionSignals::from_events(&events, &authors);
+        let ranked = rank(&[t_skip, t_open], &signals, &weights, now);
+
+        // Assert
+        assert_eq!(ranked[0].summary.id.as_str(), "t-a");
+        assert_eq!(ranked[1].summary.id.as_str(), "t-b");
+        assert!(ranked[0].score > ranked[1].score);
+    }
+
+    #[test]
+    fn tie_breaks_by_last_activity_desc_then_id_asc() {
+        // Setup
+        let now = 1_000;
+        let weights = RankWeights::default();
+        let a = snapshot("t-b", "b", "u", Urgency::Normal, now);
+        let b = snapshot("t-a", "b", "u", Urgency::Normal, now);
+
+        // Execute
+        let ranked = rank(&[a, b], &AttentionSignals::default(), &weights, now);
+
+        // Assert
+        assert_eq!(ranked[0].summary.id.as_str(), "t-a");
+        assert_eq!(ranked[1].summary.id.as_str(), "t-b");
+    }
+
+    #[test]
+    fn unresolved_attachments_velocity_mentions_and_snooze_adjust_scores() {
+        // Setup
+        let now = 50_000;
+        let weights = RankWeights::default();
+        let mut busy = snapshot("t-busy", "b", "u", Urgency::Blocking, now);
+        busy.summary.unresolved_attachments = 2;
+        busy.recent_reply_count = 3;
+        busy.unresolved_mention = FlagState::Present;
+        let mut snoozed = snapshot("t-snoozed", "b", "u", Urgency::Normal, now);
+        snoozed.snoozed = FlagState::Present;
+
+        // Execute
+        let ranked = rank(&[snoozed, busy], &AttentionSignals::default(), &weights, now);
+
+        // Assert
+        assert_eq!(ranked[0].summary.id.as_str(), "t-busy");
+        assert!(ranked[0].reasons.iter().any(|r| r.contains("blocking")));
+        assert!(ranked[0].reasons.iter().any(|r| r.contains("unresolved_attachments=2")));
+        assert!(ranked[0].reasons.iter().any(|r| r.contains("reply_velocity=3")));
+        assert!(ranked[0].reasons.iter().any(|r| r.contains("unresolved_mention")));
+        assert!(ranked[1].reasons.iter().any(|r| r.contains("snoozed")));
+    }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "foundation/*", "oneironautics"]
+members = ["crates/*", "divining/*", "foundation/*", "oneironautics"]
 
 [workspace.package]
 # Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
@@ -13,6 +13,11 @@ egregore-betterleaks = { path = "crates/betterleaks" }
 egregore-classify = { path = "crates/classify" }
 egregore-contracts = { path = "foundation/contracts" }
 egregore-contracts-gen = { path = "foundation/contracts-gen" }
+egregore-divining-bridge = { path = "divining/bridge" }
+egregore-divining-domain = { path = "divining/domain" }
+egregore-divining-rank = { path = "divining/rank" }
+egregore-divining-server = { path = "divining/server" }
+egregore-divining-store = { path = "divining/store" }
 egregore-domain = { path = "crates/domain" }
 egregore-engine = { path = "crates/engine" }
 egregore-forge = { path = "crates/forge" }
@@ -83,3 +88,10 @@ ref_option = "deny"
 struct_excessive_bools = "deny"
 # style
 disallowed_methods = "deny"
+
+# Agents read backtraces and never attach a debugger. Keep line tables for workspace crates and drop debug info from dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

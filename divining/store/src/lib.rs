@@ -1,0 +1,368 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! SQLite WAL persistence layer for `divining.db`, including FK-safe reactions, active rank
+//! weights, append-only attention log, cursor-based thread events, and legacy migration.
+
+mod attention;
+mod links;
+mod migrate;
+mod schema;
+mod threads;
+mod weights;
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use egregore_contracts::error::{Error, Result};
+use egregore_contracts::xdg::xdg_path;
+use rusqlite::Connection;
+
+pub use migrate::{MigrationReport, migrate_from_connection, migrate_from_legacy_ledger};
+
+/// Persistent SQLite store backing the `divining` pillar in WAL mode.
+pub struct DiviningStore {
+    pub(crate) conn: Connection,
+}
+
+impl fmt::Debug for DiviningStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiviningStore").finish_non_exhaustive()
+    }
+}
+
+impl DiviningStore {
+    /// Opens or initializes `divining.db` at `path` in WAL mode with foreign keys enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if parent directories cannot be created or [`Error::Database`] on SQLite failure.
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path).map_err(|e| db_err(&e))?;
+        schema::init_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Opens an in-memory `divining` database for tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory().map_err(|e| db_err(&e))?;
+        schema::init_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Returns the default XDG path (`$XDG_DATA_HOME/egregore/divining.db`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] if both `XDG_DATA_HOME` and `HOME` are unset.
+    pub fn default_path() -> Result<PathBuf> {
+        xdg_path("XDG_DATA_HOME", &[".local", "share"], "divining.db", "the divining database")
+    }
+}
+
+pub(crate) fn db_err(err: &rusqlite::Error) -> Error {
+    Error::Database(err.to_string())
+}
+
+pub(crate) fn to_i64(value: u64, field: &str) -> Result<i64> {
+    i64::try_from(value).map_err(|err| Error::Validation(format!("{field} out of i64 range: {err}")))
+}
+
+pub(crate) fn to_u64(value: i64, field: &str) -> Result<u64> {
+    u64::try_from(value).map_err(|err| Error::Database(format!("negative or invalid {field}: {err}")))
+}
+
+pub(crate) fn to_u32(value: i64, field: &str) -> Result<u32> {
+    u32::try_from(value).map_err(|err| Error::Database(format!("negative or out-of-range {field}: {err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_contracts::ids::{BoardId, Cursor, Seq};
+    use egregore_divining_domain::{
+        AttachmentPayload, AuthorRole, EngagementKind, NewAttachment, NewEngagementEvent, NewReply, NewThread,
+        NewVerdict, ProposalDecision, ProposalStatus, RankWeights, ReactionKind, ReactionTarget, RequestedFile,
+        ThreadEventBody, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
+    };
+    use rusqlite::Connection;
+
+    use super::{DiviningStore, migrate_from_connection};
+
+    fn sample_thread(store: &DiviningStore, board: &str, title: &str) -> egregore_divining_domain::ThreadDetail {
+        store
+            .post_thread(&NewThread {
+                id: None,
+                board_id: BoardId::parse(board).expect("board"),
+                author_id: "servitor-1".to_owned(),
+                author_role: AuthorRole::Servitor,
+                title: title.to_owned(),
+                body: "Context body".to_owned(),
+                urgency: Urgency::Blocking,
+                parent_ref: Some("acme/app#42".to_owned()),
+                attachments: vec![NewAttachment {
+                    id: None,
+                    payload: AttachmentPayload::FileRequest {
+                        files: vec![RequestedFile { path: "Cargo.toml".to_owned(), reason: "add dep".to_owned() }],
+                    },
+                }],
+                created_at: 1_000,
+            })
+            .expect("post thread")
+    }
+
+    #[test]
+    fn reactions_table_enforces_mutually_exclusive_foreign_keys() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "acme", "Need dep");
+        let (reply, _seq) = store
+            .add_reply(&NewReply {
+                id: None,
+                thread_id: thread.summary.id.clone(),
+                parent_message_id: None,
+                author_id: "maintainer".to_owned(),
+                author_role: AuthorRole::Maintainer,
+                body: "Looks fine".to_owned(),
+                created_at: 1_010,
+            })
+            .expect("reply");
+
+        // Execute
+        let valid_thread = store.add_reaction(
+            &ReactionTarget::Thread(thread.summary.id.clone()),
+            "maintainer",
+            ReactionKind::Pin,
+            1_020,
+        );
+        let valid_message =
+            store.add_reaction(&ReactionTarget::Message(reply.id.clone()), "maintainer", ReactionKind::Upvote, 1_021);
+        let both_set = store.conn.execute(
+            "INSERT INTO reactions (target_kind, thread_id, message_id, actor_id, kind, created_at)
+             VALUES ('thread', ?1, ?2, 'maintainer', 'upvote', 1022)",
+            rusqlite::params![thread.summary.id.as_str(), reply.id.as_str()],
+        );
+        let missing_fk = store.conn.execute(
+            "INSERT INTO reactions (target_kind, thread_id, message_id, actor_id, kind, created_at)
+             VALUES ('thread', 'nonexistent', NULL, 'maintainer', 'upvote', 1023)",
+            [],
+        );
+
+        // Assert
+        assert!(valid_thread.is_ok());
+        assert!(valid_message.is_ok());
+        assert!(both_set.is_err());
+        assert!(missing_fk.is_err());
+    }
+
+    #[test]
+    fn verdict_resolves_thread_and_records_ordered_subscription_events() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "acme", "Approve Cargo.toml");
+        let att_id = thread.attachments[0].id.clone();
+
+        // Execute
+        let (_reply, reply_seq) = store
+            .add_reply(&NewReply {
+                id: None,
+                thread_id: thread.summary.id.clone(),
+                parent_message_id: None,
+                author_id: "maintainer".to_owned(),
+                author_role: AuthorRole::Maintainer,
+                body: "Checking now".to_owned(),
+                created_at: 1_005,
+            })
+            .expect("reply");
+        let verdict = store
+            .submit_verdict(&NewVerdict {
+                attachment_id: att_id,
+                actor_id: "maintainer".to_owned(),
+                actor_role: AuthorRole::Maintainer,
+                verdict: VerdictKind::Approve,
+                choice: None,
+                note: "go ahead".to_owned(),
+                message_id: None,
+                resolved_at: 1_010,
+            })
+            .expect("verdict");
+        let events = store.events_since(Cursor::START, 10).expect("events");
+        let after_reply = store.verdicts_since(Cursor::after(reply_seq), 10).expect("verdicts");
+        store.ack_subscription("factory", verdict.seq, 1_015).expect("ack");
+        let updated = store.get_thread(&thread.summary.id).expect("get").expect("present");
+
+        // Assert
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0].body, ThreadEventBody::ReplyPosted(_)));
+        assert!(matches!(events[1].body, ThreadEventBody::AttachmentResolved(_)));
+        assert_eq!(after_reply, vec![verdict.clone()]);
+        assert_eq!(store.subscription_checkpoint("factory").expect("cp"), Cursor::after(verdict.seq));
+        assert_eq!(updated.summary.status, ThreadStatus::Resolved);
+        assert_eq!(updated.summary.unresolved_attachments, 0);
+        assert!(store.list_threads(None, ThreadFilter::OpenOnly).expect("open").is_empty());
+    }
+
+    #[test]
+    fn weight_proposals_swap_single_active_row_atomically_on_approval() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let initial = store.active_weights().expect("initial weights");
+        let proposed_weights = RankWeights { urgency_urgent: 99.0, ..RankWeights::default() };
+
+        // Execute
+        let proposal = store
+            .propose_weights("oneironautics", &proposed_weights, "boost urgent", Seq::new(5), 2_000)
+            .expect("propose");
+        let before_approval = store.active_weights().expect("before approval");
+        let resolved = store.resolve_weight_proposal(&proposal.id, ProposalDecision::Approve, 2_010).expect("approve");
+        let after_approval = store.active_weights().expect("after approval");
+        let active_rows: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))
+            .expect("count");
+
+        // Assert
+        assert_eq!(initial.weights.urgency_urgent, 75.0);
+        assert_eq!(before_approval.weights.urgency_urgent, 75.0);
+        assert_eq!(resolved.status, ProposalStatus::Approved);
+        assert_eq!(after_approval.weights.urgency_urgent, 99.0);
+        assert_eq!(after_approval.source_proposal_id.as_deref(), Some(proposal.id.as_str()));
+        assert_eq!(active_rows, 1);
+    }
+
+    #[test]
+    fn attention_log_prunes_only_old_high_frequency_rows_behind_all_checkpoints() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let batch = vec![
+            NewEngagementEvent {
+                kind: EngagementKind::FeedImpression,
+                thread_id: None,
+                board_id: None,
+                dwell_ms: 0,
+                metadata_json: "{}".to_owned(),
+                created_at: 100,
+            },
+            NewEngagementEvent {
+                kind: EngagementKind::ThreadOpened,
+                thread_id: None,
+                board_id: None,
+                dwell_ms: 0,
+                metadata_json: "{}".to_owned(),
+                created_at: 101,
+            },
+            NewEngagementEvent {
+                kind: EngagementKind::ScrollSkip,
+                thread_id: None,
+                board_id: None,
+                dwell_ms: 0,
+                metadata_json: "{}".to_owned(),
+                created_at: 500,
+            },
+        ];
+        let last_seq = store.record_engagement(&batch).expect("record");
+
+        // Execute
+        let pruned_without_checkpoint = store.prune_high_frequency_attention(400).expect("prune none");
+        store.ack_attention_checkpoint("oneironautics", Seq::new(2), 600).expect("ack");
+        let pruned_with_checkpoint = store.prune_high_frequency_attention(400).expect("prune one");
+        let remaining = store.read_attention_since(Cursor::START, 10).expect("remaining");
+
+        // Assert
+        assert_eq!(last_seq, Seq::new(3));
+        assert_eq!(pruned_without_checkpoint, 0);
+        assert_eq!(pruned_with_checkpoint, 1);
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].kind, EngagementKind::ThreadOpened);
+        assert_eq!(remaining[1].kind, EngagementKind::ScrollSkip);
+    }
+
+    #[test]
+    fn migrates_legacy_tables_idempotently() {
+        // Setup
+        let legacy = Connection::open_in_memory().expect("legacy db");
+        legacy
+            .execute_batch(
+                "CREATE TABLE decisions (
+                    id INTEGER PRIMARY KEY,
+                    repo TEXT NOT NULL,
+                    tracker_kind TEXT NOT NULL,
+                    issue TEXT NOT NULL,
+                    terminal TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    why TEXT NOT NULL,
+                    options_json TEXT NOT NULL,
+                    recommendation TEXT NOT NULL,
+                    context TEXT NOT NULL,
+                    files_json TEXT NOT NULL,
+                    asked_at INTEGER NOT NULL,
+                    answer TEXT,
+                    answered_at INTEGER,
+                    delivery TEXT
+                );
+                CREATE TABLE decision_notifications (
+                    decision_id INTEGER NOT NULL,
+                    channel TEXT NOT NULL,
+                    external_channel_id TEXT NOT NULL,
+                    external_message_id TEXT NOT NULL
+                );
+                CREATE TABLE notification_cursors (
+                    channel TEXT NOT NULL,
+                    external_channel_id TEXT NOT NULL,
+                    cursor TEXT NOT NULL
+                );
+                CREATE TABLE spec_reviews (
+                    repo TEXT NOT NULL,
+                    issue TEXT NOT NULL,
+                    episode INTEGER NOT NULL,
+                    outcome TEXT NOT NULL,
+                    reviewed_at INTEGER NOT NULL
+                );
+                INSERT INTO decisions VALUES (
+                    7, 'acme/app', 'github', '42', 't1', 'Which mode?', 'Needed now',
+                    '[\"A\",\"B\"]', 'A', 'bg', '[]', 1000, 'A', 1050, 'delivered'
+                );
+                INSERT INTO decisions VALUES (
+                    8, 'acme/app', 'github', '43', 't2', 'Approve file?', '',
+                    '[\"Approve\",\"Refuse\"]', '', '', '[{\"path\":\"x.rs\",\"reason\":\"fix\"}]',
+                    1060, NULL, NULL, NULL
+                );
+                INSERT INTO decision_notifications VALUES (7, 'discord', 'chan-1', 'msg-7');
+                INSERT INTO notification_cursors VALUES ('discord', 'chan-1', 'msg-7');
+                INSERT INTO spec_reviews VALUES ('acme/app', '42', 1, 'approved', 1100);",
+            )
+            .expect("seed legacy");
+        let target = DiviningStore::open_in_memory().expect("target");
+
+        // Execute
+        let first = migrate_from_connection(&legacy, &target).expect("first migrate");
+        let second = migrate_from_connection(&legacy, &target).expect("second migrate");
+        let links = target.list_external_links("discord").expect("links");
+        let cursor = target.bridge_cursor("discord", "chan-1").expect("cursor");
+        let threads = target.list_threads(None, ThreadFilter::All).expect("threads");
+
+        // Assert
+        assert_eq!(first.decisions_migrated, 2);
+        assert_eq!(first.decisions_skipped, 0);
+        assert_eq!(first.notifications_migrated, 1);
+        assert_eq!(first.cursors_migrated, 1);
+        assert_eq!(first.spec_reviews_migrated, 1);
+
+        assert_eq!(second.decisions_migrated, 0);
+        assert_eq!(second.decisions_skipped, 2);
+        assert_eq!(second.spec_reviews_migrated, 0);
+        assert_eq!(second.spec_reviews_skipped, 1);
+
+        assert_eq!(links.len(), 1);
+        assert_eq!(cursor.as_deref(), Some("msg-7"));
+        assert_eq!(threads.len(), 3);
+    }
+}

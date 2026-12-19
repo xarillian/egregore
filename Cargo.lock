@@ -471,16 +471,23 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "egregore-classify",
+ "egregore-contracts",
+ "egregore-divining-domain",
+ "egregore-divining-rank",
+ "egregore-divining-server",
+ "egregore-divining-store",
  "egregore-domain",
  "egregore-engine",
  "egregore-forge",
  "egregore-harnesses",
  "egregore-interface",
+ "egregore-ipc",
  "egregore-ledger",
  "egregore-runtime",
  "egregore-test-support",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -516,6 +523,60 @@ version = "0.1.0"
 dependencies = [
  "capnp",
  "capnpc",
+]
+
+[[package]]
+name = "egregore-divining-bridge"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-divining-domain",
+ "egregore-test-support",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "egregore-divining-domain"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-divining-rank"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-divining-domain",
+]
+
+[[package]]
+name = "egregore-divining-server"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnp-rpc",
+ "egregore-contracts",
+ "egregore-divining-domain",
+ "egregore-divining-rank",
+ "egregore-divining-store",
+ "egregore-ipc",
+ "tokio",
+]
+
+[[package]]
+name = "egregore-divining-store"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-divining-domain",
+ "egregore-divining-rank",
+ "rusqlite",
+ "serde_json",
 ]
 
 [[package]]
@@ -571,16 +632,23 @@ name = "egregore-integration"
 version = "0.1.0"
 dependencies = [
  "egregore-classify",
+ "egregore-contracts",
+ "egregore-divining-domain",
+ "egregore-divining-rank",
+ "egregore-divining-server",
+ "egregore-divining-store",
  "egregore-domain",
  "egregore-engine",
  "egregore-forge",
  "egregore-harnesses",
+ "egregore-ipc",
  "egregore-ledger",
  "egregore-runtime",
  "egregore-test-support",
  "jiff",
  "serde_json",
  "serde_yaml_ng",
+ "tokio",
 ]
 
 [[package]]

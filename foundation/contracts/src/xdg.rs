@@ -126,10 +126,10 @@ mod tests {
         let lookup = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| "/run/user/1000".to_owned());
 
         // Execute
-        let path = runtime_socket_path_with(lookup, "channelling-1").expect("valid socket path");
+        let path = runtime_socket_path_with(lookup, "divining-1").expect("valid socket path");
 
         // Assert
-        assert_eq!(path, PathBuf::from("/run/user/1000/egregore/channelling-1.sock"));
+        assert_eq!(path, PathBuf::from("/run/user/1000/egregore/divining-1.sock"));
         assert!(runtime_socket_path_with(lookup, "").is_err());
         assert!(runtime_socket_path_with(lookup, "../escape").is_err());
         assert!(runtime_socket_path_with(lookup, "a/b").is_err());

@@ -63,6 +63,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::config::ConfigAction,
     },
+    /// Manage `divining` boards, threads, replies, verdicts, and legacy migration.
+    Board {
+        #[command(subcommand)]
+        action: commands::board::BoardAction,
+    },
     /// Manage maintainer decisions (ask, list, show, answer, record, history).
     Decision {
         #[command(subcommand)]
@@ -137,6 +142,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Commands::Status(args) => commands::status::handle_status(&args),
         Commands::Graph(args) => commands::graph::handle_graph(&args),
         Commands::Config { action } => commands::config::handle_config(action),
+        Commands::Board { action } => commands::board::handle_board(action),
         Commands::Decision { action } => commands::decision::handle_decision(action),
         Commands::Issue { action } => commands::issue::handle_issue(action),
         Commands::Pr { action } => commands::pr::handle_pr(action),
@@ -211,5 +217,25 @@ mod tests {
             .is_ok()
         );
         assert!(Cli::try_parse_from(["egregore", "snag", "--kind", "repair", "--repo-path", ".", "bug"]).is_ok());
+    }
+
+    #[test]
+    fn board_subcommands_parse() {
+        // Setup
+        let cases: &[&[&str]] = &[
+            &["egregore", "board", "post", "--board", "acme", "--question", "Which?", "--option", "A", "--option", "B"],
+            &["egregore", "board", "list", "--ranked", "--all"],
+            &["egregore", "board", "show", "thr-1", "--format", "json"],
+            &["egregore", "board", "reply", "thr-1", "sounds good"],
+            &["egregore", "board", "verdict", "thr-1-att-1", "--verdict", "approve", "--note", "ship"],
+            &["egregore", "board", "record", "--question", "Which?", "--answer", "A"],
+            &["egregore", "board", "search", "ship"],
+            &["egregore", "board", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
+        ];
+
+        // Execute / Assert
+        for args in cases {
+            assert!(Cli::try_parse_from(*args).is_ok(), "failed to parse {args:?}");
+        }
     }
 }
