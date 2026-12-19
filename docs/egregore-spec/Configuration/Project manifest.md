@@ -79,10 +79,9 @@ shared_target_dir = true
 # teardown_cmd = ["docker", "compose", "down", "--volumes"]
 
 [spec]
-# Optional. When true, a spec agent writes a spec for each issue before an implementing agent starts.
+# Optional. When true, a spec agent stores a spec in egregore.db before an implementing agent starts.
 enabled = false
-# Optional. Relative directory inside the issue's worktree that holds the spec file. Git ignores it.
-# Files are named <YYYY-MM-DD>-<issue key>-<title slug>.md and left uncommitted.
+# Optional. Retained for backwards compatibility with older configs; specs now live in egregore.db.
 dir = ".agents/specs"
 # Optional. Minutes the spec hand-over waits for the aeon's review before it proceeds without one.
 review_minutes = 15

@@ -38,7 +38,7 @@ The command applies these rewrites:
 | Either file | `[agents.demiurge]` | Renamed to `[agents.aeon]` in place, keeping nested subtables and comments. Refused if `[agents.aeon]` already exists. |
 | Manifest | `[tracker] project` | Moved to `[pickup] project`. On GitLab, `[pickup]` has no project filter, so the command refuses the file and you set `[pickup] labels` or `raw` yourself. |
 | Manifest | `[tracker] assignee` | Moved to `[pickup] assignee` as a one-item list |
-| Manifest | `[spec] destination` | Deleted. Specs live only in a gitignored file in the issue's worktree. |
+| Manifest | `[spec] destination` | Deleted. Specs live in `egregore.db` (`specs` table) owned by `divining`. |
 | Either file | No `#:schema` first line | A first line `#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/<file>.schema.json`, where `<file>` is `machine` or `manifest`. Taplo and Tombi read the line and validate the file against the schema. |
 | Manifest | A `~/` or `/` path under `[agents.<role>]` | Moved to the same key of `[agents.<role>]` in the machine config, once, where it applies to the role in every project. A manifest table that the move leaves empty is deleted. Without a machine config, the command refuses the files. |
 

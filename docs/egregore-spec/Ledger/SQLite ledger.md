@@ -1,36 +1,48 @@
 ---
-summary: Every table in the operational ledger and the tuning metrics computed from it.
+summary: The two-database layout (egregore.db and memory.db), the 14 durable factory ledger tables, the 7 retired RAM tables, and tuning metrics.
 tags: [egregore/ledger]
 ---
 # SQLite ledger
 
-Egregore stores operational history in `~/.local/share/egregore/egregore.db` using SQLite WAL mode. Its tables include:
+Egregore uses a two-database layout:
 
-- `runs`: dispatched sessions, harness, model, effort, repo, issue number, start and end timestamps, terminal outcome.
-- `triage_verdicts`: issue and review triage results, the names of held classifiers, `merges_on`/`starts_on` probabilities, and fixed-rule hold reasons. Lints hold nothing, so they never appear among the held classifiers.
-- `overrides`: head SHAs where `Review triage` posted `action_required` and the maintainer then approved the same SHA without pushing new commits.
-- `ci_failures`: failing PR head SHAs, workflow names, timestamps, and repair attempt counts.
-- `harness_state`: active slots, recent rate-limit hits, and cooldown expiration timestamps.
-- `snags`: fingerprinted repair and improvement events and linked issue numbers. A snag's fingerprint is a hash of the event, unrelated to work fingerprints.
-- `fingerprints`: the [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue, with when it was minted. The first row recorded wins, and the daemon reads only the rows of the project's current tracker.
-- `agent_activity`: each live agent's last state, status message, and foreground command, and when it last changed. See [[Stall watch]].
-- `daemon_actions`: effect keys the daemon applied, such as issue claims, spec handovers, and each comment handed over or skipped, so no effect runs twice across restarts.
-- `branch_updates`: branch updates the daemon asked the forge for, one row per repository, pull request, and head it updated from, with the tip it brought in, so the agent hears once the new head shows and the queue knows which update is still landing.
-- `held_messages`: messages for idle agents that waited for a harness slot in the latest pass, per repository, each with its terminal, what it is about, why it waits, and when it was first held.
-- `stacked_pull_requests`: open factory pull requests stacked on another pull request's branch, one row per repository, pull request, and base it was recorded on.
-- `spec_submissions`: specs submitted with `egregore spec submit`, one row per repository, issue, and claim episode, with the default-branch commit the spec was written against.
-- `resolutions`: issues closed with `egregore issue resolve`, one row per repository, issue, and claim episode, with the worktree branch the agent ran on. The daemon reads the stored issue with the project's configured tracker.
-- `decisions`: agent questions asked with `egregore decision ask`, with the project, tracker kind, issue, asking terminal, question, why now, options, recommendation, context, requested files and their reasons, the forge, repository, and issue links and the issue title taken at ask time, timestamps, answer, and delivery status. Rows written before a column existed read back with it empty.
-- `model_cooldowns`: per-`(harness, model)` cooldown deadlines and error reasons for aeon model fallback.
-- `spec_reviews`: aeon spec review verdicts (`approved` or `revised`) per repository, issue, and claim episode.
-- `decision_notifications`: external channel and message IDs for decision notifications sent by `[notify]` adapters.
-- `notification_cursors`: latest external message ID processed per notification channel during read-only reply polling.
-- `digests`: timestamp and cursor of sent morning digests.
+- `$XDG_DATA_HOME/egregore/egregore.db` (WAL mode, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys = ON`): holds both the `divining` message board tables (including `specs`; see [[divining]]) and the 14 durable `factory/ledger` tables below. A shared `schema_migrations(component, version, applied_at)` table tracks schema versions per component (`ledger` and `divining`).
+- `~/.agents/insights/memory.db`: standalone database owned by [[oneironautics]]. See [[Memory data model]].
 
-`egregore tally` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak harness and model choices are visible in data.
+The `swarm` pillar owns zero SQLite tables; its runtime state lives in daemon RAM (`InMemorySwarmState`).
+
+## Durable factory tables (`ledger` component)
+
+| Table | Holds |
+|---|---|
+| `runs` | Dispatched sessions, harness, model, effort, repo, issue number, start and end timestamps, and terminal outcome. |
+| `triage_verdicts` | Issue and review triage results, held classifier names, `merges_on` and `starts_on` probabilities, and fixed-rule hold reasons. Lints hold nothing. |
+| `overrides` | Head SHAs where `Review triage` posted `action_required` and the maintainer approved the same SHA without new commits. |
+| `ci_failures` | Failing PR head SHAs, workflow names, timestamps, and repair attempt counts. |
+| `verdict_handovers` | Last `Review triage` status handed over to an agent per repository, pull request, and head SHA. |
+| `snags` | Fingerprinted repair and improvement events and linked issue numbers. A snag fingerprint is a hash of the event, unrelated to work fingerprints. |
+| `digests` | Timestamp and cursor of sent morning digests. |
+| `daemon_actions` | Effect keys the daemon applied, such as issue claims, spec handovers, failed triage runs, and comment hand-overs, so no effect runs twice across restarts. |
+| `fingerprints` | The [[Fingerprints|fingerprint]] of each issue the daemon launched work for, one row per repository, tracker kind, and issue. |
+| `resolutions` | Issues closed with `egregore issue resolve`, one row per repository, issue, and claim episode, with the worktree branch. |
+| `branch_updates` | Branch updates requested from the forge, keyed by repository, pull request, and old head SHA, with the default tip brought in. |
+| `stacked_pull_requests` | Open factory pull requests stacked on another pull request's branch. |
+| `issue_stages` | Stored issue stages for trackers such as Forgejo that keep stage state locally. |
+| `daemon_state` | Single-row polling state (`polling` or `paused`) and update timestamp. |
+
+## Retired tables
+
+- **Moved to `divining`:** legacy `decisions`, `decision_notifications`, `notification_cursors`, `spec_reviews`, and `spec_submissions` are replaced by `divining` tables in `egregore.db`. `egregore board migrate` copies historical rows from older databases.
+- **Moved to daemon RAM (dropped in `ledger` schema v2):** `agent_activity`, `observed_prs`, `observed_watch`, `mirror_cursors`, `held_messages`, `harness_state`, and `model_cooldowns` are dropped when opening `egregore.db`. Live values live in `InMemorySwarmState` (`swarm/core`) and `InMemoryMirrorStore` (`factory/workflows`).
+
+## Metrics
+
+`egregore tally` computes per-classifier override rates (`overridden_holds / total_holds`) and first-pass merge rates by `(repo, harness, model, issue_type)` so noisy classifiers and weak harness or model choices are visible in data.
 
 ## See also
 
+- [[divining]]
+- [[Memory data model]]
 - [[Morning digest]]
 - [[Self-repair loops]]
 - [[sync, diagnose, brief, tally]]

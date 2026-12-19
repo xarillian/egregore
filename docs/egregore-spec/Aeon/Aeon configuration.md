@@ -12,7 +12,7 @@ The aeon takes its harness and model from `role = "aeon"` entries in `[[role_slo
 
 Without `aeon` entries, the chain is `antigravity` on `gemini-pro-orchestrator-neon`, then `claude` on `fable`, then `claude` on `opus`.
 
-Only a real rate-limit or usage-allowance refusal cools a model down in `model_cooldowns` and falls back to the next candidate. A start timeout fails without cooling the model down.
+Only a real rate-limit or usage-allowance refusal cools a model down in `swarm`'s in-memory state (`InMemorySwarmState`) and falls back to the next candidate. A start timeout fails without cooling the model down.
 
 ```toml
 [aeon]                # turns the aeon on

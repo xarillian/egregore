@@ -7,15 +7,15 @@ tags: [egregore/oneironautics]
 Two hook entry points serve every harness:
 
 ```sh
-oneironautics context --harness <claude|pi|antigravity>   # session start
-oneironautics ingest  --harness <claude|pi|antigravity>   # as the transcript grows, and at the end
+oneironautics context <claude|pi|antigravity>   # session start
+oneironautics ingest  <claude|pi|antigravity>   # as the transcript grows, and at the end
 ```
 
 Each reads one JSON payload from stdin, takes the session id, transcript path, and working directory from it, and answers in the format its harness expects. The field names differ by harness. See [[Harness transcripts]].
 
 ## Session start
 
-`context` registers the session row, removes expired pins, and replies with the briefing described in [[Facts and pins]]. A session row records the project it started in, and a later ingest never changes it.
+`context` registers the session row, removes expired pins, and replies with the briefing described in [[Notes and pins]]. A session row records the project it started in, and a later ingest never changes it.
 
 ## Ingest
 
@@ -34,7 +34,7 @@ Ingestion is idempotent: running it twice over the same file adds nothing.
 
 ## Concurrency
 
-Hooks from several sessions run at once. The database uses WAL with a 5-second busy timeout. Masking runs before the transaction opens, so the transaction re-reads the watermark and skips the write when another ingest has already passed it.
+Hooks from several sessions run at once. The database uses WAL with a 5-second busy timeout. `open_log` upgrades older schemas inside one `IMMEDIATE` transaction so concurrent first opens never race. Masking runs before the ingest transaction opens, so the transaction re-reads the watermark and skips the write when another ingest has already passed it.
 
 ## Failure behaviour
 

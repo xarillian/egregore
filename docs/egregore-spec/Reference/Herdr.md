@@ -29,7 +29,6 @@ A terminal has an address such as `t7`, or a name. A terminal also carries **lab
 | Name an agent's tab | `herdr-app do tab.rename` |
 | Focus or peek at the aeon | `herdr-app do agent.focus`, `herdr-app do terminal.peek` |
 | Show the aeon beside the [[Daemon interface]] | `herdr-app do pane.focus`, then `terminal.keep` with `place: "right"` or `"down"` |
-| Open a project's [[graph|dependency graph]] in a tab | `herdr-app do tab.new` with the `egregore-graph` mod |
 
 `herdr-app` talks only to an open window and never opens one, so a launch never depends on the app. When the app is closed, the daemon names tabs on a later pass.
 

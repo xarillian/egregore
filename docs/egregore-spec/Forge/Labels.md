@@ -15,11 +15,12 @@ Every name below is a default. A project renames `duplicate` and the four priori
 | `duplicate` | Issue | An implementing agent found the issue already solved on the default branch and closed it without new work. See [[Already-solved issues]] |
 | `p0`, `p1`, `p2`, `p3` | Issue | Priority from urgent (`p0`) to low (`p3`). Unlabelled issues sort last |
 
-GitLab repositories also sync `egregore:triage`, `egregore:implementation`, and `egregore:in-progress`, the stage labels GitLab stores. Forgejo syncs only `duplicate` and the priorities, because its stages live in the ledger. No tracker syncs `egregore:awaiting-decision`, because the ledger holds pending decisions.
+GitLab repositories also sync `egregore:triage`, `egregore:implementation`, and `egregore:in-progress`, the stage labels GitLab stores. Forgejo syncs only `duplicate` and the priorities, because its stages live in the ledger. No tracker syncs `egregore:awaiting-decision`, because pending polls and file requests live on the `divining` board in `egregore.db`.
 ## See also
 
 - [[Forge and tracker contract]]
 - [[triage issue]]
 - [[triage review]]
 - [[Already-solved issues]]
-- [[ask, decisions, and answer]]
+- [[board]]
+- [[divining]]

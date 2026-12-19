@@ -4,7 +4,7 @@ tags: [egregore/workflows]
 ---
 # Stall watch
 
-The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. The daemon keeps one activity mark per agent in the `agent_activity` table and moves it forward whenever the state, the status message, or the foreground command changes. An agent's quiet time runs from the later of its mark and its status time, so a daemon restart does not reset it.
+The stall watch judges each agent whose issue the daemon claimed, whether the issue is In progress or In review, by its stage and by what its session shows. Terminal activity tracking lives in `egregore-swarm-core`, while stage, pull-request, and CI progress predicates live in `egregore-factory-workflows`. `hc get` gives the terminal's state, its status message and the time that message was set, and its foreground command. The daemon keeps one activity mark per agent in `swarm` daemon RAM (`InMemorySwarmState`) and moves it forward whenever the state, the status message, or the foreground command changes. An agent's quiet time runs from the later of its mark and its status time.
 
 An agent is stalled when it shows one of these for its harness's `stall_minutes`:
 

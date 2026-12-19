@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Harness transcripts
 
-Each harness writes transcripts differently. A **harness adapter** per program turns its records into the same `events` rows. Adding a harness means adding one adapter and one `--harness` value.
+Each harness writes transcripts differently. The shared parsers live in `harness/adapters` (with shared types in `harness/core`), so both `oneironautics` and the `egregore` factory use one implementation per harness. Adding a harness means adding one adapter and one harness variant.
 
 ## Event kinds
 
