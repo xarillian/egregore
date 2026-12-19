@@ -1,22 +1,19 @@
-//! Minimal UTC ISO-8601 timestamp helpers without external date crates.
+//! UTC ISO-8601 timestamp helpers backed by `jiff`.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use jiff::Timestamp;
 
 use crate::error::{Error, Result};
 
 const SECS_PER_DAY: i64 = 86_400;
+const MAX_OFFSET_SECS: f64 = 3_153_600_000_000.0;
 
 /// Returns the current Unix timestamp in seconds.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if system time is before the Unix epoch or exceeds `i64::MAX`.
+/// Returns [`Error::Validation`] if the system clock is out of range.
 pub fn now_epoch_secs() -> Result<i64> {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| Error::Validation(format!("system clock before epoch: {err}")))?
-        .as_secs();
-    i64::try_from(secs).map_err(|err| Error::Validation(format!("timestamp overflow: {err}")))
+    Ok(Timestamp::now().as_second())
 }
 
 /// Formats the current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
@@ -38,7 +35,7 @@ pub fn iso_offset_days(epoch_secs: i64, days: f64) -> Result<String> {
         return Err(Error::Validation("--expires must be a positive number of days".to_owned()));
     }
     let delta_secs_f = (days * 86_400.0).round();
-    if !delta_secs_f.is_finite() || delta_secs_f > 3_153_600_000_000.0 {
+    if !delta_secs_f.is_finite() || delta_secs_f > MAX_OFFSET_SECS {
         return Err(Error::Validation("--expires duration is out of range".to_owned()));
     }
     #[expect(clippy::as_conversions, reason = "delta_secs_f is finite, positive, rounded, and bounded within i64")]
@@ -62,16 +59,11 @@ pub fn iso_days_ago(epoch_secs: i64, days: i64) -> Result<String> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Validation`] if calendar arithmetic overflows.
+/// Returns [`Error::Validation`] if the timestamp falls outside `jiff::Timestamp`'s supported range.
 pub fn format_epoch_secs(epoch_secs: i64) -> Result<String> {
-    let days = epoch_secs.div_euclid(SECS_PER_DAY);
-    let secs_of_day = epoch_secs.rem_euclid(SECS_PER_DAY);
-    let hour = secs_of_day / 3600;
-    let minute = (secs_of_day % 3600) / 60;
-    let second = secs_of_day % 60;
-
-    let (year, month, day) = civil_from_days(days)?;
-    Ok(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"))
+    let ts = Timestamp::from_second(epoch_secs)
+        .map_err(|err| Error::Validation(format!("timestamp out of range: {err}")))?;
+    Ok(ts.to_string())
 }
 
 /// Formats an ISO-8601 timestamp slice down to `YYYY-MM-DD`.
@@ -80,17 +72,79 @@ pub fn format_date(ts: Option<&str>) -> &str {
     ts.and_then(|s| s.get(..10)).unwrap_or("unknown")
 }
 
-/// Howard Hinnant's civil-from-days conversion mapping `days` since `1970-01-01` to `(year, month, day)`.
-fn civil_from_days(days_since_epoch: i64) -> Result<(i64, i64, i64)> {
-    let z = days_since_epoch.checked_add(719_468).ok_or_else(|| Error::Validation("date overflow".to_owned()))?;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    Ok((year, m, d))
+#[cfg(test)]
+mod tests {
+    use super::{format_date, format_epoch_secs, iso_days_ago, iso_offset_days, now_epoch_secs, now_iso};
+
+    #[test]
+    fn formats_known_utc_epochs_including_leap_day() {
+        // Setup
+        let epoch = 0;
+        let leap_day = 1_709_164_800; // 2024-02-29T00:00:00Z
+        let with_hms = 1_709_215_265; // 2024-02-29T14:01:05Z
+
+        // Execute
+        let formatted = [
+            format_epoch_secs(epoch).expect("epoch"),
+            format_epoch_secs(leap_day).expect("leap day"),
+            format_epoch_secs(with_hms).expect("hms"),
+        ];
+
+        // Assert
+        assert_eq!(formatted, ["1970-01-01T00:00:00Z", "2024-02-29T00:00:00Z", "2024-02-29T14:01:05Z"]);
+    }
+
+    #[test]
+    fn iso_offset_days_shifts_forward_and_rejects_invalid_inputs() {
+        // Setup
+        let base = 1_709_164_800; // 2024-02-29T00:00:00Z
+
+        // Execute
+        let plus_half_day = iso_offset_days(base, 0.5).expect("half day");
+        let zero = iso_offset_days(base, 0.0);
+        let negative = iso_offset_days(base, -1.0);
+        let nan = iso_offset_days(base, f64::NAN);
+        let inf = iso_offset_days(base, f64::INFINITY);
+        let huge = iso_offset_days(base, 1.0e12);
+        let overflow = iso_offset_days(i64::MAX, 1.0);
+
+        // Assert
+        assert_eq!(plus_half_day, "2024-02-29T12:00:00Z");
+        assert!(zero.is_err());
+        assert!(negative.is_err());
+        assert!(nan.is_err());
+        assert!(inf.is_err());
+        assert!(huge.is_err());
+        assert!(overflow.is_err());
+    }
+
+    #[test]
+    fn iso_days_ago_shifts_backward_and_format_date_slices_prefix() {
+        // Setup
+        let base = 1_709_251_200; // 2024-03-01T00:00:00Z
+
+        // Execute
+        let two_days_ago = iso_days_ago(base, 2).expect("two days ago");
+        let prefix = format_date(Some("2024-03-01T12:34:56Z"));
+        let short = format_date(Some("2024"));
+        let missing = format_date(None);
+
+        // Assert
+        assert_eq!(two_days_ago, "2024-02-28T00:00:00Z");
+        assert_eq!(prefix, "2024-03-01");
+        assert_eq!(short, "unknown");
+        assert_eq!(missing, "unknown");
+    }
+
+    #[test]
+    fn now_helpers_return_valid_current_utc_timestamp() {
+        // Setup / Execute
+        let secs = now_epoch_secs().expect("now secs");
+        let iso = now_iso().expect("now iso");
+
+        // Assert
+        assert!(secs > 1_700_000_000);
+        assert_eq!(iso.len(), 20);
+        assert!(iso.ends_with('Z'));
+    }
 }
