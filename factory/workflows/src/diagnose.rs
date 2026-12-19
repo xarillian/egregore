@@ -167,10 +167,10 @@ fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
     }
 }
 
-/// Reports whether the spec stage is on and which worktree directory holds specs.
+/// Reports whether the spec stage is on. Specs live in the `divining` board's `specs` table in `egregore.db`.
 fn check_spec(spec: &SpecConfig) -> DoctorFinding {
     let stage = if spec.enabled { "enabled" } else { "disabled" };
-    DoctorFinding::pass("spec", format!("{stage}; worktree dir {}", spec.dir.display()))
+    DoctorFinding::pass("spec", format!("{stage}; specs stored in egregore.db"))
 }
 
 /// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
