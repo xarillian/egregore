@@ -21,6 +21,7 @@ egregore-divining-store = { path = "divining/store" }
 egregore-domain = { path = "crates/domain" }
 egregore-engine = { path = "crates/engine" }
 egregore-forge = { path = "crates/forge" }
+egregore-fulltext = { path = "foundation/fulltext" }
 egregore-harnesses = { path = "crates/harnesses" }
 egregore-interface = { path = "crates/interface" }
 egregore-ipc = { path = "foundation/ipc" }

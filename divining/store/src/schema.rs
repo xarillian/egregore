@@ -178,6 +178,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .map_err(|err| Error::Database(err.to_string()))?;
+    crate::search::init_search_index(conn)?;
     let active_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))
         .map_err(|err| Error::Database(err.to_string()))?;

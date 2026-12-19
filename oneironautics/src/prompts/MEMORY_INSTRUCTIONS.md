@@ -8,7 +8,8 @@ Use `~/.agents/bin/memory` to query past context and save notes. Newer notes tak
 - `query "<sql>"`: Run a single SQL statement. Writes are restricted to `notes`, `note_sources`, and `notes.superseded_by`.
   - Tables: `sessions(id, harness, project, cwd, title, role, parent_session_id, started_at, ended_at)`, `events(id, session_id, seq, at, kind, tool, call_id, content)`, `requests(id, session_id, request_key, at, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens)`, `notes(id, project, note, written_at, superseded_by)`, `note_sources(note_id, event_id)`, `pins(note_id, pinned_at, expires_at)`.
   - FTS5 indexes: `events_fts(content)` (rowid = `events.id`), `notes_fts(note)` (rowid = `notes.id`).
-  - Example: `memory query "SELECT e.id, e.at, substr(e.content, 1, 140) FROM events_fts JOIN events e ON e.id = events_fts.rowid WHERE events_fts MATCH 'query_term' ORDER BY e.id DESC LIMIT 10"`
+  - `websearch('<words>')` turns web-search syntax (`"phrase"`, `or`, `-word`, `word*`) into a `MATCH` expression, so punctuation such as `issue-352` never breaks the query.
+  - Example: `memory query "SELECT e.id, e.at, substr(e.content, 1, 140) FROM events_fts JOIN events e ON e.id = events_fts.rowid WHERE events_fts MATCH websearch('query terms') ORDER BY e.id DESC LIMIT 10"`
   - Example: `memory query "SELECT id, substr(written_at, 1, 10) AS date, note FROM notes WHERE superseded_by IS NULL ORDER BY id DESC LIMIT 10"`
 
 ### Read and browse

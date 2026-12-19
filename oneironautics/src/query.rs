@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use egregore_fulltext::websearch;
 use rusqlite::Connection;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 
@@ -36,7 +38,8 @@ pub struct QueryResult {
 /// Executes one authorizer-guarded SQL statement over `conn`.
 ///
 /// Permits read queries, inserts into `notes`/`note_sources`, and updates to `notes.superseded_by`
-/// (plus FTS5 shadow triggers). Secrets are masked inside write SQL before execution.
+/// (plus FTS5 shadow triggers). Secrets are masked inside write SQL before execution. Statements can call
+/// `websearch(text)`, which returns the FTS5 `MATCH` expression for a query in web-search syntax.
 ///
 /// # Errors
 ///
@@ -44,10 +47,17 @@ pub struct QueryResult {
 /// authorization, secret masking, or execution fails.
 pub fn run_query(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<QueryResult> {
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
+    register_websearch(conn)?;
     let res = run_guarded(conn, sql, masker);
     let clear_res = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     clear_res?;
     res
+}
+
+fn register_websearch(conn: &Connection) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
+    conn.create_scalar_function("websearch", 1, flags, |ctx| Ok(websearch(&ctx.get::<String>(0)?)))?;
+    Ok(())
 }
 
 fn run_guarded(conn: &mut Connection, sql: &str, masker: &dyn Masker) -> Result<QueryResult> {

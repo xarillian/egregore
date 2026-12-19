@@ -240,48 +240,6 @@ impl DiviningStore {
         raw_rows.into_iter().map(decode_summary_row).collect()
     }
 
-    /// Searches threads whose title, body, attachment payloads, or replies contain every whitespace-separated term.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
-    pub fn search_threads(&self, query: &str, limit: u32) -> Result<Vec<ThreadSummary>> {
-        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let all = self.list_threads(None, ThreadFilter::All)?;
-        let mut matched = Vec::new();
-        for summary in all {
-            if terms.is_empty() || self.thread_matches_terms(&summary, &terms)? {
-                matched.push(summary);
-                if limit > 0 && u32::try_from(matched.len()).unwrap_or(u32::MAX) >= limit {
-                    break;
-                }
-            }
-        }
-        Ok(matched)
-    }
-
-    fn thread_matches_terms(&self, summary: &ThreadSummary, terms: &[String]) -> Result<bool> {
-        let mut haystack = format!("{} {} {} {}", summary.id, summary.title, summary.body, summary.board_id);
-        for msg in self.list_messages(&summary.id)? {
-            haystack.push(' ');
-            haystack.push_str(&msg.body);
-        }
-        for att in self.list_attachments(&summary.id)? {
-            haystack.push(' ');
-            haystack.push_str(&att.payload_json);
-            if let Some(verdict) = att.verdict {
-                haystack.push(' ');
-                haystack.push_str(&verdict.note);
-                if let Some(choice) = verdict.choice {
-                    haystack.push(' ');
-                    haystack.push_str(&choice);
-                }
-            }
-        }
-        let lower = haystack.to_lowercase();
-        Ok(terms.iter().all(|term| lower.contains(term.as_str())))
-    }
-
     /// Appends a reply to a thread, updates `last_activity_at`, and appends a `reply_posted` event.
     ///
     /// # Errors
@@ -792,7 +750,7 @@ pub(crate) fn insert_attachment(
     Ok(att_id)
 }
 
-const THREAD_SUMMARY_SELECT: &str = "
+pub(crate) const THREAD_SUMMARY_SELECT: &str = "
 SELECT
     t.id,
     t.board_id,
@@ -814,7 +772,7 @@ FROM threads t";
 type RawSummaryRow =
     (String, String, String, String, String, String, String, String, Option<String>, i64, i64, i64, i64, i64);
 
-fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
+pub(crate) fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
     Ok((
         r.get(0)?,
         r.get(1)?,
@@ -833,7 +791,7 @@ fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
     ))
 }
 
-fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
+pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
     Ok(ThreadSummary {
         id: ThreadId::parse(&row.0)?,
         board_id: BoardId::parse(&row.1)?,

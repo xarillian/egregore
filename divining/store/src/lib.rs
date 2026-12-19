@@ -8,6 +8,7 @@ mod attention;
 mod links;
 mod migrate;
 mod schema;
+mod search;
 mod specs;
 mod threads;
 mod weights;

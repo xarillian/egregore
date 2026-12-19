@@ -273,7 +273,9 @@ pub(crate) struct RecordArgs {
 
 #[derive(Args)]
 pub(crate) struct SearchArgs {
-    /// Whitespace-separated search terms.
+    /// Search query in web-search syntax: every word must match, "quoted words" match as a phrase, `or`
+    /// matches either side, `-word` excludes, and `word*` matches a prefix.
+    #[arg(allow_hyphen_values = true)]
     query: String,
     /// Maximum number of threads to return (0 for unlimited).
     #[arg(long, default_value_t = 25)]

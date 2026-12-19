@@ -576,6 +576,7 @@ dependencies = [
  "egregore-contracts",
  "egregore-divining-domain",
  "egregore-divining-rank",
+ "egregore-fulltext",
  "rusqlite",
  "serde_json",
 ]
@@ -614,6 +615,14 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "egregore-fulltext"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rusqlite",
 ]
 
 [[package]]
@@ -1295,6 +1304,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "egregore-betterleaks",
+ "egregore-fulltext",
  "rusqlite",
  "serde_json",
 ]

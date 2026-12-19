@@ -132,6 +132,35 @@ fn query_authorizer_allows_notes_and_enriches_missing_column_errors() {
 }
 
 #[test]
+fn query_websearch_matches_punctuated_words_that_raw_fts5_rejects() {
+    // Setup
+    let tmp = TempDir::new("websearch");
+    let mut conn = open_log(&tmp.path.join("memory.db")).expect("open db");
+    let masker = PassThroughMasker;
+    conn.execute_batch(
+        "INSERT INTO sessions (id, harness, project, cwd) VALUES ('s1', 'claude', 'p', '/p');
+         INSERT INTO events (id, session_id, seq, at, kind, content) VALUES
+             (1, 's1', 0, '2026-12-18T00:00:00Z', 'user', 'issue-352 is blocked'),
+             (2, 's1', 1, '2026-12-18T00:01:00Z', 'user', 'issue 400 merged');",
+    )
+    .expect("seed events");
+    let search = |matcher: &str| {
+        format!(
+            "SELECT e.id FROM events_fts JOIN events e ON e.id = events_fts.rowid WHERE events_fts MATCH {matcher} ORDER BY e.id"
+        )
+    };
+
+    // Execute
+    let raw = run_query(&mut conn, &search("'issue-352'"), &masker);
+    let translated = run_query(&mut conn, &search("websearch('issue-352')"), &masker).expect("websearch query");
+
+    // Assert
+    assert!(raw.is_err());
+    let ids: Vec<serde_json::Value> = translated.rows.expect("rows").iter().map(|row| row["id"].clone()).collect();
+    assert_eq!(ids, vec![serde_json::json!(1)]);
+}
+
+#[test]
 fn context_and_prompts_use_dated_non_binding_note_wording() {
     // Setup
     let tmp = TempDir::new("context");

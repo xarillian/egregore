@@ -336,6 +336,10 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 writeln!(out, "{ddl};")?;
             }
             writeln!(out, "\nFTS5 indexes: events_fts(content) rowid=events.id; notes_fts(note) rowid=notes.id.")?;
+            writeln!(
+                out,
+                "websearch('<words>') returns a MATCH expression for web-search syntax: \"phrase\", or, -word, word*."
+            )?;
             writeln!(out, "\nEvent kinds")?;
             for k in &stats.kinds {
                 writeln!(out, "  {}: {}", k.kind, k.events)?;
