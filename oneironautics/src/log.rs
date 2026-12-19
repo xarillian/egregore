@@ -224,19 +224,31 @@ pub fn open_log(path: &Path) -> Result<Connection> {
         fs::create_dir_all(parent)?;
     }
     let mut conn = Connection::open(path)?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
-    )?;
-    if table_exists(&conn, "facts")? {
-        migrate_facts_to_notes(&mut conn)?;
-    }
-    drop_legacy_artifacts(&conn)?;
-    conn.execute_batch(SCHEMA)?;
-    add_missing_columns(&conn)?;
-    conn.execute_batch(INDEXES)?;
-    conn.execute_batch(VIEWS)?;
-    conn.execute("INSERT OR IGNORE INTO schema_migrations (component, version) VALUES ('oneironautics', 2)", [])?;
+    // Set the busy timeout first, so the switch to WAL waits for a concurrent opener instead of failing.
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    // SQLite ignores foreign_keys inside a transaction, so it stays off while the upgrade rebuilds tables.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let upgraded = upgrade_schema(&mut conn);
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    upgraded?;
     Ok(conn)
+}
+
+/// Brings the schema up to date under one write lock. Processes that open an older file at the same time
+/// take turns, and each one checks the state that the one before it left.
+fn upgrade_schema(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if table_exists(&tx, "facts")? {
+        migrate_facts_to_notes(&tx)?;
+    }
+    drop_legacy_artifacts(&tx)?;
+    tx.execute_batch(SCHEMA)?;
+    add_missing_columns(&tx)?;
+    tx.execute_batch(INDEXES)?;
+    tx.execute_batch(VIEWS)?;
+    tx.execute("INSERT OR IGNORE INTO schema_migrations (component, version) VALUES ('oneironautics', 2)", [])?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
@@ -257,81 +269,74 @@ fn drop_legacy_artifacts(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn migrate_facts_to_notes(conn: &mut Connection) -> Result<()> {
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-    let outcome = (|| -> Result<()> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "DROP TRIGGER IF EXISTS facts_fts_insert;
-             DROP TRIGGER IF EXISTS facts_fts_delete;
-             DROP TRIGGER IF EXISTS facts_fts_update;
-             DROP TRIGGER IF EXISTS facts_changed;
-             DROP TRIGGER IF EXISTS facts_deleted;
-             DROP TABLE IF EXISTS facts_fts;
-             DROP TABLE IF EXISTS fact_changes;
-             DROP TABLE IF EXISTS event_vectors;
-             DROP TABLE IF EXISTS fact_vectors;
+fn migrate_facts_to_notes(tx: &Connection) -> Result<()> {
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS facts_fts_insert;
+         DROP TRIGGER IF EXISTS facts_fts_delete;
+         DROP TRIGGER IF EXISTS facts_fts_update;
+         DROP TRIGGER IF EXISTS facts_changed;
+         DROP TRIGGER IF EXISTS facts_deleted;
+         DROP TABLE IF EXISTS facts_fts;
+         DROP TABLE IF EXISTS fact_changes;
+         DROP TABLE IF EXISTS event_vectors;
+         DROP TABLE IF EXISTS fact_vectors;
 
-             CREATE TABLE IF NOT EXISTS notes (
-               id INTEGER PRIMARY KEY,
-               project TEXT NOT NULL,
-               note TEXT NOT NULL,
-               written_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-               superseded_by INTEGER REFERENCES notes(id)
+         CREATE TABLE IF NOT EXISTS notes (
+           id INTEGER PRIMARY KEY,
+           project TEXT NOT NULL,
+           note TEXT NOT NULL,
+           written_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+           superseded_by INTEGER REFERENCES notes(id)
+         );
+         CREATE TABLE IF NOT EXISTS note_sources (
+           note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+           event_id INTEGER NOT NULL REFERENCES events(id),
+           PRIMARY KEY (note_id, event_id)
+         );
+         INSERT OR IGNORE INTO notes (id, project, note, written_at, superseded_by)
+           SELECT id, project, fact, written_at, superseded_by FROM facts;
+         INSERT OR IGNORE INTO note_sources (note_id, event_id)
+           SELECT fact_id, event_id FROM fact_sources;",
+    )?;
+
+    if table_exists(tx, "pins")? && table_columns(tx, "pins")?.iter().any(|c| c == "fact_id") {
+        tx.execute_batch(
+            "CREATE TABLE pins_new (
+               note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+               pinned_at TEXT NOT NULL,
+               expires_at TEXT
              );
-             CREATE TABLE IF NOT EXISTS note_sources (
+             INSERT OR IGNORE INTO pins_new (note_id, pinned_at, expires_at)
+               SELECT fact_id, pinned_at, expires_at FROM pins;
+             DROP TABLE pins;
+             ALTER TABLE pins_new RENAME TO pins;",
+        )?;
+    }
+
+    if table_exists(tx, "accesses")? && table_columns(tx, "accesses")?.iter().any(|c| c == "fact_id") {
+        tx.execute_batch(
+            "CREATE TABLE accesses_new (
                note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
-               event_id INTEGER NOT NULL REFERENCES events(id),
-               PRIMARY KEY (note_id, event_id)
+               session_id TEXT NOT NULL,
+               at TEXT NOT NULL,
+               PRIMARY KEY (note_id, session_id)
              );
-             INSERT OR IGNORE INTO notes (id, project, note, written_at, superseded_by)
-               SELECT id, project, fact, written_at, superseded_by FROM facts;
-             INSERT OR IGNORE INTO note_sources (note_id, event_id)
-               SELECT fact_id, event_id FROM fact_sources;",
+             INSERT OR IGNORE INTO accesses_new (note_id, session_id, at)
+               SELECT fact_id, session_id, at FROM accesses;
+             DROP TABLE accesses;
+             ALTER TABLE accesses_new RENAME TO accesses;",
         )?;
+    }
 
-        if table_exists(&tx, "pins")? && table_columns(&tx, "pins")?.iter().any(|c| c == "fact_id") {
-            tx.execute_batch(
-                "CREATE TABLE pins_new (
-                   note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
-                   pinned_at TEXT NOT NULL,
-                   expires_at TEXT
-                 );
-                 INSERT OR IGNORE INTO pins_new (note_id, pinned_at, expires_at)
-                   SELECT fact_id, pinned_at, expires_at FROM pins;
-                 DROP TABLE pins;
-                 ALTER TABLE pins_new RENAME TO pins;",
-            )?;
-        }
-
-        if table_exists(&tx, "accesses")? && table_columns(&tx, "accesses")?.iter().any(|c| c == "fact_id") {
-            tx.execute_batch(
-                "CREATE TABLE accesses_new (
-                   note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
-                   session_id TEXT NOT NULL,
-                   at TEXT NOT NULL,
-                   PRIMARY KEY (note_id, session_id)
-                 );
-                 INSERT OR IGNORE INTO accesses_new (note_id, session_id, at)
-                   SELECT fact_id, session_id, at FROM accesses;
-                 DROP TABLE accesses;
-                 ALTER TABLE accesses_new RENAME TO accesses;",
-            )?;
-        }
-
-        tx.execute_batch(
-            "DROP TABLE IF EXISTS fact_sources;
-             DROP TABLE IF EXISTS facts;
-             CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-               note, content='notes', content_rowid='id', tokenize='porter unicode61'
-             );
-             INSERT INTO notes_fts (notes_fts) VALUES ('rebuild');",
-        )?;
-        tx.commit()?;
-        Ok(())
-    })();
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    outcome
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS fact_sources;
+         DROP TABLE IF EXISTS facts;
+         CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+           note, content='notes', content_rowid='id', tokenize='porter unicode61'
+         );
+         INSERT INTO notes_fts (notes_fts) VALUES ('rebuild');",
+    )?;
+    Ok(())
 }
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {

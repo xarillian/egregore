@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Barrier;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oneironautics::context::session_context;
@@ -14,6 +15,23 @@ use oneironautics::mask::Masker;
 use oneironautics::query::run_query;
 use oneironautics::recall::{event_window, hot_uncited_events, list_sessions, record_event_read, supersedes};
 use rusqlite::Connection;
+
+/// A memory log from before notes replaced facts, with session columns that later versions add.
+const LEGACY_LOG_SQL: &str = "CREATE TABLE sessions (id TEXT PRIMARY KEY, harness TEXT NOT NULL, project TEXT NOT NULL, cwd TEXT NOT NULL);
+             CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, tool TEXT, call_id TEXT, content TEXT NOT NULL);
+             CREATE TABLE facts (id INTEGER PRIMARY KEY, project TEXT NOT NULL, fact TEXT NOT NULL, written_at TEXT NOT NULL, superseded_by INTEGER);
+             CREATE TABLE fact_sources (fact_id INTEGER NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY (fact_id, event_id));
+             CREATE TABLE pins (fact_id INTEGER PRIMARY KEY, pinned_at TEXT NOT NULL, expires_at TEXT);
+             CREATE TABLE accesses (fact_id INTEGER NOT NULL, session_id TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (fact_id, session_id));
+             CREATE TABLE fact_changes (fact_id INTEGER NOT NULL, project TEXT NOT NULL);
+             CREATE TABLE event_vectors (event_id INTEGER NOT NULL, chunk INTEGER NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL);
+             CREATE TABLE fact_vectors (fact_id INTEGER NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL);
+             INSERT INTO sessions VALUES ('s1', 'claude', 'proj', '/tmp/proj');
+             INSERT INTO events VALUES (42, 's1', 0, '2026-12-01T10:00:00Z', 'user', NULL, NULL, 'hello');
+             INSERT INTO facts VALUES (7, 'proj', 'legacy entry', '2026-12-02T12:00:00Z', NULL);
+             INSERT INTO fact_sources VALUES (7, 42);
+             INSERT INTO pins VALUES (7, '2026-12-02T12:00:00Z', NULL);
+             INSERT INTO accesses VALUES (7, 's1', '2026-12-02T12:00:00Z');";
 
 static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -55,24 +73,7 @@ fn migrates_legacy_facts_schema_to_notes_and_drops_dead_tables() {
     let db_path = tmp.path.join("memory.db");
     {
         let conn = Connection::open(&db_path).expect("open legacy");
-        conn.execute_batch(
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY, harness TEXT NOT NULL, project TEXT NOT NULL, cwd TEXT NOT NULL);
-             CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, tool TEXT, call_id TEXT, content TEXT NOT NULL);
-             CREATE TABLE facts (id INTEGER PRIMARY KEY, project TEXT NOT NULL, fact TEXT NOT NULL, written_at TEXT NOT NULL, superseded_by INTEGER);
-             CREATE TABLE fact_sources (fact_id INTEGER NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY (fact_id, event_id));
-             CREATE TABLE pins (fact_id INTEGER PRIMARY KEY, pinned_at TEXT NOT NULL, expires_at TEXT);
-             CREATE TABLE accesses (fact_id INTEGER NOT NULL, session_id TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (fact_id, session_id));
-             CREATE TABLE fact_changes (fact_id INTEGER NOT NULL, project TEXT NOT NULL);
-             CREATE TABLE event_vectors (event_id INTEGER NOT NULL, chunk INTEGER NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL);
-             CREATE TABLE fact_vectors (fact_id INTEGER NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL);
-             INSERT INTO sessions VALUES ('s1', 'claude', 'proj', '/tmp/proj');
-             INSERT INTO events VALUES (42, 's1', 0, '2026-12-01T10:00:00Z', 'user', NULL, NULL, 'hello');
-             INSERT INTO facts VALUES (7, 'proj', 'legacy entry', '2026-12-02T12:00:00Z', NULL);
-             INSERT INTO fact_sources VALUES (7, 42);
-             INSERT INTO pins VALUES (7, '2026-12-02T12:00:00Z', NULL);
-             INSERT INTO accesses VALUES (7, 's1', '2026-12-02T12:00:00Z');",
-        )
-        .expect("seed legacy");
+        conn.execute_batch(LEGACY_LOG_SQL).expect("seed legacy");
     }
 
     // Execute
@@ -98,6 +99,35 @@ fn migrates_legacy_facts_schema_to_notes_and_drops_dead_tables() {
     assert_eq!(pinned[0].id, 7);
     assert_eq!(dropped_count, 0);
     assert_eq!(fts_hits, 1);
+}
+
+#[test]
+fn concurrent_first_opens_of_a_legacy_log_all_succeed() {
+    // Setup
+    let tmp = TempDir::new("concurrent-open");
+    let db_path = tmp.path.join("memory.db");
+    let legacy = Connection::open(&db_path).expect("open legacy");
+    legacy.execute_batch("PRAGMA journal_mode = WAL;").expect("legacy logs are in WAL mode");
+    legacy.execute_batch(LEGACY_LOG_SQL).expect("seed legacy");
+    drop(legacy);
+    let openers = 8;
+    let start = Barrier::new(openers);
+
+    // Execute
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..openers)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    open_log(&db_path).map(drop).map_err(|err| err.to_string())
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|handle| handle.join().expect("opener thread").err()).collect()
+    });
+
+    // Assert
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[test]
