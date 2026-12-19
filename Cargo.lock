@@ -683,6 +683,7 @@ dependencies = [
  "egregore-harness-core",
  "egregore-harness-env",
  "egregore-test-support",
+ "rusqlite",
  "serde_json",
 ]
 

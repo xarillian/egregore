@@ -8,6 +8,7 @@ license.workspace = true
 egregore-contracts = { workspace = true }
 egregore-harness-core = { workspace = true }
 egregore-harness-env = { workspace = true }
+rusqlite = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

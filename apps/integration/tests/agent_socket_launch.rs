@@ -31,6 +31,10 @@ impl HarnessCommandBuilder for PlainBuilder {
         Ok(vec!["claude".to_owned(), "--task".to_owned()])
     }
 
+    fn build_resumed_agent_command(&self, _spec: &AgentLaunchSpec, message: &str) -> Result<Vec<String>> {
+        Ok(vec!["claude".to_owned(), "--continue".to_owned(), message.to_owned()])
+    }
+
     fn build_aeon_command(&self, _spec: &AeonLaunchSpec) -> Result<Vec<String>> {
         Ok(vec!["claude".to_owned()])
     }

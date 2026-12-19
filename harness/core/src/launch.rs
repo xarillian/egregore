@@ -14,6 +14,18 @@ pub enum PromptDelivery {
     SystemContext(String),
 }
 
+/// Which session a launch opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Resume {
+    /// Starts a new session.
+    #[default]
+    New,
+    /// Continues the latest session the harness kept for the working directory.
+    Latest,
+    /// Reopens the conversation with this ID.
+    Conversation(String),
+}
+
 /// Complete, domain-free specification for building a harness launch command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -25,4 +37,5 @@ pub struct LaunchSpec {
     pub cwd: PathBuf,
     pub prompt: PromptDelivery,
     pub environment: EnvironmentSpec,
+    pub resume: Resume,
 }

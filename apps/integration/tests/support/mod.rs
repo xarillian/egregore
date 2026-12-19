@@ -553,6 +553,21 @@ impl egregore_factory_rules::ports::HarnessCommandBuilder for TestHarnessBuilder
         )
     }
 
+    fn build_resumed_agent_command(
+        &self,
+        spec: &egregore_factory_rules::ports::AgentLaunchSpec,
+        message: &str,
+    ) -> Result<Vec<String>> {
+        let identity = egregore_harness_env::identity::AgentIdentityConfig::Untouched;
+        let machine = self.machine()?;
+        let launch = egregore_harness_adapters::sessions::resumed(
+            egregore_swarm_core::launch::agent_to_launch_spec(spec)?,
+            message,
+            &machine,
+        )?;
+        egregore_harness_adapters::launch::build_command(&launch, &identity, &machine)
+    }
+
     fn build_aeon_command(&self, spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<Vec<String>> {
         let identity = egregore_harness_env::identity::AgentIdentityConfig::Untouched;
         egregore_harness_adapters::launch::build_command(

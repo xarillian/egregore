@@ -30,6 +30,7 @@ use egregore_factory_rules::secrets::Secret;
 use egregore_factory_workflows::daemon::OwnedProject;
 use egregore_factory_workflows::digest::DigestDelivery;
 use egregore_harness_adapters::launch::build_command;
+use egregore_harness_adapters::sessions::resumed;
 use egregore_harness_env::environment::Machine;
 use egregore_harness_env::identity::{
     AgentIdentityConfig, IdentityPreflight, ServitorLaunch, default_gh_config_dir, default_tool_dir,
@@ -221,6 +222,16 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
 
     fn build_agent_command(&self, spec: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<Vec<String>> {
         build_command(&egregore_swarm_core::launch::agent_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
+    }
+
+    fn build_resumed_agent_command(
+        &self,
+        spec: &egregore_factory_rules::ports::AgentLaunchSpec,
+        message: &str,
+    ) -> Result<Vec<String>> {
+        let machine = Machine::from_env()?;
+        let launch = resumed(egregore_swarm_core::launch::agent_to_launch_spec(spec)?, message, &machine)?;
+        build_command(&launch, &self.identity, &machine)
     }
 
     fn build_aeon_command(&self, spec: &egregore_factory_rules::ports::AeonLaunchSpec) -> Result<Vec<String>> {
