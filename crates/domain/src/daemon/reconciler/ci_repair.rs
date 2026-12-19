@@ -114,6 +114,7 @@ fn failed_prs(world: &WorldView<'_>, project: &ProjectWorld) -> Vec<(RepoId, Ope
             head_ref: pr.head_ref.clone(),
             workflow_name: failure.workflow_name.clone(),
             run_url: failure.run_url.clone(),
+            run_id: failure.run_id,
             failed_at_epoch_secs: failure.failed_at_epoch_secs,
             has_newer_run: failure.has_newer_run,
             fingerprint: fingerprint.clone(),

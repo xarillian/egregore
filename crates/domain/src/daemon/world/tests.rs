@@ -315,6 +315,7 @@ fn world_diff_detects_ci_triage_and_closed_pr_transitions() {
                 ci: HeadCi::Failed(CiFailure {
                     workflow_name: "CI".to_owned(),
                     run_url: "https://ci.example/9".to_owned(),
+                    run_id: None,
                     failed_at_epoch_secs: 150,
                     has_newer_run: false,
                 }),
