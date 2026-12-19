@@ -262,3 +262,28 @@ fn a_machine_config_that_cannot_be_written_leaves_every_manifest_unchanged() {
     }
     assert_eq!(fs::read_to_string(home.machine_config()).expect("machine config"), old);
 }
+
+#[test]
+fn migrate_deletes_spec_destination_from_manifest_and_keeps_custom_dir() {
+    // Setup
+    let home = ScratchHome::new("config-migrate-spec-dest").expect("scratch home");
+    let manifest = home.0.join("repo/.agents/egregore.toml");
+    fs::create_dir_all(manifest.parent().expect("manifest dir")).expect("manifest dir");
+    fs::write(&manifest, "[spec]\nenabled = true\ndestination = \"both\"\ndir = \"docs/specs\"\n").expect("manifest");
+    let manifest_arg = manifest.to_str().expect("utf8 path");
+
+    // Execute
+    let preview = home.migrate(&["--manifest", manifest_arg]).expect("preview");
+    let written = home.migrate(&["--write", "--manifest", manifest_arg]).expect("write");
+    let again = home.migrate(&["--manifest", manifest_arg]).expect("again");
+
+    // Assert
+    let preview_out = String::from_utf8_lossy(&preview.stdout);
+    assert!(preview.status.success(), "{preview_out}");
+    assert!(preview_out.contains("Deleted [spec] destination = \"both\""), "{preview_out}");
+    assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stdout));
+    let migrated = fs::read_to_string(&manifest).expect("manifest");
+    assert!(!migrated.contains("destination"), "{migrated}");
+    assert!(migrated.contains("dir = \"docs/specs\""), "{migrated}");
+    assert!(String::from_utf8_lossy(&again.stdout).contains("Nothing to migrate."));
+}

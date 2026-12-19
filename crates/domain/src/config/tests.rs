@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use super::{
     AutoMergeMode, CiConfig, ClassifierBackendKind, DEFAULT_LINEAR_CLAIMED_STATE, DEFAULT_LINEAR_CLOSED_STATE,
     DEFAULT_LINEAR_NOT_READY_STATE, DEFAULT_LINEAR_READY_STATE, DEFAULT_LINEAR_TRIAGE_STATE, DEFAULT_SIZE_EXCLUDE,
-    ForgeKind, LintFallback, MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig, SpecDestination,
+    DEFAULT_SPEC_DIR, ForgeKind, LintFallback, MergeMethod, ProbabilityFloor, ProjectConfig, SnagTarget, SpecConfig,
     TrackerKind,
 };
 use crate::error::Error;
@@ -283,39 +283,63 @@ fn triage_environment_rejects_empty_names_and_yaml_syntax() {
 
 #[test]
 fn the_spec_stage_stays_off_unless_the_manifest_enables_it() {
-    assert_eq!(ProjectConfig::parse("").expect("no table").spec, SpecConfig::default());
-    assert_eq!(ProjectConfig::parse("[spec]").expect("empty table").spec, SpecConfig::default());
-    let enabled = ProjectConfig::parse("[spec]\nenabled = true").expect("enabled").spec;
-    assert_eq!(enabled, SpecConfig { enabled: true, ..SpecConfig::default() });
-    assert!(ProjectConfig::parse("[spec]\nmodel = \"opus\"").is_err(), "[spec] carries no model settings");
+    // Setup
+    let no_table = "";
+    let empty_table = "[spec]";
+    let enabled_toml = "[spec]\nenabled = true";
+    let bad_model = "[spec]\nmodel = \"opus\"";
+
+    // Execute
+    let default_spec = ProjectConfig::parse(no_table).expect("no table").spec;
+    let empty_spec = ProjectConfig::parse(empty_table).expect("empty table").spec;
+    let enabled_spec = ProjectConfig::parse(enabled_toml).expect("enabled").spec;
+    let model_err = ProjectConfig::parse(bad_model);
+
+    // Assert
+    assert_eq!(default_spec, SpecConfig::default());
+    assert_eq!(empty_spec, SpecConfig::default());
+    assert_eq!(default_spec.dir, PathBuf::from(DEFAULT_SPEC_DIR));
+    assert_eq!(enabled_spec, SpecConfig { enabled: true, ..SpecConfig::default() });
+    assert!(model_err.is_err(), "[spec] carries no model settings");
 }
 
 #[test]
-fn the_spec_destination_names_where_the_spec_goes_and_the_files_dir_for_file_and_both() {
+fn spec_dir_defaults_to_agents_specs_and_normalizes_custom_relative_paths() {
+    // Setup
     let spec = |toml: &str| ProjectConfig::parse(&format!("[spec]\nenabled = true\n{toml}")).map(|c| c.spec);
-    let dir = PathBuf::from("docs/specs");
 
-    let file = spec("destination = \"file\"\ndir = \"docs/specs\"").expect("file");
-    let both = spec("destination = \"both\"\ndir = \"docs/specs\"").expect("both");
-    let issue = spec("destination = \"issue\"").expect("issue");
+    // Execute
+    let default_dir = spec("").expect("default dir");
+    let custom = spec("dir = \"docs/specs\"").expect("custom dir");
+    let normalized = spec("dir = \" ./docs/specs/ \"").expect("normalized dir");
 
-    assert_eq!(file.destination, SpecDestination::File { dir: dir.clone() });
-    assert_eq!(both.destination, SpecDestination::Both { dir });
-    assert_eq!(issue.destination, SpecDestination::Issue);
-    assert!(!file.destination.writes_issue() && both.destination.writes_issue() && issue.destination.writes_issue());
+    // Assert
+    assert_eq!(default_dir.dir, PathBuf::from(DEFAULT_SPEC_DIR));
+    assert_eq!(custom.dir, PathBuf::from("docs/specs"));
+    assert_eq!(normalized.dir, PathBuf::from("docs/specs"));
 }
 
 #[test]
-fn a_bad_spec_destination_is_a_config_error() {
+fn a_bad_spec_dir_or_removed_destination_is_a_config_error() {
+    // Setup
     let bad = |toml: &str| ProjectConfig::parse(&format!("[spec]\n{toml}")).expect_err(toml).to_string();
 
-    assert!(bad("destination = \"wiki\"").contains("must be \"issue\", \"file\", or \"both\""));
-    for destination in ["file", "both"] {
-        let head = format!("destination = \"{destination}\"\n");
-        assert!(bad(&head).contains("spec.dir is required"), "missing dir");
-        assert!(bad(&format!("{head}dir = \"  \"")).contains("spec.dir is required"), "blank dir");
-        assert!(bad(&format!("{head}dir = \"/etc\"")).contains("relative to the main checkout"), "absolute dir");
-        assert!(bad(&format!("{head}dir = \"../elsewhere\"")).contains("stay inside it"), "escaping dir");
+    // Execute
+    let blank = bad("dir = \"  \"");
+    let dot = bad("dir = \".\"");
+    let absolute = bad("dir = \"/etc\"");
+    let parent = bad("dir = \"../elsewhere\"");
+    let dest_issue = bad("destination = \"issue\"");
+    let dest_both = bad("destination = \"both\"\ndir = \"docs/specs\"");
+    let dest_file = bad("destination = \"file\"\ndir = \"docs/specs\"");
+
+    // Assert
+    assert!(blank.contains("spec.dir must not be empty"), "{blank}");
+    assert!(dot.contains("spec.dir must name a subdirectory inside the worktree"), "{dot}");
+    assert!(absolute.contains("relative to the worktree"), "{absolute}");
+    assert!(parent.contains("stay inside it"), "{parent}");
+    for refused in [dest_issue, dest_both, dest_file] {
+        assert!(refused.contains("spec.destination") && refused.contains("egregore config migrate"), "{refused}");
     }
 }
 

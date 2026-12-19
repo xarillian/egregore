@@ -9,7 +9,6 @@ use egregore_domain::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
     IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
 };
-use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 
 use super::types::*;
@@ -140,13 +139,6 @@ impl IssueTracker for GitHubAdapter {
         self.post_comment(number, comment)?;
         self.add_labels(number, &[self.labels.duplicate()])?;
         self.update_issue(number, &serde_json::json!({ "state": "closed", "state_reason": "completed" }))
-    }
-
-    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
-        let number = Self::require_github_number(id)?;
-        let current: RestIssueBody = self.rest_json("GET", &self.issue_path(number), Option::<&()>::None)?;
-        let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        self.update_issue(number, &serde_json::json!({ "body": body }))
     }
 
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {

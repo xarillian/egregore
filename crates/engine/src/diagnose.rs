@@ -165,10 +165,10 @@ fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
     }
 }
 
-/// Reports whether the spec stage is on and where its specs go. The manifest parse already refused a bad destination.
+/// Reports whether the spec stage is on and which worktree directory holds specs.
 fn check_spec(spec: &SpecConfig) -> DoctorFinding {
     let stage = if spec.enabled { "enabled" } else { "disabled" };
-    DoctorFinding::pass("spec", format!("{stage}; destination {}", spec.destination))
+    DoctorFinding::pass("spec", format!("{stage}; worktree dir {}", spec.dir.display()))
 }
 
 /// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.

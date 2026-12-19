@@ -1,10 +1,17 @@
-//! The spec section a spec agent writes at the bottom of an issue description, in the tracker's collapsible syntax, and
-//! the names of the Markdown files a spec lands in when a project keeps its specs there.
+//! Worktree spec file names, worktree path resolution, and alignment checks against issue descriptions.
+
+use std::path::{Path, PathBuf};
 
 use crate::ports::IssueId;
 
 const SPEC_FILE_EXTENSION: &str = ".md";
 const SPEC_FILE_SLUG_CHARS: usize = 60;
+
+/// Returns the path of `issue`'s managed worktree under `main_checkout`.
+#[must_use]
+pub fn issue_worktree(main_checkout: &Path, issue: &IssueId) -> PathBuf {
+    main_checkout.join(".agents").join("worktrees").join(issue.worktree_slug())
+}
 
 /// Names the file holding `issue`'s spec: `<date>-<issue key>-<slug of title>.md`, all lowercase, such as
 /// `2026-12-10-vcm-435-count-a-texts-characters.md`. `date` is `YYYY-MM-DD`.
@@ -59,58 +66,12 @@ fn slug(title: &str) -> String {
     slug
 }
 
-/// Collapsible block syntax an issue tracker renders.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Collapsible {
-    /// `<details><summary>` blocks, as GitHub and GitLab render them.
-    Details,
-    /// `+++ Title` blocks, as Linear renders them.
-    Linear,
-}
-
-/// Marks where the spec text starts inside a `<details>` section, so a rewrite never mistakes a `<details>` block the
-/// spec itself holds for the section's end.
+/// Marks where a legacy spec section starts inside a `<details>` block.
 const SPEC_START: &str = "<!-- egregore:spec -->";
 const SPEC_END: &str = "<!-- /egregore:spec -->";
-const LINEAR_OPENING: &str = "+++ Spec";
-const LINEAR_CLOSING: &str = "+++";
 /// Linear writes a collapsible section as `+++` through its API and as `>>>` through some of its other surfaces, so a
-/// spec section a maintainer edited elsewhere may come back in either form.
+/// legacy spec section may appear in either form.
 const LINEAR_FENCES: [&str; 2] = ["+++", ">>>"];
-
-/// Returns `description` with its spec section holding `spec`: the existing section rewritten in place, or a new
-/// section appended at the bottom. Everything outside the section stays as it was.
-#[must_use]
-pub fn with_spec(description: &str, spec: &str, syntax: Collapsible) -> String {
-    let spec = spec.trim();
-    match syntax {
-        Collapsible::Details => with_details_spec(description, spec),
-        Collapsible::Linear => with_linear_spec(description, spec),
-    }
-}
-
-fn with_details_spec(description: &str, spec: &str) -> String {
-    let inner = format!("{SPEC_START}\n\n{spec}\n\n{SPEC_END}");
-    let existing = description
-        .rsplit_once(SPEC_START)
-        .and_then(|(before, rest)| rest.split_once(SPEC_END).map(|(_, after)| (before, after)));
-    match existing {
-        Some((before, after)) => format!("{before}{inner}{after}"),
-        None => append(description, &format!("<details><summary>Spec</summary>\n\n{inner}\n\n</details>\n")),
-    }
-}
-
-fn with_linear_spec(description: &str, spec: &str) -> String {
-    let head = format!("{LINEAR_OPENING}\n\n{spec}\n\n");
-    let lines: Vec<&str> = description.split_inclusive('\n').collect();
-    let Some((opening, closing)) = linear_section(&lines) else {
-        return append(description, &format!("{head}{LINEAR_CLOSING}\n"));
-    };
-    let before: String = lines.iter().take(opening).copied().collect();
-    let line_break = lines.get(closing).filter(|line| line.ends_with('\n')).map_or("", |_| "\n");
-    let after: String = lines.iter().skip(closing + 1).copied().collect();
-    format!("{before}{head}{LINEAR_CLOSING}{line_break}{after}")
-}
 
 /// Finds the last `+++ Spec` (or `>>> Spec`) line and the line closing it with the same fence.
 fn linear_section(lines: &[&str]) -> Option<(usize, usize)> {
@@ -121,22 +82,6 @@ fn linear_section(lines: &[&str]) -> Option<(usize, usize)> {
     })?;
     let closing = lines.iter().skip(opening + 1).position(|line| line.trim() == fence)? + opening + 1;
     Some((opening, closing))
-}
-
-/// Extracts the trimmed spec body from `description`, if a spec section is present.
-#[must_use]
-pub fn extract_spec(description: &str) -> Option<String> {
-    if let Some((_, rest)) = description.rsplit_once(SPEC_START)
-        && let Some((body, _)) = rest.split_once(SPEC_END)
-    {
-        let trimmed = body.trim();
-        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
-    }
-    let lines: Vec<&str> = description.split_inclusive('\n').collect();
-    let (opening, closing) = linear_section(&lines)?;
-    let body: String = lines[opening + 1..closing].concat();
-    let trimmed = body.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// Result of checking a spec against the issue's acceptance criteria and `## Decided` section.
@@ -252,46 +197,63 @@ fn extract_decided_items(text: &str) -> Vec<String> {
     items
 }
 
-fn append(description: &str, section: &str) -> String {
-    let body = description.trim_end();
-    if body.is_empty() { section.to_owned() } else { format!("{body}\n\n{section}") }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Collapsible, check_spec_alignment, extract_spec, is_spec_file_of, spec_file_name, with_spec};
+    use std::path::{Path, PathBuf};
+
+    use super::{check_spec_alignment, is_spec_file_of, issue_worktree, spec_file_name};
     use crate::ports::IssueId;
-    use crate::triage::issue_rules::open_entries;
+
+    #[test]
+    fn issue_worktree_resolves_under_agents_worktrees_by_slug() {
+        // Setup
+        let main = Path::new("/repo");
+
+        // Execute
+        let github = issue_worktree(main, &IssueId::GitHub(42));
+        let linear = issue_worktree(main, &IssueId::Linear("ENG-7".to_owned()));
+
+        // Assert
+        assert_eq!(github, PathBuf::from("/repo/.agents/worktrees/issue-42"));
+        assert_eq!(linear, PathBuf::from("/repo/.agents/worktrees/eng-7"));
+    }
 
     #[test]
     fn a_spec_file_is_named_by_date_lowercased_issue_key_and_title_slug() {
+        // Setup
         let linear = IssueId::Linear("VCM-435".to_owned());
+        let github = IssueId::GitHub(21);
 
-        assert_eq!(
-            spec_file_name("2026-12-10", &linear, "Count a text's characters"),
-            "2026-12-10-vcm-435-count-a-texts-characters.md"
-        );
-        assert_eq!(
-            spec_file_name("2026-12-10", &IssueId::GitHub(21), "Add: a flag!"),
-            "2026-12-10-issue-21-add-a-flag.md"
-        );
-        assert_eq!(spec_file_name("2026-12-10", &IssueId::GitHub(21), "???"), "2026-12-10-issue-21.md");
+        // Execute
+        let linear_name = spec_file_name("2026-12-10", &linear, "Count a text's characters");
+        let github_name = spec_file_name("2026-12-10", &github, "Add: a flag!");
+        let fallback_name = spec_file_name("2026-12-10", &github, "???");
+
+        // Assert
+        assert_eq!(linear_name, "2026-12-10-vcm-435-count-a-texts-characters.md");
+        assert_eq!(github_name, "2026-12-10-issue-21-add-a-flag.md");
+        assert_eq!(fallback_name, "2026-12-10-issue-21.md");
     }
 
     #[test]
     fn a_long_title_is_cut_at_a_word_boundary() {
+        // Setup
         let title = "word ".repeat(30);
 
+        // Execute
         let name = spec_file_name("2026-12-10", &IssueId::GitHub(1), &title);
 
+        // Assert
         assert!(name.len() <= "2026-12-10-issue-1-.md".len() + 60, "{name}");
         assert!(name.ends_with("-word.md"), "{name}");
     }
 
     #[test]
     fn a_spec_file_belongs_to_the_issue_named_in_it_whatever_its_date_and_slug() {
+        // Setup
         let issue = IssueId::GitHub(2);
 
+        // Execute / Assert
         assert!(is_spec_file_of("2026-12-10-issue-2-add-a-flag.md", &issue));
         assert!(is_spec_file_of("2026-11-01-issue-2.md", &issue));
         assert!(!is_spec_file_of("2026-12-10-issue-21-add-a-flag.md", &issue), "issue 21 is another issue");
@@ -299,75 +261,10 @@ mod tests {
         assert!(!is_spec_file_of("notes-issue-2-add-a-flag.md", &issue));
     }
 
-    const DESCRIPTION: &str = "# Description\n\nAdd a flag.\n\n## Open\n";
-
     #[test]
-    fn a_first_spec_lands_in_a_collapsed_details_section_at_the_bottom() {
-        let specced = with_spec(DESCRIPTION, "1. Change `config.rs`.\n", Collapsible::Details);
-
-        assert_eq!(
-            specced,
-            "# Description\n\nAdd a flag.\n\n## Open\n\n<details><summary>Spec</summary>\n\n<!-- egregore:spec -->\n\n1. \
-             Change `config.rs`.\n\n<!-- /egregore:spec -->\n\n</details>\n"
-        );
-        assert!(open_entries(&specced).is_empty(), "issue triage reads no open question in the spec");
-    }
-
-    #[test]
-    fn a_second_spec_replaces_the_first_and_keeps_text_on_both_sides() {
-        let first = with_spec(DESCRIPTION, "Old plan with <details>nested</details>.", Collapsible::Details);
-        let edited = format!("{first}\nA note the maintainer added after the spec.\n");
-
-        let second = with_spec(&edited, "New plan.", Collapsible::Details);
-
-        assert_eq!(second.matches("<summary>Spec</summary>").count(), 1, "{second}");
-        assert!(!second.contains("Old plan"), "{second}");
-        assert!(second.contains("<!-- egregore:spec -->\n\nNew plan.\n\n<!-- /egregore:spec -->"), "{second}");
-        assert!(second.starts_with(DESCRIPTION.trim_end()), "{second}");
-        assert!(second.ends_with("</details>\n\nA note the maintainer added after the spec.\n"), "{second}");
-    }
-
-    #[test]
-    fn linear_gets_a_plus_block_that_a_second_spec_rewrites_in_place() {
-        let first = with_spec("Bounded work.", "Old plan.", Collapsible::Linear);
-        assert_eq!(first, "Bounded work.\n\n+++ Spec\n\nOld plan.\n\n+++\n");
-        let open = with_spec("## Open\n", "Old plan.", Collapsible::Linear);
-        assert!(open_entries(&open).is_empty(), "issue triage stops at +++");
-
-        let edited = format!("+++ Notes\nKeep me.\n+++\n\n{first}Trailing line.");
-        let second = with_spec(&edited, "New plan.", Collapsible::Linear);
-
-        assert_eq!(second, "+++ Notes\nKeep me.\n+++\n\nBounded work.\n\n+++ Spec\n\nNew plan.\n\n+++\nTrailing line.");
-    }
-
-    #[test]
-    fn a_spec_section_linear_stored_with_angle_fences_is_rewritten_in_place() {
-        let stored = "Bounded work.\n\n>>> Spec\n\nOld plan.\n\n>>>\nTrailing line.";
-
-        let rewritten = with_spec(stored, "New plan.", Collapsible::Linear);
-
-        assert_eq!(rewritten, "Bounded work.\n\n+++ Spec\n\nNew plan.\n\n+++\nTrailing line.");
-    }
-
-    #[test]
-    fn an_empty_description_holds_only_the_spec_section() {
-        assert_eq!(with_spec("  \n", "Plan.", Collapsible::Linear), "+++ Spec\n\nPlan.\n\n+++\n");
-    }
-
-    #[test]
-    fn extracts_spec_from_details_and_linear_sections() {
-        let details = with_spec("Issue body", "1. Step one.", Collapsible::Details);
-        assert_eq!(extract_spec(&details).as_deref(), Some("1. Step one."));
-
-        let linear = with_spec("Issue body", "2. Step two.", Collapsible::Linear);
-        assert_eq!(extract_spec(&linear).as_deref(), Some("2. Step two."));
-
-        assert_eq!(extract_spec("No spec here"), None);
-    }
-
-    #[test]
-    fn check_spec_alignment_finds_missing_ac_ids_and_decided_bullets() {
-        let body = "\
+    fn check_spec_alignment_finds_missing_ac_ids_and_ignores_legacy_spec_blocks() {
+        // Setup
+        let details_body = "\
 ## Acceptance Criteria
 AC1. Do first thing.
 AC1a. Fallback model.
@@ -376,68 +273,45 @@ AC2. Do second thing.
 ## Decided
 - Use SQLite.
 - Keep it simple.
+
+<details><summary>Spec</summary>
+
+<!-- egregore:spec -->
+
+Covers AC99.
+
+## Decided
+- Ignore legacy decided item.
+
+<!-- /egregore:spec -->
+
+</details>
 ";
-        let full_body = with_spec(body, "Covers AC1 and AC2.", Collapsible::Details);
-        let spec = extract_spec(&full_body).expect("spec");
-        let report = check_spec_alignment(&full_body, &spec);
-        assert_eq!(report.acceptance_criteria, vec!["AC1", "AC1a", "AC2"]);
-        assert_eq!(report.missing_criteria, vec!["AC1a"]);
-        assert_eq!(report.decided_items, vec!["Use SQLite.", "Keep it simple."]);
-    }
-}
+        let linear_body = "\
+## Acceptance Criteria
+AC1. Do first thing.
 
-#[cfg(test)]
-mod properties {
-    use proptest::prelude::*;
++++ Spec
 
-    use super::{Collapsible, extract_spec, with_spec};
+AC88.
 
-    /// Text that can hold neither a spec marker nor a `+++` or `>>>` fence line.
-    fn plain_text() -> impl Strategy<Value = String> {
-        "[a-zA-Z0-9 #.\n-]{0,120}"
-    }
+## Decided
+- Ignore linear legacy decided item.
 
-    fn spec_text() -> impl Strategy<Value = String> {
-        "[ \n]{0,3}[a-z][a-zA-Z0-9 #.\n-]{0,120}"
-    }
++++
+";
+        let spec = "Covers AC1 and AC2.";
 
-    fn syntax() -> impl Strategy<Value = Collapsible> {
-        prop_oneof![Just(Collapsible::Details), Just(Collapsible::Linear)]
-    }
+        // Execute
+        let details_report = check_spec_alignment(details_body, spec);
+        let linear_report = check_spec_alignment(linear_body, spec);
 
-    proptest! {
-        #[test]
-        fn extract_spec_reads_back_the_trimmed_spec_with_spec_wrote(
-            description in plain_text(),
-            spec in spec_text(),
-            syntax in syntax(),
-        ) {
-            let specced = with_spec(&description, &spec, syntax);
-
-            prop_assert_eq!(extract_spec(&specced), Some(spec.trim().to_owned()));
-        }
-
-        #[test]
-        fn a_second_spec_replaces_the_first_instead_of_adding_a_section(
-            description in plain_text(),
-            first in spec_text(),
-            second in spec_text(),
-            syntax in syntax(),
-        ) {
-            let rewritten = with_spec(&with_spec(&description, &first, syntax), &second, syntax);
-
-            prop_assert_eq!(rewritten, with_spec(&description, &second, syntax));
-        }
-
-        #[test]
-        fn the_description_before_the_spec_section_survives(
-            description in plain_text(),
-            spec in spec_text(),
-            syntax in syntax(),
-        ) {
-            let specced = with_spec(&description, &spec, syntax);
-
-            prop_assert!(specced.starts_with(description.trim_end()), "{specced:?}");
-        }
+        // Assert
+        assert_eq!(details_report.acceptance_criteria, vec!["AC1", "AC1a", "AC2"]);
+        assert_eq!(details_report.missing_criteria, vec!["AC1a"]);
+        assert_eq!(details_report.decided_items, vec!["Use SQLite.", "Keep it simple."]);
+        assert_eq!(linear_report.acceptance_criteria, vec!["AC1"]);
+        assert!(linear_report.missing_criteria.is_empty());
+        assert!(linear_report.decided_items.is_empty());
     }
 }

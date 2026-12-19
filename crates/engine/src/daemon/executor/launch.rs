@@ -12,34 +12,20 @@ use egregore_domain::daemon::{CiRepairCandidate, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, DaemonEvent};
 use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::environment::{AgentEnvironment, AgentsConfig};
-use egregore_domain::error::Result;
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
     AgentLaunchSpec, AgentStage, AgentWork, IssueId, JobLog, LaunchOutcome, RepoId, RunRecord, TabNaming,
 };
 use egregore_domain::servitor::Servitor;
-use egregore_domain::spec::extract_spec;
 
 use super::{IssueKickoff, PassSummary, ProjectHandle};
 use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
 use crate::prompts::{
     DemiurgePresence, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
 };
-use crate::spec_folder::{SpecFile, SpecFolder};
+use crate::spec_folder::SpecFolder;
 
 use super::{Applied, Executor, Outcome, attempt};
-
-/// Reads the issue's spec from its file when the description carries none, as under a `file` spec destination.
-fn spec_missing_from_issue(
-    project: &ProjectHandle<'_>,
-    issue: &IssueId,
-    description: &str,
-) -> Result<Option<SpecFile>> {
-    let Some(dir) = project.config.spec.destination.dir().filter(|_| extract_spec(description).is_none()) else {
-        return Ok(None);
-    };
-    SpecFolder::new(&project.path, dir).read(issue)
-}
 
 impl Executor<'_> {
     pub(super) fn launch_agent(
@@ -228,7 +214,7 @@ impl Executor<'_> {
         let spec_file = match stage {
             AgentStage::Spec => None,
             AgentStage::Implement | AgentStage::Repair => {
-                attempt("read spec file", spec_missing_from_issue(project, &issue.issue_id, &description))?
+                attempt("read spec file", SpecFolder::new(&worktree, &project.config.spec.dir).read(&issue.issue_id))?
             }
         };
         let kickoff = IssueKickoff {
@@ -239,8 +225,7 @@ impl Executor<'_> {
             default_branch: &project.config.default_branch,
             demiurge_live: is_demiurge_live(snapshot, overlay),
             review_passes,
-            spec_destination: &project.config.spec.destination,
-            checkout: &project.path,
+            spec_dir: &project.config.spec.dir,
             spec_file,
         };
         let (work, prompt) = match stage {

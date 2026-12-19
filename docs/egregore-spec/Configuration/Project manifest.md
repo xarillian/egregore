@@ -81,12 +81,9 @@ shared_target_dir = true
 [spec]
 # Optional. When true, a spec agent writes a spec for each issue before an implementing agent starts.
 enabled = false
-# Optional. Where the spec goes: "issue" (a Spec section in the issue description, the default), "file" (a Markdown
-# file only), or "both".
-destination = "issue"
-# Required when destination is "file" or "both". A relative path inside the project's main checkout. Files are named
-# <YYYY-MM-DD>-<issue key>-<title slug>.md and left uncommitted.
-dir = "docs/specs"
+# Optional. Relative directory inside the issue's worktree that holds the spec file. Git ignores it.
+# Files are named <YYYY-MM-DD>-<issue key>-<title slug>.md and left uncommitted.
+dir = ".agents/specs"
 # Optional. Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
 review_minutes = 15
 
@@ -128,7 +125,7 @@ skills = ["skills/truesight"]
 # no_context = true # silences the warning a role with no table gets
 ```
 
-`[tracker] project` and `[tracker] assignee` were removed. A manifest that sets either fails to load and names `[pickup] project` or `[pickup] assignee`.
+`[tracker] project`, `[tracker] assignee`, and `[spec] destination` were removed. A manifest that sets `[tracker] project` or `[tracker] assignee` fails to load and names `[pickup] project` or `[pickup] assignee`. A manifest that sets `[spec] destination` fails to load and notes that specs live only in the issue's worktree. `egregore config migrate` rewrites each of them.
 
 A path under `[agents.<role>]` that starts with `~/` or `/` fails to load. The error names the path and its key. `egregore config migrate` moves the path to `[agents.<role>]` in the machine config.
 
@@ -252,8 +249,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `snags.target` | string | `"tracker"` | Where snags go. Allowed: `tracker`, `ledger`, `github`, `linear`. |
 | `snags.team_key` | string |  | Linear team that snags go to when `target` is `linear`. |
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
-| `spec.destination` | string | `"issue"` | Where the spec goes: `issue`, `file`, or `both`. |
-| `spec.dir` | string |  | Directory in the main checkout that holds spec files when `destination` is `file` or `both`. |
+| `spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
 | `spec.review_minutes` | integer | `15` | Minutes the spec hand-over waits for the demiurge's review before it proceeds without one. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |

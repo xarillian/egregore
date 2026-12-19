@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use egregore_domain::config::{ProjectConfig, SpecDestination};
+use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::reconciler::{DEFAULT_RECONCILERS, Reconciler, forecast_dispatch};
 use egregore_domain::daemon::slots::Slots;
 use egregore_domain::daemon::world::{
@@ -912,10 +912,9 @@ struct IssueKickoff<'a> {
     default_branch: &'a str,
     demiurge_live: bool,
     review_passes: Vec<String>,
-    /// Where the project keeps its specs, and the main checkout its files sit under.
-    spec_destination: &'a SpecDestination,
-    checkout: &'a Path,
-    /// The issue's spec as its file holds it, when the description carries none.
+    /// Relative directory inside the worktree that holds the spec file.
+    spec_dir: &'a Path,
+    /// The issue's spec as its worktree file holds it.
     spec_file: Option<SpecFile>,
 }
 
@@ -939,8 +938,7 @@ impl IssueKickoff<'_> {
             default_branch: self.default_branch,
             demiurge: if self.demiurge_live { DemiurgePresence::Live } else { DemiurgePresence::Absent },
             review_passes: &self.review_passes,
-            spec_destination: self.spec_destination,
-            checkout: self.checkout,
+            spec_dir: self.spec_dir,
             spec_file: self.spec_file.as_ref(),
         }
     }
@@ -950,7 +948,7 @@ impl IssueKickoff<'_> {
 mod tests {
     use std::path::Path;
 
-    use egregore_domain::config::SpecDestination;
+    use egregore_domain::config::DEFAULT_SPEC_DIR;
     use egregore_domain::daemon::{QueuedIssue, Stage};
     use egregore_domain::labels::Priority;
     use egregore_domain::ports::{IssueId, RepoId};
@@ -984,8 +982,7 @@ mod tests {
             default_branch: "trunk",
             demiurge_live: false,
             review_passes: Vec::new(),
-            spec_destination: &SpecDestination::Issue,
-            checkout: Path::new("/work/acme"),
+            spec_dir: Path::new(DEFAULT_SPEC_DIR),
             spec_file: None,
         }
     }

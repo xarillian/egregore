@@ -58,14 +58,15 @@ fn text(output: &Output) -> String {
 }
 
 #[test]
-fn spec_submit_refuses_a_file_destination_without_a_dir_and_writes_nothing() {
-    let project = Project::new("no-dir", "destination = \"file\"\n").expect("project");
+fn spec_submit_refuses_removed_spec_destination_and_writes_nothing() {
+    let project = Project::new("removed-dest", "destination = \"file\"\n").expect("project");
 
     let output = project.egregore(&["spec", "submit", "21", "--file", "spec.md"]).expect("run egregore");
 
     assert!(!output.status.success(), "{output:?}");
-    assert!(text(&output).contains("spec.dir is required when spec.destination is \"file\""), "{}", text(&output));
-    assert!(!project.0.join("docs").exists());
+    let out = text(&output);
+    assert!(out.contains("spec.destination") && out.contains("egregore config migrate"), "{out}");
+    assert!(!project.0.join(".agents/specs").exists());
 }
 
 #[test]
@@ -79,30 +80,30 @@ fn spec_submit_in_a_worktree_reads_the_manifest_of_the_main_checkout() {
     let output = command.output().expect("run egregore");
 
     assert!(!output.status.success(), "{output:?}");
-    assert!(text(&output).contains("spec.dir is required when spec.destination is \"file\""), "{}", text(&output));
+    let out = text(&output);
+    assert!(out.contains("spec.destination") && out.contains("egregore config migrate"), "{out}");
 }
 
 #[test]
-fn spec_submit_refuses_an_absolute_dir() {
-    let project = Project::new("absolute-dir", "destination = \"both\"\ndir = \"/tmp/specs\"\n").expect("project");
+fn spec_submit_refuses_an_absolute_or_escaping_dir() {
+    let absolute = Project::new("absolute-dir", "dir = \"/tmp/specs\"\n").expect("project");
+    let escaping = Project::new("escaping-dir", "dir = \"../specs\"\n").expect("project");
 
-    let output = project.egregore(&["spec", "submit", "21", "--file", "spec.md"]).expect("run egregore");
+    let abs_out = text(&absolute.egregore(&["spec", "submit", "21", "--file", "spec.md"]).expect("run egregore"));
+    let esc_out = text(&escaping.egregore(&["spec", "submit", "21", "--file", "spec.md"]).expect("run egregore"));
 
-    assert!(!output.status.success(), "{output:?}");
-    assert!(text(&output).contains("spec.dir must be relative to the main checkout"), "{}", text(&output));
+    assert!(abs_out.contains("spec.dir must be relative to the worktree"), "{abs_out}");
+    assert!(esc_out.contains("spec.dir must be relative to the worktree"), "{esc_out}");
 }
 
 #[test]
-fn diagnose_reports_where_specs_go_and_fails_the_manifest_for_an_unknown_destination() {
-    let good = Project::new("diagnose-good", "destination = \"both\"\ndir = \"docs/specs\"\n").expect("project");
-    let bad = Project::new("diagnose-bad", "destination = \"wiki\"\n").expect("project");
+fn diagnose_reports_worktree_dir_and_fails_the_manifest_for_removed_destination() {
+    let good = Project::new("diagnose-good", "dir = \"docs/specs\"\n").expect("project");
+    let bad = Project::new("diagnose-bad", "destination = \"issue\"\n").expect("project");
 
     let reported = text(&good.egregore(&["diagnose"]).expect("diagnose good"));
     let refused = text(&bad.egregore(&["diagnose"]).expect("diagnose bad"));
 
-    assert!(
-        reported.contains("spec") && reported.contains("enabled; destination issue and file in docs/specs"),
-        "{reported}"
-    );
-    assert!(refused.contains("spec.destination must be \"issue\", \"file\", or \"both\""), "{refused}");
+    assert!(reported.contains("spec") && reported.contains("enabled; worktree dir docs/specs"), "{reported}");
+    assert!(refused.contains("spec.destination") && refused.contains("egregore config migrate"), "{refused}");
 }

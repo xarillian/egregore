@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use egregore_domain::config::{LinearStates, ProjectConfig, SpecDestination};
+use egregore_domain::config::{LinearStates, ProjectConfig};
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::effect::{CLAIM, EffectKey, issue_subject};
 use egregore_domain::daemon::world::FINGERPRINT_LABEL;
@@ -340,8 +340,8 @@ fn a_spec_agent_nudged_to_submit_its_spec_hands_over_instead_of_being_stopped() 
         tracker: &adapter,
         ledger: &ledger,
         log: &cli_log,
-        destination: &SpecDestination::Issue,
-        checkout: Path::new("."),
+        spec_dir: &projects[0].config.spec.dir,
+        worktree: &factory.worktree,
     }
     .submit(&repo, &IssueId::GitHub(21), "1. Add `--flag`.", "abc123", 1_700_000_000)
     .expect("submit");
