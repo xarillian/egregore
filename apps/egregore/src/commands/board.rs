@@ -1,6 +1,7 @@
 //! `egregore board`: replacement CLI for the `divining` message board pillar.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,7 +10,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
-use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::xdg::{BOARD_SOCKET_ENV, runtime_socket_path};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ProposalDecision,
     ProposalStatus, RequestedFile, ThreadDetail, ThreadFilter, ThreadSummary, Urgency, VerdictKind, WeightProposal,
@@ -341,6 +342,10 @@ fn select_transport(target: &CommonTarget) -> Result<Transport> {
     }
     if let Some(sock) = &target.socket {
         return Ok(Transport::Rpc(sock.clone()));
+    }
+    // An agent the daemon launched posts only through its own socket, never straight to the database.
+    if let Some(agent_sock) = env::var_os(BOARD_SOCKET_ENV).filter(|sock| !sock.is_empty()) {
+        return Ok(Transport::Rpc(PathBuf::from(agent_sock)));
     }
     if let Ok(default_sock) = runtime_socket_path("divining")
         && default_sock.exists()

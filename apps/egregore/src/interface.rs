@@ -40,6 +40,7 @@ use egregore_interface::{
 };
 use egregore_ipc::rpc::connect_uds;
 use egregore_swarm_runtime::daemon_log::{LogHub, StructuredLogWriter};
+use egregore_swarm_runtime::herdr::BoardSockets;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_server::{
     SwarmHandle, decode_log_record, rpc_request_shutdown, rpc_set_polling_state, rpc_subscribe_logs,
@@ -48,6 +49,7 @@ use egregore_swarm_server::{
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
+use crate::agent_sockets::{self, serve_agent_sockets};
 use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::maintainer_bridge::{BridgeThread, MaintainerBridge};
 use crate::wiring::now_epoch_secs;
@@ -75,6 +77,7 @@ pub(crate) struct DaemonRpcHost {
     sockets: RpcSockets,
     stop: Option<oneshot::Sender<()>>,
     join: Option<thread::JoinHandle<()>>,
+    board_sockets: BoardSockets,
     _bridge: Option<BridgeThread>,
 }
 
@@ -105,6 +108,9 @@ impl DaemonRpcHost {
         let divining_handle = StoreHandle::spawn(store);
         let bridge = BridgeThread::start(bridge, divining_handle.clone(), Arc::clone(log))?;
         let prune_log = Arc::clone(log);
+        let sockets_log = Arc::clone(log);
+        let (board_sockets, mint_requests) = agent_sockets::channel();
+        let list_terminals = Arc::clone(&swarm_handle.list_terminals);
         let memory_db_owned = memory_db.map(Path::to_path_buf);
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
@@ -123,6 +129,14 @@ impl DaemonRpcHost {
                 local.block_on(&rt, async move {
                     let dream_handle = divining_handle.clone();
                     let prune_task = tokio::task::spawn_local(prune_attention(divining_handle.clone(), prune_log));
+                    let (sockets_stop, sockets_stopped) = oneshot::channel::<()>();
+                    let sockets_task = tokio::task::spawn_local(serve_agent_sockets(
+                        divining_handle.clone(),
+                        list_terminals,
+                        mint_requests,
+                        sockets_stopped,
+                        sockets_log,
+                    ));
                     let divining_srv = match spawn_divining_uds_server(&socks.divining, divining_handle) {
                         Ok(srv) => srv,
                         Err(err) => {
@@ -189,6 +203,10 @@ impl DaemonRpcHost {
                     // A dropped sender also means stop.
                     drop(stop_rx.await);
                     prune_task.abort();
+                    if sockets_stop.send(()).is_err() {
+                        // The socket task ended on its own.
+                    }
+                    drop(sockets_task.await);
                     if let Some(task) = dream_task {
                         task.abort();
                         drop(task.await);
@@ -203,7 +221,7 @@ impl DaemonRpcHost {
             })
             .map_err(|err| Error::Config(format!("failed to spawn rpc thread: {err}")))?;
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self { sockets, stop: Some(stop_tx), join: Some(join), _bridge: bridge }),
+            Ok(Ok(())) => Ok(Self { sockets, stop: Some(stop_tx), join: Some(join), board_sockets, _bridge: bridge }),
             Ok(Err(err)) => Err(err),
             Err(err) => Err(Error::Config(format!("rpc thread exited before ready: {err}"))),
         }
@@ -211,6 +229,11 @@ impl DaemonRpcHost {
 
     pub(crate) fn sockets(&self) -> &RpcSockets {
         &self.sockets
+    }
+
+    /// Returns the minter that gives each launched agent its own `divining` socket.
+    pub(crate) fn board_sockets(&self) -> BoardSockets {
+        self.board_sockets.clone()
     }
 }
 

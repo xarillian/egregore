@@ -49,6 +49,32 @@ pub fn runtime_socket_path(service: &str) -> Result<PathBuf> {
     runtime_socket_path_with(|name| std::env::var(name).ok(), service)
 }
 
+/// The environment variable that hands a launched agent the path of its own `divining` socket.
+pub const BOARD_SOCKET_ENV: &str = "EGREGORE_BOARD_SOCKET";
+
+/// Resolves the socket the daemon serves for one agent, `$XDG_RUNTIME_DIR/egregore/agents/<agent-id>.sock`.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] if `agent_id` is not a socket-safe name, or [`Error::Config`] if neither
+/// `XDG_RUNTIME_DIR` nor `HOME` is set.
+pub fn agent_socket_path(agent_id: &str) -> Result<PathBuf> {
+    agent_socket_path_with(|name| std::env::var(name).ok(), agent_id)
+}
+
+/// Resolves one agent's socket path using `lookup` for environment variable queries.
+///
+/// # Errors
+///
+/// Returns [`Error::Validation`] if `agent_id` is not a socket-safe name, or [`Error::Config`] if neither
+/// `XDG_RUNTIME_DIR` nor `HOME` is set.
+pub fn agent_socket_path_with(lookup: impl Fn(&str) -> Option<String>, agent_id: &str) -> Result<PathBuf> {
+    // Reuse the service-name check, so an agent id cannot climb out of the agents directory.
+    let service = runtime_socket_path_with(&lookup, agent_id)?;
+    let name = service.file_name().ok_or_else(|| Error::Validation(format!("invalid agent id `{agent_id}`")))?;
+    Ok(service.with_file_name("agents").join(name))
+}
+
 /// Resolves a service Unix socket path using `lookup` for environment variable queries.
 ///
 /// # Errors
@@ -66,7 +92,7 @@ pub fn runtime_socket_path_with(lookup: impl Fn(&str) -> Option<String>, service
 mod tests {
     use std::path::PathBuf;
 
-    use super::{runtime_socket_path, runtime_socket_path_with, xdg_path, xdg_path_with};
+    use super::{agent_socket_path_with, runtime_socket_path, runtime_socket_path_with, xdg_path, xdg_path_with};
     use crate::error::Error;
 
     #[test]
@@ -133,6 +159,19 @@ mod tests {
         assert!(runtime_socket_path_with(lookup, "").is_err());
         assert!(runtime_socket_path_with(lookup, "../escape").is_err());
         assert!(runtime_socket_path_with(lookup, "a/b").is_err());
+    }
+
+    #[test]
+    fn an_agent_socket_lives_in_the_agents_directory_under_its_name() {
+        // Setup
+        let lookup = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| "/run/user/1000".to_owned());
+
+        // Execute
+        let path = agent_socket_path_with(lookup, "421-ldthmrgp").expect("agent socket path");
+
+        // Assert
+        assert_eq!(path, PathBuf::from("/run/user/1000/egregore/agents/421-ldthmrgp.sock"));
+        assert!(agent_socket_path_with(lookup, "../divining").is_err());
     }
 
     #[test]

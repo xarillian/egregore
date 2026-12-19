@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use egregore_contracts::error::{Error, Result};
+use egregore_contracts::xdg::BOARD_SOCKET_ENV;
 use egregore_contracts::{
     AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonLaunchSpec, AgentLaunchSpec, HARNESS_LABEL, HarnessCommandBuilder,
     HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, TabNaming, TerminalActivity, TerminalInfo, UsageLimit,
@@ -39,6 +41,27 @@ pub struct HerdrAdapter {
     poll_interval: Duration,
     command_builder: Option<Arc<dyn HarnessCommandBuilder>>,
     aeon_place: AeonPlace,
+    board_sockets: Option<BoardSockets>,
+}
+
+/// Binds the socket for an agent name and returns where it listens.
+type MintSocket = dyn Fn(&str) -> Result<PathBuf> + Send + Sync;
+
+/// Mints the `divining` socket a launched agent posts through and returns its path.
+#[derive(Clone)]
+pub struct BoardSockets(Arc<MintSocket>);
+
+impl BoardSockets {
+    /// Wraps `mint`, which binds the socket for an agent name and returns where it listens.
+    pub fn new(mint: impl Fn(&str) -> Result<PathBuf> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(mint))
+    }
+}
+
+impl fmt::Debug for BoardSockets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BoardSockets")
+    }
 }
 
 /// Where an aeon the adapter launches appears in the Herdr window.
@@ -69,6 +92,7 @@ impl HerdrAdapter {
             poll_interval,
             command_builder: None,
             aeon_place: AeonPlace::OwnTab,
+            board_sockets: None,
         }
     }
 
@@ -83,6 +107,13 @@ impl HerdrAdapter {
     #[must_use]
     pub const fn with_aeon_place(mut self, place: AeonPlace) -> Self {
         self.aeon_place = place;
+        self
+    }
+
+    /// Gives each agent the adapter launches its own `divining` socket, named in `EGREGORE_BOARD_SOCKET`.
+    #[must_use]
+    pub fn with_board_sockets(mut self, sockets: BoardSockets) -> Self {
+        self.board_sockets = Some(sockets);
         self
     }
 
@@ -277,7 +308,12 @@ impl HarnessLauncher for HerdrAdapter {
         if let Some(target_dir) = &spec.cargo_target_dir {
             cmd.env("CARGO_TARGET_DIR", target_dir);
         }
-        cmd.arg("--").args(&agent_cmd);
+        cmd.arg("--");
+        if let Some(BoardSockets(mint)) = &self.board_sockets {
+            // `hc run` has no environment flag, so `env` hands the agent its socket.
+            cmd.arg("env").arg(format!("{BOARD_SOCKET_ENV}={}", mint(&spec.name)?.display()));
+        }
+        cmd.args(&agent_cmd);
 
         let output = cmd.output()?;
         if !output.status.success() {

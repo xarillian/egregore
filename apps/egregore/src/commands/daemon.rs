@@ -318,7 +318,9 @@ fn run_foreground(
         Face::Interface => AeonPlace::BesideDaemon,
         Face::Console => AeonPlace::OwnTab,
     };
-    let herdr = build_herdr_launcher(&daemon_cfg, config_path)?.with_aeon_place(aeon_place);
+    let herdr = build_herdr_launcher(&daemon_cfg, config_path)?
+        .with_aeon_place(aeon_place)
+        .with_board_sockets(rpc_host.board_sockets());
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
     let reconnect =
