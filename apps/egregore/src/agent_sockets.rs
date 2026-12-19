@@ -142,7 +142,7 @@ async fn tidy_sockets(
 }
 
 /// Returns the names of live agent terminals. The aeon carries no harness label, so it gets no agent socket.
-fn live_agents(terminals: &[TerminalInfo]) -> BTreeSet<String> {
+pub(crate) fn live_agents(terminals: &[TerminalInfo]) -> BTreeSet<String> {
     terminals
         .iter()
         .filter(|terminal| terminal.labels.contains_key(HARNESS_LABEL))

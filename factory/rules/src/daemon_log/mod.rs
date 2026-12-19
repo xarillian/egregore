@@ -259,6 +259,19 @@ pub enum DaemonEvent<'a> {
         cooldown_ends_at: u64,
         reason: &'a str,
     },
+    /// A reply or verdict on a board thread reached the agent that started the thread.
+    BoardEventRelayed {
+        agent: &'a str,
+        thread: &'a str,
+        about: &'a str,
+    },
+    /// A reply or verdict on a board thread could not reach the agent that started the thread.
+    BoardEventUndelivered {
+        agent: &'a str,
+        thread: &'a str,
+        about: &'a str,
+        error: &'a Error,
+    },
     CallFailed {
         repo: Option<&'a RepoId>,
         call: &'a str,

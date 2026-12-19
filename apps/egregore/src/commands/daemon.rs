@@ -299,8 +299,8 @@ fn run_foreground(
         on_polling_change: Some(Arc::new(move |state, updated_at| {
             open_ledger(Some(&db_for_polling))?.set_daemon_polling_state(state, updated_at)
         })),
-        send_terminal: None,
-        kill_terminal: None,
+        send_terminal: Some(Arc::new(|terminal, text| HerdrAdapter::default().send(terminal, text))),
+        kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
     let memory_db = oneironautics::log::default_db_path().ok();

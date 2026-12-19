@@ -113,6 +113,7 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         | DaemonEvent::BranchUpdateMessaged { .. }
         | DaemonEvent::ConflictMessaged { .. }
         | DaemonEvent::ReapprovalNotified { .. }
+        | DaemonEvent::BoardEventRelayed { .. }
         | DaemonEvent::AeonWatchPrompted { .. } => ("told", LogTone::Plain),
         DaemonEvent::AgentStopped { .. } => ("stopped", LogTone::Plain),
         DaemonEvent::AgentPausedAtUsageLimit { .. }
@@ -151,6 +152,7 @@ pub const fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, LogTone) {
         }
         DaemonEvent::PassFailed { .. }
         | DaemonEvent::TerminalCloseFailed { .. }
+        | DaemonEvent::BoardEventUndelivered { .. }
         | DaemonEvent::WorktreeTeardownFailed { .. }
         | DaemonEvent::CallFailed { .. }
         | DaemonEvent::SourceFailed { .. }

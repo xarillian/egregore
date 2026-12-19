@@ -200,6 +200,12 @@ impl DaemonEvent<'_> {
             Self::HarnessRateLimited { harness, cooldown_ends_at, reason } => {
                 format!("Rate-limited {harness} until {}: {reason}", local_time(*cooldown_ends_at))
             }
+            Self::BoardEventRelayed { agent, thread, about } => {
+                format!("Told agent {agent} about {about} on board thread {thread}.")
+            }
+            Self::BoardEventUndelivered { agent, thread, about, error } => {
+                format!("Could not tell agent {agent} about {about} on board thread {thread}: {error}")
+            }
             Self::CallFailed { repo, call, error } => match repo {
                 Some(repo) => format!("{call} failed for {repo}: {error}"),
                 None => format!("{call} failed: {error}"),

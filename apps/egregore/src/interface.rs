@@ -50,6 +50,7 @@ use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
 use crate::agent_sockets::{self, serve_agent_sockets};
+use crate::board_relay::BoardRelay;
 use crate::credentials::{hold_secrets, unlock_prompts};
 use crate::maintainer_bridge::{BridgeThread, MaintainerBridge};
 use crate::wiring::now_epoch_secs;
@@ -111,6 +112,10 @@ impl DaemonRpcHost {
         let sockets_log = Arc::clone(log);
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let list_terminals = Arc::clone(&swarm_handle.list_terminals);
+        let relay_parts = swarm_handle.send_terminal.clone().map(|send| {
+            let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
+            (Arc::clone(&swarm_handle.list_terminals), send, log)
+        });
         let memory_db_owned = memory_db.map(Path::to_path_buf);
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
@@ -129,6 +134,11 @@ impl DaemonRpcHost {
                 local.block_on(&rt, async move {
                     let dream_handle = divining_handle.clone();
                     let prune_task = tokio::task::spawn_local(prune_attention(divining_handle.clone(), prune_log));
+                    let (relay_stop, relay_stopped) = oneshot::channel::<()>();
+                    let relay_task = relay_parts.map(|(list, send, log)| {
+                        let relay = BoardRelay::new(divining_handle.clone(), list, send, log);
+                        tokio::task::spawn_local(relay.run(relay_stopped))
+                    });
                     let (sockets_stop, sockets_stopped) = oneshot::channel::<()>();
                     let sockets_task = tokio::task::spawn_local(serve_agent_sockets(
                         divining_handle.clone(),
@@ -207,6 +217,12 @@ impl DaemonRpcHost {
                         // The socket task ended on its own.
                     }
                     drop(sockets_task.await);
+                    if relay_stop.send(()).is_err() {
+                        // The relay ended on its own and logged why.
+                    }
+                    if let Some(relay_task) = relay_task {
+                        drop(relay_task.await);
+                    }
                     if let Some(task) = dream_task {
                         task.abort();
                         drop(task.await);
