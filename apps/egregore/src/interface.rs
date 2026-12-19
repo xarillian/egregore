@@ -399,6 +399,18 @@ impl<'a> Steps<'a> {
         }
     }
 
+    /// Shows a startup problem that stops part of the factory under its own `label`: in the interface and in
+    /// `daemon.log`, or on stderr.
+    pub(crate) fn alarm(&mut self, label: &str, text: &str) -> Result<()> {
+        match self {
+            Self::Console => Ok(writeln!(io::stderr().lock(), "{label}: {text}")?),
+            Self::Interface(ui, log) => {
+                log.record(&DaemonEvent::StartupWarning { warning: &format!("{label}: {text}") })?;
+                Ok(ui.warn(label, text)?)
+            }
+        }
+    }
+
     pub(crate) fn name_aeon(&mut self, terminal: &str) {
         if let Self::Interface(ui, _) = self {
             ui.name_aeon(terminal);

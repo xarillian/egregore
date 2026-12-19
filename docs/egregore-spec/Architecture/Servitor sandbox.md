@@ -19,6 +19,7 @@ The sandbox mounts these paths:
 | Every path `.agents/guardrails` covers in the worktree | Read-only |
 | Every file the operator approved for this servitor | Writable |
 | Harness state and sign-in (`~/.claude`, `~/.claude.json`, `~/.pi`, `~/.gemini`, `~/.config/antigravity`, and their caches), `~/.config/egregore/gh`, and the cargo registry | Writable |
+| The directory holding `memory.db` (`$ONEIRONAUTICS_DB`, or `~/.agents/insights`) | Writable, so servitors share memory with the daemon and every other session |
 | Harness and tool binaries, `~/.rustup`, git config, `~/.ssh/known_hosts` and `~/.ssh/config`, `~/.agents`, the symlink targets inside the harness config, and `$XDG_STATE_HOME/egregore` | Read-only |
 | `broker.sock` and the servitor's own board socket | Reachable |
 
@@ -46,14 +47,13 @@ Review triage still holds every pull request that changes a guardrail path, so a
 
 ## Without bubblewrap
 
-The daemon starts without `bwrap` on `PATH` and warns at startup. Every servitor launch then fails with an error that says to install bubblewrap. No servitor runs outside the sandbox.
+The daemon starts without `bwrap` on `PATH`, and its startup shows a `sandbox` line saying that no servitor will start until bubblewrap is installed. Every servitor launch then fails, and each failure shows in the log with the same instruction. No servitor runs outside the sandbox.
 
 ## Limits
 
 - The sandbox shares the host's network namespace, so a servitor can reach the X server's abstract socket. Closing it needs a network namespace of its own (issue #470).
 - A servitor can move refs in the shared `.git`, including the local default branch. The forge's merge rule and review triage judge what reaches the default branch on the forge.
 - A `git checkout` of a branch that changes guardrailed files applies only the files the servitor may write. Review triage holds the result.
-- `~/.agents` is read-only, so session hooks that write there, such as `memory ingest`, fail inside the sandbox, and servitor sessions do not reach `memory.db`. A writable `memory.db` would let a servitor plant facts that every other session reads.
 
 ## See also
 

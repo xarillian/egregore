@@ -322,9 +322,16 @@ fn run_foreground(
         Face::Interface => AeonPlace::BesideDaemon,
         Face::Console => AeonPlace::OwnTab,
     };
-    let sandbox_host = SandboxHost::for_machine()?;
+    let mut sandbox_host = SandboxHost::for_machine()?;
     if sandbox_host.bwrap.is_none() {
-        startup.warn("servitors cannot start: they run in bubblewrap, and `bwrap` is not on PATH")?;
+        startup.alarm(
+            "sandbox",
+            "no servitor will start: servitors run only inside bubblewrap, and `bwrap` is not on PATH. Install bubblewrap and restart the daemon.",
+        )?;
+    }
+    // Servitors keep the same memory as the daemon and every other session.
+    if let Some(memory_dir) = memory_db.as_deref().and_then(Path::parent) {
+        sandbox_host.writable.push(memory_dir.to_path_buf());
     }
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?
         .with_aeon_place(aeon_place)

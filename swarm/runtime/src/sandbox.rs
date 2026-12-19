@@ -23,7 +23,7 @@ const UNWALKED: [&str; 3] = [".git", "target", "node_modules"];
 /// Top-level directories that are symlinks into `/usr` on merged-usr systems and real directories elsewhere.
 const SYSTEM_ROOTS: [&str; 4] = ["/bin", "/sbin", "/lib", "/lib64"];
 /// Paths under the home directory a harness or its tools only read. `~/.agents` holds the hooks a user's harness
-/// settings run by path and `memory.db`, which agents must not write, since every session is shown its facts.
+/// settings run by path.
 const HOME_READ_ONLY: [&str; 9] = [
     ".agents",
     ".local/bin",
