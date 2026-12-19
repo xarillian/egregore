@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 
+use egregore_contracts::swarm_capnp as sc;
+use egregore_contracts::xdg::runtime_socket_path;
 use egregore_factory_graph::GraphRegistry;
 use egregore_factory_rules::aeon::{is_aeon_terminal, is_daemon_terminal};
 use egregore_factory_rules::config::ClassifierBackendKind;
@@ -35,13 +37,14 @@ use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
 use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, StrataServer};
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
-use egregore_swarm_server::SwarmHandle;
+use egregore_swarm_server::{SwarmHandle, rpc_polling_state, rpc_set_polling_state};
 
 use crate::commands::workspace::summon_aeon;
 use crate::credentials::{missing_secret, secret, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
+    with_live_daemon,
 };
 use crate::maintainer_bridge::MaintainerBridge;
 use crate::projects::{ProjectScope, ProjectScopeArgs};
@@ -109,8 +112,7 @@ pub(crate) fn handle_daemon(action: DaemonAction) -> Result<ExitCode> {
 }
 
 fn handle_pause(ledger_path: Option<&Path>) -> Result<ExitCode> {
-    let ledger = open_ledger(ledger_path)?;
-    ledger.set_daemon_polling_state(DaemonPollingState::Paused, now_epoch_secs())?;
+    set_polling_state(DaemonPollingState::Paused, ledger_path)?;
     writeln!(io::stdout().lock(), "Daemon paused. Run `egregore daemon run` to resume polling.")?;
     Ok(ExitCode::SUCCESS)
 }
@@ -135,9 +137,7 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
     }
 
     if !foreground.foreground && live_daemon_terminal() {
-        let ledger = open_ledger(ledger_path.as_deref())?;
-        let previous = ledger.daemon_polling_state()?;
-        ledger.set_daemon_polling_state(DaemonPollingState::Polling, now_epoch_secs())?;
+        let previous = set_polling_state(DaemonPollingState::Polling, ledger_path.as_deref())?;
         let msg = match previous {
             DaemonPollingState::Paused => "Daemon polling started.",
             DaemonPollingState::Polling => "Daemon is already polling.",
@@ -155,6 +155,25 @@ fn handle_run(args: DaemonRunArgs) -> Result<ExitCode> {
         ledger_path.as_deref(),
         Face::Console,
     )
+}
+
+/// Sets the polling state through the running daemon's `DaemonControl`, which also records it in the ledger, so the
+/// daemon and the interface see the change at once. Without a daemon, it writes only the ledger, which the next daemon
+/// starts from. Returns the state before the change.
+fn set_polling_state(state: DaemonPollingState, ledger_path: Option<&Path>) -> Result<DaemonPollingState> {
+    let swarm = runtime_socket_path("swarm")?;
+    let answered = with_live_daemon::<sc::swarm_service::Client, _, _, _>(&swarm, |service| async move {
+        let previous = rpc_polling_state(&service).await?;
+        rpc_set_polling_state(&service, state, now_epoch_secs()).await?;
+        Ok(previous)
+    })?;
+    if let Some(previous) = answered {
+        return Ok(previous);
+    }
+    let ledger = open_ledger(ledger_path)?;
+    let previous = ledger.daemon_polling_state()?;
+    ledger.set_daemon_polling_state(state, now_epoch_secs())?;
+    Ok(previous)
 }
 
 fn live_daemon_terminal() -> bool {

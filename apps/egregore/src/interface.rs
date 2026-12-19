@@ -241,6 +241,33 @@ async fn prune_attention(store: StoreHandle, log: Arc<FaceLog>) {
     }
 }
 
+/// Runs `f` against the daemon serving `socket_path`, or returns `None` when no daemon accepts the connection.
+///
+/// # Errors
+///
+/// Returns the error `f` returns once connected, or [`Error::Config`] if the client runtime cannot start.
+pub(crate) fn with_live_daemon<C, T, F, Fut>(socket_path: &Path, f: F) -> Result<Option<T>>
+where
+    C: capnp::capability::FromClientHook,
+    F: FnOnce(C) -> Fut,
+    Fut: std::future::Future<Output = egregore_contracts::error::Result<T>>,
+{
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| Error::Config(format!("tokio runtime failed: {err}")))?;
+    let local = LocalSet::new();
+    local.block_on(&rt, async move {
+        let Ok((service, task)) = connect_uds::<C>(socket_path).await else {
+            return Ok(None);
+        };
+        let out = f(service).await;
+        task.abort();
+        drop(task.await);
+        out.map(Some)
+    })
+}
+
 fn with_rpc_client<C, T, F, Fut>(socket_path: &Path, f: F) -> std::result::Result<T, String>
 where
     C: capnp::capability::FromClientHook,
