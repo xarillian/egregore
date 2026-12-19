@@ -573,6 +573,7 @@ fn ci_repair_reads_attempts_from_ledger_snapshot_and_skips_cooled_harnesses() {
                 ci: HeadCi::Failed(CiFailure {
                     workflow_name: "CI".to_owned(),
                     run_url: "https://ci.example/12".to_owned(),
+                    run_id: None,
                     failed_at_epoch_secs: 100,
                     has_newer_run: false,
                 }),
@@ -1050,6 +1051,7 @@ fn failed_pr(number: u64, head_ref: &str) -> OpenPullRequest {
         ci: HeadCi::Failed(CiFailure {
             workflow_name: "CI".to_owned(),
             run_url: format!("https://ci.example/{number}"),
+            run_id: None,
             failed_at_epoch_secs: 100,
             has_newer_run: false,
         }),
