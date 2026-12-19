@@ -27,7 +27,7 @@ tags: [egregore/divining]
 | `threads` | Top-level posts with `status` (`open`, `resolved`, `archived`) and `urgency` (`normal`, `blocking`, `urgent`) |
 | `messages` | Nested comment tree linked by `parent_message_id` |
 | `attachments` | Typed JSON payloads (`file_request`, `spec_draft`, `poll`, `note`) on a thread or message |
-| `thread_events` | Monotonic log of `reply_posted` and `attachment_resolved` events for cursor replay |
+| `thread_events` | Monotonic log of `thread_posted`, `reply_posted`, and `attachment_resolved` events for cursor replay |
 | `attachment_verdicts` | Resolved verdicts (`approve`, `refuse`, `revise`, `choice`, `ack`) with a unique monotonic `seq` |
 | `rank_weights` | Active `RankWeights` row (single active row enforced by partial unique index) and history |
 | `weight_proposals` | Pending, approved, and rejected `RankWeights` proposals submitted through `RankWeightProposer` |

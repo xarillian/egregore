@@ -145,6 +145,62 @@ mod tests {
     }
 
     #[test]
+    fn a_database_from_before_thread_posted_events_accepts_them_and_keeps_counting() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-thread-posted-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let reply_seq = {
+            let store = DiviningStore::open(&path).expect("open");
+            let thread = sample_thread(&store, "general", "Bump ureq?");
+            let reply = NewReply {
+                id: None,
+                thread_id: thread.summary.id,
+                parent_message_id: None,
+                author_id: "operator".to_owned(),
+                author_role: AuthorRole::Operator,
+                body: "Yes".to_owned(),
+                created_at: 1_005,
+            };
+            let (_reply, seq) = store.add_reply(&reply).expect("reply");
+            let old = Connection::open(&path).expect("raw connection");
+            old.execute_batch(
+                "CREATE TABLE old_events (
+                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                     thread_id TEXT NOT NULL REFERENCES threads(id),
+                     event_kind TEXT NOT NULL CHECK(event_kind IN ('reply_posted', 'attachment_resolved')),
+                     message_id TEXT REFERENCES messages(id),
+                     attachment_id TEXT REFERENCES attachments(id),
+                     created_at INTEGER NOT NULL
+                 );
+                 INSERT INTO old_events SELECT * FROM thread_events WHERE event_kind != 'thread_posted';
+                 DROP TABLE thread_events;
+                 ALTER TABLE old_events RENAME TO thread_events;
+                 UPDATE sqlite_sequence SET seq = 7 WHERE name = 'thread_events';",
+            )
+            .expect("write the old table");
+            seq
+        };
+
+        // Execute
+        let reopened = DiviningStore::open(&path).expect("reopen");
+        let posted = sample_thread(&reopened, "general", "Rename the crate?");
+
+        // Assert
+        let events = reopened.events_since(Cursor::START, 0).expect("events");
+        let seqs: Vec<(u64, bool)> = events
+            .iter()
+            .map(|event| {
+                (
+                    event.seq.value(),
+                    matches!(&event.body, ThreadEventBody::ThreadPosted(t) if t.id == posted.summary.id),
+                )
+            })
+            .collect();
+        assert_eq!(seqs, [(reply_seq.value(), false), (8, true)]);
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
     fn reactions_table_enforces_mutually_exclusive_foreign_keys() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -225,9 +281,10 @@ mod tests {
         let updated = store.get_thread(&thread.summary.id).expect("get").expect("present");
 
         // Assert
-        assert_eq!(events.len(), 2);
-        assert!(matches!(events[0].body, ThreadEventBody::ReplyPosted(_)));
-        assert!(matches!(events[1].body, ThreadEventBody::AttachmentResolved(_)));
+        assert_eq!(events.len(), 3);
+        assert!(matches!(&events[0].body, ThreadEventBody::ThreadPosted(posted) if posted.id == thread.summary.id));
+        assert!(matches!(events[1].body, ThreadEventBody::ReplyPosted(_)));
+        assert!(matches!(events[2].body, ThreadEventBody::AttachmentResolved(_)));
         assert_eq!(after_reply, vec![verdict.clone()]);
         assert_eq!(store.subscription_checkpoint("factory").expect("cp"), Cursor::after(verdict.seq));
         assert_eq!(updated.summary.status, ThreadStatus::Resolved);

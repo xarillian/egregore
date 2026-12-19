@@ -354,6 +354,7 @@ pub(crate) fn write_event(mut b: dc::thread_event::Builder<'_>, ev: &ThreadEvent
     write_thread_id(b.reborrow().init_thread_id(), &ev.thread_id);
     b.set_created_at(ev.created_at);
     match &ev.body {
+        ThreadEventBody::ThreadPosted(summary) => write_summary(b.init_body().init_thread_posted(), summary),
         ThreadEventBody::ReplyPosted(msg) => write_message(b.init_body().init_reply_posted(), msg),
         ThreadEventBody::AttachmentResolved(v) => write_verdict(b.init_body().init_attachment_resolved(), v),
     }
@@ -364,6 +365,7 @@ pub(crate) fn read_event(r: dc::thread_event::Reader<'_>) -> Result<ThreadEvent>
     let thread_id = read_thread_id(r.get_thread_id()?)?;
     let created_at = r.get_created_at();
     let body = match r.get_body().which().map_err(|e| Error::Ipc(e.to_string()))? {
+        dc::thread_event::body::ThreadPosted(summary) => ThreadEventBody::ThreadPosted(read_summary(summary?)?),
         dc::thread_event::body::ReplyPosted(msg) => ThreadEventBody::ReplyPosted(read_message(msg?)?),
         dc::thread_event::body::AttachmentResolved(v) => ThreadEventBody::AttachmentResolved(read_verdict(v?)?),
     };

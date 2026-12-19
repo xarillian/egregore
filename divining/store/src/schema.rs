@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS attachments (
 CREATE TABLE IF NOT EXISTS thread_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     thread_id TEXT NOT NULL REFERENCES threads(id),
-    event_kind TEXT NOT NULL CHECK(event_kind IN ('reply_posted', 'attachment_resolved')),
+    event_kind TEXT NOT NULL CHECK(event_kind IN ('thread_posted', 'reply_posted', 'attachment_resolved')),
     message_id TEXT REFERENCES messages(id),
     attachment_id TEXT REFERENCES attachments(id),
     created_at INTEGER NOT NULL
@@ -184,6 +184,38 @@ fn rename_maintainer_role(conn: &Connection) -> Result<()> {
     .map_err(|err| Error::Database(err.to_string()))
 }
 
+/// Rebuilds `thread_events` in a database created before `thread_posted` events, because `SQLite` cannot alter a
+/// `CHECK` constraint. Seqs carry over, and the `AUTOINCREMENT` counter stays where it was.
+fn allow_thread_posted_events(conn: &Connection) -> Result<()> {
+    let db = |err: rusqlite::Error| Error::Database(err.to_string());
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(db)?;
+    let table_sql: String = tx
+        .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'thread_events'", [], |r| r.get(0))
+        .map_err(db)?;
+    if !table_sql.contains("'thread_posted'") {
+        tx.execute_batch(
+            "CREATE TABLE thread_events_rebuilt (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 thread_id TEXT NOT NULL REFERENCES threads(id),
+                 event_kind TEXT NOT NULL CHECK(event_kind IN ('thread_posted', 'reply_posted', 'attachment_resolved')),
+                 message_id TEXT REFERENCES messages(id),
+                 attachment_id TEXT REFERENCES attachments(id),
+                 created_at INTEGER NOT NULL
+             );
+             INSERT INTO thread_events_rebuilt SELECT seq, thread_id, event_kind, message_id, attachment_id, created_at
+                 FROM thread_events;
+             UPDATE sqlite_sequence SET seq = (SELECT seq FROM sqlite_sequence WHERE name = 'thread_events')
+                 WHERE name = 'thread_events_rebuilt'
+                 AND EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'thread_events');
+             DROP TABLE thread_events;
+             ALTER TABLE thread_events_rebuilt RENAME TO thread_events;
+             INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 3, 0);",
+        )
+        .map_err(db)?;
+    }
+    tx.commit().map_err(db)
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
@@ -193,6 +225,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     )
     .map_err(|err| Error::Database(err.to_string()))?;
     rename_maintainer_role(conn)?;
+    allow_thread_posted_events(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))

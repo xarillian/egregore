@@ -226,7 +226,8 @@ mod tests {
         );
         assert_eq!(listed.len(), 2, "{listed:?}");
         assert!(verdict_refused, "a servitor cannot approve its own request");
-        assert_eq!(heard, [posted.summary.id.to_string(), other.summary.id.to_string()]);
+        let (mine, theirs) = (posted.summary.id.to_string(), other.summary.id.to_string());
+        assert_eq!(heard, [theirs.clone(), mine.clone(), mine, theirs], "both posts, then both replies");
         drop(fs::remove_dir_all(&dir));
     }
 
@@ -361,7 +362,7 @@ mod tests {
             .await;
 
         // Assert
-        assert_eq!(received_ids.len(), 2);
+        assert_eq!(received_ids.len(), 3, "the post, the replayed reply, and the live reply");
         assert!(received_ids.iter().all(|id| id == "thr-1"));
     }
 

@@ -87,6 +87,16 @@ impl DiviningStore {
     /// Returns [`Error::Validation`] if the title or any attachment payload is invalid, or
     /// [`Error::Database`] on SQLite failure.
     pub fn post_thread(&self, request: &NewThread) -> Result<ThreadDetail> {
+        self.post_thread_sequenced(request).map(|(thread, _seq)| thread)
+    }
+
+    /// Creates a thread as [`Self::post_thread`] does, and returns the seq of its `thread_posted` event too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the title or any attachment payload is invalid, or
+    /// [`Error::Database`] on SQLite failure.
+    pub fn post_thread_sequenced(&self, request: &NewThread) -> Result<(ThreadDetail, Seq)> {
         let title = request.title.trim();
         if title.is_empty() {
             return Err(Error::Validation("thread title must not be empty".to_owned()));
@@ -135,9 +145,18 @@ impl DiviningStore {
         for (index, att) in request.attachments.iter().enumerate() {
             insert_attachment(&tx, &thread_id, None, att, index)?;
         }
+        tx.execute(
+            "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
+             VALUES (?1, 'thread_posted', NULL, NULL, ?2)",
+            params![thread_id.as_str(), created_at],
+        )
+        .map_err(|e| db_err(&e))?;
+        let seq = Seq::new(to_u64(tx.last_insert_rowid(), "thread_events.seq")?);
         tx.commit().map_err(|e| db_err(&e))?;
-        self.get_thread(&thread_id)?
-            .ok_or_else(|| Error::Database(format!("thread `{thread_id}` missing after insert")))
+        let thread = self
+            .get_thread(&thread_id)?
+            .ok_or_else(|| Error::Database(format!("thread `{thread_id}` missing after insert")))?;
+        Ok((thread, seq))
     }
 
     /// Returns whether a thread with `thread_id` exists.
@@ -441,6 +460,12 @@ impl DiviningStore {
             let thread_id = ThreadId::parse(&raw_thread)?;
             let created_at = to_u64(raw_created, "created_at")?;
             let body = match kind.as_str() {
+                "thread_posted" => {
+                    let summary = self
+                        .get_thread_summary(&thread_id)?
+                        .ok_or_else(|| Error::Database(format!("thread `{thread_id}` missing for event {seq}")))?;
+                    ThreadEventBody::ThreadPosted(summary)
+                }
                 "reply_posted" => {
                     let msg_id =
                         raw_msg.ok_or_else(|| Error::Database("reply_posted missing message_id".to_owned()))?;

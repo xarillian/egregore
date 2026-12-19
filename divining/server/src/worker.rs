@@ -558,7 +558,18 @@ fn dispatch_command(store: &DiviningStore, events_tx: &broadcast::Sender<ThreadE
             drop(reply.send(store.attachment_thread_id(&attachment_id)));
         }
         StoreCommand::SearchThreads { query, limit, reply } => drop(reply.send(store.search_threads(&query, limit))),
-        StoreCommand::PostThread { request, reply } => drop(reply.send(store.post_thread(&request))),
+        StoreCommand::PostThread { request, reply } => {
+            let result = store.post_thread_sequenced(&request);
+            if let Ok((ref thread, seq)) = result {
+                drop(events_tx.send(ThreadEvent {
+                    seq,
+                    thread_id: thread.summary.id.clone(),
+                    created_at: thread.summary.created_at,
+                    body: ThreadEventBody::ThreadPosted(thread.summary.clone()),
+                }));
+            }
+            drop(reply.send(result.map(|(thread, _seq)| thread)));
+        }
         StoreCommand::AddReply { request, reply } => {
             let result = store.add_reply(&request);
             if let Ok((ref msg, seq)) = result {

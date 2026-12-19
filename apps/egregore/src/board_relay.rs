@@ -46,6 +46,7 @@ enum Reason {
 
 /// What an event says, and who said it.
 enum Said<'a> {
+    Thread(&'a ThreadSummary),
     Reply(&'a Message),
     Verdict(&'a AttachmentVerdict),
 }
@@ -119,7 +120,7 @@ impl BoardRelay {
             return Ok(Vec::new());
         };
         let said = Said::of(&event.body);
-        let mut concerned = mentions(said.words());
+        let mut concerned = mentions(&said.words());
         concerned.insert(thread.author_id.clone());
         concerned.remove(said.actor());
         if concerned.is_empty() {
@@ -152,6 +153,7 @@ impl BoardRelay {
 impl<'a> Said<'a> {
     const fn of(body: &'a ThreadEventBody) -> Self {
         match body {
+            ThreadEventBody::ThreadPosted(thread) => Self::Thread(thread),
             ThreadEventBody::ReplyPosted(reply) => Self::Reply(reply),
             ThreadEventBody::AttachmentResolved(verdict) => Self::Verdict(verdict),
         }
@@ -159,20 +161,23 @@ impl<'a> Said<'a> {
 
     fn actor(&self) -> &str {
         match self {
+            Self::Thread(thread) => &thread.author_id,
             Self::Reply(reply) => &reply.author_id,
             Self::Verdict(verdict) => &verdict.actor_id,
         }
     }
 
-    fn words(&self) -> &str {
+    fn words(&self) -> String {
         match self {
-            Self::Reply(reply) => &reply.body,
-            Self::Verdict(verdict) => &verdict.note,
+            Self::Thread(thread) => format!("{}\n{}", thread.title, thread.body),
+            Self::Reply(reply) => reply.body.clone(),
+            Self::Verdict(verdict) => verdict.note.clone(),
         }
     }
 
     fn about(&self) -> String {
         match self {
+            Self::Thread(thread) => format!("a new thread from {}", thread.author_id),
             Self::Reply(reply) => format!("a reply from {}", reply.author_id),
             Self::Verdict(verdict) => format!("a {} verdict from {}", verdict.verdict.as_str(), verdict.actor_id),
         }
@@ -185,6 +190,7 @@ impl<'a> Said<'a> {
         };
         let mentioned = if reason == Reason::Mentioned { " and mentioned you" } else { "" };
         match self {
+            Self::Thread(thread) => format!("{} posted {place}{mentioned}:\n\n{}", thread.author_id, thread.body),
             Self::Reply(reply) => format!("{} replied on {place}{mentioned}:\n\n{}", reply.author_id, reply.body),
             Self::Verdict(verdict) => {
                 let choice =
@@ -385,7 +391,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mention_wakes_the_agents_it_names_and_the_author_hears_once() {
+    async fn a_mention_in_a_post_or_reply_wakes_the_agents_it_names_and_the_author_hears_once() {
         // Setup
         let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
         let sent: Sent = Arc::default();
@@ -397,6 +403,7 @@ mod tests {
         // Execute
         let sent = local
             .run_until(async {
+                post(&store, "xarillian", "@qrstvwxz, is CI green?").await;
                 let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
                 reply(&store, &asked, "xarillian", "@aeon and @qrstvwxz, take a look").await;
                 let last = reply(&store, &asked, "qrstvwxz", "@ldthmrgp done, and @nobody").await;
@@ -407,7 +414,11 @@ mod tests {
         // Assert
         let heard: Vec<(&str, bool)> =
             sent.iter().map(|(terminal, text)| (terminal.as_str(), text.contains("mentioned you"))).collect();
-        assert_eq!(heard, [("aeon", true), ("ldthmrgp", false), ("qrstvwxz", true), ("ldthmrgp", false)]);
+        assert_eq!(
+            heard,
+            [("qrstvwxz", true), ("aeon", true), ("ldthmrgp", false), ("qrstvwxz", true), ("ldthmrgp", false)]
+        );
+        assert!(sent[0].1.starts_with("xarillian posted board thread"), "{}", sent[0].1);
     }
 
     #[tokio::test]

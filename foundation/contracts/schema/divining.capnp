@@ -210,6 +210,7 @@ struct ThreadEvent {
   body :union {
     replyPosted @3 :Message;
     attachmentResolved @4 :AttachmentVerdict;
+    threadPosted @5 :ThreadSummary;
   }
 }
 
