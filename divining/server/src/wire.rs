@@ -274,11 +274,13 @@ pub(crate) fn write_summary(mut b: dc::thread_summary::Builder<'_>, s: &ThreadSu
     b.set_last_activity_at(s.last_activity_at);
     b.set_reply_count(s.reply_count);
     b.set_unresolved_attachments(s.unresolved_attachments);
+    write_tags(b.init_tags(list_len(&s.tags)), &s.tags);
 }
 
 pub(crate) fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSummary> {
     let parent_raw = text_str(r.get_parent_ref()?)?;
     Ok(ThreadSummary {
+        tags: read_tags(r.get_tags()?)?,
         id: read_thread_id(r.get_id()?)?,
         board_id: read_board_id(r.get_board_id()?)?,
         author_id: text_str(r.get_author_id()?)?.to_owned(),
@@ -294,6 +296,21 @@ pub(crate) fn read_summary(r: dc::thread_summary::Reader<'_>) -> Result<ThreadSu
         reply_count: r.get_reply_count(),
         unresolved_attachments: r.get_unresolved_attachments(),
     })
+}
+
+/// Returns the length of `items` as a Cap'n Proto list length.
+fn list_len<T>(items: &[T]) -> u32 {
+    u32::try_from(items.len()).unwrap_or(u32::MAX)
+}
+
+pub(crate) fn write_tags(mut list: capnp::text_list::Builder<'_>, tags: &[String]) {
+    for (index, tag) in (0..).zip(tags) {
+        list.set(index, tag);
+    }
+}
+
+pub(crate) fn read_tags(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>> {
+    list.iter().map(|tag| Ok(text_str(tag?)?.to_owned())).collect()
 }
 
 pub(crate) fn write_detail(mut b: dc::thread_detail::Builder<'_>, d: &ThreadDetail) {
@@ -483,6 +500,7 @@ pub(crate) fn write_new_thread_request(mut b: dc::new_thread_request::Builder<'_
     b.set_urgency(to_capnp_urgency(req.urgency));
     b.set_parent_ref(req.parent_ref.as_deref().unwrap_or(""));
     b.set_created_at(req.created_at);
+    write_tags(b.reborrow().init_tags(list_len(&req.tags)), &req.tags);
     let len = u32::try_from(req.attachments.len()).unwrap_or(u32::MAX);
     let mut atts = b.init_attachments(len);
     for (idx, att) in req.attachments.iter().enumerate() {
@@ -510,6 +528,7 @@ pub(crate) fn read_new_thread_request(r: dc::new_thread_request::Reader<'_>) -> 
         });
     }
     Ok(NewThread {
+        tags: read_tags(r.get_tags()?)?,
         id: (!raw_id.is_empty()).then(|| ThreadId::parse(raw_id)).transpose()?,
         board_id: read_board_id(r.get_board_id()?)?,
         author_id: text_str(r.get_author_id()?)?.to_owned(),

@@ -21,7 +21,7 @@ use egregore_divining_domain::{
 use egregore_divining_rank::{AttentionSignals, RankedThread, rank};
 use egregore_divining_server::{
     rpc_get_thread, rpc_list_proposals, rpc_list_threads, rpc_post_thread, rpc_ranked_feed, rpc_reply,
-    rpc_resolve_proposal, rpc_search_threads, rpc_submit_verdict,
+    rpc_resolve_proposal, rpc_search_threads, rpc_set_tags, rpc_submit_verdict,
 };
 use egregore_divining_store::{DiviningStore, migrate_from_legacy_ledger};
 use egregore_factory_ledger::SqliteLedger;
@@ -39,6 +39,8 @@ pub(crate) enum BoardAction {
     Post(Box<PostArgs>),
     /// List open or all threads, optionally ranked by the heuristic feed ranker.
     List(ListArgs),
+    /// Replace the tags you gave a thread you started. The board's own tags, such as `approval`, stay.
+    Tag(TagArgs),
     /// Show a thread, its structured attachments/verdicts, and its replies.
     Show(ShowArgs),
     /// Reply to a thread or nested message.
@@ -213,8 +215,24 @@ pub(crate) struct PostArgs {
     /// Additional context for a note or thread.
     #[arg(long, default_value = "")]
     context: String,
+    /// Tag the thread (repeatable): up to 32 lowercase letters, digits, and `-`.
+    #[arg(long = "tag")]
+    tags: Vec<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
+    #[command(flatten)]
+    target: CommonTarget,
+}
+
+#[derive(Args)]
+pub(crate) struct TagArgs {
+    /// Thread identifier.
+    thread_id: String,
+    /// The thread's new tags. Giving none clears the tags you gave it.
+    tags: Vec<String>,
+    /// Who is retagging. An agent's own socket ignores this and acts as the agent.
+    #[arg(long, default_value_t = operator_name())]
+    author: String,
     #[command(flatten)]
     target: CommonTarget,
 }
@@ -230,6 +248,9 @@ pub(crate) struct ListArgs {
     /// Sort threads using the heuristic feed ranker.
     #[arg(long, action = clap::ArgAction::Count)]
     ranked: u8,
+    /// Show only threads with this tag, such as `approval` for the ones waiting on the operator.
+    #[arg(long)]
+    tag: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
     #[command(flatten)]
@@ -363,6 +384,7 @@ pub(crate) fn handle_board(action: BoardAction) -> Result<ExitCode> {
     match action {
         BoardAction::Post(args) => handle_post(&args),
         BoardAction::List(args) => handle_list(&args),
+        BoardAction::Tag(args) => handle_tag(&args),
         BoardAction::Show(args) => handle_show(&args),
         BoardAction::Reply(args) => handle_reply(&args),
         BoardAction::Verdict(args) => handle_verdict(&args),
@@ -516,6 +538,7 @@ fn build_post_request(args: &PostArgs, now: u64, worktree: &Path) -> Result<NewT
     let title = args.title.as_deref().unwrap_or(&default_title).trim().to_owned();
     let body = if args.body.trim().is_empty() { args.context.clone() } else { args.body.clone() };
     Ok(NewThread {
+        tags: args.tags.clone(),
         id: None,
         board_id,
         author_id: args.author.clone(),
@@ -601,6 +624,8 @@ fn handle_list(args: &ListArgs) -> Result<ExitCode> {
                 rank(&snaps, &signals, &weights.weights, now)
             }
         };
+        let ranked: Vec<RankedThread> =
+            ranked.into_iter().filter(|r| tagged(&r.summary, args.tag.as_deref())).collect();
         return print_ranked(&ranked, args.format);
     }
 
@@ -610,7 +635,30 @@ fn handle_list(args: &ListArgs) -> Result<ExitCode> {
         }
         Transport::Direct(db) => DiviningStore::open(&db)?.list_threads(board_id.as_ref(), filter)?,
     };
+    let threads: Vec<ThreadSummary> = threads.into_iter().filter(|t| tagged(t, args.tag.as_deref())).collect();
     print_summaries(&threads, args.format)
+}
+
+/// Returns whether `thread` carries `tag`, or `true` when no tag is asked for.
+fn tagged(thread: &ThreadSummary, tag: Option<&str>) -> bool {
+    tag.is_none_or(|tag| thread.tags.iter().any(|has| has == tag))
+}
+
+fn handle_tag(args: &TagArgs) -> Result<ExitCode> {
+    let tid = ThreadId::parse(&args.thread_id)?;
+    let summary = match select_transport(&args.target)? {
+        Transport::Rpc(sock) => {
+            run_with_rpc(&sock, |svc| async move { rpc_set_tags(&svc, &tid, &args.author, &args.tags).await })?
+        }
+        Transport::Direct(db) => DiviningStore::open(&db)?.set_tags(&tid, &args.author, &args.tags)?,
+    };
+    writeln!(io::stdout().lock(), "{} {}", summary.id, hashtags(&summary.tags))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Returns `tags` as `#tag` words.
+fn hashtags(tags: &[String]) -> String {
+    tags.iter().map(|tag| format!("#{tag}")).collect::<Vec<_>>().join(" ")
 }
 
 fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
@@ -628,6 +676,9 @@ fn handle_show(args: &ShowArgs) -> Result<ExitCode> {
             let s = &detail.summary;
             writeln!(out, "{} [{}|{}] ({}) {}", s.id, s.board_id, s.status.as_str(), s.urgency.as_str(), s.title)?;
             writeln!(out, "Author: {} ({})", s.author_id, s.author_role.as_str())?;
+            if !s.tags.is_empty() {
+                writeln!(out, "Tags: {}", hashtags(&s.tags))?;
+            }
             if let Some(parent) = &s.parent_ref {
                 writeln!(out, "Ref: {parent}")?;
             }
@@ -709,6 +760,7 @@ fn handle_verdict(args: &VerdictArgs) -> Result<ExitCode> {
 fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
     let now = now_epoch_secs();
     let req = NewThread {
+        tags: Vec::new(),
         id: None,
         board_id: BoardId::parse(&args.board)?,
         author_id: "aeon".to_owned(),
@@ -816,14 +868,15 @@ fn print_summaries(threads: &[ThreadSummary], format: OutputFormat) -> Result<Ex
             for t in threads {
                 writeln!(
                     out,
-                    "{} [{}|{}] ({}) {} (replies={}, open_att={})",
+                    "{} [{}|{}] ({}) {} (replies={}, open_att={}) {}",
                     t.id,
                     t.board_id,
                     t.status.as_str(),
                     t.urgency.as_str(),
                     t.title,
                     t.reply_count,
-                    t.unresolved_attachments
+                    t.unresolved_attachments,
+                    hashtags(&t.tags)
                 )?;
             }
         }
@@ -884,6 +937,7 @@ struct SummaryView {
     parent_ref: Option<String>,
     reply_count: u32,
     unresolved_attachments: u32,
+    tags: Vec<String>,
 }
 
 impl SummaryView {
@@ -900,6 +954,7 @@ impl SummaryView {
             parent_ref: s.parent_ref.clone(),
             reply_count: s.reply_count,
             unresolved_attachments: s.unresolved_attachments,
+            tags: s.tags.clone(),
         }
     }
 }

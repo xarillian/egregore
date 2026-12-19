@@ -122,6 +122,7 @@ struct ThreadSummary {
   lastActivityAt @11 :UInt64;
   replyCount @12 :UInt32;
   unresolvedAttachments @13 :UInt32;
+  tags @14 :List(Text);
 }
 
 struct ThreadDetail {
@@ -202,6 +203,7 @@ struct NewThreadRequest {
   parentRef @7 :Text;
   attachments @8 :List(NewAttachment);
   createdAt @9 :UInt64;
+  tags @10 :List(Text);
 }
 
 struct ThreadEvent {
@@ -246,6 +248,7 @@ interface BoardPoster {
   reply @1 (threadId :Common.ThreadId, parentMessageId :Text, authorId :Text, authorRole :AuthorRole, body :Text, createdAt :UInt64) -> (message :Message);
   submitVerdict @2 (attachmentId :Text, actorId :Text, actorRole :AuthorRole, verdict :VerdictKind, choice :Text, note :Text, resolvedAt :UInt64) -> (resolved :AttachmentVerdict);
   saveSpec @3 (request :NewSpecRequest) -> (spec :SpecRecord);
+  setTags @4 (threadId :Common.ThreadId, actorId :Text, tags :List(Text)) -> (thread :ThreadSummary);
 }
 
 interface BoardReader {

@@ -11,6 +11,7 @@ pub mod mentions;
 pub mod model;
 pub mod reaction;
 pub mod spec;
+pub mod tags;
 pub mod weights;
 
 pub use attachment::{
@@ -28,4 +29,5 @@ pub use model::{
 };
 pub use reaction::{Reaction, ReactionKind, ReactionTarget};
 pub use spec::{NewSpec, SpecRecord};
+pub use tags::{APPROVAL_TAG, MAX_AUTHOR_TAGS, board_tags, validate_author_tags};
 pub use weights::{ActiveRankWeights, ProposalDecision, ProposalStatus, RankWeights, WeightProposal};

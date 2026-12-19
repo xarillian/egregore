@@ -194,6 +194,7 @@ mod tests {
     async fn post(store: &StoreHandle, author: &str, title: &str) -> ThreadDetail {
         store
             .post_thread(NewThread {
+                tags: Vec::new(),
                 id: None,
                 board_id: BoardId::parse("general").expect("board id"),
                 author_id: author.to_owned(),

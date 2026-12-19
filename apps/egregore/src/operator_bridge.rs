@@ -295,6 +295,7 @@ mod tests {
 
     fn thread(id: &str, created_at: u64, unresolved_attachments: u32) -> ThreadSummary {
         ThreadSummary {
+            tags: Vec::new(),
             id: ThreadId::parse(id).expect("thread id"),
             board_id: BoardId::parse("general").expect("board id"),
             author_id: "421-ldthmrgp".to_owned(),
@@ -314,6 +315,7 @@ mod tests {
 
     fn file_request(created_at: u64) -> NewThread {
         NewThread {
+            tags: Vec::new(),
             id: None,
             board_id: BoardId::parse("general").expect("board id"),
             author_id: "421-ldthmrgp".to_owned(),

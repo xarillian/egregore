@@ -347,10 +347,12 @@ impl Canvas<'_> {
             let title = format!("{}{status_tag}", item.title);
             let title_style = if offset == model.selected || item.is_unread() { self.bold() } else { self.ink() };
             let unread = if item.is_unread() { "unread · " } else { "" };
+            let tags = hashtags(&item.tags);
+            let tags = if tags.is_empty() { tags } else { format!("{tags} · ") };
             let meta = if item.unresolved_attachments > 0 {
-                format!("{unread}{}r · {} open", item.reply_count, item.unresolved_attachments)
+                format!("{tags}{unread}{}r · {} open", item.reply_count, item.unresolved_attachments)
             } else {
-                format!("{unread}{}r", item.reply_count)
+                format!("{tags}{unread}{}r", item.reply_count)
             };
             let meta_w = width_of(&meta);
             let room = rect.right().saturating_sub(after_board + 2 + meta_w);
@@ -364,7 +366,11 @@ impl Canvas<'_> {
         let bold = self.bold();
         self.put(rect.x, y, &detail.title, bold, rect.width);
         y += 1;
-        let meta = format!("{} · {}", detail.board_id, detail.author_id);
+        let meta = [detail.board_id.clone(), detail.author_id.clone(), hashtags(&detail.tags)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
         self.put(rect.x, y, &meta, Self::quiet(), rect.width);
         y += 2;
         if !detail.body.is_empty() {
@@ -534,6 +540,11 @@ fn clock(time: &str) -> &str {
     time.get(11..16).unwrap_or(time)
 }
 
+/// Returns `tags` as `#tag` words.
+fn hashtags(tags: &[String]) -> String {
+    tags.iter().map(|tag| format!("#{tag}")).collect::<Vec<_>>().join(" ")
+}
+
 fn width_of(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
 }
@@ -590,6 +601,7 @@ mod tests {
         model.start_running("2026-12-13T16:40:00-06:00");
         model.update(Update::Snapshot(Snapshot {
             feed: vec![BoardFeedItem {
+                tags: Vec::new(),
                 id: "thr-1".to_owned(),
                 board_id: "acme-app".to_owned(),
                 author_id: "servitor-1".to_owned(),
@@ -688,6 +700,40 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_shows_its_tags_in_the_feed_and_when_opened() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let tags = vec!["approval".to_owned(), "ci".to_owned()];
+        model.feed[0].tags.clone_from(&tags);
+        let area = Rect::new(0, 0, 120, 30);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+        let mut feed = Buffer::empty(area);
+        let mut opened = Buffer::empty(area);
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut feed);
+        model.open_thread = Some(BoardThreadDetail {
+            tags,
+            id: "thr-1".to_owned(),
+            board_id: "acme-app".to_owned(),
+            author_id: "ldthmrgp".to_owned(),
+            title: "Approve Cargo.toml".to_owned(),
+            body: String::new(),
+            status: BoardStatus::Open,
+            urgency: BoardUrgency::Normal,
+            messages: Vec::new(),
+            attachments: Vec::new(),
+        });
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut opened);
+
+        // Assert
+        assert!(text(&feed).contains("#approval #ci · unread · 2r"), "{}", text(&feed));
+        assert!(text(&opened).contains("acme-app · ldthmrgp · #approval #ci"), "{}", text(&opened));
+    }
+
+    #[test]
     fn a_file_request_shows_the_exact_change_the_operator_approves() {
         // Setup
         let mut model = running_model(1);
@@ -699,6 +745,7 @@ mod tests {
         };
         let change = vec!["@@ line 2".to_owned(), "-unwrap = \"deny\"".to_owned(), "+unwrap = \"warn\"".to_owned()];
         model.open_thread = Some(BoardThreadDetail {
+            tags: Vec::new(),
             id: "thr-1".to_owned(),
             board_id: "acme-app".to_owned(),
             author_id: "ldthmrgp".to_owned(),

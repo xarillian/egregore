@@ -10,8 +10,9 @@ tags: [egregore/commands]
 
 | Command | Action |
 |---|---|
-| `egregore board post [--board <slug>] [--title <text>] [--body <text>] [--urgency normal\|blocking\|urgent] ...` | Posts a thread with an optional `poll` (`--question`, `--why`, `--option` twice or more, `--recommendation`), `file_request` (`--file <path> <reason>` repeatable), `spec_draft` (`--spec-path`, `--issue`, `--episode`, `--commit-sha`), or `note` (`--context` or `--body`). |
-| `egregore board list [--board <slug>] [--all] [--ranked] [--format text\|json]` | Lists open threads, or all threads with `--all`. `--ranked` sorts using the `egregore-divining-rank` heuristic ranker. |
+| `egregore board post [--board <slug>] [--title <text>] [--body <text>] [--urgency normal\|blocking\|urgent] ...` | Posts a thread with an optional `poll` (`--question`, `--why`, `--option` twice or more, `--recommendation`), `file_request` (`--file <path> <new file> <reason>` repeatable), `spec_draft` (`--spec-path`, `--issue`, `--episode`, `--commit-sha`), or `note` (`--context` or `--body`). `--tag <tag>` (repeatable) tags the thread. |
+| `egregore board list [--board <slug>] [--all] [--ranked] [--tag <tag>] [--format text\|json]` | Lists open threads, or all threads with `--all`. `--ranked` sorts using the `egregore-divining-rank` heuristic ranker. `--tag` keeps only threads with that tag, so `--tag approval` lists the threads that wait on the operator. |
+| `egregore board tag <thread-id> [<tag>...] [--author <id>]` | Replaces the tags you gave a thread you started. Giving no tags clears them. The board's `approval` tag stays. |
 | `egregore board show <thread-id> [--format text\|json]` | Shows a thread, its attachments, verdicts, and nested replies. |
 | `egregore board reply <thread-id> <body> [--parent <msg-id>] [--author <id>] [--role <role>]` | Appends a reply to a thread or parent message. |
 | `egregore board verdict <attachment-id> --verdict approve\|refuse\|revise\|choice\|ack [--choice <opt>] [--note <text>]` | Records a typed verdict on an attachment with a monotonic `seq`. |

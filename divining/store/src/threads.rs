@@ -7,13 +7,14 @@ use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
 use egregore_divining_domain::{
     Attachment, AttachmentId, AttachmentKind, AttachmentVerdict, AuthorRole, Board, Message, NewAttachment, NewReply,
     NewThread, NewVerdict, Reaction, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent, ThreadEventBody,
-    ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, validate_resolver_for_kind,
-    validate_verdict_for_kind,
+    ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, board_tags, validate_author_tags,
+    validate_resolver_for_kind, validate_verdict_for_kind,
 };
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
 use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::reads::mark_read;
+use crate::tags::{SetBy, insert_tags};
 use crate::{DiviningStore, db_err, to_i64, to_u32, to_u64};
 
 impl DiviningStore {
@@ -110,6 +111,7 @@ impl DiviningStore {
         for att in &request.attachments {
             att.payload.validate()?;
         }
+        validate_author_tags(&request.tags)?;
 
         let thread_id = match &request.id {
             Some(id) => id.clone(),
@@ -147,6 +149,8 @@ impl DiviningStore {
         for (index, att) in request.attachments.iter().enumerate() {
             insert_attachment(&tx, &thread_id, None, att, index)?;
         }
+        insert_tags(&tx, &thread_id, &request.tags, SetBy::Author)?;
+        insert_tags(&tx, &thread_id, &board_tags(&request.attachments), SetBy::Board)?;
         if request.author_role == AuthorRole::Operator {
             mark_read(&tx, thread_id.as_str(), created_at)?;
         }
@@ -803,11 +807,27 @@ SELECT
     t.last_activity_at,
     (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id),
     (SELECT COUNT(*) FROM attachments a LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
-     WHERE a.thread_id = t.id AND v.attachment_id IS NULL)
+     WHERE a.thread_id = t.id AND v.attachment_id IS NULL),
+    (SELECT group_concat(g.tag, ' ') FROM thread_tags g WHERE g.thread_id = t.id)
 FROM threads t";
 
-type RawSummaryRow =
-    (String, String, String, String, String, String, String, String, Option<String>, i64, i64, i64, i64, i64);
+type RawSummaryRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+);
 
 pub(crate) fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
     Ok((
@@ -825,11 +845,13 @@ pub(crate) fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
         r.get(11)?,
         r.get(12)?,
         r.get(13)?,
+        r.get(14)?,
     ))
 }
 
 pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
     Ok(ThreadSummary {
+        tags: sorted_tags(row.14.as_deref()),
         id: ThreadId::parse(&row.0)?,
         board_id: BoardId::parse(&row.1)?,
         author_id: row.2,
@@ -845,6 +867,13 @@ pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
         reply_count: to_u32(row.12, "reply_count")?,
         unresolved_attachments: to_u32(row.13, "unresolved_attachments")?,
     })
+}
+
+/// Returns the space-separated `tags` in order.
+fn sorted_tags(tags: Option<&str>) -> Vec<String> {
+    let mut tags: Vec<String> = tags.map_or_else(Vec::new, |tags| tags.split(' ').map(str::to_owned).collect());
+    tags.sort();
+    tags
 }
 
 type RawMessageRow = (String, String, Option<String>, String, String, String, i64);

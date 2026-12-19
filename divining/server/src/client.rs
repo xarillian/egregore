@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::wire::{
     read_detail, read_event, read_message, read_proposal, read_ranked, read_spec, read_summary, read_verdict,
     to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec,
-    write_new_thread_request,
+    write_new_thread_request, write_tags,
 };
 
 /// Requests a `BoardPoster` capability and posts a new thread.
@@ -34,6 +34,27 @@ pub async fn rpc_post_thread(service: &dc::divining_service::Client, request: &N
     write_new_thread_request(req.get().init_request(), request)?;
     let resp = req.send().promise.await?;
     read_detail(resp.get()?.get_thread()?)
+}
+
+/// Requests a `BoardPoster` capability and replaces the tags `actor_id` gave `thread_id`. Through an agent's socket the
+/// actor is the agent, whatever `actor_id` says.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails, including when the actor did not start the thread.
+pub async fn rpc_set_tags(
+    service: &dc::divining_service::Client,
+    thread_id: &ThreadId,
+    actor_id: &str,
+    tags: &[String],
+) -> Result<ThreadSummary> {
+    let poster = service.board_poster_request().send().promise.await?.get()?.get_poster()?;
+    let mut req = poster.set_tags_request();
+    write_thread_id(req.get().init_thread_id(), thread_id);
+    req.get().set_actor_id(actor_id);
+    write_tags(req.get().init_tags(u32::try_from(tags.len()).unwrap_or(u32::MAX)), tags);
+    let resp = req.send().promise.await?;
+    read_summary(resp.get()?.get_thread()?)
 }
 
 /// Requests a `BoardReader` capability and lists threads.

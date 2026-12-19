@@ -825,6 +825,7 @@ fn to_board_feed_item(r: &RankedThread) -> BoardFeedItem {
         urgency: to_board_urgency(r.summary.urgency),
         reply_count: r.summary.reply_count,
         unresolved_attachments: r.summary.unresolved_attachments,
+        tags: r.summary.tags.clone(),
         last_activity_at: r.summary.last_activity_at,
         score: r.score,
         read_at: r.read_at.unwrap_or(0),
@@ -840,6 +841,7 @@ fn to_board_thread_detail(d: &ThreadDetail) -> BoardThreadDetail {
         body: d.summary.body.clone(),
         status: to_board_status(d.summary.status),
         urgency: to_board_urgency(d.summary.urgency),
+        tags: d.summary.tags.clone(),
         messages: d
             .messages
             .iter()

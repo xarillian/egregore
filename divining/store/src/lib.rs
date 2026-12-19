@@ -11,6 +11,7 @@ mod reads;
 mod schema;
 mod search;
 mod specs;
+mod tags;
 mod threads;
 mod weights;
 
@@ -104,6 +105,7 @@ mod tests {
     fn sample_thread(store: &DiviningStore, board: &str, title: &str) -> egregore_divining_domain::ThreadDetail {
         store
             .post_thread(&NewThread {
+                tags: Vec::new(),
                 id: None,
                 board_id: BoardId::parse(board).expect("board"),
                 author_id: "servitor-1".to_owned(),
@@ -543,6 +545,7 @@ mod tests {
             .expect("save v2");
         let thread = store
             .post_thread(&NewThread {
+                tags: Vec::new(),
                 id: None,
                 board_id: BoardId::parse("acme-app").expect("board"),
                 author_id: "spec-42".to_owned(),

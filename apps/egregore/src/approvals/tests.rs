@@ -64,6 +64,7 @@ async fn request(store: &StoreHandle, before: &str, after: &str) -> ThreadDetail
         RequestedFile { path: ".github/ci.yml".to_owned(), reason: "run on PRs".to_owned(), change: Some(change) };
     store
         .post_thread(NewThread {
+            tags: Vec::new(),
             id: None,
             board_id: BoardId::parse("general").expect("board id"),
             author_id: "ldthmrgp".to_owned(),

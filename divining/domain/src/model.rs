@@ -175,6 +175,8 @@ pub struct ThreadSummary {
     pub last_activity_at: u64,
     pub reply_count: u32,
     pub unresolved_attachments: u32,
+    /// Every tag on the thread, the author's and the board's, in order.
+    pub tags: Vec<String>,
 }
 
 /// A nested comment belonging to a thread.
@@ -224,6 +226,8 @@ pub struct NewThread {
     pub urgency: Urgency,
     pub parent_ref: Option<String>,
     pub attachments: Vec<NewAttachment>,
+    /// The tags the author gives the thread.
+    pub tags: Vec<String>,
     pub created_at: u64,
 }
 

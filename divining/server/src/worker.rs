@@ -40,6 +40,12 @@ enum StoreCommand {
         thread_id: ThreadId,
         reply: oneshot::Sender<Result<Option<ThreadSummary>>>,
     },
+    SetTags {
+        thread_id: ThreadId,
+        actor_id: String,
+        tags: Vec<String>,
+        reply: oneshot::Sender<Result<ThreadSummary>>,
+    },
     ThreadBoardId {
         thread_id: ThreadId,
         reply: oneshot::Sender<Result<Option<BoardId>>>,
@@ -268,6 +274,16 @@ impl StoreHandle {
     /// Returns [`Error::Ipc`] if the worker stops or [`Error::Database`] on SQLite failure.
     pub async fn search_threads(&self, query: String, limit: u32) -> Result<Vec<ThreadSummary>> {
         self.call(|reply| StoreCommand::SearchThreads { query, limit, reply }).await
+    }
+
+    /// Replaces the author's tags on `thread_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `actor_id` did not start the thread or a tag is invalid, and [`Error::Database`]
+    /// on SQLite failure.
+    pub async fn set_tags(&self, thread_id: ThreadId, actor_id: String, tags: Vec<String>) -> Result<ThreadSummary> {
+        self.call(|reply| StoreCommand::SetTags { thread_id, actor_id, tags, reply }).await
     }
 
     /// Creates a new thread and returns its full detail.
@@ -553,6 +569,9 @@ fn dispatch_command(store: &DiviningStore, events_tx: &broadcast::Sender<ThreadE
         }
         StoreCommand::GetThread { thread_id, reply } => drop(reply.send(store.get_thread(&thread_id))),
         StoreCommand::GetThreadSummary { thread_id, reply } => drop(reply.send(store.get_thread_summary(&thread_id))),
+        StoreCommand::SetTags { thread_id, actor_id, tags, reply } => {
+            drop(reply.send(store.set_tags(&thread_id, &actor_id, &tags)));
+        }
         StoreCommand::ThreadBoardId { thread_id, reply } => drop(reply.send(store.thread_board_id(&thread_id))),
         StoreCommand::AttachmentThreadId { attachment_id, reply } => {
             drop(reply.send(store.attachment_thread_id(&attachment_id)));

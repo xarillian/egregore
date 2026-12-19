@@ -297,6 +297,7 @@ mod tests {
     fn formats_thread_notification_and_truncates_utf8_safely() {
         // Setup
         let summary = ThreadSummary {
+            tags: Vec::new(),
             id: ThreadId::parse("thr-4").expect("tid"),
             board_id: BoardId::parse("acme").expect("bid"),
             author_id: "servitor".to_owned(),
