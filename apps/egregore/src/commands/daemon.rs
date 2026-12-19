@@ -343,6 +343,10 @@ fn run_foreground(
         )?;
     }
     sandbox_host.locked.clone_from(&daemon_cfg.sandbox.read_only);
+    // Agents find this build first on their PATH. A build outside the home directories the sandbox shows, such as one
+    // under `target/`, has to be shown to servitors too.
+    let own_egregore = env::current_exe()?;
+    sandbox_host.read_only.push(own_egregore.clone());
     // Servitors keep the same memory as the daemon and every other session.
     if let Some(memory_dir) = memory_db.as_deref().and_then(Path::parent) {
         sandbox_host.writable.push(memory_dir.to_path_buf());
@@ -350,7 +354,8 @@ fn run_foreground(
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?
         .with_aeon_place(aeon_place)
         .with_board_sockets(rpc_host.board_sockets())
-        .with_sandbox(Sandbox::new(sandbox_host));
+        .with_sandbox(Sandbox::new(sandbox_host))
+        .with_egregore(&own_egregore)?;
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
     let reconnect =

@@ -1,7 +1,9 @@
-//! A launched agent receives its own `divining` socket through `EGREGORE_BOARD_SOCKET`.
+//! A launched agent receives its own `divining` socket through `EGREGORE_BOARD_SOCKET`, and the daemon's own
+//! `egregore` first on its `PATH`.
 
 mod support;
 
+use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -156,5 +158,24 @@ esac
         run.trim_end().ends_with("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock claude --task"),
         "{run}"
     );
+    Ok(())
+}
+
+#[test]
+fn an_agent_finds_the_daemons_own_egregore_first_on_its_path() -> TestResult {
+    // Setup
+    let dir = TempRepo::new("own-egregore-launch")?;
+    let runs = dir.path.join("runs.log");
+    fake_hc(&dir, &runs)?;
+    let launcher = launcher(&dir).with_egregore(&dir.path.join("build").join("egregore"))?;
+
+    // Execute
+    launcher.launch(&agent()?)?;
+
+    // Assert
+    let run = fs::read_to_string(&runs)?;
+    assert!(run.contains("-- env EGREGORE_BOARD_SOCKET=/run/egregore/agents/ldthmrgp.sock PATH="), "{run}");
+    let path = run.split_whitespace().find_map(|word| word.strip_prefix("PATH=")).ok_or("no PATH")?;
+    assert_eq!(env::split_paths(path).next(), Some(dir.path.join("build")));
     Ok(())
 }

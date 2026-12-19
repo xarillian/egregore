@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::iter;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
@@ -46,6 +48,8 @@ pub struct HerdrAdapter {
     aeon_place: AeonPlace,
     board_sockets: Option<BoardSockets>,
     sandbox: Option<Sandbox>,
+    /// The `PATH=...` assignment each launched agent starts with.
+    agent_path: Option<OsString>,
 }
 
 /// Binds the socket for an agent name and returns where it listens.
@@ -98,6 +102,7 @@ impl HerdrAdapter {
             aeon_place: AeonPlace::OwnTab,
             board_sockets: None,
             sandbox: None,
+            agent_path: None,
         }
     }
 
@@ -120,6 +125,24 @@ impl HerdrAdapter {
     pub fn with_board_sockets(mut self, sockets: BoardSockets) -> Self {
         self.board_sockets = Some(sockets);
         self
+    }
+
+    /// Puts the directory of `bin`, the daemon's own `egregore`, first on the `PATH` of each agent the adapter
+    /// launches, so the `egregore` an agent runs is the daemon's build and not whichever one the shell finds first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error when `bin` has no directory or that directory cannot go on a `PATH`.
+    pub fn with_egregore(mut self, bin: &Path) -> Result<Self> {
+        let dir = bin.parent().ok_or_else(|| Error::Config(format!("{} has no directory", bin.display())))?;
+        let inherited = env::var_os("PATH");
+        let dirs = iter::once(dir.to_path_buf()).chain(inherited.iter().flat_map(env::split_paths));
+        let path = env::join_paths(dirs)
+            .map_err(|err| Error::Config(format!("{} cannot go on PATH: {err}", dir.display())))?;
+        let mut assignment = OsString::from("PATH=");
+        assignment.push(path);
+        self.agent_path = Some(assignment);
+        Ok(self)
     }
 
     /// Runs each servitor the adapter launches inside `sandbox`. The aeon runs outside it.
@@ -204,9 +227,9 @@ impl HerdrAdapter {
         })
     }
 
-    /// Appends the agent's command after `--`. A servitor with a `room` runs inside the sandbox. When the adapter
-    /// mints board sockets, the command runs through `env` with `EGREGORE_BOARD_SOCKET` set, because `hc run` has no
-    /// environment flag.
+    /// Appends the agent's command after `--`. A servitor with a `room` runs inside the sandbox. The command runs
+    /// through `env` with `EGREGORE_BOARD_SOCKET` set when the adapter mints board sockets, and with `PATH` set when it
+    /// knows the daemon's own `egregore`, because `hc run` has no environment flag.
     fn push_agent_command(
         &self,
         cmd: &mut Command,
@@ -219,8 +242,10 @@ impl HerdrAdapter {
         if let (Some(sandbox), Some(room)) = (&self.sandbox, room) {
             cmd.args(sandbox.wrap(&AgentRoom { board_socket: socket.as_deref(), ..room })?);
         }
-        if let Some(socket) = &socket {
-            cmd.arg("env").arg(format!("{BOARD_SOCKET_ENV}={}", socket.display()));
+        let board = socket.map(|socket| OsString::from(format!("{BOARD_SOCKET_ENV}={}", socket.display())));
+        let assignments: Vec<&OsString> = board.iter().chain(self.agent_path.iter()).collect();
+        if !assignments.is_empty() {
+            cmd.arg("env").args(assignments);
         }
         cmd.args(agent_cmd);
         Ok(())
