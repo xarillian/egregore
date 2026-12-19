@@ -123,6 +123,28 @@ mod tests {
     }
 
     #[test]
+    fn rows_written_under_the_maintainer_role_read_back_as_the_operator() {
+        // Setup
+        let path = std::env::temp_dir().join(format!("egregore-role-rename-{}.db", std::process::id()));
+        drop(std::fs::remove_file(&path));
+        let thread_id = {
+            let store = DiviningStore::open(&path).expect("open");
+            let thread = sample_thread(&store, "general", "Bump ureq?");
+            let old = Connection::open(&path).expect("raw connection");
+            old.execute("UPDATE threads SET author_role = 'maintainer'", []).expect("write the old role");
+            thread.summary.id
+        };
+
+        // Execute
+        let reopened = DiviningStore::open(&path).expect("reopen");
+
+        // Assert
+        let thread = reopened.get_thread(&thread_id).expect("read").expect("thread");
+        assert_eq!(thread.summary.author_role, AuthorRole::Operator);
+        drop(std::fs::remove_file(&path));
+    }
+
+    #[test]
     fn reactions_table_enforces_mutually_exclusive_foreign_keys() {
         // Setup
         let store = DiviningStore::open_in_memory().expect("store");
@@ -132,8 +154,8 @@ mod tests {
                 id: None,
                 thread_id: thread.summary.id.clone(),
                 parent_message_id: None,
-                author_id: "maintainer".to_owned(),
-                author_role: AuthorRole::Maintainer,
+                author_id: "operator".to_owned(),
+                author_role: AuthorRole::Operator,
                 body: "Looks fine".to_owned(),
                 created_at: 1_010,
             })
@@ -142,20 +164,20 @@ mod tests {
         // Execute
         let valid_thread = store.add_reaction(
             &ReactionTarget::Thread(thread.summary.id.clone()),
-            "maintainer",
+            "operator",
             ReactionKind::Pin,
             1_020,
         );
         let valid_message =
-            store.add_reaction(&ReactionTarget::Message(reply.id.clone()), "maintainer", ReactionKind::Upvote, 1_021);
+            store.add_reaction(&ReactionTarget::Message(reply.id.clone()), "operator", ReactionKind::Upvote, 1_021);
         let both_set = store.conn.execute(
             "INSERT INTO reactions (target_kind, thread_id, message_id, actor_id, kind, created_at)
-             VALUES ('thread', ?1, ?2, 'maintainer', 'upvote', 1022)",
+             VALUES ('thread', ?1, ?2, 'operator', 'upvote', 1022)",
             rusqlite::params![thread.summary.id.as_str(), reply.id.as_str()],
         );
         let missing_fk = store.conn.execute(
             "INSERT INTO reactions (target_kind, thread_id, message_id, actor_id, kind, created_at)
-             VALUES ('thread', 'nonexistent', NULL, 'maintainer', 'upvote', 1023)",
+             VALUES ('thread', 'nonexistent', NULL, 'operator', 'upvote', 1023)",
             [],
         );
 
@@ -179,8 +201,8 @@ mod tests {
                 id: None,
                 thread_id: thread.summary.id.clone(),
                 parent_message_id: None,
-                author_id: "maintainer".to_owned(),
-                author_role: AuthorRole::Maintainer,
+                author_id: "operator".to_owned(),
+                author_role: AuthorRole::Operator,
                 body: "Checking now".to_owned(),
                 created_at: 1_005,
             })
@@ -188,8 +210,8 @@ mod tests {
         let verdict = store
             .submit_verdict(&NewVerdict {
                 attachment_id: att_id,
-                actor_id: "maintainer".to_owned(),
-                actor_role: AuthorRole::Maintainer,
+                actor_id: "operator".to_owned(),
+                actor_role: AuthorRole::Operator,
                 verdict: VerdictKind::Approve,
                 choice: None,
                 note: "go ahead".to_owned(),
@@ -425,8 +447,8 @@ mod tests {
         let (v3, verdict) = store
             .revise_spec_attachment(
                 &thread.attachments[0].id,
-                "maintainer",
-                AuthorRole::Maintainer,
+                "operator",
+                AuthorRole::Operator,
                 "# Spec v3 revised",
                 "tightened scope",
                 130,

@@ -1,4 +1,4 @@
-//! Reads the maintainer's keys as actions, which depend on what the interface shows.
+//! Reads the operator's keys as actions, which depend on what the interface shows.
 
 use egregore_contracts::DaemonPollingState;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -7,7 +7,7 @@ use crate::board::{BoardAttachmentKind, Panel};
 use crate::graph::GraphDir;
 use crate::model::{Action, Model, Phase, Prompt, Screen, Scroll};
 
-/// What the maintainer does to start a paused daemon, as the log's `paused` line says it.
+/// What the operator does to start a paused daemon, as the log's `paused` line says it.
 pub(crate) const TO_POLL: &str = "hit r to begin polling";
 
 /// Returns the action `key` stands for in `model`'s current state, if any.

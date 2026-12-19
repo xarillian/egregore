@@ -742,7 +742,7 @@ const fn capnp_role_str(role: dc::AuthorRole) -> &'static str {
     match role {
         dc::AuthorRole::Servitor => "servitor",
         dc::AuthorRole::Aeon => "aeon",
-        dc::AuthorRole::Maintainer => "maintainer",
+        dc::AuthorRole::Operator => "operator",
         dc::AuthorRole::Swarm => "swarm",
         dc::AuthorRole::Factory => "factory",
         dc::AuthorRole::Bridge => "bridge",

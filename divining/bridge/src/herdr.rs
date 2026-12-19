@@ -9,7 +9,7 @@ const AEON_TERMINAL_NAME: &str = "aeon";
 const LEGACY_AEON_TERMINAL_NAME: &str = "egregore-aeon";
 const LEGACY_DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
 
-/// Action `herdr-app do` performs on the aeon terminal for maintainer notifications.
+/// Action `herdr-app do` performs on the aeon terminal for operator notifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HerdrFocusAction {
     #[default]
@@ -28,7 +28,7 @@ impl HerdrFocusAction {
     }
 }
 
-/// Notifies the maintainer inside Herdr by focusing or peeking the `aeon` terminal,
+/// Notifies the operator inside Herdr by focusing or peeking the `aeon` terminal,
 /// falling back to still-running legacy `egregore-aeon` or `egregore-demiurge` terminals during upgrades.
 #[derive(Debug, Clone)]
 pub struct HerdrBridge {
@@ -81,7 +81,7 @@ impl HerdrBridge {
     /// # Errors
     ///
     /// Returns [`Error::Config`] or [`Error::Io`] if lookup or `herdr-app do` fails.
-    pub fn notify_maintainer(&self) -> Result<()> {
+    pub fn notify_operator(&self) -> Result<()> {
         let address = self.resolve_aeon_address()?;
         let action = self.action.as_str();
         let output = Command::new(&self.app_bin).args(["do", action, "--terminal", &address]).output()?;
@@ -158,7 +158,7 @@ mod tests {
                 .with_fallback("egregore-demiurge");
 
         // Execute
-        bridge.notify_maintainer().expect("notify");
+        bridge.notify_operator().expect("notify");
         let recorded = fs::read_to_string(&log).expect("log");
 
         // Assert

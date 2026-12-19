@@ -170,6 +170,20 @@ CREATE TABLE IF NOT EXISTS subscription_checkpoints (
 );
 ";
 
+/// Renames the role the person running egregore held, `maintainer`, to `operator` in rows written before the rename.
+/// The `divining` version 2 row marks it done.
+fn rename_maintainer_role(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         UPDATE threads SET author_role = 'operator' WHERE author_role = 'maintainer';
+         UPDATE messages SET author_role = 'operator' WHERE author_role = 'maintainer';
+         UPDATE attachment_verdicts SET actor_role = 'operator' WHERE actor_role = 'maintainer';
+         INSERT OR IGNORE INTO schema_migrations (component, version, applied_at) VALUES ('divining', 2, 0);
+         COMMIT;",
+    )
+    .map_err(|err| Error::Database(err.to_string()))
+}
+
 /// Initializes the `divining` schema inside `egregore.db` and seeds default active `rank_weights` when empty.
 pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SQL).map_err(|err| Error::Database(err.to_string()))?;
@@ -178,6 +192,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .map_err(|err| Error::Database(err.to_string()))?;
+    rename_maintainer_role(conn)?;
     crate::search::init_search_index(conn)?;
     let active_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM rank_weights WHERE active = 1", [], |r| r.get(0))

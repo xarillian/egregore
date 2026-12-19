@@ -244,7 +244,7 @@ fn assign_role(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Marks an aeon session, replacing `other`, because an aeon's first user message is the maintainer's own text.
+/// Marks an aeon session, replacing `other`, because an aeon's first user message is the operator's own text.
 fn mark_aeon(conn: &Connection, session_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET role = ?1 WHERE id = ?2 AND (role IS NULL OR role = ?3)",

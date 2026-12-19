@@ -1,5 +1,5 @@
-//! Carries board threads to the maintainer outside the interface. A thread that waits on the maintainer goes out as a
-//! Discord direct message and a Herdr focus on the aeon terminal, and the maintainer's Discord replies come back as
+//! Carries board threads to the operator outside the interface. A thread that waits on the operator goes out as a
+//! Discord direct message and a Herdr focus on the aeon terminal, and the operator's Discord replies come back as
 //! replies or verdicts.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use egregore_contracts::ids::ThreadId;
+use egregore_contracts::operator_name;
 use egregore_divining_bridge::{
     DiscordBridge, HerdrBridge, HerdrFocusAction, ParsedBridgeReply, TrackedLink, match_inbound_message,
     parse_reply_for_attachment,
@@ -27,17 +28,15 @@ const BRIDGE_EVERY: Duration = Duration::from_secs(60);
 /// The `external_links` and `bridge_cursors` key of Discord direct messages.
 const DISCORD: &str = "discord";
 /// The `bridge_cursors` key holding the creation time the last announcement reached.
-const ANNOUNCED: (&str, &str) = ("maintainer", "announced");
-/// The identity the maintainer's Discord replies are recorded under.
-const MAINTAINER: &str = "maintainer";
+const ANNOUNCED: (&str, &str) = ("operator", "announced");
 
-/// The channels that reach the maintainer, as `[notify]` configures them.
-pub(crate) struct MaintainerBridge {
+/// The channels that reach the operator, as `[notify]` configures them.
+pub(crate) struct OperatorBridge {
     discord: Option<DiscordBridge>,
     herdr: Option<HerdrBridge>,
 }
 
-impl MaintainerBridge {
+impl OperatorBridge {
     /// Builds the channels `notify` turns on. Discord also needs `bot_token`, the `DISCORD_BOT_TOKEN` secret.
     pub(crate) fn from_config(notify: Option<&NotifyConfig>, bot_token: Option<String>) -> Self {
         let discord = notify
@@ -57,7 +56,7 @@ impl MaintainerBridge {
         self.discord.is_none() && self.herdr.is_none()
     }
 
-    /// Announces new threads that wait on the maintainer, then reads the maintainer's Discord replies.
+    /// Announces new threads that wait on the operator, then reads the operator's Discord replies.
     async fn pass(&self, store: &StoreHandle, now: u64, report: &dyn Fn(&'static str, &Error)) {
         if let Err(err) = self.announce_new_threads(store, now).await {
             report("announce new board threads", &err);
@@ -68,7 +67,7 @@ impl MaintainerBridge {
     }
 
     /// Announces each open thread with an unanswered attachment created since the last announcement. The first pass
-    /// only records the time, so a board migrated from decisions does not flood the maintainer.
+    /// only records the time, so a board migrated from decisions does not flood the operator.
     async fn announce_new_threads(&self, store: &StoreHandle, now: u64) -> Result<()> {
         let (bridge, channel) = ANNOUNCED;
         let Some(since) = store.bridge_cursor(bridge.to_owned(), channel.to_owned()).await? else {
@@ -82,7 +81,7 @@ impl MaintainerBridge {
         if let Some(herdr) = &self.herdr
             && !waiting.is_empty()
         {
-            herdr.notify_maintainer()?;
+            herdr.notify_operator()?;
         }
         store.set_bridge_cursor(bridge.to_owned(), channel.to_owned(), now.to_string()).await
     }
@@ -94,7 +93,7 @@ fn waiting_since(threads: Vec<ThreadSummary>, since: u64) -> Vec<ThreadSummary> 
     threads.into_iter().filter(|thread| thread.unresolved_attachments > 0 && thread.created_at >= since).collect()
 }
 
-/// Sends each thread Discord has not seen yet, and links the message so the maintainer's reply routes back to it.
+/// Sends each thread Discord has not seen yet, and links the message so the operator's reply routes back to it.
 async fn send_to_discord(store: &StoreHandle, discord: &DiscordBridge, threads: &[ThreadSummary]) -> Result<()> {
     let sent: BTreeSet<ThreadId> =
         store.list_external_links(DISCORD.to_owned()).await?.into_iter().map(|link| link.thread_id).collect();
@@ -145,7 +144,7 @@ fn links_by_channel(links: Vec<ExternalLink>) -> BTreeMap<String, Vec<TrackedLin
     by_channel
 }
 
-/// Records the maintainer's replies in `channel` after its cursor. A reply that fails to land is reported and
+/// Records the operator's replies in `channel` after its cursor. A reply that fails to land is reported and
 /// skipped, so one bad message cannot hold the channel back.
 async fn read_channel(
     store: &StoreHandle,
@@ -189,8 +188,8 @@ async fn record_reply(store: &StoreHandle, thread_id: ThreadId, text: String, no
         Some((attachment_id, ParsedBridgeReply::Verdict { verdict, choice, note })) => store
             .submit_verdict(NewVerdict {
                 attachment_id,
-                actor_id: MAINTAINER.to_owned(),
-                actor_role: AuthorRole::Maintainer,
+                actor_id: operator_name(),
+                actor_role: AuthorRole::Operator,
                 verdict,
                 choice,
                 note,
@@ -209,8 +208,8 @@ async fn add_reply(store: &StoreHandle, thread_id: ThreadId, body: String, now: 
         id: None,
         thread_id,
         parent_message_id: None,
-        author_id: MAINTAINER.to_owned(),
-        author_role: AuthorRole::Maintainer,
+        author_id: operator_name(),
+        author_role: AuthorRole::Operator,
         body,
         created_at: now,
     };
@@ -229,13 +228,13 @@ impl BridgeThread {
     /// # Errors
     ///
     /// Returns [`Error::Config`] if the thread cannot start.
-    pub(crate) fn start(bridge: MaintainerBridge, store: StoreHandle, log: Arc<FaceLog>) -> Result<Option<Self>> {
+    pub(crate) fn start(bridge: OperatorBridge, store: StoreHandle, log: Arc<FaceLog>) -> Result<Option<Self>> {
         if bridge.is_off() {
             return Ok(None);
         }
         let (stop, mut stopped) = oneshot::channel::<()>();
         let join = thread::Builder::new()
-            .name("maintainer-bridge".to_owned())
+            .name("operator-bridge".to_owned())
             .spawn(move || {
                 let report = |call: &'static str, error: &Error| {
                     // A log that cannot record has nowhere left to report to.
@@ -243,7 +242,7 @@ impl BridgeThread {
                 };
                 let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                     Ok(runtime) => runtime,
-                    Err(err) => return report("start the maintainer bridge", &Error::Io(err)),
+                    Err(err) => return report("start the operator bridge", &Error::Io(err)),
                 };
                 runtime.block_on(async {
                     let mut tick = tokio::time::interval(BRIDGE_EVERY);
@@ -256,7 +255,7 @@ impl BridgeThread {
                     }
                 });
             })
-            .map_err(|err| Error::Config(format!("failed to spawn the maintainer bridge thread: {err}")))?;
+            .map_err(|err| Error::Config(format!("failed to spawn the operator bridge thread: {err}")))?;
         Ok(Some(Self { stop: Some(stop), join: Some(join) }))
     }
 }
@@ -290,7 +289,9 @@ mod tests {
     use egregore_factory_rules::error::Error;
     use egregore_test_support::write_executable;
 
-    use super::{MaintainerBridge, record_reply, waiting_since};
+    use egregore_contracts::operator_name;
+
+    use super::{OperatorBridge, record_reply, waiting_since};
 
     fn thread(id: &str, created_at: u64, unresolved_attachments: u32) -> ThreadSummary {
         ThreadSummary {
@@ -339,7 +340,7 @@ mod tests {
     }
 
     /// Builds a Herdr channel whose `herdr-app` appends each call to the returned log.
-    fn recording_herdr(dir: &std::path::Path) -> (MaintainerBridge, PathBuf) {
+    fn recording_herdr(dir: &std::path::Path) -> (OperatorBridge, PathBuf) {
         let hc = dir.join("hc");
         let app = dir.join("herdr-app");
         let calls = dir.join("calls.log");
@@ -351,7 +352,7 @@ mod tests {
             app.display().to_string(),
             "aeon",
         );
-        (MaintainerBridge { discord: None, herdr: Some(herdr) }, calls)
+        (OperatorBridge { discord: None, herdr: Some(herdr) }, calls)
     }
 
     fn no_failures(call: &'static str, error: &Error) {
@@ -359,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn only_new_threads_that_wait_on_the_maintainer_are_announced() {
+    fn only_new_threads_that_wait_on_the_operator_are_announced() {
         // Setup
         let board = vec![
             thread("thr_old", 99, 1),
@@ -377,7 +378,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_maintainer_reply_that_reads_as_a_verdict_answers_the_request() {
+    async fn an_operator_reply_that_reads_as_a_verdict_answers_the_request() {
         // Setup
         let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
         let posted = store.post_thread(file_request(100)).await.expect("post");
@@ -389,14 +390,14 @@ mod tests {
         let detail = store.get_thread(posted.summary.id).await.expect("get").expect("thread");
         let verdict = detail.attachments[0].verdict.as_ref().expect("verdict");
         assert_eq!(
-            (verdict.verdict, verdict.actor_id.as_str(), verdict.note.as_str()),
-            (VerdictKind::Approve, "maintainer", "go ahead")
+            (verdict.verdict, verdict.actor_id.clone(), verdict.note.as_str()),
+            (VerdictKind::Approve, operator_name(), "go ahead")
         );
         assert!(detail.messages.is_empty(), "{:?}", detail.messages);
     }
 
     #[tokio::test]
-    async fn a_maintainer_reply_that_is_not_a_verdict_lands_as_a_reply() {
+    async fn an_operator_reply_that_is_not_a_verdict_lands_as_a_reply() {
         // Setup
         let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
         let posted = store.post_thread(file_request(100)).await.expect("post");
@@ -407,9 +408,9 @@ mod tests {
         // Assert
         let detail = store.get_thread(posted.summary.id).await.expect("get").expect("thread");
         assert!(detail.attachments[0].verdict.is_none());
-        let replies: Vec<(&str, &str)> =
-            detail.messages.iter().map(|msg| (msg.author_id.as_str(), msg.body.as_str())).collect();
-        assert_eq!(replies, [("maintainer", "why the lockfile?")]);
+        let replies: Vec<(String, &str)> =
+            detail.messages.iter().map(|msg| (msg.author_id.clone(), msg.body.as_str())).collect();
+        assert_eq!(replies, [(operator_name(), "why the lockfile?")]);
     }
 
     #[tokio::test]

@@ -596,8 +596,8 @@ impl DiviningStore {
                 )
                 .map_err(|e| db_err(&e))?;
             let has_mention = summary.unresolved_attachments > 0
-                || summary.body.contains("@maintainer")
-                || summary.title.contains("@maintainer");
+                || summary.body.contains("@operator")
+                || summary.title.contains("@operator");
             snapshots.push(ThreadSnapshot {
                 pinned: if pinned.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },
                 dismissed: if dismissed.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },

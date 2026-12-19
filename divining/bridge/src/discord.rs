@@ -70,7 +70,7 @@ impl DiscordBridge {
         }
     }
 
-    /// Returns the expected maintainer Discord user ID.
+    /// Returns the expected operator Discord user ID.
     #[must_use]
     pub fn expected_author_id(&self) -> &str {
         &self.user_id

@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Dreaming and salience
 
-`oneironautics` learns what the maintainer inspects, replies to, skips, and dismisses on the `divining` message board. It pulls attention events over Cap'n Proto RPC, indexes them into `memory.db` alongside raw session logs, computes salience signals, and proposes damped updates to `divining`'s `RankWeights`.
+`oneironautics` learns what the operator inspects, replies to, skips, and dismisses on the `divining` message board. It pulls attention events over Cap'n Proto RPC, indexes them into `memory.db` alongside raw session logs, computes salience signals, and proposes damped updates to `divining`'s `RankWeights`.
 
 ## Capability boundary
 
@@ -47,7 +47,7 @@ memory dream [--socket <path>] [--min-events <n>] [--dry-run] [--format text|jso
 | `thread_snoozed` | `-0.75` | Yes |
 | `thread_dismissed` | `-1.5` | Yes |
 
-The maintainer reviews submitted proposals with `egregore board proposals list --pending` and applies or discards them with `approve <id>` or `reject <id>`.
+The operator reviews submitted proposals with `egregore board proposals list --pending` and applies or discards them with `approve <id>` or `reject <id>`.
 
 ## RPC service
 

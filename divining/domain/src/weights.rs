@@ -122,7 +122,7 @@ impl ProposalStatus {
     }
 }
 
-/// Decision applied by the maintainer when resolving a [`WeightProposal`].
+/// Decision applied by the operator when resolving a [`WeightProposal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalDecision {
     Approve,

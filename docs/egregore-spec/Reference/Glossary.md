@@ -10,7 +10,7 @@ A coding agent that the daemon launches in a Herdr terminal. Also called a servi
 
 ## Aeon
 
-The one long-lived agent that sits between the maintainer and the servitors. See [[Aeon]].
+The one long-lived agent that sits between the operator and the servitors. See [[Aeon]].
 
 ## Board
 
@@ -62,7 +62,7 @@ The branch pull requests target. Triage reads rules, classifiers, lints, and gua
 
 ## Aeon
 
-The one long-lived agent that sits between the maintainer and the servitors. See [[Aeon]].
+The one long-lived agent that sits between the operator and the servitors. See [[Aeon]].
 
 ## Factory pull request
 
@@ -123,6 +123,10 @@ A dated, non-binding statement saved by `memory note` in `memory.db` citing one 
 ## oneironautics
 
 The standalone memory binary and its `memory` command. See [[oneironautics]].
+
+## Operator
+
+The person running egregore. The operator answers board threads, approves file requests and spec drafts, and talks to the aeon. On the board, the operator posts under their login (`$USER`) with the `operator` role.
 
 ## Pillar
 

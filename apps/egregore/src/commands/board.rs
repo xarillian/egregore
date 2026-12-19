@@ -10,6 +10,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
+use egregore_contracts::operator_name;
 use egregore_contracts::xdg::{BOARD_SOCKET_ENV, runtime_socket_path};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, ProposalDecision,
@@ -115,7 +116,7 @@ impl From<CliUrgency> for Urgency {
 enum CliRole {
     Servitor,
     Aeon,
-    Maintainer,
+    Operator,
     Swarm,
     Factory,
     Bridge,
@@ -127,7 +128,7 @@ impl From<CliRole> for AuthorRole {
         match value {
             CliRole::Servitor => Self::Servitor,
             CliRole::Aeon => Self::Aeon,
-            CliRole::Maintainer => Self::Maintainer,
+            CliRole::Operator => Self::Operator,
             CliRole::Swarm => Self::Swarm,
             CliRole::Factory => Self::Factory,
             CliRole::Bridge => Self::Bridge,
@@ -169,10 +170,10 @@ pub(crate) struct PostArgs {
     #[arg(long, default_value = "")]
     body: String,
     /// Author identifier.
-    #[arg(long, default_value = "cli")]
+    #[arg(long, default_value_t = operator_name())]
     author: String,
     /// Author role.
-    #[arg(long, value_enum, default_value_t = CliRole::Maintainer)]
+    #[arg(long, value_enum, default_value_t = CliRole::Operator)]
     role: CliRole,
     /// Urgency level.
     #[arg(long, value_enum, default_value_t = CliUrgency::Normal)]
@@ -253,10 +254,10 @@ pub(crate) struct ReplyArgs {
     #[arg(long)]
     parent: Option<String>,
     /// Author identifier.
-    #[arg(long, default_value = "maintainer")]
+    #[arg(long, default_value_t = operator_name())]
     author: String,
     /// Author role.
-    #[arg(long, value_enum, default_value_t = CliRole::Maintainer)]
+    #[arg(long, value_enum, default_value_t = CliRole::Operator)]
     role: CliRole,
     #[command(flatten)]
     target: CommonTarget,
@@ -276,10 +277,10 @@ pub(crate) struct VerdictArgs {
     #[arg(long, default_value = "")]
     note: String,
     /// Actor identifier.
-    #[arg(long, default_value = "maintainer")]
+    #[arg(long, default_value_t = operator_name())]
     actor: String,
     /// Actor role.
-    #[arg(long, value_enum, default_value_t = CliRole::Maintainer)]
+    #[arg(long, value_enum, default_value_t = CliRole::Operator)]
     role: CliRole,
     #[command(flatten)]
     target: CommonTarget,
@@ -686,8 +687,8 @@ fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
                     &svc,
                     &NewVerdict {
                         attachment_id: att.id.clone(),
-                        actor_id: "maintainer".to_owned(),
-                        actor_role: AuthorRole::Maintainer,
+                        actor_id: operator_name(),
+                        actor_role: AuthorRole::Operator,
                         verdict: VerdictKind::Ack,
                         choice: None,
                         note: args.answer.clone(),
@@ -705,8 +706,8 @@ fn handle_record(args: &RecordArgs) -> Result<ExitCode> {
             if let Some(att) = posted.attachments.first() {
                 store.submit_verdict(&NewVerdict {
                     attachment_id: att.id.clone(),
-                    actor_id: "maintainer".to_owned(),
-                    actor_role: AuthorRole::Maintainer,
+                    actor_id: operator_name(),
+                    actor_role: AuthorRole::Operator,
                     verdict: VerdictKind::Ack,
                     choice: None,
                     note: args.answer.clone(),

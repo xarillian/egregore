@@ -1,7 +1,7 @@
 //! Where the composition's bar, rule, bands, and wordmark fall in a pane, and the text areas left around them.
 //!
 //! Lengths are integer milli-pixels, so the arithmetic needs no float casts. The proportions follow the Stair, columns
-//! composition the maintainer chose: the wordmark climbs from the lower left at 45 degrees, the bar and rule run
+//! composition the operator chose: the wordmark climbs from the lower left at 45 degrees, the bar and rule run
 //! above it across the whole pane, and the bands run below it and stop past its last letter.
 
 /// Milli-pixels in a pixel.

@@ -77,7 +77,7 @@ Any other first line gives `other`. The role is set once and does not change, wi
 
 The aeon transcript does not open with its prompt heading:
 
-- Claude Code receives the aeon prompt as a system prompt and has no first message. Its session file holds the record `{"type":"agent-name","agentName":"egregore-aeon"}` (and ingestion also recognizes older `egregore-demiurge` transcripts). When ingestion reads either record, it sets the role `aeon` and replaces `other`, because the first user message of the aeon is the maintainer's own text.
+- Claude Code receives the aeon prompt as a system prompt and has no first message. Its session file holds the record `{"type":"agent-name","agentName":"egregore-aeon"}` (and ingestion also recognizes older `egregore-demiurge` transcripts). When ingestion reads either record, it sets the role `aeon` and replaces `other`, because the first user message of the aeon is the operator's own text.
 - Antigravity and pi receive the prompt in their first message, after a wait instruction. A first user message that holds the line `# Egregore Aeon` (or legacy `# Egregore Demiurge`) anywhere gives `aeon`. This rule stops matching when #421 moves the prompt on those two harnesses to system context.
 
 ## See also

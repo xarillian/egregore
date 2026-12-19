@@ -1,10 +1,10 @@
-//! What the interface knows and shows, and how each action of the maintainer's changes it.
+//! What the interface knows and shows, and how each action of the operator's changes it.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Instant;
 
 use egregore_contracts::graph::GraphSnapshot;
-use egregore_contracts::{AgentCounts, DaemonPollingState};
+use egregore_contracts::{AgentCounts, DaemonPollingState, operator_name};
 
 use crate::board::{
     BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
@@ -117,7 +117,7 @@ pub enum Command {
     Stop,
 }
 
-/// What the maintainer did, read from a key or click.
+/// What the operator did, read from a key or click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Pause,
@@ -152,7 +152,7 @@ pub(crate) enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Prompt {
     None,
-    /// The maintainer writes a reply to the open thread.
+    /// The operator writes a reply to the open thread.
     Writing(String),
     ConfirmStop,
 }
@@ -190,7 +190,7 @@ pub(crate) struct Model {
     pub(crate) config: Vec<String>,
     /// The config line at the top of the config view.
     pub(crate) config_top: usize,
-    /// Log entries the maintainer has scrolled back past, newest first, or 0 to follow the log.
+    /// Log entries the operator has scrolled back past, newest first, or 0 to follow the log.
     pub(crate) log_back: usize,
     /// The aeon's terminal, named on the status line.
     pub(crate) aeon: String,
@@ -657,7 +657,7 @@ impl Model {
             && let Some(att) = detail.attachments.iter_mut().find(|a| a.id == attachment_id)
         {
             att.verdict = Some(crate::board::ResolvedVerdict {
-                actor_id: "maintainer".to_owned(),
+                actor_id: operator_name(),
                 verdict,
                 choice,
                 note: String::new(),

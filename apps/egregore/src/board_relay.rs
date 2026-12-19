@@ -226,7 +226,7 @@ mod tests {
             thread_id: thread.summary.id.clone(),
             parent_message_id: None,
             author_id: author.to_owned(),
-            author_role: AuthorRole::Maintainer,
+            author_role: AuthorRole::Operator,
             body: body.to_owned(),
             created_at: 200,
         };
@@ -277,15 +277,15 @@ mod tests {
             .run_until(async {
                 let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
                 let other = post(&store, "cli", "Rename the crate?").await;
-                let heard_before = reply(&store, &asked, "maintainer", "Old news").await;
+                let heard_before = reply(&store, &asked, "operator", "Old news").await;
                 store.ack_verdicts(CONSUMER.to_owned(), heard_before, 0).await.expect("ack");
-                reply(&store, &asked, "maintainer", "Yes, bump it").await;
+                reply(&store, &asked, "operator", "Yes, bump it").await;
                 reply(&store, &asked, "ldthmrgp", "On it").await;
-                reply(&store, &other, "maintainer", "No").await;
+                reply(&store, &other, "operator", "No").await;
                 let approval = NewVerdict {
                     attachment_id: asked.attachments[0].id.clone(),
-                    actor_id: "maintainer".to_owned(),
-                    actor_role: AuthorRole::Maintainer,
+                    actor_id: "operator".to_owned(),
+                    actor_role: AuthorRole::Operator,
                     verdict: VerdictKind::Approve,
                     choice: None,
                     note: "Go ahead".to_owned(),
@@ -304,9 +304,9 @@ mod tests {
         assert_eq!(
             sent,
             [
-                to_agent(&format!("maintainer replied on your board thread {thread} \"Bump ureq?\":\n\nYes, bump it")),
+                to_agent(&format!("operator replied on your board thread {thread} \"Bump ureq?\":\n\nYes, bump it")),
                 to_agent(&format!(
-                    "maintainer answered your board thread {thread} \"Bump ureq?\" with approve.\n\nGo ahead"
+                    "operator answered your board thread {thread} \"Bump ureq?\" with approve.\n\nGo ahead"
                 )),
             ]
         );
@@ -326,13 +326,13 @@ mod tests {
         let (_, lines) = local
             .run_until(async {
                 let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
-                let last = reply(&store, &asked, "maintainer", "Yes").await;
+                let last = reply(&store, &asked, "operator", "Yes").await;
                 relay_until(&store, gone, &sent, last).await
             })
             .await;
 
         // Assert
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].starts_with("Could not tell agent ldthmrgp about a reply from maintainer"), "{}", lines[0]);
+        assert!(lines[0].starts_with("Could not tell agent ldthmrgp about a reply from operator"), "{}", lines[0]);
     }
 }

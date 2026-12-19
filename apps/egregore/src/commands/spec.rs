@@ -257,7 +257,7 @@ fn submit(args: SubmitArgs) -> Result<ExitCode> {
     match (file, blocked) {
         (_, Some(reason)) => {
             desk.block(&repo, &issue, &reason)?;
-            writeln!(io::stdout().lock(), "Stop here: {issue} waits for the maintainer.")?;
+            writeln!(io::stdout().lock(), "Stop here: {issue} waits for the operator.")?;
         }
         (Some(path), None) => {
             let spec = fs::read_to_string(&path)?;

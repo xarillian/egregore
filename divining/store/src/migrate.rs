@@ -4,6 +4,7 @@ use std::path::Path;
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, MessageId, ThreadId};
+use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, ExternalLink, NewAttachment, NewReply, NewThread, NewVerdict,
     RequestedFile, Urgency, VerdictKind,
@@ -171,16 +172,16 @@ fn migrate_decisions(legacy: &Connection, target: &DiviningStore, report: &mut M
                 id: Some(msg_id),
                 thread_id,
                 parent_message_id: None,
-                author_id: "maintainer".to_owned(),
-                author_role: AuthorRole::Maintainer,
+                author_id: operator_name(),
+                author_role: AuthorRole::Operator,
                 body: if answer_text.trim().is_empty() { "(empty)".to_owned() } else { answer_text.clone() },
                 created_at: resolved_at,
             })?;
             let (verdict, choice) = verdict_from_legacy_answer(&payload, &answer_text);
             target.submit_verdict(&NewVerdict {
                 attachment_id: att_id,
-                actor_id: "maintainer".to_owned(),
-                actor_role: AuthorRole::Maintainer,
+                actor_id: operator_name(),
+                actor_role: AuthorRole::Operator,
                 verdict,
                 choice,
                 note: answer_text,
@@ -317,8 +318,8 @@ fn migrate_spec_reviews(legacy: &Connection, target: &DiviningStore, report: &mu
         let verdict = if outcome.eq_ignore_ascii_case("revised") { VerdictKind::Revise } else { VerdictKind::Approve };
         target.submit_verdict(&NewVerdict {
             attachment_id: att_id,
-            actor_id: "maintainer".to_owned(),
-            actor_role: AuthorRole::Maintainer,
+            actor_id: operator_name(),
+            actor_role: AuthorRole::Operator,
             verdict,
             choice: None,
             note: outcome,

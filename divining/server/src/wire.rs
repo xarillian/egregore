@@ -27,7 +27,7 @@ pub(crate) fn to_capnp_role(role: AuthorRole) -> dc::AuthorRole {
     match role {
         AuthorRole::Servitor => dc::AuthorRole::Servitor,
         AuthorRole::Aeon => dc::AuthorRole::Aeon,
-        AuthorRole::Maintainer => dc::AuthorRole::Maintainer,
+        AuthorRole::Operator => dc::AuthorRole::Operator,
         AuthorRole::Swarm => dc::AuthorRole::Swarm,
         AuthorRole::Factory => dc::AuthorRole::Factory,
         AuthorRole::Bridge => dc::AuthorRole::Bridge,
@@ -39,7 +39,7 @@ pub(crate) fn from_capnp_role(role: dc::AuthorRole) -> AuthorRole {
     match role {
         dc::AuthorRole::Servitor => AuthorRole::Servitor,
         dc::AuthorRole::Aeon => AuthorRole::Aeon,
-        dc::AuthorRole::Maintainer => AuthorRole::Maintainer,
+        dc::AuthorRole::Operator => AuthorRole::Operator,
         dc::AuthorRole::Swarm => AuthorRole::Swarm,
         dc::AuthorRole::Factory => AuthorRole::Factory,
         dc::AuthorRole::Bridge => AuthorRole::Bridge,

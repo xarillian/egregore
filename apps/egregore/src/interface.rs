@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use capnp::capability::Rc;
 use egregore_contracts::ids::{BoardId, ThreadId};
+use egregore_contracts::operator_name;
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_contracts::{LogBlock, StructuredLog, swarm_capnp as sc};
 use egregore_divining_domain::{
@@ -52,7 +53,7 @@ use tokio::task::LocalSet;
 use crate::agent_sockets::{self, serve_agent_sockets};
 use crate::board_relay::BoardRelay;
 use crate::credentials::{hold_secrets, unlock_prompts};
-use crate::maintainer_bridge::{BridgeThread, MaintainerBridge};
+use crate::operator_bridge::{BridgeThread, OperatorBridge};
 use crate::wiring::now_epoch_secs;
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
@@ -91,7 +92,7 @@ impl DaemonRpcHost {
     pub(crate) fn start(
         db_path: &Path,
         memory_db: Option<&Path>,
-        bridge: MaintainerBridge,
+        bridge: OperatorBridge,
         swarm_handle: SwarmHandle,
         graph_registry: GraphRegistry,
         log: &Arc<FaceLog>,
@@ -642,7 +643,7 @@ fn snapshot(
     Ok((snap, swarm.agents.aeon, graphs))
 }
 
-/// Carries out the maintainer's commands from the interface strictly over `divining` and `swarm` Cap'n Proto RPC.
+/// Carries out the operator's commands from the interface strictly over `divining` and `swarm` Cap'n Proto RPC.
 pub(crate) struct CliOperator {
     paths: Paths,
     updates: Sender<Update>,
@@ -673,8 +674,16 @@ impl CliOperator {
         with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
             &self.paths.sockets.divining,
             |service| async move {
-                rpc_revise_spec(&service, &att_id, "maintainer", AuthorRole::Maintainer, &revised, "", now_epoch_secs())
-                    .await
+                rpc_revise_spec(
+                    &service,
+                    &att_id,
+                    &operator_name(),
+                    AuthorRole::Operator,
+                    &revised,
+                    "",
+                    now_epoch_secs(),
+                )
+                .await
             },
         )?;
         Ok(())
@@ -714,8 +723,8 @@ impl Operator for CliOperator {
                     id: None,
                     thread_id: tid.clone(),
                     parent_message_id: None,
-                    author_id: "maintainer".to_owned(),
-                    author_role: AuthorRole::Maintainer,
+                    author_id: operator_name(),
+                    author_role: AuthorRole::Operator,
                     body: body.clone(),
                     created_at: now_epoch_secs(),
                 };
@@ -734,8 +743,8 @@ impl Operator for CliOperator {
                 let att_id = AttachmentId::parse(attachment_id).map_err(|err| err.to_string())?;
                 let payload = NewVerdict {
                     attachment_id: att_id,
-                    actor_id: "maintainer".to_owned(),
-                    actor_role: AuthorRole::Maintainer,
+                    actor_id: operator_name(),
+                    actor_role: AuthorRole::Operator,
                     verdict: from_board_verdict(*verdict),
                     choice: choice.clone(),
                     note: note.clone(),
@@ -759,7 +768,9 @@ impl Operator for CliOperator {
                 let target = ReactionTarget::Thread(tid);
                 with_rpc_client::<egregore_contracts::divining_capnp::divining_service::Client, _, _, _>(
                     &self.paths.sockets.divining,
-                    |service| async move { rpc_set_reaction(&service, &target, "maintainer", kind, now_epoch_secs()).await },
+                    |service| async move {
+                        rpc_set_reaction(&service, &target, &operator_name(), kind, now_epoch_secs()).await
+                    },
                 )
             }
             Command::RecordEngagement(events) => {

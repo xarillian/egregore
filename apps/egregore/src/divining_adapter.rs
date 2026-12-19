@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use egregore_contracts::ids::BoardId;
+use egregore_contracts::operator_name;
 use egregore_divining_domain::{
     AttachmentKind, AttachmentPayload, AuthorRole, NewAttachment, NewSpec, NewThread, NewVerdict, SpecRecord,
     ThreadFilter, Urgency, VerdictKind,
@@ -134,8 +135,8 @@ impl SpecStore for DiviningSpecStore {
                         store
                             .submit_verdict(&NewVerdict {
                                 attachment_id: att.id,
-                                actor_id: "maintainer".to_owned(),
-                                actor_role: AuthorRole::Maintainer,
+                                actor_id: operator_name(),
+                                actor_role: AuthorRole::Operator,
                                 verdict: verdict_kind,
                                 choice: None,
                                 note: String::new(),
@@ -190,8 +191,8 @@ impl SpecStore for DiviningSpecStore {
                 store
                     .submit_verdict(&NewVerdict {
                         attachment_id: att.id.clone(),
-                        actor_id: "maintainer".to_owned(),
-                        actor_role: AuthorRole::Maintainer,
+                        actor_id: operator_name(),
+                        actor_role: AuthorRole::Operator,
                         verdict: verdict_kind,
                         choice: None,
                         note: String::new(),

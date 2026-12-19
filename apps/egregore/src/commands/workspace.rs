@@ -24,9 +24,9 @@ use crate::projects::{ProjectScope, chosen_projects};
 use crate::wiring::{build_herdr_launcher, load_daemon_config, load_runnable_projects, now_epoch_secs};
 
 /// Runs the paused daemon behind its interface in this terminal. One of its startup steps starts the aeon in a
-/// pane beside this one, and the maintainer answers decisions, approvals, and spec reviews in the interface.
+/// pane beside this one, and the operator answers decisions, approvals, and spec reviews in the interface.
 ///
-/// Without `[aeon]`, refuses to start and tells the maintainer how to configure it or run `egregore daemon run`.
+/// Without `[aeon]`, refuses to start and tells the operator how to configure it or run `egregore daemon run`.
 /// With a daemon already running, refuses too, and focuses that daemon's interface. Outside Herdr, starts itself in a
 /// Herdr terminal and attaches this terminal to it.
 pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
@@ -42,7 +42,7 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     }
     let launcher = build_herdr_launcher(&daemon_cfg, config_path)?;
     let scope = ProjectScope::StartedIn(env::current_dir()?);
-    // Check before anything starts, so a refusal reaches the maintainer as plain text.
+    // Check before anything starts, so a refusal reaches the operator as plain text.
     load_runnable_projects(&daemon_cfg, &scope)?;
     let here = env::var("HC_TERMINAL_ID").ok().filter(|id| !id.is_empty());
     let terminals = launcher.list_terminals()?;
@@ -60,7 +60,7 @@ pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&
     ran
 }
 
-/// Refuses a second `egregore` while a daemon runs, and takes the maintainer to that daemon's interface instead.
+/// Refuses a second `egregore` while a daemon runs, and takes the operator to that daemon's interface instead.
 fn refuse_second(launcher: &HerdrAdapter, daemon: &str) -> Result<ExitCode> {
     warn_on_failure("focus the running daemon's interface", launcher.focus_terminal(daemon))?;
     writeln!(

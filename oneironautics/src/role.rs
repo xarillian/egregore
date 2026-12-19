@@ -104,8 +104,8 @@ mod tests {
     #[test]
     fn role_of_finds_aeon_and_legacy_demiurge_headings_after_other_text() {
         // Setup
-        let aeon = "Wait for the maintainer.\n\n# Egregore Aeon\n\nYou are the factory aeon.";
-        let legacy = "Wait for the maintainer.\n\n# Egregore Demiurge\n\nYou are the factory demiurge.";
+        let aeon = "Wait for the operator.\n\n# Egregore Aeon\n\nYou are the factory aeon.";
+        let legacy = "Wait for the operator.\n\n# Egregore Demiurge\n\nYou are the factory demiurge.";
 
         // Execute
         let roles = (role_of(aeon), role_of(legacy));

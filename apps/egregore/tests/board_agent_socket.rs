@@ -72,7 +72,7 @@ fn an_agent_posts_under_its_own_name_and_cannot_read_the_board() -> io::Result<(
         "--recommendation",
         "yes",
         "--author",
-        "maintainer",
+        "xarillian",
     ])?;
     let listed = board(&["list"])?;
     stop.send(()).map_err(|()| io::Error::other("the agent socket stopped early"))?;

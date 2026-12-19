@@ -47,7 +47,7 @@ use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
     with_live_daemon,
 };
-use crate::maintainer_bridge::MaintainerBridge;
+use crate::operator_bridge::OperatorBridge;
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::wiring::{
     LoadedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses, digest_delivery,
@@ -289,7 +289,7 @@ fn run_foreground(
         })?,
         None => None,
     };
-    let bridge = MaintainerBridge::from_config(daemon_cfg.notify.as_ref(), bot_token);
+    let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref(), bot_token);
     let db_for_polling = db_path.clone();
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
@@ -438,7 +438,7 @@ fn run_foreground(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Runs the interface until the maintainer stops it, then asks the daemon to stop too. The interface is dropped,
+/// Runs the interface until the operator stops it, then asks the daemon to stop too. The interface is dropped,
 /// handing the terminal back, before an operator that failed to open is reported.
 fn watch(
     mut ui: Box<Interface>,

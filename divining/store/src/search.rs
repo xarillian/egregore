@@ -162,8 +162,8 @@ mod tests {
                 id: None,
                 thread_id: thread.summary.id.clone(),
                 parent_message_id: None,
-                author_id: "maintainer".to_owned(),
-                author_role: AuthorRole::Maintainer,
+                author_id: "operator".to_owned(),
+                author_role: AuthorRole::Operator,
                 body: body.to_owned(),
                 created_at,
             })
@@ -233,8 +233,8 @@ mod tests {
         store
             .submit_verdict(&NewVerdict {
                 attachment_id: thread.attachments[0].id.clone(),
-                actor_id: "maintainer".to_owned(),
-                actor_role: AuthorRole::Maintainer,
+                actor_id: "operator".to_owned(),
+                actor_role: AuthorRole::Operator,
                 verdict: VerdictKind::Approve,
                 choice: None,
                 note: "approved after review".to_owned(),

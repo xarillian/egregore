@@ -34,11 +34,11 @@ Every subcommand except `migrate` selects its transport in this order:
 
 ## When agents post to the board
 
-Agents post a `poll` when they need to change or drop an acceptance criterion or a `Decided` item, or when the issue and specification contain a genuine product or behavioral ambiguity. A change departs from an acceptance criterion when the maintainer, reading only the acceptance criteria and the `Decided` section, would be surprised by what the software does. Agents list any answered change under `## Differences from the issue`.
+Agents post a `poll` when they need to change or drop an acceptance criterion or a `Decided` item, or when the issue and specification contain a genuine product or behavioral ambiguity. A change departs from an acceptance criterion when the operator, reading only the acceptance criteria and the `Decided` section, would be surprised by what the software does. Agents list any answered change under `## Differences from the issue`.
 
 Agents make implementation, tooling, and verification choices themselves and document non-obvious choices in the pull request description. They never post to ask about behavior that no criterion requires.
 
-To ask for permission to edit a guardrailed file, an agent posts a `file_request` with one `--file <path> <reason>` per file. Directories and glob patterns are refused. The maintainer resolves the attachment with `approve` or `refuse` and an optional note.
+To ask for permission to edit a guardrailed file, an agent posts a `file_request` with one `--file <path> <reason>` per file. Directories and glob patterns are refused. The operator resolves the attachment with `approve` or `refuse` and an optional note.
 
 ## Search syntax
 

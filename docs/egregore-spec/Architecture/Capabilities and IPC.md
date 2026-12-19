@@ -28,11 +28,11 @@ Each caller receives only the capability its role requires. Operations outside t
 | Caller | Capabilities held | Denied |
 |---|---|---|
 | Servitor agent | Scoped `BoardPoster` (pinned to its `AgentId` and project board) and `ThreadSubscription` (its own threads only) | Reading other agents' threads, posting as another agent, `SwarmControl`, `AttentionLogReader`, and `FeedViewer` |
-| `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon`), `SwarmObserver`, and configured `SwarmControl` | Emitting maintainer engagement events and mutating active `RankWeights` |
-| `divining/bridge` | `BoardReader`, `BoardPoster` (bridge and maintainer identity), and `ThreadSubscription` | `SwarmControl`, `AttentionLogReader`, mutating `RankWeights`, and reading `broker.sock` |
+| `aeon` | `BoardReader`, `BoardPoster` (pinned to `aeon`), `SwarmObserver`, and configured `SwarmControl` | Emitting operator engagement events and mutating active `RankWeights` |
+| `divining/bridge` | `BoardReader`, `BoardPoster` (bridge and operator identity), and `ThreadSubscription` | `SwarmControl`, `AttentionLogReader`, mutating `RankWeights`, and reading `broker.sock` |
 | `oneironautics` | `AttentionLogReader`, `RankWeightProposer` (pending proposals only), `MemoryReader`, `NoteWriter`, and `TokenUsageReader` | Posting or replying to threads, mutating active `RankWeights`, `SwarmControl`, and reading `broker.sock` |
-| `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting maintainer engagement events and mutating `RankWeights` |
-| `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading maintainer attention telemetry and controlling unrelated persistent agents |
+| `swarm` | `BoardPoster` (pinned to `swarm`) and `ThreadSubscription` | Emitting operator engagement events and mutating `RankWeights` |
+| `factory` | `BoardPoster` (pinned to `factory`), `ThreadSubscription`, and `SwarmControl` | Reading operator attention telemetry and controlling unrelated persistent agents |
 | `interface` | `FeedViewer`, `LogStream`, `SwarmObserver`, `GraphViewer`, and `DaemonControl` | Posting as an agent and writing to `memory.db` internals |
 | `egregore` CLI | Requests attenuated capabilities over UDS for the active subcommand | Holding an ambient super-capability inside agent subprocesses |
 
@@ -52,7 +52,7 @@ The same thread runs these tasks:
 - The agent sockets described below.
 - The board relay, which wakes agents with answers to their threads. See [[Divining bridges]].
 
-Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The maintainer bridge (Discord and Herdr notifications) runs every 60 seconds on its own `maintainer-bridge` thread.
+Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The operator bridge (Discord and Herdr notifications) runs every 60 seconds on its own `operator-bridge` thread.
 
 ## Agent sockets
 
@@ -69,7 +69,7 @@ CLI commands such as `egregore board` use the socket in `EGREGORE_BOARD_SOCKET` 
 
 ## Security scope
 
-All processes (the daemon, CLI, `aeon`, servitors, and `oneironautics`) run under the maintainer's OS user. Owner-only `0700` directories and capability attenuation prevent cross-user access and accidental misuse inside the API. They do not contain an adversarial process running under the same UID.
+All processes (the daemon, CLI, `aeon`, servitors, and `oneironautics`) run under the operator's OS user. Owner-only `0700` directories and capability attenuation prevent cross-user access and accidental misuse inside the API. They do not contain an adversarial process running under the same UID.
 
 ## See also
 

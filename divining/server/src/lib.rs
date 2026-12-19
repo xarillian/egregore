@@ -151,8 +151,8 @@ mod tests {
                 let server = spawn_agent_uds_server(&sock, handle.clone(), "421-ldthmrgp".to_owned()).expect("serve");
                 let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
                 let mut spoofed = sample_new_thread("acme", "May I edit the lockfile?");
-                spoofed.author_id = "maintainer".to_owned();
-                spoofed.author_role = AuthorRole::Maintainer;
+                spoofed.author_id = "operator".to_owned();
+                spoofed.author_role = AuthorRole::Operator;
                 let posted = rpc_post_thread(&service, &spoofed).await.expect("post");
                 let reader_refused = rpc_list_threads(&service, None, ThreadFilter::OpenOnly).await.is_err();
                 for thread_id in [&posted.summary.id, &other.summary.id] {
@@ -160,8 +160,8 @@ mod tests {
                         id: None,
                         thread_id: thread_id.clone(),
                         parent_message_id: None,
-                        author_id: "maintainer".to_owned(),
-                        author_role: AuthorRole::Maintainer,
+                        author_id: "operator".to_owned(),
+                        author_role: AuthorRole::Operator,
                         body: "Answered".to_owned(),
                         created_at: 10_100,
                     };
@@ -288,7 +288,7 @@ mod tests {
                         thread_id: t1.summary.id.clone(),
                         parent_message_id: None,
                         author_id: "m".to_owned(),
-                        author_role: AuthorRole::Maintainer,
+                        author_role: AuthorRole::Operator,
                         body: "replayed".to_owned(),
                         created_at: 10_001,
                     })
@@ -300,7 +300,7 @@ mod tests {
                         thread_id: t2.summary.id.clone(),
                         parent_message_id: None,
                         author_id: "m".to_owned(),
-                        author_role: AuthorRole::Maintainer,
+                        author_role: AuthorRole::Operator,
                         body: "filtered".to_owned(),
                         created_at: 10_002,
                     })
@@ -323,7 +323,7 @@ mod tests {
                         thread_id: t1.summary.id.clone(),
                         parent_message_id: None,
                         author_id: "m".to_owned(),
-                        author_role: AuthorRole::Maintainer,
+                        author_role: AuthorRole::Operator,
                         body: "live".to_owned(),
                         created_at: 10_003,
                     })

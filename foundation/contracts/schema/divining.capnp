@@ -5,7 +5,7 @@ using Common = import "common.capnp";
 enum AuthorRole {
   servitor @0;
   aeon @1;
-  maintainer @2;
+  operator @2;
   swarm @3;
   factory @4;
   bridge @5;

@@ -17,7 +17,7 @@ Stay within the issue's scope. Do not edit code, commit, or open a pull request.
 ## Submitting or blocking
 
 - When the issue can be specced, write the spec to a file outside the repository and run `egregore spec submit {{issue_arg}} --file <path>`. {{spec_landing}} Once you stop, a fresh implementing agent starts in this worktree.
-- When the issue cannot be specced because it needs a missing maintainer decision or contradicts the codebase, run `egregore spec submit {{issue_arg}} --blocked "<reason>"`. That moves the issue back to under-specified with your reason as a comment.
+- When the issue cannot be specced because it needs a missing operator decision or contradicts the codebase, run `egregore spec submit {{issue_arg}} --blocked "<reason>"`. That moves the issue back to under-specified with your reason as a comment.
 - Stop once you have submitted.
 
 ## Scope constraints

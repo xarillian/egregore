@@ -34,20 +34,20 @@ pub struct Settings {
     pub mode: ModeChoice,
 }
 
-/// Carries out what the maintainer asks for in the interface.
+/// Carries out what the operator asks for in the interface.
 pub trait Operator {
     /// Performs `command`.
     ///
     /// # Errors
     ///
-    /// Returns a message for the maintainer when the command fails.
+    /// Returns a message for the operator when the command fails.
     fn perform(&self, command: &Command) -> Result<(), String>;
 
     /// Returns the machine config's text for the config view.
     ///
     /// # Errors
     ///
-    /// Returns a message for the maintainer when the config cannot be read.
+    /// Returns a message for the operator when the config cannot be read.
     fn config(&self) -> Result<String, String>;
 }
 
@@ -138,7 +138,7 @@ impl Interface {
         Ok(outcome)
     }
 
-    /// Runs the interface until the maintainer stops it or `keep_running` turns false.
+    /// Runs the interface until the operator stops it or `keep_running` turns false.
     ///
     /// # Errors
     ///

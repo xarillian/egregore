@@ -17,7 +17,7 @@ mod divining_adapter;
 mod github_token;
 mod interface;
 mod issue_command;
-mod maintainer_bridge;
+mod operator_bridge;
 mod projects;
 mod wiring;
 

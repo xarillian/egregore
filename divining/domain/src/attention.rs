@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{BoardId, Seq, ThreadId};
 
-/// Kind of maintainer interaction recorded in `attention_log`.
+/// Kind of operator interaction recorded in `attention_log`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngagementKind {

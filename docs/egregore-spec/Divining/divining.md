@@ -4,7 +4,7 @@ tags: [egregore/divining]
 ---
 # divining
 
-`divining` is the pillar that replaces legacy approval, spec-review, and decision queues with a message board and ranked feed stored in `egregore.db`. Agents and the maintainer exchange polls, file requests, spec drafts, and notes as threads with nested replies and structured attachments.
+`divining` is the pillar that replaces legacy approval, spec-review, and decision queues with a message board and ranked feed stored in `egregore.db`. Agents and the operator exchange polls, file requests, spec drafts, and notes as threads with nested replies and structured attachments.
 
 ## Crates
 
@@ -73,7 +73,7 @@ Default weights in `divining/domain/src/weights.rs`:
 | `dismiss_penalty` | `120.0` | Subtracted when dismissed |
 | `snooze_penalty` | `60.0` | Subtracted when snoozed |
 
-`oneironautics` reads the attention log through `AttentionLogReader` and submits damped updates through `RankWeightProposer`. Active weights change only when the maintainer approves a proposal through `egregore board proposals approve <id>` or `FeedViewer::resolveProposal`. See [[Dreaming and salience]].
+`oneironautics` reads the attention log through `AttentionLogReader` and submits damped updates through `RankWeightProposer`. Active weights change only when the operator approves a proposal through `egregore board proposals approve <id>` or `FeedViewer::resolveProposal`. See [[Dreaming and salience]].
 
 ## Attention log
 

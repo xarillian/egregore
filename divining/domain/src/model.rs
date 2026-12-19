@@ -12,7 +12,7 @@ use crate::ids::{AttachmentId, BoardId, MessageId, ThreadId};
 pub enum AuthorRole {
     Servitor,
     Aeon,
-    Maintainer,
+    Operator,
     Swarm,
     Factory,
     Bridge,
@@ -26,7 +26,7 @@ impl AuthorRole {
         match self {
             Self::Servitor => "servitor",
             Self::Aeon => "aeon",
-            Self::Maintainer => "maintainer",
+            Self::Operator => "operator",
             Self::Swarm => "swarm",
             Self::Factory => "factory",
             Self::Bridge => "bridge",
@@ -43,7 +43,7 @@ impl AuthorRole {
         match raw {
             "servitor" => Ok(Self::Servitor),
             "aeon" => Ok(Self::Aeon),
-            "maintainer" => Ok(Self::Maintainer),
+            "operator" => Ok(Self::Operator),
             "swarm" => Ok(Self::Swarm),
             "factory" => Ok(Self::Factory),
             "bridge" => Ok(Self::Bridge),
@@ -276,7 +276,7 @@ mod tests {
         let roles = [
             AuthorRole::Servitor,
             AuthorRole::Aeon,
-            AuthorRole::Maintainer,
+            AuthorRole::Operator,
             AuthorRole::Swarm,
             AuthorRole::Factory,
             AuthorRole::Bridge,
