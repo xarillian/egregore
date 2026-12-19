@@ -1,18 +1,21 @@
 //! Ergonomic async Cap'n Proto client helpers over `divining_capnp::divining_service::Client`.
 
+use std::rc::Rc;
+
 use egregore_contracts::divining_capnp as dc;
 use egregore_contracts::error::Result;
-use egregore_contracts::ids::{BoardId, ThreadId};
-use egregore_contracts::wire::write_thread_id;
+use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
+use egregore_contracts::wire::{write_cursor, write_seq, write_thread_id};
 use egregore_divining_domain::{
     AttachmentId, AttachmentVerdict, AuthorRole, Message, NewEngagementEvent, NewReply, NewSpec, NewThread, NewVerdict,
-    ProposalDecision, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadFilter, ThreadSummary,
-    WeightProposal,
+    ProposalDecision, ReactionKind, ReactionTarget, Seq, SpecRecord, ThreadDetail, ThreadEvent, ThreadFilter,
+    ThreadSummary, WeightProposal,
 };
 use egregore_divining_rank::RankedThread;
+use tokio::sync::mpsc;
 
 use crate::wire::{
-    read_detail, read_message, read_proposal, read_ranked, read_spec, read_summary, read_verdict,
+    read_detail, read_event, read_message, read_proposal, read_ranked, read_spec, read_summary, read_verdict,
     to_capnp_reaction_kind, to_capnp_role, to_capnp_verdict_kind, write_new_engagement, write_new_spec,
     write_new_thread_request,
 };
@@ -325,4 +328,56 @@ pub async fn rpc_resolve_proposal(
     req.get().set_resolved_at(resolved_at);
     let resp = req.send().promise.await?;
     read_proposal(resp.get()?.get_proposal()?)
+}
+
+/// Subscribes through `subscription` from `cursor` and forwards every replayed and live event into `events`.
+/// Replay finishes before this returns. Live delivery stops once `events` is closed.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the subscription or a replayed delivery fails.
+pub async fn rpc_subscribe_since(
+    subscription: &dc::thread_subscription::Client,
+    cursor: Cursor,
+    events: mpsc::UnboundedSender<ThreadEvent>,
+) -> Result<()> {
+    let mut req = subscription.subscribe_since_request();
+    write_cursor(req.get().init_cursor(), cursor);
+    req.get().set_sink(capnp_rpc::new_client(ChannelSink { events }));
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Records that `consumer` has handled every thread event up to `seq`.
+///
+/// # Errors
+///
+/// Returns [`egregore_contracts::Error::Ipc`] if the RPC fails.
+pub async fn rpc_ack_events(subscription: &dc::thread_subscription::Client, consumer: &str, seq: Seq) -> Result<()> {
+    let mut req = subscription.ack_verdicts_request();
+    req.get().set_consumer(consumer);
+    write_seq(req.get().init_seq(), seq);
+    req.send().promise.await?;
+    Ok(())
+}
+
+/// Forwards each event a subscription delivers into a channel.
+struct ChannelSink {
+    events: mpsc::UnboundedSender<ThreadEvent>,
+}
+
+impl dc::thread_event_sink::Server for ChannelSink {
+    async fn on_event(
+        self: Rc<Self>,
+        params: dc::thread_event_sink::OnEventParams,
+        mut results: dc::thread_event_sink::OnEventResults,
+    ) -> capnp::Result<()> {
+        let event = read_event(params.get()?.get_event()?).map_err(|err| capnp::Error::failed(err.to_string()))?;
+        let seq = event.seq;
+        self.events
+            .send(event)
+            .map_err(|_closed| capnp::Error::disconnected("the event receiver is gone".to_owned()))?;
+        results.get().init_ack().set_acked_seq(seq.value());
+        Ok(())
+    }
 }

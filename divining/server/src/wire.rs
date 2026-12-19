@@ -359,7 +359,6 @@ pub(crate) fn write_event(mut b: dc::thread_event::Builder<'_>, ev: &ThreadEvent
     }
 }
 
-#[cfg(test)]
 pub(crate) fn read_event(r: dc::thread_event::Reader<'_>) -> Result<ThreadEvent> {
     let seq = read_seq(r.get_seq()?);
     let thread_id = read_thread_id(r.get_thread_id()?)?;
