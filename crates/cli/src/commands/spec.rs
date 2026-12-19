@@ -12,6 +12,7 @@ use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::stall::{LabelledAgent, Work};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{AgentStage, HarnessLauncher as _, IssueId, RepoId, SpecReviewOutcome};
+use egregore_domain::spec::issue_worktree;
 use egregore_engine::spec::{PendingSpecReview, SpecDesk, SpecReviewProject, pending_spec_reviews};
 use egregore_engine::spec_folder::SpecFolder;
 use egregore_engine::time::epoch_secs_to_iso;
@@ -19,14 +20,12 @@ use egregore_runtime::git::{commit_of, main_checkout_root, origin_url};
 use egregore_runtime::herdr::HerdrAdapter;
 
 use crate::OutputFormat;
-use crate::commands::decision::issue_link;
 use crate::issue_command::IssueCommand;
 use crate::wiring::{load_optional_daemon_config, now_epoch_secs, open_ledger, resolve_ledger_path};
 
 #[derive(Subcommand)]
 pub(crate) enum SpecAction {
-    /// Write the spec where the project's `[spec]` destination says (the issue description, a file, or both), or send
-    /// the issue back.
+    /// Write the spec to a gitignored Markdown file in the issue's worktree, or send the issue back.
     Submit(SubmitArgs),
     /// Approve or revise a submitted spec before hand-over to an implementing agent.
     Review(ReviewArgs),
@@ -74,7 +73,7 @@ pub(crate) struct ReviewArgs {
     /// Approve the submitted spec as written.
     #[arg(long)]
     approve: bool,
-    /// Replace the issue's spec, in the description or the file, with this Markdown file and approve it.
+    /// Replace the issue's worktree spec file with this Markdown file and approve it.
     #[arg(long)]
     revise: Option<PathBuf>,
     /// Checkout of the project the issue belongs to.
@@ -120,7 +119,7 @@ fn pending(args: &PendingArgs) -> Result<ExitCode> {
             SpecReviewView {
                 repo: review.repo.to_string(),
                 issue: review.issue.to_string(),
-                issue_url: project.and_then(|p| p.issue_url(&review.issue)),
+                issue_url: None,
                 spec_file: project.and_then(|p| p.spec_file(&review.issue)),
                 episode: review.episode,
                 agent: spec_agent(&agents, review),
@@ -189,7 +188,6 @@ struct ProjectLinks {
     path: PathBuf,
     repo: RepoId,
     config: ProjectConfig,
-    origin: String,
 }
 
 impl ProjectLinks {
@@ -199,21 +197,11 @@ impl ProjectLinks {
             path: path.to_path_buf(),
             repo: RepoId::from_remote_url(&origin)?,
             config: ProjectConfig::load_from_repo(path)?,
-            origin,
         })
     }
 
-    fn issue_url(&self, issue: &IssueId) -> Option<String> {
-        if self.config.spec.destination.writes_issue() {
-            issue_link(&self.config, &self.origin, &self.repo, issue)
-        } else {
-            None
-        }
-    }
-
     fn spec_file(&self, issue: &IssueId) -> Option<String> {
-        let dir = self.config.spec.destination.dir()?;
-        match self.find_spec_file(dir, issue) {
+        match self.find_spec_file(issue) {
             Ok(file) => file,
             Err(err) => {
                 drop(writeln!(io::stderr().lock(), "warning: no link to the spec file of {issue}: {err}"));
@@ -222,8 +210,9 @@ impl ProjectLinks {
         }
     }
 
-    fn find_spec_file(&self, dir: &Path, issue: &IssueId) -> Result<Option<String>> {
-        let folder = SpecFolder::new(&main_checkout_root(&self.path)?, dir);
+    fn find_spec_file(&self, issue: &IssueId) -> Result<Option<String>> {
+        let worktree = issue_worktree(&main_checkout_root(&self.path)?, issue);
+        let folder = SpecFolder::new(&worktree, &self.config.spec.dir);
         Ok(folder.read(issue)?.map(|file| file.path.display().to_string()))
     }
 }
@@ -246,12 +235,13 @@ fn submit(args: SubmitArgs) -> Result<ExitCode> {
     let IssueCommand { root, repo, config, issue, tracker, ledger, log } =
         IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
     let checkout = main_checkout_root(&root)?;
+    let worktree = issue_worktree(&checkout, &issue);
     let desk = SpecDesk {
         tracker: tracker.as_ref(),
         ledger: &ledger,
         log: &log,
-        destination: &config.spec.destination,
-        checkout: &checkout,
+        spec_dir: &config.spec.dir,
+        worktree: &worktree,
     };
 
     match (file, blocked) {
@@ -275,12 +265,13 @@ fn review(args: ReviewArgs) -> Result<ExitCode> {
     let IssueCommand { root, repo, config, issue, tracker, ledger, log } =
         IssueCommand::open(&repo_path, &issue, ledger.as_deref())?;
     let checkout = main_checkout_root(&root)?;
+    let worktree = issue_worktree(&checkout, &issue);
     let desk = SpecDesk {
         tracker: tracker.as_ref(),
         ledger: &ledger,
         log: &log,
-        destination: &config.spec.destination,
-        checkout: &checkout,
+        spec_dir: &config.spec.dir,
+        worktree: &worktree,
     };
     let now = now_epoch_secs();
     let result = match (approve, revise) {

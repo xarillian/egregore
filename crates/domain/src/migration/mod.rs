@@ -5,6 +5,7 @@ mod agents;
 mod demiurge;
 mod machine;
 mod manifest;
+mod mcp;
 mod settings;
 
 #[cfg(test)]
@@ -56,7 +57,7 @@ struct Carried {
 
 /// Every removal, in the order `migrate` applies them. The keyed tables come first, because the demiurge rewrite reads
 /// `[harnesses.<name>]`.
-const REMOVALS: [Removal; 11] = [
+const REMOVALS: [Removal; 14] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
@@ -67,7 +68,10 @@ const REMOVALS: [Removal; 11] = [
     settings::PROJECT_SETTINGS,
     manifest::TRACKER_PROJECT,
     manifest::TRACKER_ASSIGNEE,
+    manifest::SPEC_DESTINATION,
     agents::MACHINE_PATHS,
+    mcp::EXCLUDE_MCP_SERVERS_MACHINE,
+    mcp::EXCLUDE_MCP_SERVERS_MANIFEST,
 ];
 
 /// Starts the first line that Taplo and Tombi read the file's schema URL from.

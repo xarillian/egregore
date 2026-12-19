@@ -184,14 +184,6 @@ pub trait IssueTracker: Sync {
     /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] if commenting, labelling, or closing fails.
     fn close_as_solved(&self, id: &IssueId, comment: &str) -> Result<()>;
 
-    /// Writes `spec` into the collapsed spec section at the bottom of `id`'s description, replacing the section when
-    /// one exists. Reads the description just before writing it back, so an edit made meanwhile survives.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Tracker`], [`crate::error::Error::Forge`], or [`crate::error::Error::Http`] if the description cannot be read or written.
-    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()>;
-
     /// Moves `id` to `stage`, replacing any mutually exclusive stage label, status, or workflow state, and returns the
     /// change.
     ///

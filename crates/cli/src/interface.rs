@@ -385,8 +385,7 @@ impl<'a> CliOperator<'a> {
 
     /// Copies the spec, opens the copy in `$EDITOR`, and approves the saved copy as the revision.
     fn revise_spec(&self, repo: &str, issue: &str, spec_file: Option<&str>) -> std::result::Result<(), String> {
-        let spec_file =
-            spec_file.ok_or("this spec is in the issue's description: revise it there, or approve it with y")?;
+        let spec_file = spec_file.ok_or("no spec file was found in the issue's worktree")?;
         let checkout = self.checkout(repo)?;
         let original = checkout.join(spec_file);
         let draft = env::temp_dir().join(format!("egregore-spec-{}.md", issue.trim_start_matches('#')));

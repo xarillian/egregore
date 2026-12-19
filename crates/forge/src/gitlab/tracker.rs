@@ -9,7 +9,6 @@ use egregore_domain::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
     IssueTracker, IssueTransition, RelatedIssue, SentBackBy, TrackerIssue,
 };
-use egregore_domain::spec::{Collapsible, with_spec};
 
 use super::types::*;
 /// Blocking GitLab v4 REST client serving both as a [`CodeForge`] and an [`IssueTracker`].
@@ -193,15 +192,6 @@ impl IssueTracker for GitLabAdapter {
         self.post_note(iid, comment)?;
         let close = serde_json::json!({ "add_labels": self.labels.duplicate(), "state_event": "close" });
         self.update_issue(iid, &close)
-    }
-
-    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
-        let iid = Self::require_gitlab_iid(id)?;
-        let path = format!("/projects/{}/issues/{iid}", self.encoded_project());
-        let current: GitLabIssue = self.rest_get(&path)?;
-        let description = with_spec(current.description.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        let _: serde_json::Value = self.rest_put(&path, Some(&serde_json::json!({ "description": description })))?;
-        Ok(())
     }
 
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {

@@ -1,4 +1,4 @@
-//! Project manifest removals: `[tracker] project` and `[tracker] assignee`, which `[pickup]` replaced.
+//! Project manifest removals: `[tracker] project`, `[tracker] assignee`, and `[spec] destination`.
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
@@ -18,6 +18,37 @@ pub(super) const TRACKER_ASSIGNEE: Removal = Removal {
     replacement: "set [pickup] assignee (\"@daemon\", \"@none\", or a user) instead",
     rewrite: Rewrite::InPlace(move_tracker_assignee),
 };
+
+pub(super) const SPEC_DESTINATION: Removal = Removal {
+    file: ConfigFile::Manifest,
+    found: found_spec_destination,
+    replacement: "specs live only in a gitignored file in the issue's worktree. Delete [spec] destination, and set \
+                  [spec] dir to override .agents/specs",
+    rewrite: Rewrite::InPlace(delete_spec_destination),
+};
+
+fn found_spec_destination(table: &toml::Table) -> Option<String> {
+    let value = table.get("spec")?.as_table()?.get("destination")?;
+    Some(match value.as_str() {
+        Some(dest) => format!("spec.destination = \"{dest}\""),
+        None => "spec.destination".to_owned(),
+    })
+}
+
+fn delete_spec_destination(document: &mut DocumentMut) -> Result<Vec<String>> {
+    let Some(removed) =
+        document.get_mut("spec").and_then(Item::as_table_like_mut).and_then(|spec| spec.remove("destination"))
+    else {
+        return Ok(Vec::new());
+    };
+    let sentence = match removed.as_str() {
+        Some(dest) => {
+            format!("Deleted [spec] destination = \"{dest}\" because specs now live in the issue's worktree.")
+        }
+        None => "Deleted [spec] destination because specs now live in the issue's worktree.".to_owned(),
+    };
+    Ok(vec![sentence])
+}
 
 fn has_tracker_project(table: &toml::Table) -> bool {
     has_nested(table, "tracker", "project")

@@ -6,7 +6,6 @@ use egregore_domain::ports::{
     ClosedIssue, CommentAuthorKind, FinishedIssues, IssueComment, IssueDraft, IssueId, IssueReadinessState,
     IssueTracker, IssueTransition, RelatedIssue, RepoId, SentBackBy, TrackerIssue,
 };
-use egregore_domain::spec::{Collapsible, with_spec};
 use egregore_domain::triage::issue_rules::IssueType;
 
 use super::types::*;
@@ -120,15 +119,6 @@ impl IssueTracker for LinearAdapter {
         // Send `addedLabelIds`, not `labelIds`, which would drop the issue's other labels.
         input.insert("addedLabelIds".to_owned(), serde_json::json!([label]));
         self.send_issue_update(&raw, &input, &format!("closing {} as already solved", raw.identifier))
-    }
-
-    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
-        let identifier = Self::require_identifier(id)?;
-        let raw = self.fetch_raw_issue(identifier)?;
-        let description = with_spec(raw.description.as_deref().unwrap_or_default(), spec, Collapsible::Linear);
-        let mut input = serde_json::Map::new();
-        input.insert("description".to_owned(), description.into());
-        self.send_issue_update(&raw, &input, &format!("writing the spec into {}", raw.identifier))
     }
 
     fn list_open_issues(&self) -> Result<Vec<QueuedIssue>> {

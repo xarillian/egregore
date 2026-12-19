@@ -1,5 +1,5 @@
-//! Runs `egregore spec pending --format json` against projects whose `[spec]` destination decides which links a
-//! waiting spec's row carries.
+//! Runs `egregore spec pending --format json` and checks that waiting specs link to the worktree spec file and
+//! leave `issue_url` null.
 
 mod isolated;
 
@@ -18,14 +18,13 @@ use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const ISSUE_URL: &str = "https://github.com/acme/app/issues/7";
-const SPEC_FILE: &str = "docs/specs/2026-12-10-issue-7-add-the-thing.md";
+const SPEC_FILE_NAME: &str = "2026-12-10-issue-7-add-the-thing.md";
 
 /// Holds a project with one spec waiting for review, and removes it on drop, even when the test fails.
 struct Project(PathBuf);
 
 impl Project {
-    fn new(name: &str, spec_table: &str) -> Result<Self, Box<dyn Error>> {
+    fn new(name: &str, spec_table: &str, spec_dir: &str) -> Result<Self, Box<dyn Error>> {
         let root = env::temp_dir().join(format!("egregore-cli-spec-pending-{name}-{}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root)?;
@@ -34,8 +33,9 @@ impl Project {
         let checkout = project.0.join("app");
         fs::create_dir_all(checkout.join(".agents"))?;
         fs::write(checkout.join(".agents/egregore.toml"), format!("[spec]\nenabled = true\n{spec_table}"))?;
-        fs::create_dir_all(checkout.join("docs/specs"))?;
-        fs::write(checkout.join(SPEC_FILE), "1. Do the thing.\n")?;
+        let worktree_spec_dir = checkout.join(".agents/worktrees/issue-7").join(spec_dir);
+        fs::create_dir_all(&worktree_spec_dir)?;
+        fs::write(worktree_spec_dir.join(SPEC_FILE_NAME), "1. Do the thing.\n")?;
         for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
             assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
         }
@@ -73,39 +73,28 @@ fn now() -> Result<u64, Box<dyn Error>> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn links_spec_file(row: &Value) -> bool {
-    row["spec_file"].as_str().is_some_and(|path| Path::new(path).ends_with(SPEC_FILE))
+fn links_worktree_spec(row: &Value, expected_suffix: &str) -> bool {
+    row["spec_file"].as_str().is_some_and(|path| Path::new(path).ends_with(expected_suffix))
 }
 
 #[test]
-fn a_file_destination_links_the_spec_file_and_not_the_issue() -> TestResult {
-    let project = Project::new("file", "destination = \"file\"\ndir = \"docs/specs\"\n")?;
+fn pending_spec_links_the_default_worktree_spec_file_and_not_the_issue() -> TestResult {
+    let project = Project::new("default", "", ".agents/specs")?;
 
     let row = project.pending_row()?;
 
     assert!(row["issue_url"].is_null(), "{row}");
-    assert!(links_spec_file(&row), "{row}");
+    assert!(links_worktree_spec(&row, &format!(".agents/worktrees/issue-7/.agents/specs/{SPEC_FILE_NAME}")), "{row}");
     Ok(())
 }
 
 #[test]
-fn an_issue_destination_links_the_issue_and_not_a_spec_file() -> TestResult {
-    let project = Project::new("issue", "destination = \"issue\"\n")?;
+fn pending_spec_links_a_custom_worktree_spec_dir_and_not_the_issue() -> TestResult {
+    let project = Project::new("custom", "dir = \"docs/specs\"\n", "docs/specs")?;
 
     let row = project.pending_row()?;
 
-    assert_eq!(row["issue_url"], ISSUE_URL);
-    assert!(row["spec_file"].is_null(), "{row}");
-    Ok(())
-}
-
-#[test]
-fn a_both_destination_links_the_issue_and_the_spec_file() -> TestResult {
-    let project = Project::new("both", "destination = \"both\"\ndir = \"docs/specs\"\n")?;
-
-    let row = project.pending_row()?;
-
-    assert_eq!(row["issue_url"], ISSUE_URL);
-    assert!(links_spec_file(&row), "{row}");
+    assert!(row["issue_url"].is_null(), "{row}");
+    assert!(links_worktree_spec(&row, &format!(".agents/worktrees/issue-7/docs/specs/{SPEC_FILE_NAME}")), "{row}");
     Ok(())
 }

@@ -240,10 +240,8 @@ struct RawSpecConfig {
     /// Runs a spec agent for each issue before an implementing agent starts.
     #[schemars(extend("default" = false))]
     enabled: Option<bool>,
-    /// Where the spec goes: `issue`, `file`, or `both`.
-    #[schemars(extend("default" = "issue"))]
-    destination: Option<String>,
-    /// Directory in the main checkout that holds spec files when `destination` is `file` or `both`.
+    /// Relative directory in the issue's worktree that holds the spec file. Git ignores it.
+    #[schemars(extend("default" = DEFAULT_SPEC_DIR))]
     dir: Option<String>,
     /// Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
     #[schemars(extend("default" = DEFAULT_SPEC_REVIEW_MINUTES))]
@@ -375,36 +373,40 @@ fn parse_spec(raw: Option<RawSpecConfig>) -> Result<SpecConfig> {
         return Ok(SpecConfig::default());
     };
     let enabled = raw.enabled.unwrap_or(false);
-    let destination = match raw.destination.as_deref().unwrap_or("issue") {
-        "issue" => SpecDestination::Issue,
-        "file" => SpecDestination::File { dir: spec_dir(raw.dir.as_deref(), "file")? },
-        "both" => SpecDestination::Both { dir: spec_dir(raw.dir.as_deref(), "both")? },
-        other => {
-            return Err(Error::Config(format!(
-                "spec.destination must be \"issue\", \"file\", or \"both\", got \"{other}\""
-            )));
-        }
+    let dir = match raw.dir {
+        Some(raw_dir) => parse_spec_dir(&raw_dir)?,
+        None => PathBuf::from(DEFAULT_SPEC_DIR),
     };
     let review_minutes = raw.review_minutes.unwrap_or(DEFAULT_SPEC_REVIEW_MINUTES);
     if review_minutes == 0 {
         return Err(Error::Config("spec.review_minutes must be greater than zero".to_owned()));
     }
-    Ok(SpecConfig { enabled, destination, review_minutes })
+    Ok(SpecConfig { enabled, dir, review_minutes })
 }
 
-/// Checks that `dir` stays inside the main checkout, so a spec file never lands outside the project.
-fn spec_dir(dir: Option<&str>, destination: &str) -> Result<PathBuf> {
-    let dir = dir
-        .map(str::trim)
-        .filter(|dir| !dir.is_empty())
-        .ok_or_else(|| Error::Config(format!("spec.dir is required when spec.destination is \"{destination}\"")))?;
-    let path = PathBuf::from(dir);
+/// Checks that `raw_dir` names a relative subdirectory inside the issue's worktree.
+fn parse_spec_dir(raw_dir: &str) -> Result<PathBuf> {
+    let trimmed = raw_dir.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Config("spec.dir must not be empty".to_owned()));
+    }
+    let path = PathBuf::from(trimmed);
     if path.is_absolute() || path.components().any(|part| matches!(part, Component::ParentDir)) {
         return Err(Error::Config(format!(
-            "spec.dir must be relative to the main checkout and stay inside it, got \"{dir}\""
+            "spec.dir must be relative to the worktree and stay inside it, got \"{trimmed}\""
         )));
     }
-    Ok(path)
+    let normalized: PathBuf = path
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(segment) => Some(segment),
+            Component::Prefix(_) | Component::RootDir | Component::CurDir | Component::ParentDir => None,
+        })
+        .collect();
+    if normalized.as_os_str().is_empty() {
+        return Err(Error::Config(format!("spec.dir must name a subdirectory inside the worktree, got \"{trimmed}\"")));
+    }
+    Ok(normalized)
 }
 
 fn parse_forge(raw: Option<RawForgeConfig>) -> Result<ForgeConfig> {

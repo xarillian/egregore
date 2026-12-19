@@ -9,9 +9,8 @@ mod review_passes;
 mod tests;
 
 use crate::labels::LabelNames;
-use std::fmt;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,6 +24,8 @@ pub(super) const DEFAULT_BRANCH: &str = "main";
 pub(super) const DEFAULT_MAX_DIFF_LINES: usize = 500;
 /// `[spec] review_minutes`.
 pub const DEFAULT_SPEC_REVIEW_MINUTES: u64 = 15;
+/// `[spec] dir`.
+pub const DEFAULT_SPEC_DIR: &str = ".agents/specs";
 /// `[ci] repair_delay_minutes`.
 pub const DEFAULT_CI_REPAIR_DELAY_MINUTES: u64 = 10;
 /// `[ci] max_repair_attempts`.
@@ -562,54 +563,15 @@ impl TriageOnFail {
 pub struct SpecConfig {
     /// Whether a spec agent writes the pathway for each ready issue before an implementing agent starts.
     pub enabled: bool,
-    /// Where the spec agent's spec lands.
-    pub destination: SpecDestination,
+    /// Directory inside the issue's worktree that holds the spec file.
+    pub dir: PathBuf,
     /// Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
     pub review_minutes: u64,
 }
 
 impl Default for SpecConfig {
     fn default() -> Self {
-        Self { enabled: false, destination: SpecDestination::default(), review_minutes: DEFAULT_SPEC_REVIEW_MINUTES }
-    }
-}
-
-/// Where `egregore spec submit` puts a spec.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum SpecDestination {
-    /// A collapsed Spec section at the bottom of the issue description.
-    #[default]
-    Issue,
-    /// A Markdown file under `dir` in the project's main checkout, and nothing in the issue.
-    File { dir: PathBuf },
-    /// Both the file and the issue section.
-    Both { dir: PathBuf },
-}
-
-impl SpecDestination {
-    /// Returns the directory, relative to the main checkout, that holds the spec files, if the destination has one.
-    #[must_use]
-    pub fn dir(&self) -> Option<&Path> {
-        match self {
-            Self::Issue => None,
-            Self::File { dir } | Self::Both { dir } => Some(dir),
-        }
-    }
-
-    /// Returns whether the spec goes into the issue description.
-    #[must_use]
-    pub const fn writes_issue(&self) -> bool {
-        !matches!(self, Self::File { .. })
-    }
-}
-
-impl fmt::Display for SpecDestination {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Issue => f.write_str("issue"),
-            Self::File { dir } => write!(f, "file in {}", dir.display()),
-            Self::Both { dir } => write!(f, "issue and file in {}", dir.display()),
-        }
+        Self { enabled: false, dir: PathBuf::from(DEFAULT_SPEC_DIR), review_minutes: DEFAULT_SPEC_REVIEW_MINUTES }
     }
 }
 

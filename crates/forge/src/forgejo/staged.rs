@@ -13,7 +13,6 @@ use egregore_domain::ports::{
     ClosedIssue, FinishedIssues, IssueDraft, IssueId, IssueReadinessState, IssueTracker, IssueTransition, RelatedIssue,
     SentBackBy, StageStore, TrackerIssue,
 };
-use egregore_domain::spec::{Collapsible, with_spec};
 
 use super::types::ForgejoIssue;
 use super::{FEEDBACK_MARKER, ForgejoAdapter};
@@ -169,13 +168,6 @@ impl IssueTracker for StagedForgejoTracker {
         self.inner.add_labels(number, &[self.inner.labels.duplicate()])?;
         self.inner.set_state(number, "closed")?;
         self.stages.clear_stage(&self.inner.repo, id)
-    }
-
-    fn write_spec(&self, id: &IssueId, spec: &str) -> Result<()> {
-        let number = ForgejoAdapter::require_number(id)?;
-        let current = self.inner.issue(number)?;
-        let body = with_spec(current.body.as_deref().unwrap_or_default(), spec, Collapsible::Details);
-        self.inner.set_body(number, &body)
     }
 
     fn set_stage(&self, id: &IssueId, stage: Stage) -> Result<IssueTransition> {

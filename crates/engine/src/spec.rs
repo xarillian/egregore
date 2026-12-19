@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use egregore_domain::config::{SpecDestination, TrackerKind, TriageOnFail};
+use egregore_domain::config::{TrackerKind, TriageOnFail};
 use egregore_domain::daemon::comment_handover::AgentMarker;
 use egregore_domain::daemon::effect::SPEC_REVIEW_REQUEST;
 use egregore_domain::daemon_log::DaemonEvent;
@@ -11,7 +11,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     DaemonLog, IssueId, IssueTracker, LedgerStore, RepoId, SentBackBy, SpecReviewOutcome, SpecSubmission,
 };
-use egregore_domain::spec::{SpecCheckReport, check_spec_alignment, extract_spec};
+use egregore_domain::spec::{SpecCheckReport, check_spec_alignment};
 
 use crate::claim::current_episode;
 use crate::spec_folder::SpecFolder;
@@ -86,10 +86,10 @@ pub struct SpecDesk<'a> {
     pub tracker: &'a dyn IssueTracker,
     pub ledger: &'a dyn LedgerStore,
     pub log: &'a dyn DaemonLog,
-    /// Where the project keeps its specs.
-    pub destination: &'a SpecDestination,
-    /// The project's main checkout, which a file destination's `dir` is relative to.
-    pub checkout: &'a Path,
+    /// Relative directory inside the worktree that holds the spec file.
+    pub spec_dir: &'a Path,
+    /// The issue's worktree.
+    pub worktree: &'a Path,
 }
 
 impl fmt::Debug for SpecDesk<'_> {
@@ -99,20 +99,20 @@ impl fmt::Debug for SpecDesk<'_> {
 }
 
 impl SpecDesk<'_> {
-    /// Writes `spec` where the project keeps its specs, the issue's spec section, a file, or both, and records it
-    /// against the issue's current claim episode and `commit`, the default-branch commit the spec was written
-    /// against. Returns the episode.
+    /// Writes `spec` to the issue's worktree spec file and records it against the issue's current claim episode and
+    /// `commit`, the default-branch commit the spec was written against. Returns the episode.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] for an empty spec or an issue the daemon never claimed, and any tracker, file,
-    /// ledger, or log failure.
+    /// Returns [`Error::Validation`] for an empty spec, a missing worktree, or an issue the daemon never claimed, and
+    /// any tracker, file, ledger, or log failure.
     pub fn submit(&self, repo: &RepoId, issue: &IssueId, spec: &str, commit: &str, now_epoch_secs: u64) -> Result<u64> {
         if spec.trim().is_empty() {
             return Err(Error::Validation("the spec is empty".to_owned()));
         }
         let episode = current_episode(self.ledger, repo, issue)?;
-        self.place(issue, spec, now_epoch_secs)?;
+        let title = self.tracker.get_issue(issue)?.title;
+        self.folder().write(issue, &title, now_epoch_secs, spec)?;
         let submission =
             SpecSubmission { repo: repo.clone(), issue: issue.clone(), episode, commit: commit.to_owned() };
         self.ledger.record_spec_submission(&submission)?;
@@ -141,14 +141,21 @@ impl SpecDesk<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if no spec was submitted or none can be read from the issue description, or
-    /// tracker, ledger, or log failures.
+    /// Returns [`Error::Validation`] if no spec was submitted or none exists in the worktree, or tracker, ledger, or
+    /// log failures.
     pub fn review_approve(&self, repo: &RepoId, issue: &IssueId, now_epoch_secs: u64) -> Result<SpecReviewResult> {
         let episode = self.require_submitted_episode(repo, issue)?;
         let body = self.tracker.get_issue(issue)?.body.unwrap_or_default();
-        let spec = self
-            .current_spec(issue, &body)?
-            .ok_or_else(|| Error::Validation(format!("{repo} {issue} has no spec to approve; pass --revise <file>")))?;
+        let folder = self.folder();
+        let spec = folder
+            .read(issue)?
+            .ok_or_else(|| {
+                Error::Validation(format!(
+                    "{repo} {issue} has no spec file in {}; pass --revise <file>",
+                    folder.dir().display()
+                ))
+            })?
+            .text;
         let check = check_spec_alignment(&body, &spec);
         let outcome = SpecReviewOutcome::Approved;
         self.ledger.record_spec_review(repo, issue, episode, outcome, now_epoch_secs)?;
@@ -156,13 +163,13 @@ impl SpecDesk<'_> {
         Ok(SpecReviewResult { episode, outcome, check })
     }
 
-    /// Replaces `issue`'s spec, wherever it lives, with `revised_spec` and records the spec as reviewed for the current
-    /// claim episode.
+    /// Replaces `issue`'s worktree spec file with `revised_spec` and records the spec as reviewed for the current claim
+    /// episode.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Validation`] if `revised_spec` is empty or no spec was submitted, or tracker, ledger, or log
-    /// failures.
+    /// Returns [`Error::Validation`] if `revised_spec` is empty, no spec was submitted, or the worktree is missing, or
+    /// tracker, ledger, or log failures.
     pub fn review_revise(
         &self,
         repo: &RepoId,
@@ -174,38 +181,17 @@ impl SpecDesk<'_> {
             return Err(Error::Validation("the revised spec is empty".to_owned()));
         }
         let episode = self.require_submitted_episode(repo, issue)?;
-        let body = self.tracker.get_issue(issue)?.body.unwrap_or_default();
-        let check = check_spec_alignment(&body, revised_spec);
-        self.place(issue, revised_spec, now_epoch_secs)?;
+        let fetched = self.tracker.get_issue(issue)?;
+        let check = check_spec_alignment(fetched.body.as_deref().unwrap_or_default(), revised_spec);
+        self.folder().write(issue, &fetched.title, now_epoch_secs, revised_spec)?;
         let outcome = SpecReviewOutcome::Revised;
         self.ledger.record_spec_review(repo, issue, episode, outcome, now_epoch_secs)?;
         self.log.record(&DaemonEvent::SpecReviewed { repo, issue_id: issue, episode, outcome })?;
         Ok(SpecReviewResult { episode, outcome, check })
     }
 
-    /// Writes `spec` into the issue section and the file, as far as the destination asks for each.
-    fn place(&self, issue: &IssueId, spec: &str, now_epoch_secs: u64) -> Result<()> {
-        if self.destination.writes_issue() {
-            self.tracker.write_spec(issue, spec)?;
-        }
-        if let Some(folder) = self.folder() {
-            let title = self.tracker.get_issue(issue)?.title;
-            folder.write(issue, &title, now_epoch_secs, spec)?;
-        }
-        Ok(())
-    }
-
-    /// Reads the spec from the issue `body`, else from the issue's file.
-    fn current_spec(&self, issue: &IssueId, body: &str) -> Result<Option<String>> {
-        if let Some(spec) = extract_spec(body) {
-            return Ok(Some(spec));
-        }
-        let file = self.folder().map(|folder| folder.read(issue)).transpose()?.flatten();
-        Ok(file.map(|file| file.text))
-    }
-
-    fn folder(&self) -> Option<SpecFolder> {
-        self.destination.dir().map(|dir| SpecFolder::new(self.checkout, dir))
+    fn folder(&self) -> SpecFolder {
+        SpecFolder::new(self.worktree, self.spec_dir)
     }
 
     fn require_submitted_episode(&self, repo: &RepoId, issue: &IssueId) -> Result<u64> {
