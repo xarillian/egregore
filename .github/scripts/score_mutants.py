@@ -95,6 +95,13 @@ def packages_for_pillar(policy: Policy, pillar: str, metadata: dict[str, object]
     return sorted(matched)
 
 
+def pillar_package_args(policy: Policy, pillar: str, metadata: dict[str, object]) -> list[str]:
+    packages = packages_for_pillar(policy, pillar, metadata)
+    if not packages:
+        raise ValueError(f"no tracked packages found for pillar {pillar!r}")
+    return [item for package in packages for item in ("-p", package)]
+
+
 def plan_pr_run(policy: Policy, mutant_count: int) -> dict[str, object]:
     if mutant_count <= 0:
         return {
@@ -382,8 +389,12 @@ def main(argv: list[str] | None = None) -> int:
             ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(args.manifest_path)],
             text=True,
         )
-        pkgs = packages_for_pillar(policy, args.pillar, json.loads(raw))
-        print(" ".join(f"-p {pkg}" for pkg in pkgs))
+        try:
+            package_args = pillar_package_args(policy, args.pillar, json.loads(raw))
+        except ValueError as err:
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        print(" ".join(package_args))
         return 0
 
     if args.mode == "weekly":

@@ -269,9 +269,27 @@ fn mutants_policy_classifies_every_workspace_package_without_stale_entries() {
     let classified: BTreeSet<String> = excluded.union(&tracked).cloned().collect();
     let missing: BTreeSet<String> = workspace_pkgs.difference(&classified).cloned().collect();
     let stale: BTreeSet<String> = classified.difference(&workspace_pkgs).cloned().collect();
+    let policy_pillars: BTreeSet<String> = policy["defaults"]["pillars"]
+        .as_array()
+        .expect("pillars")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_lowercase))
+        .collect();
+    let workspace_root = Path::new(metadata["workspace_root"].as_str().expect("workspace_root"));
+    let package_pillars: BTreeSet<String> = metadata["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .filter_map(|p| {
+            let manifest = Path::new(p["manifest_path"].as_str()?);
+            let rel = manifest.strip_prefix(workspace_root).ok()?;
+            rel.iter().next().map(|part| part.to_string_lossy().to_lowercase())
+        })
+        .collect();
 
     // Assert
     assert!(overlap.is_empty(), "packages listed in both excluded and tracked: {overlap:?}");
     assert!(missing.is_empty(), "workspace packages missing from .cargo/mutants-policy.toml: {missing:?}");
     assert!(stale.is_empty(), "stale packages in .cargo/mutants-policy.toml: {stale:?}");
+    assert_eq!(policy_pillars, package_pillars, "policy pillars must match workspace pillar directories");
 }

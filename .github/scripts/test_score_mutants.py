@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import score_mutants as sm
 
@@ -67,6 +70,23 @@ class ScoreMutantsTests(unittest.TestCase):
         # Assert
         self.assertEqual(foundation, ["egregore-contracts"])
         self.assertEqual(apps, ["egregore"])
+
+    def test_pillar_packages_rejects_pillars_without_tracked_packages(self) -> None:
+        # Setup
+        metadata = {
+            "workspace_root": "/repo",
+            "packages": [{"name": "egregore-contracts", "manifest_path": "/repo/foundation/contracts/Cargo.toml"}],
+        }
+        stderr = io.StringIO()
+
+        # Execute
+        with mock.patch.object(sm.subprocess, "check_output", return_value=json.dumps(metadata)):
+            with contextlib.redirect_stderr(stderr):
+                status = sm.main(["pillar-packages", "--policy", str(REPO_POLICY), "--pillar", "Unknown"])
+
+        # Assert
+        self.assertEqual(status, 1)
+        self.assertIn("no tracked packages found for pillar 'Unknown'", stderr.getvalue())
 
     def test_pr_small_diff_is_advisory_even_below_floor(self) -> None:
         # Setup
