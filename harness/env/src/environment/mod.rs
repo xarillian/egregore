@@ -25,7 +25,8 @@ use serde_json::{Map, Value};
 use egregore_contracts::error::{Error, Result};
 use egregore_harness_core::HarnessKind;
 use egregore_harness_core::environment::{
-    COMMANDS, CONTEXT_FILES, DeclaredPath, EnvironmentSpec, McpServer, PathKind, existing_manifest_path, profile_skills,
+    COMMANDS, CONTEXT_FILES, DeclaredPath, EnvironmentSpec, McpServer, PathKind, Subagents, existing_manifest_path,
+    profile_skills,
 };
 
 use egregore_hooks::EgregoreHooks;
@@ -246,7 +247,7 @@ impl<'a> Contents<'a> {
     /// Returns the Herdr instructions when the user's hooks do not already give them, then `repo_files`, then the
     /// manifest's context files, and then any extra context from Egregore.
     fn context(&self, user_hooks: &Value, program: &str, repo_files: &[&ContextSection]) -> String {
-        let herdr = (!mentions_herdr(user_hooks))
+        let herdr = (self.spec.subagents == Subagents::Herdr && !mentions_herdr(user_hooks))
             .then(|| ContextSection { source: "Herdr".to_owned(), text: baseline::herdr_instructions(program) });
         let sections =
             herdr.iter().chain(repo_files.iter().copied()).chain(&self.context_files).chain(&self.extra_context);

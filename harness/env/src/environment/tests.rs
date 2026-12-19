@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use egregore_harness_core::environment::{
     ClaudeEnvironment, CodeIntelligence, DeclaredEnvironment as RoleEnvironment, EmbeddedSkill, EmbeddedSkillFile,
-    EnvironmentSpec, McpServer, PiEnvironment, ToolRestrictions,
+    EnvironmentSpec, McpServer, PiEnvironment, Subagents, ToolRestrictions,
 };
 use egregore_harness_core::{HarnessKind as Harness, HookEvent};
 
@@ -90,6 +90,7 @@ fn environment_spec(role: Role, repo_root: Option<PathBuf>, declared: RoleEnviro
             Role::Implementation | Role::Aeon => ToolRestrictions::default(),
         },
         code_intelligence: if role == Role::Aeon { CodeIntelligence::Disabled } else { CodeIntelligence::Enabled },
+        subagents: Subagents::Herdr,
     }
 }
 
@@ -322,6 +323,19 @@ fn the_herdr_instructions_are_left_out_when_a_user_hook_gives_them() {
 
     assert!(before.contains("The environment is Herdr"), "{before}");
     assert!(!fs::read_to_string(with_hook.join("context.md")).expect("context").contains("Herdr"));
+}
+
+#[test]
+fn an_agent_that_cannot_start_subagents_hears_nothing_of_herdr() {
+    // Setup
+    let fixture = Fixture::new();
+    let sandboxed = EnvironmentSpec { subagents: Subagents::Unavailable, ..fixture.restricted() };
+
+    // Execute
+    let (_, dir) = fixture.build(&sandboxed, Harness::Claude);
+
+    // Assert
+    assert!(!fs::read_to_string(dir.join("context.md")).expect("context").contains("Herdr"));
 }
 
 #[test]

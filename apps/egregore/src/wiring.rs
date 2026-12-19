@@ -221,6 +221,8 @@ impl HarnessCommandBuilder for StandardHarnessBuilder {
     }
 
     fn build_agent_command(&self, spec: &egregore_factory_rules::ports::AgentLaunchSpec) -> Result<Vec<String>> {
+        // Point git at the repository's hooks from here, since the agent's sandbox sees `.git/config` read-only.
+        egregore_harness_env::guardrails::run_start(&spec.worktree)?;
         build_command(&egregore_swarm_core::launch::agent_to_launch_spec(spec)?, &self.identity, &Machine::from_env()?)
     }
 

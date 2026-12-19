@@ -10,6 +10,7 @@ use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use egregore_factory_rules::error::Result;
 
 mod agent_sockets;
+mod approvals;
 mod board_events;
 mod board_relay;
 mod commands;

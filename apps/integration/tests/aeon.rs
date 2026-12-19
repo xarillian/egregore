@@ -666,7 +666,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     let runs = fs::read_to_string(&runs_log).expect("runs");
     assert!(runs.contains("Revised spec covering AC1 thoroughly."), "{runs}");
     assert!(runs.contains("/code-review xhigh"), "{runs}");
-    assert!(runs.contains("hc send aeon"), "{runs}");
+    assert!(runs.contains("Mention `@aeon`"), "{runs}");
     assert!(runs.contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{runs}");
     assert_eq!(server.requests().iter().filter(|r| r.method == "PATCH").count(), 0, "no issue body writes");
 

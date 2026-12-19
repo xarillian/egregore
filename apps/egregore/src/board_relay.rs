@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use egregore_divining_domain::ThreadEvent;
+use egregore_contracts::AEON_TERMINAL_NAME;
+use egregore_divining_domain::{AttachmentKind, ThreadEvent, ThreadEventBody, VerdictKind};
 use egregore_divining_server::{
     StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
 };
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
-use egregore_swarm_server::{SendHook, TerminalLister};
+use egregore_swarm_server::{RestartHook, SendHook, TerminalLister};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent_sockets::live_agents;
@@ -25,8 +26,23 @@ pub(crate) struct BoardRelay {
     store: StoreHandle,
     list_terminals: TerminalLister,
     send: SendHook,
+    restart: Option<RestartHook>,
     log: Arc<dyn DaemonLog + Send + Sync>,
 }
+
+/// How a message reaches its agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// Typed into the agent's running session.
+    Message,
+    /// Opens a restarted session, whose new sandbox makes the files the operator just approved writable.
+    Restart,
+}
+
+/// What a restarted agent reads first, after the verdict.
+const RESTARTED: &str = "Your session restarted with the approved files writable.";
+/// What an agent reads when the daemon approved its files but could not restart it.
+const NOT_RESTARTED: &str = "The daemon could not restart your session, so the approved files stay read-only for now.";
 
 /// One message bound for an agent's terminal.
 struct WakeUp {
@@ -36,6 +52,7 @@ struct WakeUp {
     terminal: String,
     about: String,
     text: String,
+    delivery: Delivery,
 }
 
 impl BoardRelay {
@@ -45,7 +62,13 @@ impl BoardRelay {
         send: SendHook,
         log: Arc<dyn DaemonLog + Send + Sync>,
     ) -> Self {
-        Self { store, list_terminals, send, log }
+        Self { store, list_terminals, send, restart: None, log }
+    }
+
+    /// Restarts an agent through `restart` when the operator approves files it asked for.
+    pub(crate) fn with_restart(mut self, restart: RestartHook) -> Self {
+        self.restart = Some(restart);
+        self
     }
 
     /// Relays events from the last checkpoint on, then live ones, until `stop` fires.
@@ -78,19 +101,36 @@ impl BoardRelay {
         match self.wake_ups(event).await {
             Ok(wake_ups) => {
                 for wake_up in wake_ups {
-                    self.send(&event.thread_id.to_string(), wake_up).await;
+                    self.wake(&event.thread_id.to_string(), wake_up).await;
                 }
             }
             Err(err) => self.report("read a board event for agents", &err),
         }
     }
 
+    /// Restarts the agent when `wake_up` asks for it and the relay can, and otherwise types the message into its session.
+    async fn wake(&self, thread: &str, mut wake_up: WakeUp) {
+        if let (Delivery::Restart, Some(restart)) = (wake_up.delivery, &self.restart) {
+            let text = format!("{}\n\n{RESTARTED}", wake_up.text);
+            match blocking(Arc::clone(restart), wake_up.agent.clone(), text).await {
+                Ok(()) => {
+                    let about = format!("{}, restarting it with the approved files writable", wake_up.about);
+                    let event = DaemonEvent::BoardEventRelayed { agent: &wake_up.agent, thread, about: &about };
+                    // A log that cannot record has nowhere left to report to.
+                    drop(self.log.record(&event));
+                    return;
+                }
+                Err(err) => {
+                    self.report("restart an agent with the files the operator approved", &err);
+                    wake_up.text = format!("{}\n\n{NOT_RESTARTED}", wake_up.text);
+                }
+            }
+        }
+        self.send(thread, wake_up).await;
+    }
+
     async fn send(&self, thread: &str, wake_up: WakeUp) {
-        let send = Arc::clone(&self.send);
-        let (terminal, text) = (wake_up.terminal, wake_up.text);
-        let sent = tokio::task::spawn_blocking(move || send(&terminal, &text))
-            .await
-            .unwrap_or_else(|err| Err(Error::Config(err.to_string())));
+        let sent = blocking(Arc::clone(&self.send), wake_up.terminal, wake_up.text).await;
         let (agent, about) = (wake_up.agent.as_str(), wake_up.about.as_str());
         let recorded = match &sent {
             Ok(()) => self.log.record(&DaemonEvent::BoardEventRelayed { agent, thread, about }),
@@ -112,14 +152,35 @@ impl BoardRelay {
             return Ok(Vec::new());
         }
         let live = self.live_agents().await?;
+        let to_author = self.author_delivery(event).await?;
         Ok(concerned
             .into_iter()
             .filter_map(|agent| {
                 let terminal = live.get(&agent)?.clone();
                 let text = said.text(&thread, reason(&agent, &thread));
-                Some(WakeUp { about: said.about(), text, agent, terminal })
+                let restarts = agent == thread.author_id && agent != AEON_TERMINAL_NAME;
+                let delivery = if restarts { to_author } else { Delivery::Message };
+                Some(WakeUp { about: said.about(), text, agent, terminal, delivery })
             })
             .collect())
+    }
+
+    /// Returns how the thread's author hears of `event`: by restarting, when it approves a `file_request`, since only a
+    /// new sandbox can make the files writable.
+    async fn author_delivery(&self, event: &ThreadEvent) -> Result<Delivery> {
+        let ThreadEventBody::AttachmentResolved(verdict) = &event.body else {
+            return Ok(Delivery::Message);
+        };
+        if verdict.verdict != VerdictKind::Approve || self.restart.is_none() {
+            return Ok(Delivery::Message);
+        }
+        let thread = self.store.get_thread(event.thread_id.clone()).await?;
+        let approves_files = thread.is_some_and(|thread| {
+            thread.attachments.iter().any(|attachment| {
+                attachment.id == verdict.attachment_id && attachment.kind == AttachmentKind::FileRequest
+            })
+        });
+        Ok(if approves_files { Delivery::Restart } else { Delivery::Message })
     }
 
     async fn live_agents(&self) -> Result<BTreeMap<String, String>> {
@@ -133,6 +194,13 @@ impl BoardRelay {
         // A log that cannot record has nowhere left to report to.
         drop(self.log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
     }
+}
+
+/// Calls `hook` with `agent` and `text` on the blocking pool, since it runs `hc`.
+async fn blocking(hook: SendHook, agent: String, text: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || hook(&agent, &text))
+        .await
+        .unwrap_or_else(|err| Err(Error::Config(err.to_string())))
 }
 
 #[cfg(test)]
@@ -151,11 +219,11 @@ mod tests {
     use egregore_divining_store::DiviningStore;
     use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
     use egregore_factory_rules::error::{Error, Result};
-    use egregore_swarm_server::SendHook;
+    use egregore_swarm_server::{RestartHook, SendHook};
     use tokio::sync::oneshot;
     use tokio::task::LocalSet;
 
-    use super::{BoardRelay, CONSUMER};
+    use super::{BoardRelay, CONSUMER, NOT_RESTARTED, RESTARTED};
 
     type Sent = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -234,20 +302,24 @@ mod tests {
         sent: &Sent,
         last: Seq,
     ) -> (Vec<(String, String)>, Vec<String>) {
-        relay_with(store, vec![live_agent("ldthmrgp")], send, sent, last).await
+        relay_with(store, vec![live_agent("ldthmrgp")], (send, None), sent, last).await
     }
 
-    /// Runs a relay as `relay_until` does, with `terminals` live.
+    /// Runs a relay as `relay_until` does, with `terminals` live, sending and restarting through `hooks`.
     async fn relay_with(
         store: &StoreHandle,
         terminals: Vec<TerminalInfo>,
-        send: SendHook,
+        (send, restart): (SendHook, Option<RestartHook>),
         sent: &Sent,
         last: Seq,
     ) -> (Vec<(String, String)>, Vec<String>) {
         let log = Arc::new(RecordingLog::default());
         let shared_log: Arc<dyn DaemonLog + Send + Sync> = Arc::<RecordingLog>::clone(&log);
         let relay = BoardRelay::new(store.clone(), Arc::new(move || Ok(terminals.clone())), send, shared_log);
+        let relay = match restart {
+            Some(restart) => relay.with_restart(restart),
+            None => relay,
+        };
         let (stop, stopped) = oneshot::channel();
         let task = tokio::task::spawn_local(relay.run(stopped));
         for _ in 0..200 {
@@ -336,7 +408,7 @@ mod tests {
                 let asked = post(&store, "ldthmrgp", "Bump ureq?").await;
                 reply(&store, &asked, "xarillian", "@aeon and @qrstvwxz, take a look").await;
                 let last = reply(&store, &asked, "qrstvwxz", "@ldthmrgp done, and @nobody").await;
-                relay_with(&store, terminals, recording_send(&sent), &sent, last).await.0
+                relay_with(&store, terminals, (recording_send(&sent), None), &sent, last).await.0
             })
             .await;
 
@@ -348,6 +420,65 @@ mod tests {
             [("qrstvwxz", true), ("aeon", true), ("ldthmrgp", false), ("qrstvwxz", true), ("ldthmrgp", false)]
         );
         assert!(sent[0].1.starts_with("xarillian posted board thread"), "{}", sent[0].1);
+    }
+
+    /// Posts a file request from `ldthmrgp`, answers it, approves it, and relays everything with `restart`.
+    async fn approve_files(store: &StoreHandle, restart: RestartHook, sent: &Sent) -> Vec<String> {
+        let asked = post(store, "ldthmrgp", "May I bump Cargo.toml?").await;
+        reply(store, &asked, "xarillian", "Looking").await;
+        let approval = NewVerdict {
+            attachment_id: asked.attachments[0].id.clone(),
+            actor_id: "xarillian".to_owned(),
+            actor_role: AuthorRole::Operator,
+            verdict: VerdictKind::Approve,
+            choice: None,
+            note: "Go ahead".to_owned(),
+            message_id: None,
+            resolved_at: 300,
+        };
+        store.submit_verdict(approval).await.expect("verdict");
+        let last = store.events_since(Cursor::START, 0).await.expect("events").last().expect("an event").seq;
+        let terminals = vec![live_agent("ldthmrgp")];
+        relay_with(store, terminals, (recording_send(sent), Some(restart)), sent, last).await.1
+    }
+
+    #[tokio::test]
+    async fn approving_a_file_request_restarts_its_author_with_the_files_writable() {
+        // Setup
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let (sent, restarted): (Sent, Sent) = (Arc::default(), Arc::default());
+        let restart = recording_send(&restarted);
+        let local = LocalSet::new();
+
+        // Execute
+        local.run_until(approve_files(&store, restart, &sent)).await;
+
+        // Assert
+        let sent = sent.lock().expect("sent lock").clone();
+        let restarted = restarted.lock().expect("restarted lock").clone();
+        assert_eq!(sent.len(), 1, "only the reply is typed into the session: {sent:?}");
+        assert_eq!(restarted.len(), 1, "{restarted:?}");
+        assert_eq!(restarted[0].0, "ldthmrgp");
+        assert!(restarted[0].1.contains("with approve.\n\nGo ahead"), "{}", restarted[0].1);
+        assert!(restarted[0].1.ends_with(RESTARTED), "{}", restarted[0].1);
+    }
+
+    #[tokio::test]
+    async fn an_agent_the_daemon_cannot_restart_hears_that_its_files_stay_read_only() {
+        // Setup
+        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let sent: Sent = Arc::default();
+        let unknown: RestartHook = Arc::new(|agent, _text| Err(Error::Config(format!("{agent} was not launched"))));
+        let local = LocalSet::new();
+
+        // Execute
+        let lines = local.run_until(approve_files(&store, unknown, &sent)).await;
+
+        // Assert
+        let sent = sent.lock().expect("sent lock").clone();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent[1].1.ends_with(NOT_RESTARTED), "{}", sent[1].1);
+        assert!(lines.iter().any(|line| line.contains("ldthmrgp was not launched")), "{lines:?}");
     }
 
     #[tokio::test]

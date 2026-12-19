@@ -15,6 +15,7 @@ This vault is the specification. Each note holds one idea, and each note ends wi
 | You are changing | Read first |
 |---|---|
 | Pillar boundaries, crate layout, or IPC | [[Workspace and distribution]], [[Capabilities and IPC]] |
+| What a servitor can read, write, and reach, and how approvals open files | [[Servitor sandbox]], [[board]] |
 | Which repository checks run, and who owns them | [[Project boundary]], [[Project manifest]] |
 | What skills, context, and MCP servers an agent sees | [[Agent environments]] |
 | How an issue becomes ready | [[triage issue]], [[Labels]], [[Local decision models]] |
@@ -41,6 +42,7 @@ How Egregore is built and where its boundaries sit.
 - [[Project boundary]]: Which responsibilities stay in each project repository and which belong to Egregore.
 - [[Workspace and distribution]]: The eight-pillar, 28-crate workspace, DAG enforcement, and reusable workflows.
 - [[Capabilities and IPC]]: Cap'n Proto schemas, attenuated object capabilities, Unix domain sockets, and the same-UID boundary.
+- [[Servitor sandbox]]: The bubblewrap sandbox each servitor runs in, the files it may write, and how an approval restarts it with a file writable.
 - [[Shared skills]]: The skills and slash commands that live in the repository and how sessions read them.
 - [[Secrets]]: Where Egregore reads secrets, which identity agents act as on each machine, and how the daemon gives agents credentials over `broker.sock`.
 - [[Secret guard]]: The pre-tool-use hook every launched agent runs, which refuses tool calls that would send a secret to a forge or tracker or print a credential.

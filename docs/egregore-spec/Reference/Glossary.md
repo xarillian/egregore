@@ -78,7 +78,7 @@ The least probability that the passing choices of a classifier or lint must sum 
 
 ## Guardrails
 
-The paths in `.agents/guardrails` that an agent may not edit, enforced by the `guard` hook. A pull request that edits one is held. `.agents/protected` lists paths whose changes always hold review triage. See [[hook]].
+The paths in `.agents/guardrails` that an agent may not edit. The [[Servitor sandbox]] mounts them read-only, and the `guard` hook refuses edits to them. A pull request that edits one is held. `.agents/protected` lists paths whose changes always hold review triage. See [[hook]].
 
 ## Harness
 

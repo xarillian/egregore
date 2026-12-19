@@ -44,6 +44,7 @@ fn serve_swarm(home: &Path, state: InMemorySwarmState) -> io::Result<(oneshot::S
                 on_polling_change: None,
                 send_terminal: None,
                 kill_terminal: None,
+                restart_agent: None,
                 now_epoch_secs: Arc::new(|| 100),
             };
             let server = match spawn_swarm_uds_server(&socket, handle) {

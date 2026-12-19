@@ -36,6 +36,14 @@ impl ToolRestrictions {
     }
 }
 
+/// Whether an agent can start subagents of its own in Herdr. A servitor's sandbox hides Herdr, so it is told nothing
+/// about `hc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subagents {
+    Herdr,
+    Unavailable,
+}
+
 /// Complete, role-agnostic specification for preparing a harness environment directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentSpec {
@@ -47,4 +55,5 @@ pub struct EnvironmentSpec {
     pub hook_events: Vec<HookEvent>,
     pub removed_tools: ToolRestrictions,
     pub code_intelligence: CodeIntelligence,
+    pub subagents: Subagents,
 }

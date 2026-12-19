@@ -184,7 +184,7 @@ mod tests {
     use std::process::Command;
 
     use egregore_harness_core::environment::{
-        CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, ToolRestrictions,
+        CodeIntelligence, DeclaredEnvironment, EnvironmentSpec, Subagents, ToolRestrictions,
     };
     use egregore_harness_core::launch::{LaunchSpec, PromptDelivery, Resume};
     use egregore_harness_core::{HarnessKind, HookEvent, shell_quote};
@@ -209,6 +209,7 @@ mod tests {
             hook_events: vec![HookEvent::Secrets, HookEvent::Filter],
             removed_tools: ToolRestrictions::default(),
             code_intelligence: CodeIntelligence::Disabled,
+            subagents: Subagents::Herdr,
         }
     }
 

@@ -5,7 +5,7 @@ use std::env;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +20,9 @@ use egregore_contracts::{
 };
 
 use app::{AppTab, HerdrApp};
+
+use crate::git::main_checkout_root;
+use crate::sandbox::{AgentRoom, Sandbox};
 
 mod app;
 mod child;
@@ -42,6 +45,25 @@ pub struct HerdrAdapter {
     command_builder: Option<Arc<dyn HarnessCommandBuilder>>,
     aeon_place: AeonPlace,
     board_sockets: Option<BoardSockets>,
+    sandbox: Option<Sandbox>,
+    launches: Launches,
+}
+
+/// The specs servitors were launched with, by name, so one can be restarted in its latest session. They live only as
+/// long as the daemon, so an agent launched by an earlier daemon cannot be restarted.
+#[derive(Debug, Clone, Default)]
+struct Launches(Arc<Mutex<BTreeMap<String, AgentLaunchSpec>>>);
+
+impl Launches {
+    fn remember(&self, spec: &AgentLaunchSpec) -> Result<()> {
+        self.0.lock().map_err(|err| Error::Config(err.to_string()))?.insert(spec.name.clone(), spec.clone());
+        Ok(())
+    }
+
+    fn find(&self, name: &str) -> Result<AgentLaunchSpec> {
+        let launches = self.0.lock().map_err(|err| Error::Config(err.to_string()))?;
+        launches.get(name).cloned().ok_or_else(|| Error::Config(format!("{name} was not launched by this daemon")))
+    }
 }
 
 /// Binds the socket for an agent name and returns where it listens.
@@ -93,6 +115,8 @@ impl HerdrAdapter {
             command_builder: None,
             aeon_place: AeonPlace::OwnTab,
             board_sockets: None,
+            sandbox: None,
+            launches: Launches::default(),
         }
     }
 
@@ -117,12 +141,116 @@ impl HerdrAdapter {
         self
     }
 
-    /// Appends the agent's command after `--`. When the adapter mints board sockets, the command runs through `env` with
-    /// `EGREGORE_BOARD_SOCKET` set, because `hc run` has no environment flag.
-    fn push_agent_command(&self, cmd: &mut Command, name: &str, agent_cmd: &[String]) -> Result<()> {
+    /// Runs each servitor the adapter launches inside `sandbox`. The aeon runs outside it.
+    #[must_use]
+    pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    /// Restarts servitor `name` in its latest session, opening with `message`. The new sandbox reads the grants again,
+    /// so a file the operator approved since the last launch is writable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this daemon did not launch `name`, or building, stopping, or starting its terminal fails.
+    pub fn restart(&self, name: &str, message: &str) -> Result<LaunchOutcome> {
+        let spec = self.launches.find(name)?;
+        let agent_cmd = self.command_builder()?.build_resumed_agent_command(&spec, message)?;
+        self.kill_and_remove(name)?;
+        self.start_agent(&spec, &agent_cmd)
+    }
+
+    /// Starts the terminal for `spec` running `agent_cmd` and waits for it to start working.
+    fn start_agent(&self, spec: &AgentLaunchSpec, agent_cmd: &[String]) -> Result<LaunchOutcome> {
+        let builder = self.command_builder()?;
+        let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
+        let mut cmd = Command::new(&self.hc_bin);
+        cmd.args([
+            "run",
+            "--bg",
+            "--no-parent",
+            "--name",
+            &spec.name,
+            "--cwd",
+            &spec.worktree.display().to_string(),
+            "--label",
+            &format!("egregore.repo={}", spec.repo),
+            "--label",
+            &format!("egregore.harness={}", spec.harness),
+            "--label",
+            &format!("egregore.title={}", spec.title),
+        ]);
+        for (key, value) in spec.work_labels() {
+            cmd.args(["--label", &format!("{key}={value}")]);
+        }
+        if !spec.model.trim().is_empty() {
+            cmd.args(["--label", &format!("egregore.model={}", spec.model)]);
+        }
+        if let Some(place) = &place {
+            cmd.args(["--label", &format!("{SPACE_LABEL}={}", place.space)]);
+            cmd.args(["--label", &format!("{TAB_LABEL}={}", place.tab)]);
+        }
+        if let Some(target_dir) = &spec.cargo_target_dir {
+            cmd.env("CARGO_TARGET_DIR", target_dir);
+        }
+        let checkout = self.sandbox.as_ref().map(|_| main_checkout_root(&spec.worktree)).transpose()?;
+        let room = checkout.as_deref().map(|checkout| AgentRoom {
+            worktree: &spec.worktree,
+            checkout,
+            cargo_target: spec.cargo_target_dir.as_deref(),
+            board_socket: None,
+        });
+        self.push_agent_command(&mut cmd, &spec.name, room, agent_cmd)?;
+
+        let output = cmd.output()?;
+        if !output.status.success() {
+            let combined =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            if builder.looks_rate_limited(&combined) {
+                return Ok(LaunchOutcome::RateLimited { reason: combined.trim().to_owned() });
+            }
+            return Err(Error::Config(format!("`hc run` failed for {}: {}", spec.name, combined.trim())));
+        }
+
+        let start = Instant::now();
+        while start.elapsed() < self.start_timeout {
+            if let Some(detail) = self.get_terminal_detail(&spec.name) {
+                let state = detail.status.as_ref().map_or("", HcStatusField::state);
+                let msg = detail.status.as_ref().and_then(HcStatusField::msg).unwrap_or("");
+                if state == "working" {
+                    let tab = self.name_tab(place.as_ref(), &spec.name);
+                    return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
+                }
+                if state == "error" && builder.looks_rate_limited(msg) {
+                    return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
+                }
+            }
+            thread::sleep(self.poll_interval);
+        }
+
+        Ok(LaunchOutcome::RateLimited {
+            reason: format!("terminal {} did not enter `working` within {:?}", spec.name, self.start_timeout),
+        })
+    }
+
+    /// Appends the agent's command after `--`. A servitor with a `room` runs inside the sandbox. When the adapter
+    /// mints board sockets, the command runs through `env` with `EGREGORE_BOARD_SOCKET` set, because `hc run` has no
+    /// environment flag.
+    fn push_agent_command(
+        &self,
+        cmd: &mut Command,
+        name: &str,
+        room: Option<AgentRoom<'_>>,
+        agent_cmd: &[String],
+    ) -> Result<()> {
         cmd.arg("--");
-        if let Some(BoardSockets(mint)) = &self.board_sockets {
-            cmd.arg("env").arg(format!("{BOARD_SOCKET_ENV}={}", mint(name)?.display()));
+        let socket = self.board_sockets.as_ref().map(|BoardSockets(mint)| mint(name)).transpose()?;
+        if let (Some(sandbox), Some(room)) = (&self.sandbox, room) {
+            cmd.args(sandbox.wrap(name, &AgentRoom { board_socket: socket.as_deref(), ..room })?);
+        }
+        if let Some(socket) = &socket {
+            cmd.arg("env").arg(format!("{BOARD_SOCKET_ENV}={}", socket.display()));
         }
         cmd.args(agent_cmd);
         Ok(())
@@ -289,67 +417,11 @@ impl HarnessLauncher for HerdrAdapter {
         let builder = self.command_builder()?;
         builder.preflight()?;
         let agent_cmd = builder.build_agent_command(spec)?;
-        let place = self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?;
-        let mut cmd = Command::new(&self.hc_bin);
-        cmd.args([
-            "run",
-            "--bg",
-            "--no-parent",
-            "--name",
-            &spec.name,
-            "--cwd",
-            &spec.worktree.display().to_string(),
-            "--label",
-            &format!("egregore.repo={}", spec.repo),
-            "--label",
-            &format!("egregore.harness={}", spec.harness),
-            "--label",
-            &format!("egregore.title={}", spec.title),
-        ]);
-        for (key, value) in spec.work_labels() {
-            cmd.args(["--label", &format!("{key}={value}")]);
+        let outcome = self.start_agent(spec, &agent_cmd)?;
+        if matches!(outcome, LaunchOutcome::Launched { .. }) {
+            self.launches.remember(spec)?;
         }
-        if !spec.model.trim().is_empty() {
-            cmd.args(["--label", &format!("egregore.model={}", spec.model)]);
-        }
-        if let Some(place) = &place {
-            cmd.args(["--label", &format!("{SPACE_LABEL}={}", place.space)]);
-            cmd.args(["--label", &format!("{TAB_LABEL}={}", place.tab)]);
-        }
-        if let Some(target_dir) = &spec.cargo_target_dir {
-            cmd.env("CARGO_TARGET_DIR", target_dir);
-        }
-        self.push_agent_command(&mut cmd, &spec.name, &agent_cmd)?;
-
-        let output = cmd.output()?;
-        if !output.status.success() {
-            let combined =
-                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            if builder.looks_rate_limited(&combined) {
-                return Ok(LaunchOutcome::RateLimited { reason: combined.trim().to_owned() });
-            }
-            return Err(Error::Config(format!("`hc run` failed for {}: {}", spec.name, combined.trim())));
-        }
-
-        let start = Instant::now();
-        while start.elapsed() < self.start_timeout {
-            if let Some(detail) = self.get_terminal_detail(&spec.name) {
-                let state = detail.status.as_ref().map_or("", HcStatusField::state);
-                let msg = detail.status.as_ref().and_then(HcStatusField::msg).unwrap_or("");
-                if state == "working" {
-                    let tab = self.name_tab(place.as_ref(), &spec.name);
-                    return Ok(LaunchOutcome::Launched { terminal_address: detail.address, tab });
-                }
-                if state == "error" && builder.looks_rate_limited(msg) {
-                    return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
-                }
-            }
-            thread::sleep(self.poll_interval);
-        }
-
-        Ok(LaunchOutcome::RateLimited {
-            reason: format!("terminal {} did not enter `working` within {:?}", spec.name, self.start_timeout),
-        })
+        Ok(outcome)
     }
 
     fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
@@ -382,7 +454,7 @@ impl HarnessLauncher for HerdrAdapter {
             cmd.args(["--label", &format!("{SPACE_LABEL}={}", place.space)]);
             cmd.args(["--label", &format!("{TAB_LABEL}={}", place.tab)]);
         }
-        self.push_agent_command(&mut cmd, &spec.name, &agent_cmd)?;
+        self.push_agent_command(&mut cmd, &spec.name, None, &agent_cmd)?;
 
         let output = cmd.output()?;
         if !output.status.success() {

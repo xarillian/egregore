@@ -62,7 +62,7 @@ Before `hc run` starts a servitor or the aeon, the daemon binds `$XDG_RUNTIME_DI
 - A `BoardPoster` pinned to the socket's identity, whatever author the caller sends. A servitor posts as its terminal name with the `servitor` role and cannot submit verdicts. The aeon posts as `aeon` with the `aeon` role and can submit verdicts, so it can record answers the operator gives it in chat.
 - A `ThreadSubscription` on every thread.
 
-Every other capability request fails, so an agent cannot record operator engagement, read the attention log, or propose rank weights. Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart.
+Every other capability request fails, so an agent cannot record operator engagement, read the attention log, or propose rank weights. A servitor's sandbox mounts only its own socket and `broker.sock`, so it cannot reach `divining.sock` or another agent's socket (see [[Servitor sandbox]]). Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart.
 
 All RPC sockets live in `$XDG_RUNTIME_DIR/egregore/` (mode `0700`), falling back to `~/.cache/egregore/` when `XDG_RUNTIME_DIR` is unset. `broker.sock` remains a separate 64-byte line-protocol socket with no Cap'n Proto parser. See [[Secrets]].
 
@@ -70,11 +70,12 @@ CLI commands such as `egregore board` use the socket in `EGREGORE_BOARD_SOCKET` 
 
 ## Security scope
 
-All processes (the daemon, CLI, `aeon`, servitors, and `oneironautics`) run under the operator's OS user. Owner-only `0700` directories and capability attenuation prevent cross-user access and accidental misuse inside the API. They do not contain an adversarial process running under the same UID.
+All processes (the daemon, CLI, `aeon`, servitors, and `oneironautics`) run under the operator's OS user. Owner-only `0700` directories and capability attenuation prevent cross-user access and accidental misuse inside the API. They do not contain an adversarial process running under the same UID. Servitors run inside bubblewrap, which hides the operator's files and sockets and keeps the guardrails read-only. See [[Servitor sandbox]].
 
 ## See also
 
 - [[Workspace and distribution]]
+- [[Servitor sandbox]]
 - [[divining]]
 - [[Daemon interface]]
 - [[Secrets]]

@@ -276,7 +276,7 @@ mod tests {
             &[],
             AeonPresence::Absent,
         );
-        assert!(!prompt.contains("hc send aeon"), "{prompt}");
+        assert!(!prompt.contains("Mention `@aeon`"), "{prompt}");
 
         let with_aeon = assemble_ci_repair_prompt(
             &candidate,
@@ -285,7 +285,7 @@ mod tests {
             &[],
             AeonPresence::Live,
         );
-        assert!(with_aeon.contains("hc send aeon"), "{with_aeon}");
+        assert!(with_aeon.contains("Mention `@aeon`"), "{with_aeon}");
 
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")

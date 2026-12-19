@@ -38,7 +38,7 @@ Agents post a `poll` when they need to change or drop an acceptance criterion or
 
 Agents make implementation, tooling, and verification choices themselves and document non-obvious choices in the pull request description. They never post to ask about behavior that no criterion requires.
 
-To ask for permission to edit a guardrailed file, an agent posts a `file_request` with one `--file <path> <reason>` per file. Directories and glob patterns are refused. The operator resolves the attachment with `approve` or `refuse` and an optional note.
+To ask for permission to edit a guardrailed file, an agent posts a `file_request` with one `--file <path> <reason>` per file. Directories and glob patterns are refused. The operator resolves the attachment with `approve` or `refuse` and an optional note. An approval restarts the servitor in the same session with the approved files writable in its sandbox. See [[Servitor sandbox]].
 
 ## Search syntax
 

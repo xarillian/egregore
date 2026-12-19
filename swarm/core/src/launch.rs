@@ -1,17 +1,18 @@
 //! Converts decoupled [`AgentLaunchSpec`] and [`AeonLaunchSpec`] requests into `harness/core` launch specs.
 
 use egregore_contracts::{AeonLaunchSpec, AgentLaunchSpec, EnvironmentBundle, Error, Result};
-use egregore_harness_core::environment::{CodeIntelligence, EnvironmentSpec, ToolRestrictions};
+use egregore_harness_core::environment::{CodeIntelligence, EnvironmentSpec, Subagents, ToolRestrictions};
 use egregore_harness_core::launch::{LaunchSpec, PromptDelivery, Resume};
 use egregore_harness_core::{HarnessKind, HookEvent};
 
 /// Converts an [`EnvironmentBundle`] into a `harness/core` [`EnvironmentSpec`].
 #[must_use]
 pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
-    let hook_events = if bundle.profile_label == "aeon" {
-        vec![HookEvent::Secrets, HookEvent::Filter]
+    let (hook_events, subagents) = if bundle.profile_label == "aeon" {
+        (vec![HookEvent::Secrets, HookEvent::Filter], Subagents::Herdr)
     } else {
-        vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop]
+        let events = vec![HookEvent::Start, HookEvent::Guard, HookEvent::Secrets, HookEvent::Filter, HookEvent::Stop];
+        (events, Subagents::Unavailable)
     };
     let code_intelligence =
         if bundle.include_code_intelligence { CodeIntelligence::Enabled } else { CodeIntelligence::Disabled };
@@ -27,6 +28,7 @@ pub fn to_environment_spec(bundle: &EnvironmentBundle) -> EnvironmentSpec {
             pi: bundle.pi_excluded_tools.clone(),
         },
         code_intelligence,
+        subagents,
     }
 }
 

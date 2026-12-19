@@ -4,8 +4,8 @@ use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -33,6 +33,7 @@ use egregore_swarm_runtime::build_stamp::BuildStamp;
 use egregore_swarm_runtime::daemon_log::LogHub;
 use egregore_swarm_runtime::dependency_graph_dir;
 use egregore_swarm_runtime::herdr::{AeonPlace, HerdrAdapter};
+use egregore_swarm_runtime::sandbox::SandboxHost;
 use egregore_swarm_runtime::secrets::broker::Startup;
 use egregore_swarm_runtime::shutdown::ShutdownSignal;
 use egregore_swarm_runtime::sleep::SystemSleepInhibitor;
@@ -40,6 +41,7 @@ use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, Str
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{SwarmHandle, rpc_polling_state, rpc_set_polling_state};
 
+use crate::approvals::{restart_hook, servitor_sandbox};
 use crate::commands::workspace::summon_aeon;
 use crate::credentials::{missing_secret, secret, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
@@ -291,6 +293,7 @@ fn run_foreground(
     };
     let bridge = OperatorBridge::from_config(daemon_cfg.notify.as_ref(), bot_token);
     let db_for_polling = db_path.clone();
+    let restarter = Arc::new(OnceLock::<HerdrAdapter>::new());
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
         log_hub,
@@ -301,6 +304,7 @@ fn run_foreground(
         })),
         send_terminal: Some(Arc::new(|terminal, text| HerdrAdapter::default().send(terminal, text))),
         kill_terminal: Some(Arc::new(|terminal| HerdrAdapter::default().kill_and_remove(terminal))),
+        restart_agent: Some(restart_hook(Arc::clone(&restarter))),
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
     let memory_db = oneironautics::log::default_db_path().ok();
@@ -318,9 +322,15 @@ fn run_foreground(
         Face::Interface => AeonPlace::BesideDaemon,
         Face::Console => AeonPlace::OwnTab,
     };
+    let sandbox_host = SandboxHost::for_machine()?;
+    if sandbox_host.bwrap.is_none() {
+        startup.warn("servitors cannot start: they run in bubblewrap, and `bwrap` is not on PATH")?;
+    }
     let herdr = build_herdr_launcher(&daemon_cfg, config_path)?
         .with_aeon_place(aeon_place)
-        .with_board_sockets(rpc_host.board_sockets());
+        .with_board_sockets(rpc_host.board_sockets())
+        .with_sandbox(servitor_sandbox(sandbox_host, &db_path)?);
+    restarter.get_or_init(|| herdr.clone());
     let strata = StrataServer::for_machine()?;
     let launcher = StrataLauncher::new(&herdr, daemon_cfg.strata.clone(), strata.clone());
     let reconnect =

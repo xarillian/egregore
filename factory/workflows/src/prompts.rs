@@ -277,7 +277,7 @@ mod tests {
         assert!(!passes.contains("{{"), "{passes}");
 
         assert!(reporting.starts_with("## Reporting"), "{reporting}");
-        assert!(reporting.contains("hc send aeon"), "{reporting}");
+        assert!(reporting.contains("Mention `@aeon`"), "{reporting}");
         assert!(!reporting.contains("{{"), "{reporting}");
 
         assert!(landing.contains("egregore.db"), "{landing}");

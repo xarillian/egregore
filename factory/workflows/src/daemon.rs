@@ -990,16 +990,16 @@ mod tests {
         live.review_passes = vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()];
 
         let impl_live = live.implement_prompt();
-        assert!(impl_live.contains("hc send aeon"), "{impl_live}");
+        assert!(impl_live.contains("Mention `@aeon`"), "{impl_live}");
         assert!(impl_live.contains("## Review passes"), "{impl_live}");
 
         let spec_live = live.spec_prompt();
-        assert!(spec_live.contains("hc send aeon"), "{spec_live}");
+        assert!(spec_live.contains("Mention `@aeon`"), "{spec_live}");
 
         let quiet = kickoff(&issue, "Add flag.");
-        assert!(!quiet.implement_prompt().contains("hc send aeon"));
+        assert!(!quiet.implement_prompt().contains("Mention `@aeon`"));
         assert!(!quiet.implement_prompt().contains("## Review passes"));
-        assert!(!quiet.spec_prompt().contains("hc send aeon"));
+        assert!(!quiet.spec_prompt().contains("Mention `@aeon`"));
     }
 
     #[test]

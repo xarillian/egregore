@@ -18,7 +18,10 @@ const OUTPUT_EDGE_CHARS: usize = 2000;
 ///
 /// Returns [`Error::Git`] if `git config` fails.
 pub fn run_start(repo_path: &Path) -> Result<HookVerdict> {
-    if repo_path.join(".githooks").is_dir() {
+    let configured =
+        || run_git(repo_path, &["config", "core.hooksPath"], None).is_ok_and(|path| path.trim() == ".githooks");
+    // A sandboxed agent sees `.git/config` read-only, so write only when the setting is missing.
+    if repo_path.join(".githooks").is_dir() && !configured() {
         run_git(repo_path, &["config", "core.hooksPath", ".githooks"], None)?;
     }
     Ok(HookVerdict::Allow)
