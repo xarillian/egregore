@@ -5,6 +5,7 @@
 //! events, and legacy migration.
 
 mod attention;
+mod grants;
 mod links;
 mod migrate;
 mod reads;
