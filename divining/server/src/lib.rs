@@ -236,6 +236,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_aeon_cannot_approve_a_file_request_by_claiming_the_operator_role() {
+        // Setup
+        let dir = temp_socket_dir("aeon-verdict");
+        let sock = dir.join("aeon.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let asked = handle.post_thread(sample_new_thread("acme", "May I edit CI?")).await.expect("request");
+        let local = LocalSet::new();
+
+        // Execute
+        let refused = local
+            .run_until(async {
+                let server = spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::aeon("aeon".to_owned()))
+                    .expect("serve");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+                let verdict = NewVerdict {
+                    attachment_id: asked.attachments[0].id.clone(),
+                    actor_id: "xarillian".to_owned(),
+                    actor_role: AuthorRole::Operator,
+                    verdict: VerdictKind::Approve,
+                    choice: None,
+                    note: String::new(),
+                    message_id: None,
+                    resolved_at: 10_050,
+                };
+                let refused = rpc_submit_verdict(&service, &verdict).await;
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                refused
+            })
+            .await;
+
+        // Assert
+        assert!(refused.is_err_and(|err| err.to_string().contains("only the operator")));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
     async fn the_ranked_feed_says_when_the_operator_last_read_each_thread() {
         // Setup
         let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));

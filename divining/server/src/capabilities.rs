@@ -406,7 +406,7 @@ impl dc::board_poster::Server for BoardPosterServer {
             .submit_verdict(NewVerdict {
                 attachment_id,
                 actor_id: self.pinned_agent_id.clone().unwrap_or_else(|| actor_raw.to_owned()),
-                actor_role: from_capnp_role(p.get_actor_role()?),
+                actor_role: self.pinned_role.unwrap_or(from_capnp_role(p.get_actor_role()?)),
                 verdict: from_capnp_verdict_kind(p.get_verdict()?),
                 choice: (!choice_raw.is_empty()).then(|| choice_raw.to_owned()),
                 note: text_str(p.get_note()?).map_err(|e| capnp_err(&e))?.to_owned(),
