@@ -113,7 +113,6 @@ impl DaemonRpcHost {
         let sockets_log = Arc::clone(log);
         let (board_sockets, mint_requests) = agent_sockets::channel();
         let list_terminals = Arc::clone(&swarm_handle.list_terminals);
-        let restart_agent = swarm_handle.restart_agent.clone();
         let relay_parts = swarm_handle.send_terminal.clone().map(|send| {
             let log: Arc<dyn DaemonLog + Send + Sync> = Arc::<FaceLog>::clone(log);
             (Arc::clone(&swarm_handle.list_terminals), send, log)
@@ -139,10 +138,6 @@ impl DaemonRpcHost {
                     let (relay_stop, relay_stopped) = oneshot::channel::<()>();
                     let relay_task = relay_parts.map(|(list, send, log)| {
                         let relay = BoardRelay::new(divining_handle.clone(), list, send, log);
-                        let relay = match restart_agent {
-                            Some(restart) => relay.with_restart(restart),
-                            None => relay,
-                        };
                         tokio::task::spawn_local(relay.run(relay_stopped))
                     });
                     let (sockets_stop, sockets_stopped) = oneshot::channel::<()>();

@@ -6,10 +6,8 @@
 //! `divining.sock`, `egregore.db`, or Herdr, whose `hc exec` would run commands outside the sandbox.
 
 use std::env;
-use std::fmt;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
 use egregore_contracts::error::{Error, Result};
 use egregore_contracts::guardrails::{covers, listed_patterns};
@@ -49,9 +47,6 @@ const HOME_WRITABLE: [&str; 10] = [
     ".cargo/registry",
     ".cargo/git",
 ];
-
-/// Returns the worktree-relative files the operator approved for an agent name.
-type GrantLookup = dyn Fn(&str) -> Result<Vec<String>> + Send + Sync;
 
 /// Harness configuration directories whose symlinks point at files the sandbox must also see, such as an `AGENTS.md`
 /// kept in a dotfiles repository.
@@ -141,38 +136,31 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
         .map_or_else(|_| Vec::new(), |entries| entries.filter_map(|entry| entry.ok().map(|e| e.path())).collect())
 }
 
-/// Runs servitors in bubblewrap with the grants `grants` finds for each.
-#[derive(Clone)]
+/// Runs servitors in bubblewrap on one host.
+#[derive(Debug, Clone)]
 pub struct Sandbox {
     host: SandboxHost,
-    grants: Arc<GrantLookup>,
-}
-
-impl fmt::Debug for Sandbox {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sandbox").field("host", &self.host).finish_non_exhaustive()
-    }
 }
 
 impl Sandbox {
-    /// Wraps `host` with `grants`, which returns the worktree-relative files the operator approved for an agent.
-    pub fn new(host: SandboxHost, grants: impl Fn(&str) -> Result<Vec<String>> + Send + Sync + 'static) -> Self {
-        Self { host, grants: Arc::new(grants) }
+    /// Runs servitors on `host`.
+    #[must_use]
+    pub const fn new(host: SandboxHost) -> Self {
+        Self { host }
     }
 
-    /// Returns the command, from `bwrap` to `--`, that runs agent `name` in its room.
+    /// Returns the command, from `bwrap` to `--`, that runs an agent in `room`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`] if bubblewrap is not installed, and an error if the checkout, the guardrails, or the
-    /// grants cannot be read, or a grant leaves the worktree.
-    pub fn wrap(&self, name: &str, room: &AgentRoom<'_>) -> Result<Vec<String>> {
+    /// Returns [`Error::Config`] if bubblewrap is not installed, and an error if the checkout or the guardrails cannot be
+    /// read.
+    pub fn wrap(&self, room: &AgentRoom<'_>) -> Result<Vec<String>> {
         let bwrap = self.host.bwrap.as_ref().ok_or_else(|| {
             Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH: install bubblewrap".to_owned())
         })?;
         let paths = RoomPaths {
             guarded: guarded_paths(room.worktree)?,
-            granted: granted_paths(room.worktree, &(self.grants)(name)?)?,
             locked: locked_paths(room.checkout, &self.host.locked)?,
         };
         let mut command = vec![bwrap.display().to_string()];
@@ -194,7 +182,6 @@ pub struct AgentRoom<'a> {
 /// The paths inside one agent's room that get their own mounts.
 struct RoomPaths {
     guarded: Vec<PathBuf>,
-    granted: Vec<PathBuf>,
     /// The machine's `[sandbox] read_only` paths in this checkout.
     locked: Vec<PathBuf>,
 }
@@ -272,33 +259,9 @@ fn walk(root: &Path, relative: &Path, patterns: &[&str], found: &mut Vec<PathBuf
     Ok(())
 }
 
-/// Returns the absolute paths of `grants` in `worktree`. A granted file that does not exist yet is created empty, since
-/// bubblewrap can only mount a path that exists.
-fn granted_paths(worktree: &Path, grants: &[String]) -> Result<Vec<PathBuf>> {
-    grants
-        .iter()
-        .map(|grant| {
-            let relative = Path::new(grant);
-            if relative.as_os_str().is_empty()
-                || relative.components().any(|part| !matches!(part, Component::Normal(_)))
-            {
-                return Err(Error::Validation(format!("grant `{grant}` is not a path inside the worktree")));
-            }
-            let path = worktree.join(relative);
-            if !path.exists() {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::File::create(&path)?;
-            }
-            Ok(path)
-        })
-        .collect()
-}
-
 /// Returns the `bwrap` argv for one agent. Later mounts cover earlier ones, so the order is the policy: the checkout
-/// read-only, the worktree writable over it, the guardrails read-only over that, the grants writable over those, and
-/// the machine's read-only paths last, so no grant reopens them.
+/// read-only, the worktree writable over it, the guardrails read-only over that, and the machine's read-only paths
+/// last.
 fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Vec<String> {
     let mut args = Args::default();
     args.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
@@ -319,9 +282,6 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     }
     for path in &paths.guarded {
         args.mount("--ro-bind", path);
-    }
-    for path in &paths.granted {
-        args.mount("--bind", path);
     }
     for path in &paths.locked {
         args.mount("--ro-bind", path);

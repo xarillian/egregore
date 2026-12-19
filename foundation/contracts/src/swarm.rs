@@ -260,14 +260,6 @@ pub trait HarnessCommandBuilder: fmt::Debug + Send + Sync {
     /// Returns an error if preparing the environment or wrapping the identity fails.
     fn build_agent_command(&self, spec: &AgentLaunchSpec) -> Result<Vec<String>>;
 
-    /// Builds the argv that restarts the agent of `spec` in its latest session, opening with `message` instead of
-    /// the original prompt.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if finding the session, preparing the environment, or wrapping the identity fails.
-    fn build_resumed_agent_command(&self, spec: &AgentLaunchSpec, message: &str) -> Result<Vec<String>>;
-
     /// Builds the argv that starts an aeon terminal for `spec`.
     ///
     /// # Errors

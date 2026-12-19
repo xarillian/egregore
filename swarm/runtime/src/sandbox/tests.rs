@@ -38,7 +38,7 @@ fn mount(args: &[String], flag: &str, path: &Path) -> Option<usize> {
 }
 
 #[test]
-fn guardrails_stay_read_only_over_the_worktree_until_a_grant_opens_one() {
+fn guardrails_and_git_locks_stay_read_only_over_the_writable_worktree() {
     // Setup
     let dir = scratch("policy");
     let (checkout, home) = (dir.join("repo"), dir.join("home"));
@@ -52,31 +52,28 @@ fn guardrails_stay_read_only_over_the_worktree_until_a_grant_opens_one() {
     write(&admin.join("commondir"), "../..\n");
     write(&checkout.join(".git/config"), "");
     write(&worktree.join("target/AGENTS.md"), "");
-    let sandbox = Sandbox::new(host(&home), |agent| {
-        Ok(if agent == "ldthmrgp" { vec!["Cargo.toml".to_owned(), "new/lib.rs".to_owned()] } else { Vec::new() })
-    });
+    let sandbox = Sandbox::new(host(&home));
     let room = AgentRoom { worktree: &worktree, checkout: &checkout, cargo_target: None, board_socket: None };
 
     // Execute
-    let args = sandbox.wrap("ldthmrgp", &room).expect("args");
+    let args = sandbox.wrap(&room).expect("args");
 
     // Assert
     let at = |flag, path: &Path| mount(&args, flag, path);
     let worktree_rw = at("--bind", &worktree).expect("worktree writable");
     let config_ro = at("--ro-bind", &worktree.join(".agents/egregore.toml")).expect("config read-only");
-    let grant_rw = at("--bind", &worktree.join("Cargo.toml")).expect("grant writable");
     assert!(at("--ro-bind", &checkout).expect("checkout") < worktree_rw);
-    assert!(worktree_rw < config_ro && config_ro < grant_rw);
+    assert!(worktree_rw < config_ro);
+    assert!(at("--bind", &worktree.join("Cargo.toml")).is_none(), "an unguarded file needs no mount of its own");
     assert!(at("--ro-bind", &worktree.join(".github/workflows")).is_some());
     assert!(worktree.join(".github/workflows").is_dir(), "a listed directory exists before launch");
     assert!(at("--ro-bind", &worktree.join("crates/a/AGENTS.md")).is_some());
     assert!(at("--ro-bind", &worktree.join("target/AGENTS.md")).is_none(), "build output is not walked");
-    assert!(at("--bind", &worktree.join("new/lib.rs")).is_some() && worktree.join("new/lib.rs").is_file());
     let git_rw = at("--bind", &checkout.join(".git")).expect("git writable");
     let locks = [".git/config", ".git/hooks", ".git/worktrees/issue-86/commondir", ".agents/worktrees/issue-86/.git"]
         .map(|path| at("--ro-bind", &checkout.join(path)).expect(path));
     assert!(checkout.join(".git/hooks").is_dir(), "a listed directory exists before launch");
-    assert!(git_rw < worktree_rw && locks.iter().all(|lock| *lock > grant_rw), "{args:?}");
+    assert!(git_rw < worktree_rw && locks.iter().all(|lock| *lock > config_ro), "{args:?}");
     assert!(at("--ro-bind-try", &home.join(".agents")).is_some());
     assert!(at("--ro-bind-try", &home.join("dotfiles/AGENTS.md")).is_some());
     assert!(!args.iter().any(|arg| arg.ends_with(".sock") && !arg.ends_with("broker.sock")), "{args:?}");
@@ -92,32 +89,14 @@ fn guardrails_stay_read_only_over_the_worktree_until_a_grant_opens_one() {
 }
 
 #[test]
-fn a_grant_outside_the_worktree_is_refused() {
-    // Setup
-    let dir = scratch("escape");
-    let worktree = dir.join("wt");
-    fs::create_dir_all(&worktree).expect("worktree");
-    let sandbox = Sandbox::new(host(&dir), |_| Ok(vec!["../outside".to_owned()]));
-    let room = AgentRoom { worktree: &worktree, checkout: &dir, cargo_target: None, board_socket: None };
-
-    // Execute
-    let refused = sandbox.wrap("ldthmrgp", &room);
-
-    // Assert
-    assert!(refused.is_err());
-    assert!(!dir.join("outside").exists());
-    drop(fs::remove_dir_all(&dir));
-}
-
-#[test]
 fn without_bubblewrap_a_servitor_does_not_start_at_all() {
     // Setup
     let dir = scratch("no-bwrap");
-    let sandbox = Sandbox::new(SandboxHost { bwrap: None, ..host(&dir) }, |_| Ok(Vec::new()));
+    let sandbox = Sandbox::new(SandboxHost { bwrap: None, ..host(&dir) });
     let room = AgentRoom { worktree: &dir, checkout: &dir, cargo_target: None, board_socket: None };
 
     // Execute
-    let refused = sandbox.wrap("ldthmrgp", &room);
+    let refused = sandbox.wrap(&room);
 
     // Assert
     assert!(refused.is_err_and(|err| err.to_string().contains("install bubblewrap")));
