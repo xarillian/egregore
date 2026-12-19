@@ -15,7 +15,7 @@ const AEON_HEADING: &str = "# Egregore Aeon";
 /// Previous heading kept for recognizing older demiurge transcripts.
 const LEGACY_DEMIURGE_HEADING: &str = "# Egregore Demiurge";
 
-/// First-line prefixes of the daemon's launch prompts (`crates/engine/src/prompts/`) and their roles.
+/// First-line prefixes of the daemon's launch prompts (`factory/workflows/src/prompts/`) and their roles.
 const KICKOFF_ROLES: [(&str, &str); 5] = [
     ("# Spec ", "spec"),
     ("# Implement ", "implement"),

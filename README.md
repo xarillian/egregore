@@ -62,7 +62,7 @@ Run `egregore <command> --help` for flags.
 | `egregore daemon pause` | Pause a running daemon. The pass in progress stops before its next step. |
 | `egregore status` | Print daemon state, live agents, stalled claims, queue order, and open factory pull requests. |
 | `egregore graph` | Draw each project's dependency graph for Herdr, and open it in a Herdr tab with `--herdr`. |
-| `egregore decision ask`, `list`, `show`, `answer`, `record`, `history` | Manage maintainer decisions in the ledger. |
+| `egregore board post`, `list`, `show`, `reply`, `verdict`, `record`, `search` | Raise questions, file requests, and spec drafts on the maintainer's board, and answer or search them. |
 | `egregore issue create`, `resolve` | File a tracked issue, or close an already-solved issue as a duplicate. |
 | `egregore pr open` | Validate body and lints, then open a pull request or merge request. |
 | `egregore spec submit`, `review`, `pending` | Submit, review, or list design specifications. |
