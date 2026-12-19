@@ -20,11 +20,12 @@ const NETWORK_FORMAT: &str = "{{.Label \"com.docker.compose.project\"}}\t{{.Name
 ///
 /// Returns [`Error::Config`] when `docker` fails, such as when its daemon is not running or refuses this user.
 pub fn compose_projects() -> Result<Option<Vec<ComposeProject>>> {
-    let Some(containers) = docker(&["ps", "--all", "--filter", PROJECT_LABEL, "--format", CONTAINER_FORMAT])? else {
+    let Some(containers) = docker("docker", &["ps", "--all", "--filter", PROJECT_LABEL, "--format", CONTAINER_FORMAT])?
+    else {
         return Ok(None);
     };
-    let networks =
-        docker(&["network", "ls", "--filter", PROJECT_LABEL, "--format", NETWORK_FORMAT])?.unwrap_or_default();
+    let networks = docker("docker", &["network", "ls", "--filter", PROJECT_LABEL, "--format", NETWORK_FORMAT])?
+        .unwrap_or_default();
     Ok(Some(group_by_project(&containers, &networks)))
 }
 
@@ -47,12 +48,8 @@ fn empty_project(name: &str) -> ComposeProject {
     ComposeProject { name: name.to_owned(), working_dir: None, containers: 0, networks: Vec::new() }
 }
 
-/// Runs `docker` with `args` and returns its stdout, or `None` when `docker` is not installed.
-fn docker(args: &[&str]) -> Result<Option<String>> {
-    docker_program("docker", args)
-}
-
-fn docker_program(program: &str, args: &[&str]) -> Result<Option<String>> {
+/// Runs `program` (`docker` in production) with `args` and returns its stdout, or `None` when not installed.
+fn docker(program: &str, args: &[&str]) -> Result<Option<String>> {
     let output = match Command::new(program).args(args).output() {
         Ok(output) => output,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
@@ -76,7 +73,7 @@ mod tests {
 
     use egregore_config::compose::ComposeProject;
 
-    use super::{docker_program, group_by_project};
+    use super::{docker, group_by_project};
 
     #[test]
     fn containers_and_networks_group_under_their_project() {
@@ -108,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn docker_program_handles_success_missing_binary_and_non_zero_exit() {
+    fn docker_handles_success_missing_binary_and_non_zero_exit() {
         // Setup
         let dir = std::env::temp_dir().join(format!("eg-docker-{}", std::process::id()));
         let ok_bin = dir.join("ok-docker");
@@ -117,9 +114,9 @@ mod tests {
         egregore_test_support::write_executable(&fail_bin, "#!/bin/sh\necho daemon down >&2\nexit 1\n").expect("fail");
 
         // Execute
-        let ok = docker_program(&ok_bin.to_string_lossy(), &["ps"]).expect("ok");
-        let missing = docker_program("definitely-missing-docker-bin-999", &["ps"]).expect("missing");
-        let err = docker_program(&fail_bin.to_string_lossy(), &["ps"]).expect_err("err");
+        let ok = docker(&ok_bin.to_string_lossy(), &["ps"]).expect("ok");
+        let missing = docker("definitely-missing-docker-bin-999", &["ps"]).expect("missing");
+        let err = docker(&fail_bin.to_string_lossy(), &["ps"]).expect_err("err");
 
         // Assert
         assert_eq!(ok.as_deref(), Some("app\t/wt\n"));

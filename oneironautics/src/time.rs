@@ -35,7 +35,7 @@ pub fn iso_offset_days(epoch_secs: i64, days: f64) -> Result<String> {
         return Err(Error::Validation("--expires must be a positive number of days".to_owned()));
     }
     let delta_secs_f = (days * 86_400.0).round();
-    if !delta_secs_f.is_finite() || delta_secs_f > MAX_OFFSET_SECS {
+    if delta_secs_f > MAX_OFFSET_SECS {
         return Err(Error::Validation("--expires duration is out of range".to_owned()));
     }
     #[expect(clippy::as_conversions, reason = "delta_secs_f is finite, positive, rounded, and bounded within i64")]
@@ -106,6 +106,8 @@ mod tests {
         let nan = iso_offset_days(base, f64::NAN);
         let inf = iso_offset_days(base, f64::INFINITY);
         let huge = iso_offset_days(base, 1.0e12);
+        let at_max = iso_offset_days(0, super::MAX_OFFSET_SECS / 86_400.0);
+        let over_max = iso_offset_days(0, (super::MAX_OFFSET_SECS / 86_400.0) + 1.0);
         let overflow = iso_offset_days(i64::MAX, 1.0);
 
         // Assert
@@ -114,7 +116,11 @@ mod tests {
         assert!(negative.is_err());
         assert!(nan.is_err());
         assert!(inf.is_err());
-        assert!(huge.is_err());
+        assert!(huge.expect_err("huge").to_string().contains("out of range"));
+        assert!(
+            !at_max.expect_err("at_max exceeds jiff max").to_string().contains("--expires duration is out of range")
+        );
+        assert!(over_max.expect_err("over_max").to_string().contains("--expires duration is out of range"));
         assert!(overflow.is_err());
     }
 
