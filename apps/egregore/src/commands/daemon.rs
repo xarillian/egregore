@@ -43,8 +43,8 @@ use egregore_swarm_runtime::strata::{Occasion, StrataKeeper, StrataLauncher, Str
 use egregore_swarm_runtime::worktree::LocalWorktreeManager;
 use egregore_swarm_server::{SwarmHandle, rpc_polling_state, rpc_set_polling_state};
 
-use crate::commands::workspace::summon_aeon;
-use crate::credentials::{missing_secret, secret, serve_credentials};
+use crate::commands::workspace::{focus_shown_pane, summon_aeon};
+use crate::credentials::{missing_secret, secret, secrets_file, serve_credentials};
 use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
@@ -260,7 +260,11 @@ fn run_foreground(
     startup.finish("config", &plural(daemon_cfg.projects.len(), "project configured", "projects configured"))?;
     startup.begin("secrets", "reading secrets")?;
     let mut warnings = startup.read_secrets()?;
-    startup.finish("secrets", "read from secrets.env")?;
+    let source = match secrets_file()? {
+        Some(_) => "read from secrets.env",
+        None => "no secrets.env, so only the environment and keyring",
+    };
+    startup.finish("secrets", source)?;
     startup.begin("projects", "connecting projects")?;
     let loaded = load_runnable_projects(&daemon_cfg, scope)?;
     warnings.extend(unset_optional_secrets(&daemon_cfg, &loaded, secret));
@@ -303,7 +307,7 @@ fn run_foreground(
     let resting = shutdown.clone();
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
-        log_hub,
+        log_hub: Arc::clone(&log_hub),
         shutdown: shutdown.clone(),
         list_terminals: Arc::new(|| HerdrAdapter::default().list_terminals()),
         on_polling_change: Some(Arc::new(move |state, updated_at| {
@@ -379,10 +383,15 @@ fn run_foreground(
         decision_model: &judge,
     };
     startup.begin("aeon", "summoning aeon")?;
-    if face == Face::Interface
-        && let Err(err) = summon_aeon(&daemon_cfg, &deps, &herdr, &start_dir, &cli_help)
-    {
-        startup.warn(&format!("the aeon did not start: {err}"))?;
+    if face == Face::Interface {
+        match summon_aeon(&daemon_cfg, &deps, &herdr, &start_dir, &cli_help) {
+            Err(err) => startup.warn(&format!("the aeon did not start: {err}"))?,
+            Ok(()) => {
+                if let Err(err) = focus_shown_pane(&daemon_cfg, &herdr) {
+                    startup.warn(&format!("the shown pane could not be focused: {err}"))?;
+                }
+            }
+        }
     }
     name_aeon(&mut startup, &herdr)?;
     let mut inhibitor = SystemSleepInhibitor::default();
@@ -395,6 +404,8 @@ fn run_foreground(
     startup.finish("daemon", started)?;
     let paths = Paths { config: config_path.map(Path::to_path_buf), sockets: rpc_host.sockets().clone() };
     let started = log.local_time(now_epoch_secs());
+    // The interface drew every startup record itself, so its log follows only what comes after them.
+    let drawn = log_hub.last_seq();
     let ran = match mode {
         RunMode::Once => run_once_with_context(
             &daemon_cfg,
@@ -418,8 +429,9 @@ fn run_foreground(
                 })
             });
             let fed = watched.is_some().then(|| scope.spawn(|| feed(&paths, &sender, &shutdown)));
-            let log_sub =
-                watched.is_some().then(|| scope.spawn(|| subscribe_logs(&paths.sockets.swarm, &sender, &shutdown)));
+            let log_sub = watched
+                .is_some()
+                .then(|| scope.spawn(|| subscribe_logs(&paths.sockets.swarm, drawn, &sender, &shutdown)));
             let stderr = if watched.is_some() {
                 LoopErrors::Interface(Box::new(InterfaceErrors::new(sender.clone())))
             } else {

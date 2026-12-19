@@ -61,6 +61,12 @@ impl LogHub {
         guard.ring.iter().filter(|rec| rec.seq > after_seq).take(limit).cloned().collect()
     }
 
+    /// Returns the sequence number of the latest record, or 0 before the first.
+    #[must_use]
+    pub fn last_seq(&self) -> u64 {
+        self.inner.lock().ok().and_then(|guard| guard.ring.back().map(|rec| rec.seq)).unwrap_or(0)
+    }
+
     /// Subscribes to newly published log records.
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<LogRecord> {
@@ -104,5 +110,19 @@ mod tests {
         assert_eq!(hub.recent_after(0, 10).iter().map(|r| r.seq).collect::<Vec<_>>(), [2, 3]);
         assert_eq!(hub.recent_after(2, 10).iter().map(|r| r.seq).collect::<Vec<_>>(), [3]);
         assert_eq!(first_live.seq, 1);
+    }
+
+    #[test]
+    fn the_last_sequence_number_follows_each_publish() {
+        // Setup
+        let hub = LogHub::new(4);
+        let before = hub.last_seq();
+
+        // Execute
+        hub.publish(sample("one"));
+        let second = hub.publish(sample("two"));
+
+        // Assert
+        assert_eq!((before, hub.last_seq()), (0, second.seq));
     }
 }

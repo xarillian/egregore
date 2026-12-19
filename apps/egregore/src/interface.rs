@@ -567,7 +567,7 @@ pub(crate) struct Paths {
 }
 
 /// Subscribes to `swarm.sock` `LogStream` and forwards live [`egregore_contracts::LogRecord`]s into the TUI update channel.
-pub(crate) fn subscribe_logs(swarm_socket: &Path, updates: &Sender<Update>, shutdown: &ShutdownSignal) {
+pub(crate) fn subscribe_logs(swarm_socket: &Path, after_seq: u64, updates: &Sender<Update>, shutdown: &ShutdownSignal) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return;
     };
@@ -578,8 +578,8 @@ pub(crate) fn subscribe_logs(swarm_socket: &Path, updates: &Sender<Update>, shut
         let Ok((service, task)) = connect_uds::<sc::swarm_service::Client>(&sock).await else {
             return;
         };
-        let sink: sc::log_sink::Client = capnp_rpc::new_client(UiLogSink { tx, seen: RefCell::new(0) });
-        if rpc_subscribe_logs(&service, 0, sink).await.is_ok() {
+        let sink: sc::log_sink::Client = capnp_rpc::new_client(UiLogSink { tx, seen: RefCell::new(after_seq) });
+        if rpc_subscribe_logs(&service, after_seq, sink).await.is_ok() {
             while !shutdown.requested() {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
