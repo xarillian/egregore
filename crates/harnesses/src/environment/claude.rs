@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use egregore_domain::error::Result;
 
+use super::code_intelligence;
 use super::egregore_hooks::EgregoreHooks;
 use super::tools::removal_flags;
 use super::{
@@ -57,8 +58,10 @@ pub(super) fn write(
     Ok(LaunchPlan { prefix: Vec::new(), flags })
 }
 
-/// Returns the user's settings and then the repository's, without plugins, with auto memory off and Claude's trailers
-/// suppressed, under the role's own claude settings, with account connectors off whatever any of them says.
+/// Returns the user's settings and then the repository's, without the user's plugins, with the code intelligence plugins
+/// the repository's languages call for, auto memory off, and Claude's trailers suppressed, under the role's own claude
+/// settings, with account connectors off whatever any of them says. The role's `enabledPlugins` merge entry by entry, so
+/// a role turns one detected plugin off and keeps the rest.
 fn settings(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Map<String, Value>> {
     let mut settings = read_json_object(&machine.claude_dir.join("settings.json"))?;
     // The repository's own settings would load through the project and local sources that are switched off.
@@ -69,6 +72,13 @@ fn settings(contents: &Contents<'_>, machine: &Machine) -> Result<serde_json::Ma
     }
     for key in CONTEXT_BEARING_SETTINGS {
         settings.remove(key);
+    }
+    if let Some(root) = contents.environment.repo_root.as_deref() {
+        let plugins = code_intelligence::plugins(contents.environment.role, root)?;
+        if !plugins.is_empty() {
+            let enabled = plugins.into_iter().map(|plugin| (plugin.to_owned(), Value::Bool(true))).collect();
+            settings.insert("enabledPlugins".to_owned(), Value::Object(enabled));
+        }
     }
     // Auto memory loads the user's MEMORY.md files into context.
     settings.insert("autoMemoryEnabled".to_owned(), Value::Bool(false));

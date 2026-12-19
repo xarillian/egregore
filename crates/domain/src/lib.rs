@@ -21,6 +21,7 @@ pub mod issue_status;
 pub mod labels;
 pub mod migration;
 pub mod notify;
+pub mod output_filter;
 pub mod pickup;
 pub mod ports;
 pub mod schema;

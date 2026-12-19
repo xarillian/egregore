@@ -784,14 +784,17 @@ fn a_claude_md_linked_to_agents_md_enters_the_context_once() {
 
 #[test]
 fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch_them_off() {
+    // Setup
     let fixture = Fixture::new();
     fixture.write("repo/.claude/settings.json", r#"{"disableAllHooks":true}"#);
     let environment = fixture.restricted();
 
+    // Execute
     let (_, claude) = fixture.build(&environment, Harness::Claude);
     let (_, agy) = fixture.build(&environment, Harness::Antigravity);
     let (pi_launch, pi) = fixture.build(&environment, Harness::Pi);
 
+    // Assert
     let settings: Value = serde_json::from_str(&fs::read_to_string(claude.join("settings.json")).expect("settings"))
         .expect("settings json");
     assert_eq!(settings["disableAllHooks"], false);
@@ -800,6 +803,8 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert!(claude_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook claude start")));
     assert!(claude_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook claude guard")));
     assert!(claude_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook claude secrets")));
+    assert!(claude_hook("PostToolUse", 0).is_some_and(|hook| hook.ends_with(" hook claude filter")));
+    assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash");
     assert_eq!(claude_hook("Stop", 0).as_deref(), Some("memory ingest"));
     assert!(claude_hook("Stop", 1).is_some_and(|hook| hook.ends_with(" hook claude stop")));
     let hooks: Value =
@@ -809,15 +814,118 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert!(agy_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook antigravity start")));
     assert!(agy_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity guard")));
     assert!(agy_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook antigravity secrets")));
+    assert!(agy_hook("PostToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity filter")));
+    assert_eq!(hooks["egregore"]["PostToolUse"][0]["matcher"], "run_command");
     assert!(agy_hook("Stop", 0).is_some_and(|hook| hook.ends_with(" hook antigravity stop")));
     assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
     let extension = pi.join("egregore-hooks.ts");
     let source = fs::read_to_string(&extension).expect("extension");
-    for event in ["\"start\"", "\"guard\"", "\"secrets\"", "\"stop\""] {
+    for event in ["\"start\"", "\"guard\"", "\"secrets\"", "\"filter\"", "\"stop\""] {
         assert!(source.contains(&format!("runHook(bin, {event}")), "{event} in the pi extension");
     }
     assert_eq!(flag_value(&pi_launch.flags, "--egregore-bin").map(Path::new), std::env::current_exe().ok().as_deref());
     assert!(pi_launch.flags.windows(2).any(|pair| pair[0] == "-e" && Path::new(&pair[1]) == extension));
+}
+
+/// Makes the fixture's repository a git repository holding `files`, so egregore can list its languages.
+fn git_repository(fixture: &Fixture, files: &[&str]) {
+    for file in files {
+        fixture.write(&format!("repo/{file}"), "");
+    }
+    let mut git = std::process::Command::new("git");
+    for var in super::code_intelligence::GIT_LOCATION_VARS {
+        git.env_remove(var);
+    }
+    let status = git.arg("-C").arg(fixture.repo()).args(["init", "-q"]).status().expect("git runs");
+    assert!(status.success());
+}
+
+#[test]
+fn claude_turns_on_the_plugin_of_each_language_the_repository_uses() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", "scripts/bench.py"]);
+
+    // Execute
+    let (_, dir) =
+        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({
+            "pyright-lsp@claude-plugins-official": true,
+            "rust-analyzer-lsp@claude-plugins-official": true,
+        })
+    );
+}
+
+#[test]
+fn claude_ignores_files_git_ignores_when_it_reads_the_languages() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", ".gitignore", "venv/lib/site.py"]);
+    fixture.write("repo/.gitignore", "venv/\n");
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Spec, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({ "rust-analyzer-lsp@claude-plugins-official": true })
+    );
+}
+
+#[test]
+fn claude_gives_the_demiurge_no_language_plugin() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs"]);
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Demiurge, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(json(&dir.join("settings.json")).get("enabledPlugins"), None);
+}
+
+#[test]
+fn claude_gives_no_language_plugin_for_a_root_outside_git() {
+    // Setup
+    let fixture = Fixture::new();
+    fixture.write("repo/src/lib.rs", "");
+
+    // Execute
+    let (_, dir) =
+        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(json(&dir.join("settings.json")).get("enabledPlugins"), None);
+}
+
+#[test]
+fn a_roles_own_setting_turns_one_language_plugin_off_and_keeps_the_rest() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", "cmd/main.go"]);
+    let settings = serde_json::json!({ "enabledPlugins": { "rust-analyzer-lsp@claude-plugins-official": false } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        ..RoleEnvironment::default()
+    };
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Implementation, declared), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({
+            "gopls-lsp@claude-plugins-official": true,
+            "rust-analyzer-lsp@claude-plugins-official": false,
+        })
+    );
 }
 
 #[test]
