@@ -33,21 +33,7 @@ pub(crate) fn parse_rfc3339_epoch_secs(iso: &str) -> Option<u64> {
     u64::try_from(ts.as_second()).ok()
 }
 
-/// Resolves `$<env_var>/egregore/<leaf>`, falling back to `$HOME/<fallback_under_home...>/egregore/<leaf>`.
-pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, purpose: &str) -> Result<PathBuf> {
-    if let Ok(xdg) = std::env::var(env_var)
-        && !xdg.is_empty()
-    {
-        return Ok(PathBuf::from(xdg).join("egregore").join(leaf));
-    }
-    let home = std::env::var("HOME")
-        .map_err(|err| Error::Config(format!("neither {env_var} nor HOME is set for {purpose}: {err}")))?;
-    let mut path = PathBuf::from(home);
-    for segment in fallback_under_home {
-        path.push(segment);
-    }
-    Ok(path.join("egregore").join(leaf))
-}
+pub(crate) use egregore_contracts::xdg_path;
 
 /// Returns the folder dependency graph pages go in: `$XDG_STATE_HOME/egregore/graphs`, or
 /// `~/.local/state/egregore/graphs` when it is unset.

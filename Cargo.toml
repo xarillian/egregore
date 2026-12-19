@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "oneironautics"]
+members = ["crates/*", "foundation/*", "oneironautics"]
 
 [workspace.package]
 # Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
@@ -11,17 +11,24 @@ license = "MIT"
 [workspace.dependencies]
 egregore-betterleaks = { path = "crates/betterleaks" }
 egregore-classify = { path = "crates/classify" }
+egregore-contracts = { path = "foundation/contracts" }
+egregore-contracts-gen = { path = "foundation/contracts-gen" }
 egregore-domain = { path = "crates/domain" }
 egregore-engine = { path = "crates/engine" }
 egregore-forge = { path = "crates/forge" }
 egregore-harnesses = { path = "crates/harnesses" }
 egregore-interface = { path = "crates/interface" }
+egregore-ipc = { path = "foundation/ipc" }
 egregore-ledger = { path = "crates/ledger" }
 egregore-runtime = { path = "crates/runtime" }
 egregore-test-support = { path = "crates/test-support" }
 
 base64 = "0.23"
+capnp = "0.28"
+capnp-rpc = "0.28"
+capnpc = "0.28"
 clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["io"] }
 jiff = "1"
 proptest = "1"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
@@ -34,6 +41,8 @@ serde_yaml_ng = "0.10"
 toml = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
 signal-hook = "0.3"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal", "io-util"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 ureq = { version = "3", features = ["json"] }
 
 [workspace.lints.rust]

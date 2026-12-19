@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -35,21 +35,7 @@ pub(crate) fn format_rfc3339_utc(epoch_secs: u64) -> Result<String> {
     Ok(ts.to_string())
 }
 
-/// Resolves `$<env_var>/egregore/<leaf>`, falling back to `$HOME/<fallback_under_home...>/egregore/<leaf>`.
-pub(crate) fn xdg_path(env_var: &str, fallback_under_home: &[&str], leaf: &str, purpose: &str) -> Result<PathBuf> {
-    if let Ok(xdg) = std::env::var(env_var)
-        && !xdg.is_empty()
-    {
-        return Ok(PathBuf::from(xdg).join("egregore").join(leaf));
-    }
-    let home = std::env::var("HOME")
-        .map_err(|err| Error::Config(format!("neither {env_var} nor HOME is set for {purpose}: {err}")))?;
-    let mut path = PathBuf::from(home);
-    for segment in fallback_under_home {
-        path.push(segment);
-    }
-    Ok(path.join("egregore").join(leaf))
-}
+pub(crate) use egregore_contracts::xdg_path;
 
 /// Writes `value` as JSON to `path` atomically with mode `0600` on Unix so cached tokens stay private.
 pub(crate) fn write_private_json<T: Serialize>(path: &Path, value: &T, label: &str) -> Result<()> {

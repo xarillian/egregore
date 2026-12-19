@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+egregore-contracts = { workspace = true }
 egregore-domain = { workspace = true }
 jiff = { workspace = true }
 ring = { workspace = true }

@@ -2,59 +2,11 @@
 
 use std::fmt;
 
+pub use egregore_contracts::ids::RepoId;
+
 use crate::config::TrackerKind;
 use crate::error::{Error, Result};
 use crate::labels::EgregoreLabel;
-
-/// Validated `owner/repo` identifier.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct RepoId {
-    pub owner: String,
-    pub name: String,
-}
-
-impl RepoId {
-    /// Parses a repository slug of the form `owner/repo` (or `group/subgroup/repo` on GitLab).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Validation`] if any path segment is empty or contains whitespace.
-    pub fn parse(slug: &str) -> Result<Self> {
-        let Some((owner, name)) = slug.rsplit_once('/') else {
-            return Err(Error::Validation(format!("repository must be `owner/repo`, got `{slug}`")));
-        };
-        if owner.is_empty()
-            || name.is_empty()
-            || name.chars().any(char::is_whitespace)
-            || owner.split('/').any(|seg| seg.is_empty() || seg.chars().any(char::is_whitespace))
-        {
-            return Err(Error::Validation(format!("invalid repository slug `{slug}`")));
-        }
-        Ok(Self { owner: owner.to_owned(), name: name.to_owned() })
-    }
-
-    /// Parses the repository slug out of a git remote URL such as `https://host/owner/repo.git` or
-    /// `git@host:group/repo.git`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::Validation`] if the URL has no repository path or the path is not a valid slug.
-    pub fn from_remote_url(url: &str) -> Result<Self> {
-        let trimmed = url.trim().trim_end_matches('/');
-        let without_suffix = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-        let path = match without_suffix.split_once("://") {
-            Some((_scheme, rest)) => rest.split_once('/').map(|(_host, path)| path),
-            None => without_suffix.split_once(':').map(|(_host, path)| path),
-        };
-        path.ok_or_else(|| Error::Validation(format!("remote `{url}` names no repository path"))).and_then(Self::parse)
-    }
-}
-
-impl fmt::Display for RepoId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.owner, self.name)
-    }
-}
 
 /// Issue identifier across supported trackers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -231,38 +183,8 @@ pub enum IssueTransition {
 
 #[cfg(test)]
 mod tests {
-    use super::{IssueId, RepoId};
+    use super::IssueId;
     use crate::config::TrackerKind;
-
-    #[test]
-    fn repo_id_parses_valid_slug_and_rejects_malformed_ones() {
-        let parsed = RepoId::parse("xarillian/egregore").expect("valid slug");
-        assert_eq!(parsed.owner, "xarillian");
-        assert_eq!(parsed.name, "egregore");
-        assert_eq!(parsed.to_string(), "xarillian/egregore");
-
-        let nested = RepoId::parse("acme/platform/payments").expect("nested gitlab subgroup");
-        assert_eq!(nested.owner, "acme/platform");
-        assert_eq!(nested.name, "payments");
-        assert_eq!(nested.to_string(), "acme/platform/payments");
-
-        assert!(RepoId::parse("xarillian").is_err());
-        assert!(RepoId::parse("/egregore").is_err());
-        assert!(RepoId::parse("xarillian/").is_err());
-        assert!(RepoId::parse("acme//payments").is_err());
-        assert!(RepoId::parse("a/b c").is_err());
-    }
-
-    #[test]
-    fn repo_id_reads_the_slug_from_https_ssh_and_scp_remotes() {
-        let slug = |url: &str| RepoId::from_remote_url(url).map(|repo| repo.to_string()).expect("remote slug");
-        assert_eq!(slug("https://github.com/acme/widgets.git"), "acme/widgets");
-        assert_eq!(slug("https://gitlab.example.com/platform/billing-service/"), "platform/billing-service");
-        assert_eq!(slug("ssh://git@gitlab.example.com:2222/group/sub/repo.git"), "group/sub/repo");
-        assert_eq!(slug("git@github.com:acme/widgets.git"), "acme/widgets");
-        assert!(RepoId::from_remote_url("/srv/git/widgets").is_err());
-        assert!(RepoId::from_remote_url("https://github.com/widgets").is_err());
-    }
 
     #[test]
     fn issue_id_parses_for_github_gitlab_and_linear() {

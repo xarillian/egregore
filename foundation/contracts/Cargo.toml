@@ -1,0 +1,12 @@
+[package]
+name = "egregore-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+capnp = { workspace = true }
+egregore-contracts-gen = { workspace = true }
+
+[lints]
+workspace = true
