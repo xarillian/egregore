@@ -81,13 +81,13 @@ fn the_technicolor_config_of_2026_12_11_migrates_to_a_config_that_loads() {
     assert_eq!(harnesses, ["claude", "antigravity"], "harnesses keep their file order");
     assert_eq!(config.strata[0].model, "llama.cpp/qwen4-35b-a3b-gsq-rco-iq3_xxs");
     assert_eq!(config.digest.hour, Some(7), "[digest].hour wins over digest_hour, as it did");
-    let chain: Vec<String> = config.demiurge_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
+    let chain: Vec<String> = config.aeon_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
     assert_eq!(chain, ["antigravity/gemini-4-neon-low"]);
     assert!(migration.text.contains("# Claude by day and night.\n[harnesses.claude]"), "{}", migration.text);
     assert!(migration.text.contains("[projects.\"xarillian/egregore\"]"), "{}", migration.text);
     assert!(migration.text.contains("# [[routing]]\n# issue_type = \"Docs\""), "{}", migration.text);
     assert!(migration.text.starts_with("#:schema https://"), "{}", migration.text);
-    assert_eq!(migration.changes.len(), 9, "{:?}", migration.changes);
+    assert_eq!(migration.changes.len(), 10, "{:?}", migration.changes);
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_demiurge_without_a_harness_keeps_the_antigravity_then_claude_chain_with_its
     // Assert
     let config = DaemonConfig::parse(&migration.text).expect("config");
     let chain: Vec<(String, String, Option<String>)> =
-        config.demiurge_chain().into_iter().map(|c| (c.harness, c.model, c.mode)).collect();
+        config.aeon_chain().into_iter().map(|c| (c.harness, c.model, c.mode)).collect();
     assert_eq!(
         chain,
         [
@@ -270,8 +270,8 @@ fn a_demiurge_without_a_harness_keeps_the_antigravity_then_claude_chain_with_its
             ("claude".to_owned(), "opus".to_owned(), None),
         ]
     );
-    assert_eq!(config.demiurge.as_ref().expect("[demiurge]").effort, "high");
-    assert_eq!(config.role_pool(Role::Demiurge).len(), 3);
+    assert_eq!(config.aeon.as_ref().expect("[aeon]").effort, "high");
+    assert_eq!(config.role_pool(Role::Aeon).len(), 3);
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn a_demiurge_model_on_an_unlisted_harness_is_dropped_and_said_so() {
     );
     let chain: Vec<String> = DaemonConfig::parse(&migration.text)
         .expect("config")
-        .demiurge_chain()
+        .aeon_chain()
         .into_iter()
         .map(|c| format!("{}/{}", c.harness, c.model))
         .collect();
@@ -322,7 +322,7 @@ fn a_demiurge_chain_without_a_listed_harness_cannot_migrate() {
 
     // Assert
     assert!(refused.contains("(antigravity/gemini-neon, antigravity/gemini-flash)"), "{refused}");
-    assert!(refused.contains("[[role_slots]] entries with role = \"demiurge\""), "{refused}");
+    assert!(refused.contains("[[role_slots]] entries with role = \"aeon\""), "{refused}");
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn demiurge_entries_already_in_role_slots_win_over_the_removed_keys() {
     let migration = migrate(ConfigFile::Machine, old).expect("migration");
 
     // Assert
-    let chain = DaemonConfig::parse(&migration.text).expect("config").demiurge_chain();
+    let chain = DaemonConfig::parse(&migration.text).expect("config").aeon_chain();
     assert_eq!(chain.iter().map(|c| c.model.as_str()).collect::<Vec<_>>(), ["sonnet"]);
 }
 
@@ -410,17 +410,17 @@ fn manifest_paths_on_the_machine_move_to_the_machine_config_once_each() {
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
     let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
     assert_eq!(machine.agents[&Role::Spec].context_files, ["~/.agents/build/AGENTS.md"]);
-    assert_eq!(machine.agents[&Role::Demiurge].context_files, ["~/.agents/build/AGENTS.md"]);
+    assert_eq!(machine.agents[&Role::Aeon].context_files, ["~/.agents/build/AGENTS.md"]);
     let hooks = machine.agents[&Role::Implementation].antigravity.as_ref().and_then(|agy| agy.hooks.as_deref());
     assert_eq!(hooks, Some("/etc/agy/hooks.json"));
     assert_eq!(manifest.agents[&Role::Spec].skills, ["skills/truesight"]);
     assert!(manifest.agents[&Role::Spec].context_files.is_empty());
-    assert!(!manifest.agents.contains_key(&Role::Demiurge), "an emptied role table goes");
+    assert!(!manifest.agents.contains_key(&Role::Aeon), "an emptied role table goes");
     assert!(!manifest.agents.contains_key(&Role::Implementation), "an emptied harness table goes too");
     assert_eq!(
         migrations[0].changes,
         [
-            "Added ~/.agents/build/AGENTS.md to [agents.demiurge] context_files, from egregore.toml.",
+            "Added ~/.agents/build/AGENTS.md to [agents.aeon] context_files, from egregore.toml.",
             "Added /etc/agy/hooks.json to [agents.implementation] antigravity.hooks, from egregore.toml.",
             "Added a #:schema line that points editors at the file's schema.",
         ]
@@ -520,7 +520,7 @@ fn a_machine_agents_item_that_is_not_a_table_is_refused() {
     let refused = refusal_with_machine(machine);
 
     // Assert
-    assert!(refused.contains("config.toml: agents.demiurge in the machine config is not a table"), "{refused}");
+    assert!(refused.contains("config.toml: agents.aeon in the machine config is not a table"), "{refused}");
 }
 
 #[test]
@@ -557,7 +557,7 @@ fn review_and_ci_repair_settings_move_to_every_manifest_unless_they_set_the_defa
     let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
     let green = ProjectConfig::parse(&migrations[1].text).expect("green manifest");
     let red = ProjectConfig::parse(&migrations[2].text).expect("red manifest");
-    assert!(machine.demiurge.is_some(), "the emptied [demiurge] still turns the demiurge on");
+    assert!(machine.aeon.is_some(), "the emptied [aeon] still turns the aeon on");
     assert_eq!(green.ci.repair_delay_minutes, 20);
     assert_eq!(green.review.passes, ["/simplify"]);
     assert_eq!(red.ci.repair_delay_minutes, 5, "a manifest's own value wins");
@@ -660,6 +660,7 @@ fn a_machine_config_setting_only_defaults_migrates_alone() {
         migration.changes,
         [
             "Deleted demiurge.thorough_priorities, which set its default.",
+            "Renamed [demiurge] to [aeon].",
             "Added a #:schema line that points editors at the file's schema."
         ]
     );
@@ -771,4 +772,81 @@ fn migrate_drops_a_role_table_that_held_only_exclude_mcp_servers_and_keeps_an_em
     assert!(migration.text.contains("[agents.implementation]"), "{}", migration.text);
     let manifest = ProjectConfig::parse(&migration.text).expect("manifest");
     assert!(manifest.agents.contains_key(&Role::Implementation));
+}
+
+#[test]
+fn demiurge_table_and_show_rename_to_aeon_preserving_comments_and_bare_header() {
+    // Setup
+    let old = "# Top comment.\n\n# Aeon settings.\n[demiurge]\nshow = \"demiurge\" # focus agent\n";
+    let bare = "[demiurge]\n";
+    let aeon_show = "[aeon]\nshow = \"demiurge\"\n";
+
+    // Execute
+    let migrated_old = migrate(ConfigFile::Machine, old).expect("migrate old");
+    let migrated_bare = migrate(ConfigFile::Machine, bare).expect("migrate bare");
+    let migrated_show = migrate(ConfigFile::Machine, aeon_show).expect("migrate aeon show");
+
+    // Assert
+    let loaded = DaemonConfig::parse(&migrated_old.text).expect("loads");
+    assert_eq!(loaded.aeon.as_ref().expect("[aeon]").show, crate::aeon::ShownPane::Aeon);
+    assert!(migrated_old.text.contains("# Aeon settings.\n[aeon]"), "{}", migrated_old.text);
+    assert!(migrated_old.text.contains("show = \"aeon\" # focus agent"), "{}", migrated_old.text);
+    assert!(migrated_bare.text.contains("[aeon]"), "{}", migrated_bare.text);
+    assert!(DaemonConfig::parse(&migrated_bare.text).expect("bare loads").aeon.is_some());
+    assert_eq!(
+        DaemonConfig::parse(&migrated_show.text).expect("show loads").aeon.as_ref().expect("[aeon]").show,
+        crate::aeon::ShownPane::Aeon
+    );
+}
+
+#[test]
+fn role_slots_with_demiurge_role_migrate_to_aeon_in_both_table_and_inline_forms() {
+    // Setup
+    let tables = "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+                  [[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+    let inline = "role_slots = [{ role = \"demiurge\", harness = \"claude\", daytime_slots = 1, nighttime_slots = 1 }]\n\n\
+                  [aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n";
+
+    // Execute
+    let migrated_tables = migrate(ConfigFile::Machine, tables).expect("tables");
+    let migrated_inline = migrate(ConfigFile::Machine, inline).expect("inline");
+
+    // Assert
+    assert_eq!(DaemonConfig::parse(&migrated_tables.text).expect("tables load").role_pool(Role::Aeon).len(), 1);
+    assert_eq!(DaemonConfig::parse(&migrated_inline.text).expect("inline loads").role_pool(Role::Aeon).len(), 1);
+    assert!(migrated_tables.text.contains("role = \"aeon\""), "{}", migrated_tables.text);
+    assert!(migrated_inline.text.contains("role = \"aeon\""), "{}", migrated_inline.text);
+}
+
+#[test]
+fn agents_demiurge_table_renames_to_agents_aeon_preserving_subtables() {
+    // Setup
+    let old = "[agents.demiurge]\nno_context = true\n\n[agents.demiurge.claude]\n";
+
+    // Execute
+    let machine = migrate(ConfigFile::Machine, old).expect("machine");
+    let manifest = migrate(ConfigFile::Manifest, old).expect("manifest");
+
+    // Assert
+    let loaded_machine = DaemonConfig::parse(&machine.text).expect("machine loads");
+    let loaded_manifest = ProjectConfig::parse(&manifest.text).expect("manifest loads");
+    assert!(loaded_machine.agents[&Role::Aeon].no_context);
+    assert!(loaded_machine.agents[&Role::Aeon].claude.is_some());
+    assert!(loaded_manifest.agents[&Role::Aeon].no_context);
+    assert!(loaded_manifest.agents[&Role::Aeon].claude.is_some());
+}
+
+#[test]
+fn migrating_refuses_conflicting_demiurge_and_aeon_tables() {
+    // Setup
+    let both_top = "[demiurge]\n\n[aeon]\n";
+    let both_agents = "[agents.demiurge]\nno_context = true\n\n[agents.aeon]\nno_context = false\n";
+
+    // Execute
+    let top_err = migrate(ConfigFile::Machine, both_top).expect_err("conflict").to_string();
+    let agents_err = migrate(ConfigFile::Machine, both_agents).expect_err("conflict").to_string();
+
+    // Assert
+    assert!(top_err.contains("both [demiurge] and [aeon]"), "{top_err}");
+    assert!(agents_err.contains("both [agents.demiurge] and [agents.aeon]"), "{agents_err}");
 }

@@ -36,8 +36,8 @@ case "$cmd" in
 esac
 "#;
 
-/// A demiurge on Claude's fable.
-const CLAUDE_DEMIURGE: &str = "[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+/// An aeon on Claude's fable.
+const CLAUDE_AEON: &str = "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
 struct Setup(PathBuf);
 
@@ -52,7 +52,7 @@ impl Setup {
         write_executable(&path.join("bin/hc"), FAKE_HC)?;
         fs::write(path.join("bin/hc_runs"), "")?;
         fs::write(path.join("bin/hc_attach"), "")?;
-        fs::write(path.join("config.toml"), CLAUDE_DEMIURGE)?;
+        fs::write(path.join("config.toml"), CLAUDE_AEON)?;
         Ok(Self(path))
     }
 
@@ -143,7 +143,7 @@ fn outside_herdr_egregore_starts_itself_in_a_herdr_terminal_and_attaches_to_it()
 }
 
 #[test]
-fn bare_egregore_refuses_when_demiurge_is_unconfigured() -> io::Result<()> {
+fn bare_egregore_refuses_when_aeon_is_unconfigured() -> io::Result<()> {
     // Setup
     let setup = Setup::new()?;
     fs::write(setup.0.join("config.toml"), "")?;
@@ -154,7 +154,7 @@ fn bare_egregore_refuses_when_demiurge_is_unconfigured() -> io::Result<()> {
     // Assert
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("[demiurge]") && stderr.contains("egregore daemon run"), "{stderr}");
+    assert!(stderr.contains("[aeon]") && stderr.contains("egregore daemon run"), "{stderr}");
     assert!(setup.hc_runs()?.is_empty());
     Ok(())
 }
@@ -208,7 +208,7 @@ fn starting_again_refuses_naming_the_running_daemon_and_starts_nothing() -> io::
 fn starting_refuses_in_the_maintainers_terminal_naming_every_project_without_pickup() -> io::Result<()> {
     // Setup
     let setup = Setup::new()?;
-    let mut projects = String::from(CLAUDE_DEMIURGE);
+    let mut projects = String::from(CLAUDE_AEON);
     for (name, manifest) in [("billing", ""), ("ledger", ""), ("shop", "[pickup]\nunfiltered = true\n")] {
         let path = setup.0.join(name);
         fs::create_dir_all(path.join(".agents"))?;

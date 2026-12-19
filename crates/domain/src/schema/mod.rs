@@ -52,7 +52,7 @@ pub fn keys(file: ConfigFile) -> Vec<KeyDoc> {
     found
 }
 
-/// Returns the key of `file` that `dotted` names, such as `demiurge.watch_minutes` or `projects."acme/app".path`,
+/// Returns the key of `file` that `dotted` names, such as `aeon.watch_minutes` or `projects."acme/app".path`,
 /// followed by every key under it, so a table such as `review` or `projects."acme/app"` lists its keys. A segment
 /// matches `<name>` when the file chooses that key, and a list such as `role_slots[]` matches with or without its
 /// `[]`. Returns nothing when no key starts with `dotted`.

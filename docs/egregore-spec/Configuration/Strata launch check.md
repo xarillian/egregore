@@ -8,7 +8,7 @@ This note covers the check that runs before every pi launch on a model that a `[
 
 ## Launch check
 
-Before Egregore launches pi on a model with a `[strata."<model>"]` table, for a dispatched agent, a spec handover, a CI or conflict repair, or the [[Demiurge]], it does these steps:
+Before Egregore launches pi on a model with a `[strata."<model>"]` table, for a dispatched agent, a spec handover, a CI or conflict repair, or the [[Aeon]], it does these steps:
 
 1. It takes the entry's lock file, `$XDG_STATE_HOME/egregore/strata/<model>.lock`. A second egregore process that launches on the same model waits here, so only the first one runs `serve`.
 2. It reads `GET <base_url>/v1/models` and compares each listed id with the part of `model` after the provider.

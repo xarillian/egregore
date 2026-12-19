@@ -18,7 +18,7 @@ use super::migrate::checkout_manifest;
 
 #[derive(Args)]
 pub(crate) struct ShowArgs {
-    /// Dotted key prefix, such as `demiurge`, `manifest.review`, or `harnesses.claude`. A prefix without `machine.`,
+    /// Dotted key prefix, such as `aeon`, `manifest.review`, or `harnesses.claude`. A prefix without `machine.`,
     /// `manifest.`, or `resolved.` matches keys in every namespace. Without it, the command prints every key.
     prefix: Option<String>,
     /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
@@ -119,8 +119,8 @@ fn read(path: &Path) -> Result<Option<String>> {
 const NAMESPACES: [&str; 3] = ["machine", "manifest", "resolved"];
 
 /// Returns whether the key prints for `prefix`. A prefix without a namespace matches keys in every namespace. A role's
-/// pool also prints when the prefix names the role, so `demiurge` shows the demiurge's model chain beside its
-/// `[demiurge]` keys.
+/// pool also prints when the prefix names the role, so `aeon` shows the aeon's model chain beside its
+/// `[aeon]` keys.
 fn shown(prefix: &str, namespace: &str, key: &str) -> bool {
     if starts_with_segments(&format!("{namespace}.{key}"), prefix) {
         return true;
@@ -137,8 +137,8 @@ fn names_role(key: &str, prefix: &str) -> bool {
     })
 }
 
-/// Returns whether `prefix` is a whole number of `key`'s dotted segments, so `demiurge` matches `demiurge.effort`
-/// but not `demiurge_x`, and `role_slots` matches `role_slots[0].harness`.
+/// Returns whether `prefix` is a whole number of `key`'s dotted segments, so `aeon` matches `aeon.effort`
+/// but not `aeon_x`, and `role_slots` matches `role_slots[0].harness`.
 fn starts_with_segments(key: &str, prefix: &str) -> bool {
     prefix.is_empty()
         || key == prefix

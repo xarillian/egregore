@@ -35,7 +35,7 @@ impl From<SchemaFile> for ConfigFile {
 
 #[derive(Args)]
 pub(crate) struct ExplainArgs {
-    /// The key, as dotted TOML: `demiurge.watch_minutes`, `review.passes`, or `projects."owner/repo".path`.
+    /// The key, as dotted TOML: `aeon.watch_minutes`, `review.passes`, or `projects."owner/repo".path`.
     key: String,
 }
 

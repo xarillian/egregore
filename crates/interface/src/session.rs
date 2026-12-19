@@ -13,12 +13,12 @@ use ratatui::crossterm::{cursor, execute};
 use crate::composition::{Composition, Shown};
 use crate::geometry::Cell;
 use crate::keys::action;
-use crate::kitty;
 use crate::model::{Awaiting, Command, Model, Phase, StepState, Update};
-use crate::palette::Mode;
-use crate::probe::{self, Images};
 use crate::queue::Kind;
 use crate::view::{self, Look};
+use egregore_style::kitty;
+use egregore_style::palette::ModeChoice;
+use egregore_style::probe::{self, Images};
 
 /// How often the interface looks for keys and updates.
 const TICK: Duration = Duration::from_millis(200);
@@ -26,15 +26,6 @@ const TICK: Duration = Duration::from_millis(200);
 /// costs a little sharpness and saves most of the bytes sent on each resize.
 // Herdr scales the image to the pane, so a long side of 1280 keeps the wordmark sharp on a full 1440p window.
 const IMAGE_SIDE: u32 = 1280;
-
-/// How the interface picks day or night.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModeChoice {
-    Day,
-    Night,
-    /// Day on a light terminal background and night on a dark one, as the terminal reports it. Day when it does not.
-    Auto,
-}
 
 /// What the interface needs to start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,11 +76,7 @@ impl Interface {
     pub fn enter(settings: &Settings) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let probe = probe::ask()?;
-        let mode = match settings.mode {
-            ModeChoice::Day => Mode::Day,
-            ModeChoice::Night => Mode::Night,
-            ModeChoice::Auto => probe.background.map_or(Mode::Day, Mode::closest_to),
-        };
+        let mode = settings.mode.resolve(probe.background);
         take()?;
         let terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
         let look = Look { mode, images: probe.images, cell: Cell::ASSUMED };
@@ -118,9 +105,9 @@ impl Interface {
         self.draw()
     }
 
-    /// Names the demiurge's terminal on the status line.
-    pub fn name_demiurge(&mut self, terminal: &str) {
-        terminal.clone_into(&mut self.model.demiurge);
+    /// Names the aeon's terminal on the status line.
+    pub fn name_aeon(&mut self, terminal: &str) {
+        terminal.clone_into(&mut self.model.aeon);
     }
 
     /// Shows a startup warning on its own line.

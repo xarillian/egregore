@@ -1,4 +1,4 @@
-//! What a spawned agent or demiurge terminal starts with: no secret in its environment, and, when agents act as the
+//! What a spawned agent or aeon terminal starts with: no secret in its environment, and, when agents act as the
 //! servitor, a `gh`, `glab`, and `git` that ask egregore for a token on every call and never reach the operator's
 //! own logins.
 

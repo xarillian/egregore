@@ -13,24 +13,25 @@ const PATIENCE: Duration = Duration::from_millis(800);
 
 /// Whether the terminal shows Kitty images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Images {
+pub enum Images {
     Kitty,
     TextOnly,
 }
 
 /// What the terminal said about itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Probe {
-    pub(crate) images: Images,
+pub struct Probe {
+    pub images: Images,
     /// The terminal's background colour, when it answered OSC 11.
-    pub(crate) background: Option<(u8, u8, u8)>,
+    pub background: Option<(u8, u8, u8)>,
 }
 
 impl Probe {
     /// Reads the terminal's answers to the Kitty graphics query and OSC 11, ended by its answer to the primary device
     /// attributes request. `program` is `TERM_PROGRAM`: Herdr names Ghostty there and draws Kitty images, but answers
     /// no Kitty graphics query.
-    pub(crate) fn parse(reply: &[u8], program: Option<&str>) -> Self {
+    #[must_use]
+    pub fn parse(reply: &[u8], program: Option<&str>) -> Self {
         let text = String::from_utf8_lossy(reply);
         let draws_images = matches!(program, Some("ghostty" | "kitty"));
         let images = if draws_images || text.contains("\x1b_Gi=31;OK") { Images::Kitty } else { Images::TextOnly };
@@ -46,7 +47,7 @@ impl Probe {
 /// # Errors
 ///
 /// Returns an I/O error when the queries cannot be written.
-pub(crate) fn ask() -> io::Result<Probe> {
+pub fn ask() -> io::Result<Probe> {
     let mut out = io::stdout();
     write!(out, "{}\x1b]11;?\x1b\\\x1b[c", kitty::QUERY)?;
     out.flush()?;

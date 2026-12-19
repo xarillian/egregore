@@ -29,7 +29,7 @@ pub(crate) enum SpecAction {
     Submit(SubmitArgs),
     /// Approve or revise a submitted spec before hand-over to an implementing agent.
     Review(ReviewArgs),
-    /// List the specs waiting for the demiurge's review, with the time left in each review window.
+    /// List the specs waiting for the aeon's review, with the time left in each review window.
     Pending(PendingArgs),
 }
 
@@ -95,8 +95,8 @@ pub(crate) fn handle_spec(action: SpecAction) -> Result<ExitCode> {
 fn pending(args: &PendingArgs) -> Result<ExitCode> {
     let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
     let config = load_optional_daemon_config(args.config.as_deref())?;
-    // Only a demiurge reviews specs, so without one nothing waits.
-    let Some(config) = config.as_ref().filter(|config| config.demiurge.is_some()) else {
+    // Only an aeon reviews specs, so without one nothing waits.
+    let Some(config) = config.as_ref().filter(|config| config.aeon.is_some()) else {
         return print_pending(args.format, &ledger_path, &[]);
     };
     let projects: Vec<ProjectLinks> = config.projects.iter().filter_map(|p| readable_project(&p.path)).collect();

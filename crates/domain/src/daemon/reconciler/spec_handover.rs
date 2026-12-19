@@ -38,9 +38,9 @@ impl Reconciler for SpecHandover {
                     continue;
                 }
             };
-            let bypass = match (&world.config.demiurge, world.is_spec_reviewed(&issue.repo, &issue.issue_id, episode)) {
-                (Some(_), false) => match world.active_demiurge() {
-                    Some(demiurge) => match world.spec_review_requested_at(&issue.repo, &issue.issue_id, episode) {
+            let bypass = match (&world.config.aeon, world.is_spec_reviewed(&issue.repo, &issue.issue_id, episode)) {
+                (Some(_), false) => match world.active_aeon() {
+                    Some(aeon) => match world.spec_review_requested_at(&issue.repo, &issue.issue_id, episode) {
                         None => {
                             intents.push(Intent::request_spec_review(
                                 SpecReviewRequest {
@@ -49,7 +49,7 @@ impl Reconciler for SpecHandover {
                                     title: issue.title.clone(),
                                     episode,
                                 },
-                                demiurge.address.clone(),
+                                aeon.address.clone(),
                             ));
                             continue;
                         }
@@ -61,7 +61,7 @@ impl Reconciler for SpecHandover {
                             Some(SpecReviewBypass::TimedOut { minutes })
                         }
                     },
-                    None => Some(SpecReviewBypass::NoDemiurge),
+                    None => Some(SpecReviewBypass::NoAeon),
                 },
                 _ => None,
             };

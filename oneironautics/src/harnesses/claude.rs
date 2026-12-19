@@ -10,8 +10,11 @@ use super::{
 /// Model name Claude Code gives to messages it writes itself, which are not model requests.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
-/// Agent name Claude Code records for the demiurge, set by `--name` at launch.
-const DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
+/// Agent name Claude Code records for the aeon, set by `--name` at launch.
+const AEON_AGENT_NAME: &str = "egregore-aeon";
+
+/// Previous agent name kept for recognizing older demiurge transcripts.
+const LEGACY_DEMIURGE_AGENT_NAME: &str = "egregore-demiurge";
 
 #[must_use]
 pub fn from_hook(payload: &serde_json::Value) -> HookSession {
@@ -211,10 +214,11 @@ pub fn usage(record: &serde_json::Value) -> Option<RequestUsage> {
     })
 }
 
-/// Checks whether `record` is the `agent-name` record Claude Code writes for the demiurge.
+/// Checks whether `record` is the `agent-name` record Claude Code writes for the aeon or a legacy demiurge.
 #[must_use]
-pub fn names_demiurge(record: &serde_json::Value) -> bool {
-    str_at(record, "type") == "agent-name" && str_at(record, "agentName") == DEMIURGE_AGENT_NAME
+pub fn names_aeon(record: &serde_json::Value) -> bool {
+    str_at(record, "type") == "agent-name"
+        && matches!(str_at(record, "agentName"), AEON_AGENT_NAME | LEGACY_DEMIURGE_AGENT_NAME)
 }
 
 #[must_use]
@@ -308,15 +312,16 @@ mod tests {
     }
 
     #[test]
-    fn names_demiurge_matches_only_the_demiurge_agent_name() {
+    fn names_aeon_matches_aeon_and_legacy_demiurge_agent_names() {
         // Setup
-        let demiurge = serde_json::json!({"type": "agent-name", "agentName": "egregore-demiurge"});
+        let aeon = serde_json::json!({"type": "agent-name", "agentName": "egregore-aeon"});
+        let legacy = serde_json::json!({"type": "agent-name", "agentName": "egregore-demiurge"});
         let other = serde_json::json!({"type": "agent-name", "agentName": "(#415) Record token usage"});
 
         // Execute
-        let found = (names_demiurge(&demiurge), names_demiurge(&other));
+        let found = (names_aeon(&aeon), names_aeon(&legacy), names_aeon(&other));
 
         // Assert
-        assert_eq!(found, (true, false));
+        assert_eq!(found, (true, true, false));
     }
 }

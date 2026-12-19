@@ -510,7 +510,7 @@ pub trait LedgerStore {
     /// Returns [`crate::error::Error::Database`] on write failure.
     fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
 
-    /// Records that the demiurge reviewed the spec for `(repo, issue, episode)`.
+    /// Records that the aeon reviewed the spec for `(repo, issue, episode)`.
     ///
     /// # Errors
     ///

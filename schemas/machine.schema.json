@@ -3,11 +3,60 @@
   "additionalProperties": false,
   "description": "Daemon configuration parsed from `~/.config/egregore/config.toml`.",
   "properties": {
+    "aeon": {
+      "additionalProperties": false,
+      "description": "Turns the aeon on and sets its effort and watch interval.",
+      "properties": {
+        "effort": {
+          "default": "",
+          "description": "Reasoning effort the aeon runs at. An `aeon` role pool entry takes no effort of its own.",
+          "type": "string"
+        },
+        "interface_mode": {
+          "default": "auto",
+          "description": "Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.",
+          "oneOf": [
+            {
+              "enum": [
+                "day",
+                "night"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "auto",
+              "description": "Day on a light terminal background, night on a dark one, and day when the terminal does not say.",
+              "type": "string"
+            }
+          ]
+        },
+        "show": {
+          "default": "daemon",
+          "description": "Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon.",
+          "enum": [
+            "daemon",
+            "aeon"
+          ],
+          "type": "string"
+        },
+        "watch_minutes": {
+          "default": 15,
+          "description": "Minutes between the daemon's watch prompts to the aeon.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
     "agents": {
       "additionalProperties": false,
       "description": "Paths and servers on this machine that each role receives in every project, under the manifest's tables.",
       "properties": {
-        "demiurge": {
+        "aeon": {
           "additionalProperties": false,
           "description": "What one role receives on top of the baseline.",
           "properties": {
@@ -533,55 +582,6 @@
       "minimum": 0,
       "type": "integer"
     },
-    "demiurge": {
-      "additionalProperties": false,
-      "description": "Turns the demiurge on and sets its effort and watch interval.",
-      "properties": {
-        "effort": {
-          "default": "",
-          "description": "Reasoning effort the demiurge runs at. A `demiurge` role pool entry takes no effort of its own.",
-          "type": "string"
-        },
-        "interface_mode": {
-          "default": "auto",
-          "description": "Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background.",
-          "oneOf": [
-            {
-              "enum": [
-                "day",
-                "night"
-              ],
-              "type": "string"
-            },
-            {
-              "const": "auto",
-              "description": "Day on a light terminal background, night on a dark one, and day when the terminal does not say.",
-              "type": "string"
-            }
-          ]
-        },
-        "show": {
-          "default": "daemon",
-          "description": "Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the demiurge.",
-          "enum": [
-            "daemon",
-            "demiurge"
-          ],
-          "type": "string"
-        },
-        "watch_minutes": {
-          "default": 15,
-          "description": "Minutes between the daemon's watch prompts to the demiurge.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "type": [
-        "object",
-        "null"
-      ]
-    },
     "digest": {
       "additionalProperties": false,
       "description": "The morning digest email.",
@@ -739,10 +739,10 @@
         },
         "herdr": {
           "additionalProperties": false,
-          "description": "Points Herdr at the demiurge terminal when a decision waits.",
+          "description": "Points Herdr at the aeon terminal when a decision waits.",
           "properties": {
             "action": {
-              "description": "What Herdr does with the demiurge terminal: `focus` switches to it and `peek` shows it without switching.",
+              "description": "What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching.",
               "enum": [
                 "focus",
                 "peek"
@@ -819,7 +819,7 @@
             "type": "string"
           },
           "mode": {
-            "description": "Harness-specific agent mode. Only `demiurge` entries take one.",
+            "description": "Harness-specific agent mode. Only `aeon` entries take one.",
             "type": [
               "string",
               "null"
@@ -843,7 +843,7 @@
             "enum": [
               "spec",
               "implementation",
-              "demiurge"
+              "aeon"
             ],
             "type": "string"
           }

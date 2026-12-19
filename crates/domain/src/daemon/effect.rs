@@ -24,7 +24,7 @@ pub const RETURN: &str = "return";
 /// Effect kind used to count the conflict hand-overs on a pull request's head, apart from its CI repairs.
 pub const CONFLICT: &str = "conflict";
 
-/// Effect kind used to record when the daemon asked the demiurge to review an issue's submitted spec.
+/// Effect kind used to record when the daemon asked the aeon to review an issue's submitted spec.
 pub const SPEC_REVIEW_REQUEST: &str = "spec-review-request";
 
 /// Effect kind recording that the daemon logged a failed triage workflow run, or that it cannot read a repository's runs.
@@ -33,10 +33,10 @@ pub const TRIAGE_RUN: &str = "triage-run";
 /// Effect kind recording that the daemon dispatched review triage for one pull request head.
 pub const TRIAGE_DISPATCH: &str = "triage-dispatch";
 
-/// Reason spec hand-over went ahead without a demiurge spec review.
+/// Reason spec hand-over went ahead without an aeon spec review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecReviewBypass {
-    NoDemiurge,
+    NoAeon,
     TimedOut { minutes: u64 },
 }
 
@@ -45,13 +45,13 @@ impl SpecReviewBypass {
     #[must_use]
     pub fn describe(self) -> String {
         match self {
-            Self::NoDemiurge => "no live demiurge".to_owned(),
+            Self::NoAeon => "no live aeon".to_owned(),
             Self::TimedOut { minutes } => format!("spec review timed out after {minutes} minutes"),
         }
     }
 }
 
-/// Request sent to the demiurge asking it to review a submitted spec before hand-over.
+/// Request sent to the aeon asking it to review a submitted spec before hand-over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecReviewRequest {
     pub repo: RepoId,
@@ -417,7 +417,7 @@ impl Intent {
         }
     }
 
-    /// Constructs the intent asking the live demiurge terminal to review a submitted spec before hand-over.
+    /// Constructs the intent asking the live aeon terminal to review a submitted spec before hand-over.
     #[must_use]
     pub fn request_spec_review(request: SpecReviewRequest, terminal: String) -> Self {
         let repo = request.repo.clone();
@@ -775,7 +775,7 @@ pub fn format_stack_message(settlement: &StackSettlement) -> String {
 const STACK_MERGED_MESSAGE: &str = include_str!("prompts/stack_merged_message.md").trim_ascii_end();
 const STACK_CLOSED_MESSAGE: &str = include_str!("prompts/stack_closed_message.md").trim_ascii_end();
 
-/// Formats the single-line message asking the demiurge to review a submitted spec.
+/// Formats the single-line message asking the aeon to review a submitted spec.
 #[must_use]
 pub fn format_spec_review_request_message(request: &SpecReviewRequest) -> String {
     let issue_arg = request.issue_id.to_string();

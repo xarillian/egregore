@@ -313,19 +313,19 @@ pub enum DaemonEvent<'a> {
     TriageRunsUnsupported {
         repo: &'a RepoId,
     },
-    DemiurgeLaunched {
+    AeonLaunched {
         address: &'a str,
         harness: &'a str,
         model: &'a str,
         effort: &'a str,
     },
-    DemiurgeModelRateLimited {
+    AeonModelRateLimited {
         harness: &'a str,
         model: &'a str,
         cooldown_ends_at: u64,
         reason: &'a str,
     },
-    DemiurgeUnavailable {
+    AeonUnavailable {
         reason: &'a str,
     },
     /// The daemon stopped a Strata server that egregore started.
@@ -344,11 +344,11 @@ pub enum DaemonEvent<'a> {
     },
     /// An agent is about to launch with the baseline alone because its role has no `[agents.<role>]` configuration.
     RoleWithoutContext {
-        /// The project whose manifest lacks the table, or `None` for a demiurge outside every project.
+        /// The project whose manifest lacks the table, or `None` for an aeon outside every project.
         repo: Option<&'a RepoId>,
         role: Role,
     },
-    DemiurgeWatchPrompted {
+    AeonWatchPrompted {
         address: &'a str,
         watch: u64,
     },

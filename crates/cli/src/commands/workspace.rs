@@ -1,4 +1,4 @@
-//! Bare `egregore`: runs the paused daemon's interface in this terminal, which starts the demiurge beside it.
+//! Bare `egregore`: runs the paused daemon's interface in this terminal, which starts the aeon beside it.
 
 use std::env;
 use std::fs;
@@ -6,16 +6,16 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
+use egregore_domain::aeon::{DAEMON_TERMINAL_NAME, ShownPane, is_aeon_terminal, is_daemon_terminal};
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::roles::Role;
 use egregore_domain::daemon::world::PassOverlay;
-use egregore_domain::demiurge::{DAEMON_TERMINAL_NAME, ShownPane, is_daemon_terminal, is_demiurge_terminal};
 use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{HarnessLauncher as _, PaneManager as _, RepoId, TerminalInfo};
+use egregore_engine::aeon::{AeonSite, ensure_aeon_running};
 use egregore_engine::daemon::{DaemonDeps, ReadPolicy};
-use egregore_engine::demiurge::{DemiurgeSite, ensure_demiurge_running};
 use egregore_engine::time::regina_hour;
 use egregore_runtime::herdr::{ChildSpec, DaemonLabel, HerdrAdapter, app_home, install_mods};
 
@@ -23,19 +23,19 @@ use crate::commands::daemon::run_interface;
 use crate::projects::{ProjectScope, chosen_projects};
 use crate::wiring::{build_herdr_launcher, load_daemon_config, load_runnable_projects, now_epoch_secs};
 
-/// Runs the paused daemon behind its interface in this terminal. One of its startup steps starts the demiurge in a
+/// Runs the paused daemon behind its interface in this terminal. One of its startup steps starts the aeon in a
 /// pane beside this one, and the maintainer answers decisions, approvals, and spec reviews in the interface.
 ///
-/// Without `[demiurge]`, refuses to start and tells the maintainer how to configure it or run `egregore daemon run`.
+/// Without `[aeon]`, refuses to start and tells the maintainer how to configure it or run `egregore daemon run`.
 /// With a daemon already running, refuses too, and focuses that daemon's interface. Outside Herdr, starts itself in a
 /// Herdr terminal and attaches this terminal to it.
 pub(crate) fn handle_workspace(config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
     let daemon_cfg = load_daemon_config(config_path)?;
-    if daemon_cfg.demiurge.is_none() {
+    if daemon_cfg.aeon.is_none() {
         writeln!(
             io::stderr().lock(),
-            "Error: no [demiurge] table is configured in ~/.config/egregore/config.toml.\n\
-             Add [demiurge] (an empty table takes the defaults) to launch the Herdr workspace, or run \
+            "Error: no [aeon] table is configured in ~/.config/egregore/config.toml.\n\
+             Add [aeon] (an empty table takes the defaults) to launch the Herdr workspace, or run \
              `egregore daemon run` to run the daemon directly."
         )?;
         return Ok(ExitCode::FAILURE);
@@ -71,7 +71,7 @@ fn refuse_second(launcher: &HerdrAdapter, daemon: &str) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// Starts bare `egregore` again in a Herdr terminal, where it can place the demiurge beside itself, and attaches this
+/// Starts bare `egregore` again in a Herdr terminal, where it can place the aeon beside itself, and attaches this
 /// terminal to it.
 fn start_in_herdr(launcher: &HerdrAdapter, config_path: Option<&Path>, ledger_path: Option<&Path>) -> Result<ExitCode> {
     let mut argv = vec![env::current_exe()?.display().to_string()];
@@ -95,13 +95,13 @@ fn warn_on_failure(action: &str, outcome: Result<()>) -> Result<()> {
     Ok(())
 }
 
-/// Starts the demiurge unless one runs, which the launcher places beside the daemon's terminal, then focuses the pane
-/// `[demiurge] show` names.
+/// Starts the aeon unless one runs, which the launcher places beside the daemon's terminal, then focuses the pane
+/// `[aeon] show` names.
 ///
 /// # Errors
 ///
-/// Returns launch errors, and a configuration error when no demiurge could start.
-pub(crate) fn summon_demiurge(
+/// Returns launch errors, and a configuration error when no aeon could start.
+pub(crate) fn summon_aeon(
     daemon_cfg: &DaemonConfig,
     deps: &DaemonDeps<'_>,
     herdr: &HerdrAdapter,
@@ -109,47 +109,47 @@ pub(crate) fn summon_demiurge(
     cli_help: &str,
 ) -> Result<()> {
     let now = now_epoch_secs();
-    let environment = demiurge_environment(daemon_cfg, cwd)?;
-    ensure_demiurge_running(
+    let environment = aeon_environment(daemon_cfg, cwd)?;
+    ensure_aeon_running(
         daemon_cfg,
         deps,
         &herdr.list_terminals()?,
-        DemiurgeSite { cwd, environment: &environment, cli_help },
+        AeonSite { cwd, environment: &environment, cli_help },
         (regina_hour(now), now),
         &mut PassOverlay::default(),
         ReadPolicy::Strict,
     )?;
     let terminals = herdr.list_terminals()?;
-    if !terminals.iter().any(is_demiurge_terminal) {
-        return Err(Error::Config("no demiurge could start; see the log".to_owned()));
+    if !terminals.iter().any(is_aeon_terminal) {
+        return Err(Error::Config("no aeon could start; see the log".to_owned()));
     }
-    let shown = daemon_cfg.demiurge.as_ref().map(|demiurge| demiurge.show).unwrap_or_default();
+    let shown = daemon_cfg.aeon.as_ref().map(|aeon| aeon.show).unwrap_or_default();
     show_pane(herdr, &terminals, shown)
 }
 
-/// Focuses the daemon's interface or the demiurge, whichever `shown` names.
+/// Focuses the daemon's interface or the aeon, whichever `shown` names.
 fn show_pane(herdr: &HerdrAdapter, terminals: &[TerminalInfo], shown: ShownPane) -> Result<()> {
     let wanted = |terminal: &&TerminalInfo| match shown {
         ShownPane::Daemon => is_daemon_terminal(terminal),
-        ShownPane::Demiurge => is_demiurge_terminal(terminal),
+        ShownPane::Aeon => is_aeon_terminal(terminal),
     };
     let terminal =
         terminals.iter().find(wanted).ok_or_else(|| Error::Config("the terminal to focus is gone".to_owned()))?;
     herdr.focus_terminal(&terminal.address)
 }
 
-/// Returns what the demiurge receives: `[agents.demiurge]` of the machine config under that of the project holding
+/// Returns what the aeon receives: `[agents.aeon]` of the machine config under that of the project holding
 /// `cwd`, or the machine config's alone outside every project.
-fn demiurge_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEnvironment> {
+fn aeon_environment(daemon_cfg: &DaemonConfig, cwd: &Path) -> Result<AgentEnvironment> {
     let cwd = fs::canonicalize(cwd)?;
     let holding = chosen_projects(daemon_cfg, &ProjectScope::StartedIn(cwd.clone()))?.into_iter().find_map(|entry| {
         let root = fs::canonicalize(&entry.path).ok().filter(|root| cwd.starts_with(root))?;
         Some((entry, root))
     });
     let Some((entry, root)) = holding else {
-        return Ok(AgentEnvironment::demiurge_outside_projects(&daemon_cfg.agents));
+        return Ok(AgentEnvironment::aeon_outside_projects(&daemon_cfg.agents));
     };
     let repo = RepoId::parse(&entry.repo)?;
     let agents = ProjectConfig::load_or_default(&root)?.agents;
-    Ok(AgentEnvironment::for_project(Role::Demiurge, &repo, &root, &daemon_cfg.agents, &agents))
+    Ok(AgentEnvironment::for_project(Role::Aeon, &repo, &root, &daemon_cfg.agents, &agents))
 }

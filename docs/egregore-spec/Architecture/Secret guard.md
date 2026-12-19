@@ -4,11 +4,11 @@ tags: [egregore/architecture]
 ---
 # Secret guard
 
-Every agent Egregore launches, the demiurge included, runs `egregore hook <harness> secrets` before each tool call. The hook reads the call, applies the rules below, and refuses the call when one of them matches. A refused call never runs.
+Every agent Egregore launches, the aeon included, runs `egregore hook <harness> secrets` before each tool call. The hook reads the call, applies the rules below, and refuses the call when one of them matches. A refused call never runs.
 
 ## Why it exists
 
-On 2026-12-09 the demiurge ran `gh issue comment` with the words `egregore token` in Markdown backticks inside a double-quoted body. The shell ran the backticks as a command, and the comment went up holding a live GitHub App installation token. The token was never in the command text: the shell produced it while the command ran. A scan of the command text alone would not have caught it, so the guard also refuses command substitution in text bound for a forge, and refuses running credential commands where their output can be seen or sent.
+On 2026-12-09 the aeon ran `gh issue comment` with the words `egregore token` in Markdown backticks inside a double-quoted body. The shell ran the backticks as a command, and the comment went up holding a live GitHub App installation token. The token was never in the command text: the shell produced it while the command ran. A scan of the command text alone would not have caught it, so the guard also refuses command substitution in text bound for a forge, and refuses running credential commands where their output can be seen or sent.
 
 ## Rules
 
@@ -75,7 +75,7 @@ Each harness gets the guard inside the agent environment Egregore builds for its
 - **pi**: the environment holds the extension `egregore-hooks.ts`, loaded with `-e`, and the launch passes `--egregore-bin <path>`. The extension sends each `tool_call` to `egregore hook pi secrets` on stdin, so a secret in the call never shows in `ps`. It blocks the call when the hook refuses, fails, or cannot start, and when the flag is missing.
 - **antigravity**: the environment's `config/hooks.json`, which agy reads through `ANTIGRAVITY_CONFIG_REL_DIR`, gains the named hook `egregore` beside the user's own hooks, replacing any copy of its own. The named hook also holds egregore's other hooks. The machine's `~/.gemini/config/hooks.json` is never written.
 
-A running agent keeps the wiring it launched with. An agent or demiurge launched before the guard existed is guarded only after `egregore update` and a relaunch.
+A running agent keeps the wiring it launched with. An agent or aeon launched before the guard existed is guarded only after `egregore update` and a relaunch.
 
 ## What it does not stop
 

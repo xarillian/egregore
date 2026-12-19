@@ -160,7 +160,7 @@ struct RawReviewConfig {
     /// How the daemon merges passing pull requests.
     #[schemars(extend("default" = "off"))]
     auto_merge: Option<AutoMergeMode>,
-    /// Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs a demiurge.
+    /// Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon.
     #[schemars(extend("default" = super::review_passes::default_passes()))]
     passes: Option<Vec<String>>,
     /// Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.
@@ -243,7 +243,7 @@ struct RawSpecConfig {
     /// Relative directory in the issue's worktree that holds the spec file. Git ignores it.
     #[schemars(extend("default" = DEFAULT_SPEC_DIR))]
     dir: Option<String>,
-    /// Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
+    /// Minutes the spec hand-over waits for the aeon's review before it proceeds without one.
     #[schemars(extend("default" = DEFAULT_SPEC_REVIEW_MINUTES))]
     review_minutes: Option<u64>,
 }

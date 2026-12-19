@@ -67,12 +67,12 @@ A client sends one line and reads one line back. The request is `github`, `linea
 
 ## Startup
 
-`egregore` starts the daemon terminal and waits until the socket answers `ready` before it shows the demiurge.
+`egregore` starts the daemon terminal and waits until the socket answers `ready` before it shows the aeon.
 - After 3 seconds, `egregore` says to answer any password manager prompt in the daemon's tab.
-- If the daemon terminal exits first, `egregore` fails with the last line the daemon printed, and it stops the demiurge it started.
+- If the daemon terminal exits first, `egregore` fails with the last line the daemon printed, and it stops the aeon it started.
 - After 300 seconds, `egregore` fails and names the daemon's tab.
 
-An optional secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the demiurge, in these cases:
+An optional secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the aeon, in these cases:
 - A password manager fails. The warning names the secrets it left unset, and the other secrets still load.
 - `[notify.discord]` is set, and `DISCORD_BOT_TOKEN` is not.
 - `[digest]` is enabled and names a recipient, and `RESEND_API_KEY` is not set.

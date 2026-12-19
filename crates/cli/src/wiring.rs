@@ -192,7 +192,7 @@ fn require_linear_maintainers(loaded: &[LoadedProject]) -> Result<()> {
     Ok(())
 }
 
-/// Returns the Herdr launcher, whose agent and demiurge terminals act as this machine's identity.
+/// Returns the Herdr launcher, whose agent and aeon terminals act as this machine's identity.
 pub(crate) fn build_herdr_launcher(daemon_cfg: &DaemonConfig, config_path: Option<&Path>) -> Result<HerdrAdapter> {
     let identity = match daemon_cfg.identity() {
         Identity::Operator => AgentIdentityConfig::Operator,

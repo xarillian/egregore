@@ -2,6 +2,7 @@
 
 //! Pure domain types, validation rules, classifier scoring, and port traits for Egregore.
 
+pub mod aeon;
 pub mod attribution;
 pub mod compose;
 pub mod config;
@@ -9,7 +10,6 @@ pub mod daemon;
 pub mod daemon_log;
 pub mod decision;
 pub mod decision_scheme;
-pub mod demiurge;
 pub mod dependency_graph;
 pub mod diff;
 pub mod environment;

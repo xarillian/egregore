@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::aeon::AeonConfig;
 use crate::daemon::keyed::{Keyed, keyed};
 use crate::daemon::roles::{PoolEntry, Role, RoleSlotEntry, validate_role_slots};
 use crate::daemon::slots::{HoldReason, SkippedEntry, Slots};
 use crate::decision::DecisionConfig;
-use crate::demiurge::DemiurgeConfig;
 use crate::environment::{AgentsConfig, require_machine_paths};
 use crate::error::{Error, Result};
 use crate::fingerprint::Fingerprint;
@@ -269,8 +269,8 @@ pub struct DaemonConfig {
     pub digest: DigestConfig,
     /// Local decision models for triage.
     pub decision: Option<DecisionConfig>,
-    /// Turns the demiurge on and sets its effort and watch interval.
-    pub demiurge: Option<DemiurgeConfig>,
+    /// Turns the aeon on and sets its effort and watch interval.
+    pub aeon: Option<AeonConfig>,
     /// Where the maintainer hears about pending decisions.
     pub notify: Option<NotifyConfig>,
     /// The GitHub App that agents act as when the machine runs as the servitor.
@@ -344,8 +344,8 @@ impl DaemonConfig {
         if let Some(decision) = &config.decision {
             decision.validate()?;
         }
-        if let Some(demiurge) = &config.demiurge {
-            demiurge.validate_bounds()?;
+        if let Some(aeon) = &config.aeon {
+            aeon.validate_bounds()?;
         }
         if let Some(notify) = &config.notify {
             notify.validate()?;
@@ -783,10 +783,10 @@ mod tests {
     #[test]
     fn an_unknown_identity_is_refused() {
         // Execute
-        let err = DaemonConfig::parse("identity = \"demiurge\"").expect_err("unknown identity").to_string();
+        let err = DaemonConfig::parse("identity = \"aeon\"").expect_err("unknown identity").to_string();
 
         // Assert
-        assert!(err.contains("unknown variant `demiurge`"), "{err}");
+        assert!(err.contains("unknown variant `aeon`"), "{err}");
     }
 
     #[test]

@@ -4,7 +4,7 @@ tags: [egregore/daemon]
 ---
 # Daemon interface
 
-Bare `egregore` runs the paused daemon in the terminal it starts in, and labels that terminal `egregore.role=daemon` until it stops. The daemon draws its startup, its log, and what waits on the maintainer there, and the maintainer answers there. The `demiurge` startup step starts the demiurge with no Herdr tab of its own and shows it in a new pane beside the interface's, in the same tab. The new pane goes right of a pane at least twice as many columns wide as it is rows tall, and below any other. It appears as soon as the demiurge's terminal starts, so a prompt it opens with can be answered there. A demiurge the daemon restarts later takes the same place. The `egregore-interface` crate draws it with ratatui.
+Bare `egregore` runs the paused daemon in the terminal it starts in, and labels that terminal `egregore.role=daemon` until it stops. The daemon draws its startup, its log, and what waits on the maintainer there, and the maintainer answers there. The `aeon` startup step starts the aeon with no Herdr tab of its own and shows it in a new pane beside the interface's, in the same tab. The new pane goes right of a pane at least twice as many columns wide as it is rows tall, and below any other. It appears as soon as the aeon's terminal starts, so a prompt it opens with can be answered there. An aeon the daemon restarts later takes the same place. The `egregore-interface` crate draws it with ratatui.
 
 ## Startup
 
@@ -15,10 +15,10 @@ From its first frame, the interface shows the composition and `[egregore: initia
 4. `socket` opens the credential socket.
 5. `ledger` opens the ledger.
 6. `strata` looks for Strata servers that egregore started and no agent has used for their `idle_stop_minutes`, and stops them. Each server it stops gets its own log line.
-7. `demiurge` reads `summoning demiurge` while it starts the demiurge beside the interface, and `demiurge summoned` with the demiurge's terminal when it finishes. It comes after `strata`, since a demiurge on a local model needs its Strata server.
+7. `aeon` reads `summoning aeon` while it starts the aeon beside the interface, and `aeon summoned` with the aeon's terminal when it finishes. It comes after `strata`, since an aeon on a local model needs its Strata server.
 8. `daemon` starts the loop, paused.
 
-Each startup warning prints as its own line. Once startup is over, the steps become the first lines of the log, and the status line reads `the demiurge is watching` with the demiurge's terminal.
+Each startup warning prints as its own line. Once startup is over, the steps become the first lines of the log, and the status line reads `the aeon is watching` with the aeon's terminal.
 
 ## Layout
 
@@ -54,7 +54,7 @@ The interface records answers through the same commands a maintainer runs: `egre
 
 ## Image and modes
 
-In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition is an image drawn over the cell backgrounds and under the text. Herdr names itself Ghostty but does not answer the query. Every cell carries the ground colour, and the image leaves bare ground transparent, so chips keep their colour and Herdr extends the ground into the pane's padding. Elsewhere, the interface paints the bands in cell backgrounds. Day mode has a Studio White ground with Bauhaus Black ink, and night mode has a Bauhaus Black ground with Studio White ink. `[demiurge] interface_mode` picks `day`, `night`, or `auto`, where `auto` takes night on a dark terminal background and day otherwise. `[demiurge] show = "demiurge"` makes bare `egregore` focus the demiurge's pane in place of the interface's.
+In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition is an image drawn over the cell backgrounds and under the text. Herdr names itself Ghostty but does not answer the query. Every cell carries the ground colour, and the image leaves bare ground transparent, so chips keep their colour and Herdr extends the ground into the pane's padding. Elsewhere, the interface paints the bands in cell backgrounds. Day mode has a Studio White ground with Bauhaus Black ink, and night mode has a Bauhaus Black ground with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`, where `auto` takes night on a dark terminal background and day otherwise. `[aeon] show = "aeon"` makes bare `egregore` focus the aeon's pane in place of the interface's.
 
 ## Log
 
@@ -64,6 +64,6 @@ The log follows its newest entry. A blank row comes before each `pass` line, whi
 
 ## See also
 
-- [[Demiurge]]
+- [[Aeon]]
 - [[Daemon log and console]]
 - [[Herdr]]

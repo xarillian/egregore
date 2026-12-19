@@ -126,13 +126,13 @@ What the daemon does for each stage of an agent's work.
 - [[Stall watch]]: How the daemon spots an agent that stopped doing what its stage expects, nudges it, then stops it.
 - [[Already-solved issues]]: The check an implementing agent makes before changing anything, and what follows when every criterion already holds.
 
-### Demiurge
+### Aeon
 
 The orchestrator agent.
 
-- [[Demiurge]]: The long-lived orchestrator agent between the maintainer and the servitors, and its duties.
-- [[Demiurge configuration]]: The [demiurge] table and the model fallback chain.
-- [[Spec review gate]]: How the demiurge reviews a spec before hand-over, and the review passes implementing prompts carry.
+- [[Aeon]]: The long-lived orchestrator agent between the maintainer and the servitors, and its duties.
+- [[Aeon configuration]]: The [aeon] table and the model fallback chain.
+- [[Spec review gate]]: How the aeon reviews a spec before hand-over, and the review passes implementing prompts carry.
 - [[Notifications and decisions]]: The `[notify]` adapters triggered by `egregore decision ask` and how conversational decisions are recorded.
 - [[Daemon interface]]: The full-screen interface the daemon draws in the terminal bare `egregore` runs in, where the maintainer answers decisions, approvals, and spec reviews.
 

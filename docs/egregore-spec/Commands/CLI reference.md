@@ -6,7 +6,7 @@ tags: [egregore/commands]
 
 | Command | Note |
 |---|---|
-| `egregore` | [[Demiurge]], [[Daemon interface]] |
+| `egregore` | [[Aeon]], [[Daemon interface]] |
 | `egregore daemon run`, `egregore daemon pause` | [[run]] |
 | `egregore status` | [[status]] |
 | `egregore graph` | [[graph]] |

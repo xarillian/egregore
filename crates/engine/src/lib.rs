@@ -2,12 +2,12 @@
 
 //! Application orchestration workflows for triage, lints, repository sync, and diagnostics.
 
+pub mod aeon;
 pub mod authoring;
 mod change;
 mod claim;
 pub mod daemon;
 pub mod decisions;
-pub mod demiurge;
 pub mod dependency_graph;
 pub mod diagnose;
 pub mod digest;

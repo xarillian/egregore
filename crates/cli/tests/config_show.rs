@@ -35,28 +35,28 @@ impl Drop for ScratchHome {
 }
 
 const MACHINE: &str = "[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"opus\"\n\n\
-                       [demiurge]\neffort = \"low\"\n\n\
-                       [[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"sonnet\"\n\
+                       [aeon]\neffort = \"low\"\n\n\
+                       [[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"sonnet\"\n\
                        daytime_slots = 1\nnighttime_slots = 1\n";
 
 #[test]
-fn show_names_the_demiurge_chain_and_where_each_value_comes_from() {
+fn show_names_the_aeon_chain_and_where_each_value_comes_from() {
     // Setup
     let home = ScratchHome::new("config-show").expect("scratch home");
     fs::write(home.0.join(".config/egregore/config.toml"), MACHINE).expect("machine config");
     fs::write(home.0.join("egregore.toml"), "[review]\nmax_diff_lines = 900\n").expect("manifest");
 
     // Execute
-    let demiurge = home.show(&["demiurge"]).expect("show demiurge");
+    let aeon = home.show(&["aeon"]).expect("show aeon");
     let review = home.show(&["manifest.review"]).expect("show review");
 
     // Assert
-    let demiurge_out = String::from_utf8_lossy(&demiurge.stdout);
-    assert!(demiurge.status.success(), "{demiurge_out}");
-    assert!(demiurge_out.contains("machine.demiurge.effort = \"low\""), "{demiurge_out}");
-    assert!(demiurge_out.contains("~/.config/egregore/config.toml:7"), "{demiurge_out}");
-    assert!(demiurge_out.contains("machine.demiurge.watch_minutes = 15"), "{demiurge_out}");
-    assert!(demiurge_out.contains("resolved.roles.demiurge[0] = claude/sonnet, effort low"), "{demiurge_out}");
+    let aeon_out = String::from_utf8_lossy(&aeon.stdout);
+    assert!(aeon.status.success(), "{aeon_out}");
+    assert!(aeon_out.contains("machine.aeon.effort = \"low\""), "{aeon_out}");
+    assert!(aeon_out.contains("~/.config/egregore/config.toml:7"), "{aeon_out}");
+    assert!(aeon_out.contains("machine.aeon.watch_minutes = 15"), "{aeon_out}");
+    assert!(aeon_out.contains("resolved.roles.aeon[0] = claude/sonnet, effort low"), "{aeon_out}");
     let review_out = String::from_utf8_lossy(&review.stdout);
     assert!(review_out.contains("manifest.review.max_diff_lines = 900"), "{review_out}");
     assert!(review_out.contains("manifest.review.thorough_priorities = [\"p0\"]"), "{review_out}");
@@ -71,12 +71,12 @@ fn show_fails_on_a_prefix_no_key_starts_with() {
     fs::write(home.0.join("egregore.toml"), "").expect("manifest");
 
     // Execute
-    let unknown = home.show(&["demiurge_x"]).expect("show");
+    let unknown = home.show(&["aeon_x"]).expect("show");
 
     // Assert
     let out = String::from_utf8_lossy(&unknown.stdout);
     assert!(!unknown.status.success(), "{out}");
-    assert!(out.contains("No key starts with demiurge_x."), "{out}");
+    assert!(out.contains("No key starts with aeon_x."), "{out}");
 }
 
 #[test]

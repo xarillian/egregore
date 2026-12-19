@@ -1,9 +1,9 @@
 //! Agent-to-maintainer decision queue: asking, listing, and answering decisions.
 
+use egregore_domain::aeon::is_aeon_terminal;
 use egregore_domain::daemon::stall::format_duration;
 use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::decision_scheme::DecisionScheme;
-use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
     DaemonLog, DecisionLinks, DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus,
@@ -59,11 +59,11 @@ pub fn channel_reply<'a>(decision: &DecisionRecord, text: &'a str) -> Reply<'a> 
 /// Options every approval request offers.
 const APPROVAL_OPTIONS: [&str; 2] = ["Approve", "Refuse"];
 
-/// Outcome of recording a decision and sending optional demiurge and maintainer notifications.
+/// Outcome of recording a decision and sending optional aeon and maintainer notifications.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskOutcome {
     pub id: u64,
-    pub notified_demiurge: bool,
+    pub notified_aeon: bool,
     pub notification_errors: Vec<(String, String)>,
 }
 
@@ -176,7 +176,7 @@ fn base_decision(req: &AskRequest<'_>, terminal: &str) -> NewDecision {
     }
 }
 
-/// Records a decision via [`ask_decision`], notifies a live demiurge if one exists, and sends notifications through
+/// Records a decision via [`ask_decision`], notifies a live aeon if one exists, and sends notifications through
 /// each configured [`Notifier`]. Notification failures are logged and returned in `notification_errors` without
 /// failing `ask`.
 ///
@@ -193,7 +193,7 @@ pub fn ask_decision_and_notify(
     let id = ask_decision(ledger, req)?;
     let recorded =
         ledger.get_decision(id)?.ok_or_else(|| Error::Database(format!("decision #{id} disappeared after insert")))?;
-    let notified_demiurge = notify_live_demiurge(launcher, log, &recorded);
+    let notified_aeon = notify_live_aeon(launcher, log, &recorded);
     let mut notification_errors = Vec::new();
     let payload = DecisionNotification {
         decision_id: id,
@@ -234,10 +234,10 @@ pub fn ask_decision_and_notify(
             }
         }
     }
-    Ok(AskOutcome { id, notified_demiurge, notification_errors })
+    Ok(AskOutcome { id, notified_aeon, notification_errors })
 }
 
-fn notify_live_demiurge(
+fn notify_live_aeon(
     launcher: Option<&dyn HarnessLauncher>,
     log: Option<&dyn DaemonLog>,
     decision: &DecisionRecord,
@@ -258,7 +258,7 @@ fn notify_live_demiurge(
             return false;
         }
     };
-    let Some(demiurge) = terminals.iter().find(|t| is_demiurge_terminal(t)) else {
+    let Some(aeon) = terminals.iter().find(|t| is_aeon_terminal(t)) else {
         return false;
     };
     let question = collapse_whitespace(&decision.question);
@@ -267,13 +267,13 @@ fn notify_live_demiurge(
         .replace("{{repo}}", &decision.repo.to_string())
         .replace("{{issue}}", &decision.issue.to_string())
         .replace("{{question}}", &question);
-    match launcher.send(&demiurge.address, &note) {
+    match launcher.send(&aeon.address, &note) {
         Ok(()) => true,
         Err(err) => {
             if let Some(log) = log {
                 drop(log.record(&DaemonEvent::CallFailed {
                     repo: Some(&decision.repo),
-                    call: "notify demiurge of decision",
+                    call: "notify aeon of decision",
                     error: &err,
                 }));
             }
@@ -300,7 +300,7 @@ pub fn record_answered_decision(ledger: &dyn LedgerStore, req: &RecordDecisionRe
     let id = ledger.record_decision(&NewDecision {
         repo: req.repo.clone(),
         issue: req.issue.clone(),
-        terminal: "demiurge".to_owned(),
+        terminal: "aeon".to_owned(),
         question: question.to_owned(),
         why: String::new(),
         options: Vec::new(),
@@ -511,18 +511,18 @@ fn collapse_whitespace(text: &str) -> String {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use egregore_domain::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
     use egregore_domain::config::TrackerKind;
     use egregore_domain::daemon::effect::{AppliedEffect, EffectKey, RecordedEffect};
-    use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
     use egregore_domain::error::{Error, Result};
     use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{
-        ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DecisionAnswer, DecisionFilter,
-        DecisionLinks, DecisionNotification, DecisionNotificationRecord, DecisionRecord, DeliveryStatus,
-        DemiurgeLaunchSpec, DigestSnapshot, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore,
-        NamedTab, NewDecision, NotificationReceipt, Notifier, OverrideRecord, ProjectMirrorState, RepoId,
-        RequestedFile, Resolution, RunRecord, SnagInput, SnagRecord, SpecReviewOutcome, SpecSubmission, StackedBase,
-        StatusVerdict, TerminalActivity, TerminalInfo, TriageVerdictRecord,
+        ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DecisionAnswer,
+        DecisionFilter, DecisionLinks, DecisionNotification, DecisionNotificationRecord, DecisionRecord,
+        DeliveryStatus, DigestSnapshot, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab,
+        NewDecision, NotificationReceipt, Notifier, OverrideRecord, ProjectMirrorState, RepoId, RequestedFile,
+        Resolution, RunRecord, SnagInput, SnagRecord, SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict,
+        TerminalActivity, TerminalInfo, TriageVerdictRecord,
     };
 
     use super::{
@@ -776,7 +776,7 @@ mod tests {
         fn launch(&self, _spec: &AgentLaunchSpec) -> Result<LaunchOutcome> {
             Err(Error::Config("unused".to_owned()))
         }
-        fn launch_demiurge(&self, _spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+        fn launch_aeon(&self, _spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
             Err(Error::Config("unused".to_owned()))
         }
         fn send(&self, address: &str, text: &str) -> Result<()> {
@@ -1138,18 +1138,15 @@ mod tests {
     }
 
     #[test]
-    fn ask_notifies_demiurge_and_notifiers_and_survives_notifier_failure() {
+    fn ask_notifies_aeon_and_notifiers_and_survives_notifier_failure() {
         let ledger = FakeLedger::open_in_memory().expect("ledger");
         let launcher = FakeLauncher {
             terminals: vec![TerminalInfo {
-                address: "t-demiurge".to_owned(),
-                name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+                address: "t-aeon".to_owned(),
+                name: Some(AEON_TERMINAL_NAME.to_owned()),
                 cwd: std::path::PathBuf::from("/repo"),
                 status_state: "working".to_owned(),
-                labels: std::collections::BTreeMap::from([(
-                    DEMIURGE_ROLE_LABEL.to_owned(),
-                    DEMIURGE_ROLE_VALUE.to_owned(),
-                )]),
+                labels: std::collections::BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
                 activity: TerminalActivity::default(),
             }],
             ..FakeLauncher::default()
@@ -1181,13 +1178,13 @@ mod tests {
         )
         .expect("ask succeeds even when one notifier fails");
 
-        assert!(outcome.notified_demiurge);
+        assert!(outcome.notified_aeon);
         assert_eq!(outcome.notification_errors.len(), 1);
         assert_eq!(outcome.notification_errors[0].0, "herdr");
         assert_eq!(*sent_ok.lock().expect("lock"), [outcome.id]);
         assert_eq!(ledger.notification_cursor("discord", "dm-1").expect("cursor").as_deref(), Some("msg-1"));
         let sent = launcher.sent.lock().expect("lock");
-        assert_eq!(sent[0].0, "t-demiurge");
+        assert_eq!(sent[0].0, "t-aeon");
         assert!(sent[0].1.contains("Decision #1 raised for acme/app #12"));
     }
 
@@ -1208,7 +1205,7 @@ mod tests {
         )
         .expect("record");
 
-        assert_eq!(rec.terminal, "demiurge");
+        assert_eq!(rec.terminal, "aeon");
         let ans = rec.answer.expect("answered");
         assert_eq!(ans.text, "DM maintainer");
         assert_eq!(ans.delivery, DeliveryStatus::Delivered);

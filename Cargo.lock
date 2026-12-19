@@ -587,8 +587,8 @@ dependencies = [
 name = "egregore-interface"
 version = "0.1.0"
 dependencies = [
- "base64",
  "egregore-domain",
+ "egregore-style",
  "ratatui",
  "serde",
  "serde_json",
@@ -630,6 +630,14 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "ureq",
+]
+
+[[package]]
+name = "egregore-style"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "ratatui",
 ]
 
 [[package]]

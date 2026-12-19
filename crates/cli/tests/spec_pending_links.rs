@@ -39,10 +39,7 @@ impl Project {
         for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/acme/app.git"]] {
             assert!(Command::new("git").args(args).current_dir(&checkout).status()?.success(), "git {args:?}");
         }
-        fs::write(
-            project.0.join("config.toml"),
-            format!("[demiurge]\n\n[projects.\"acme/app\"]\npath = {checkout:?}\n"),
-        )?;
+        fs::write(project.0.join("config.toml"), format!("[aeon]\n\n[projects.\"acme/app\"]\npath = {checkout:?}\n"))?;
         let key =
             EffectKey { kind: SPEC_REVIEW_REQUEST, subject: "acme/app 7".to_owned(), event: "episode 0".to_owned() };
         SqliteLedger::open(&project.0.join("egregore.db"))?.record_effect(&key, now()?)?;

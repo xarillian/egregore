@@ -1,8 +1,8 @@
 //! Keys removed from or reshaped in the machine config and the project manifest. Each one has the error that loading
 //! reports and the rewrite that `egregore config migrate` applies, so no removal ships without its upgrade.
 
+mod aeon;
 mod agents;
-mod demiurge;
 mod machine;
 mod manifest;
 mod mcp;
@@ -55,20 +55,26 @@ struct Carried {
     settings: Vec<settings::MovedSetting>,
 }
 
-/// Every removal, in the order `migrate` applies them. The keyed tables come first, because the demiurge rewrite reads
-/// `[harnesses.<name>]`.
-const REMOVALS: [Removal; 14] = [
+/// Every removal, in the order `migrate` applies them. The keyed tables come first, because the aeon rewrite reads
+/// `[harnesses.<name>]`. Legacy `[demiurge]` sub-migrations run before renaming `[demiurge]` to `[aeon]`, and
+/// `[agents.demiurge]` renames before machine-path extraction so moved paths carry role `aeon`.
+const REMOVALS: [Removal; 19] = [
     machine::PROJECTS,
     machine::HARNESSES,
     machine::STRATA,
     machine::ROUTING,
     machine::DIGEST_HOUR,
     machine::WORKTREE_BASE_DIR,
-    demiurge::HARNESS_AND_MODELS,
+    aeon::HARNESS_AND_MODELS,
     settings::PROJECT_SETTINGS,
+    aeon::TABLE,
+    aeon::SHOW,
+    aeon::ROLE_SLOTS,
+    aeon::AGENTS_MACHINE,
     manifest::TRACKER_PROJECT,
     manifest::TRACKER_ASSIGNEE,
     manifest::SPEC_DESTINATION,
+    aeon::AGENTS_MANIFEST,
     agents::MACHINE_PATHS,
     mcp::EXCLUDE_MCP_SERVERS_MACHINE,
     mcp::EXCLUDE_MCP_SERVERS_MANIFEST,

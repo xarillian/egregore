@@ -1,6 +1,6 @@
 //! Gives every agent environment egregore's hooks in the form each harness takes them: `start` when a session starts,
 //! `guard` before each file edit, `secrets` before each tool call, `filter` after each shell command, and `stop` when
-//! the agent finishes. The demiurge gets `secrets` and `filter` alone.
+//! the agent finishes. The aeon gets `secrets` and `filter` alone.
 
 use std::env;
 use std::path::PathBuf;
@@ -61,11 +61,11 @@ impl Event {
         }
     }
 
-    /// Returns whether agents in `role` run this event. The demiurge runs in the maintainer's own checkout, where
+    /// Returns whether agents in `role` run this event. The aeon runs in the maintainer's own checkout, where
     /// `start` would set `core.hooksPath`, and `guard` and `stop` are for agents working on a task branch, so it
     /// runs the secret guard and the output filter alone.
     fn runs_for(self, role: Role) -> bool {
-        matches!(self, Self::Secrets | Self::Filter) || role != Role::Demiurge
+        matches!(self, Self::Secrets | Self::Filter) || role != Role::Aeon
     }
 }
 
@@ -278,9 +278,9 @@ mod tests {
     }
 
     #[test]
-    fn the_demiurge_runs_only_the_secret_guard_and_the_output_filter_on_claude_and_agy() {
+    fn the_aeon_runs_only_the_secret_guard_and_the_output_filter_on_claude_and_agy() {
         // Setup
-        let hooks = EgregoreHooks::at("/bin/egregore", Role::Demiurge);
+        let hooks = EgregoreHooks::at("/bin/egregore", Role::Aeon);
         let mut claude = Map::new();
         let mut agy = Map::new();
 
@@ -302,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn pi_is_told_to_run_every_hook_for_a_task_agent_and_only_the_secret_guard_and_filter_for_the_demiurge() {
+    fn pi_is_told_to_run_every_hook_for_a_task_agent_and_only_the_secret_guard_and_filter_for_the_aeon() {
         // Setup
         let hooks_flag = |role| {
             let flags = EgregoreHooks::at("/bin/egregore", role).pi_flags();
@@ -314,7 +314,7 @@ mod tests {
         };
 
         // Execute
-        let flags = [Role::Spec, Role::Implementation, Role::Demiurge].map(hooks_flag);
+        let flags = [Role::Spec, Role::Implementation, Role::Aeon].map(hooks_flag);
 
         // Assert
         let every = Some("start,guard,secrets,filter,stop".to_owned());

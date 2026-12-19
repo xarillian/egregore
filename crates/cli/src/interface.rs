@@ -12,9 +12,9 @@ use std::process::{Command as Process, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+use egregore_domain::aeon::InterfaceMode;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon_log::DaemonEvent;
-use egregore_domain::demiurge::InterfaceMode;
 use egregore_domain::error::Result;
 use egregore_domain::ports::{DaemonLog, HarnessLauncher as _, LedgerStore as _};
 use egregore_interface::{
@@ -36,7 +36,7 @@ const FEED_EVERY: Duration = Duration::from_secs(2);
 pub(crate) enum Face {
     /// Plain lines in the terminal, as `egregore daemon run` prints them.
     Console,
-    /// The full-screen interface, with the demiurge beside it.
+    /// The full-screen interface, with the aeon beside it.
     Interface,
 }
 
@@ -57,7 +57,7 @@ impl<'a> Steps<'a> {
         let FaceLog::Interface(log) = log else {
             return Ok(Self::Console);
         };
-        let mode = match daemon_cfg.demiurge.as_ref().map(|demiurge| demiurge.interface_mode).unwrap_or_default() {
+        let mode = match daemon_cfg.aeon.as_ref().map(|aeon| aeon.interface_mode).unwrap_or_default() {
             InterfaceMode::Auto => ModeChoice::Auto,
             InterfaceMode::Day => ModeChoice::Day,
             InterfaceMode::Night => ModeChoice::Night,
@@ -94,9 +94,9 @@ impl<'a> Steps<'a> {
         }
     }
 
-    pub(crate) fn name_demiurge(&mut self, terminal: &str) {
+    pub(crate) fn name_aeon(&mut self, terminal: &str) {
         if let Self::Interface(ui, _) = self {
-            ui.name_demiurge(terminal);
+            ui.name_aeon(terminal);
         }
     }
 

@@ -420,7 +420,7 @@ pub struct ReviewConfig {
     pub size_exclude: Vec<String>,
     pub min_probability: ProbabilityFloor,
     pub auto_merge: AutoMergeMode,
-    /// Slash commands an implementing agent runs before it opens a pull request, when the machine runs a demiurge.
+    /// Slash commands an implementing agent runs before it opens a pull request, when the machine runs an aeon.
     pub passes: Vec<String>,
     /// Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names.
     pub thorough_priorities: Vec<String>,
@@ -565,7 +565,7 @@ pub struct SpecConfig {
     pub enabled: bool,
     /// Directory inside the issue's worktree that holds the spec file.
     pub dir: PathBuf,
-    /// Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
+    /// Minutes the spec hand-over waits for the aeon's review before it proceeds without one.
     pub review_minutes: u64,
 }
 

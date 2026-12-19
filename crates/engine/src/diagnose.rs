@@ -723,9 +723,9 @@ fn check_linear_identity(mode: LinearIdentityMode) -> (CheckStatus, String) {
     }
 }
 
-/// Checks `[demiurge]` model resolution and `[notify]` credentials in the machine configuration.
+/// Checks `[aeon]` model resolution and `[notify]` credentials in the machine configuration.
 #[must_use]
-pub fn check_demiurge_config(
+pub fn check_aeon_config(
     machine: std::result::Result<Option<&DaemonConfig>, &str>,
     discord_token: CredentialStatus,
 ) -> Vec<DoctorFinding> {
@@ -733,9 +733,9 @@ pub fn check_demiurge_config(
         return Vec::new();
     };
     let mut findings = Vec::new();
-    if cfg.demiurge.is_some() {
-        let names: Vec<String> = cfg.demiurge_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
-        findings.push(DoctorFinding::pass("demiurge", format!("models: {}", names.join(", "))));
+    if cfg.aeon.is_some() {
+        let names: Vec<String> = cfg.aeon_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
+        findings.push(DoctorFinding::pass("aeon", format!("models: {}", names.join(", "))));
     }
     if let Some(notify) = &cfg.notify {
         if let Some(discord) = &notify.discord {
@@ -802,7 +802,7 @@ mod tests {
     use egregore_domain::secret_guard::BETTERLEAKS_MISSING;
 
     use super::{
-        CheckStatus, CredentialStatus, check_compose_networks, check_demiurge_config, check_issue_statuses,
+        CheckStatus, CredentialStatus, check_aeon_config, check_compose_networks, check_issue_statuses,
         check_secret_scanner, check_strata, check_worktree_stacks,
     };
     use egregore_domain::compose::ComposeProject;
@@ -968,15 +968,14 @@ mod tests {
     }
 
     #[test]
-    fn check_demiurge_config_lists_the_chain_and_fails_without_the_discord_token() {
+    fn check_aeon_config_lists_the_chain_and_fails_without_the_discord_token() {
         // Setup
-        let cfg =
-            DaemonConfig::parse("[demiurge]\n[notify.discord]\nuser_id = \"149367034700890113\"\n[notify.herdr]\n")
-                .expect("cfg");
+        let cfg = DaemonConfig::parse("[aeon]\n[notify.discord]\nuser_id = \"149367034700890113\"\n[notify.herdr]\n")
+            .expect("cfg");
 
         // Execute
-        let missing_tok = check_demiurge_config(Ok(Some(&cfg)), CredentialStatus::Missing);
-        let with_tok = check_demiurge_config(Ok(Some(&cfg)), CredentialStatus::Present);
+        let missing_tok = check_aeon_config(Ok(Some(&cfg)), CredentialStatus::Missing);
+        let with_tok = check_aeon_config(Ok(Some(&cfg)), CredentialStatus::Present);
 
         // Assert
         assert_eq!(missing_tok[0].status, CheckStatus::Pass);

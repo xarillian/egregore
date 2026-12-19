@@ -90,13 +90,13 @@ impl HarnessKind {
         }
     }
 
-    /// Checks whether `records` hold the harness's own marker of a demiurge session.
+    /// Checks whether `records` hold the harness's own marker of an aeon session.
     ///
-    /// Only Claude Code writes one: an `agent-name` record naming `egregore-demiurge`.
+    /// Only Claude Code writes one: an `agent-name` record naming `egregore-aeon` or legacy `egregore-demiurge`.
     #[must_use]
-    pub fn names_demiurge(self, records: &[serde_json::Value]) -> bool {
+    pub fn names_aeon(self, records: &[serde_json::Value]) -> bool {
         match self {
-            Self::Claude => records.iter().any(claude::names_demiurge),
+            Self::Claude => records.iter().any(claude::names_aeon),
             Self::Pi | Self::Antigravity => false,
         }
     }

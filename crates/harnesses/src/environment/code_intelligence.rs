@@ -28,7 +28,7 @@ const LANGUAGES: [(&[&str], &str); 3] = [
 /// Returns [`egregore_domain::error::Error::Io`] when git cannot be run, which fails the launch: worktrees need git
 /// too.
 pub(super) fn plugins(role: Role, root: &Path) -> Result<BTreeSet<&'static str>> {
-    if role == Role::Demiurge {
+    if role == Role::Aeon {
         return Ok(BTreeSet::new());
     }
     let mut git = Command::new("git");

@@ -3,14 +3,12 @@
 use std::fmt;
 
 use egregore_domain::error::Result;
-use egregore_domain::ports::{
-    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo,
-};
+use egregore_domain::ports::{AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, TerminalInfo};
 use egregore_domain::strata::{StrataModel, strata_model_for};
 
 use super::StrataServer;
 
-/// Wraps a launcher so a pi agent or demiurge on a `[strata."<model>"]` model launches only once its server serves it.
+/// Wraps a launcher so a pi agent or aeon on a `[strata."<model>"]` model launches only once its server serves it.
 ///
 /// A refusal is an error rather than [`LaunchOutcome::RateLimited`], so the daemon logs it and starts no cooldown.
 pub struct StrataLauncher<'a> {
@@ -50,9 +48,9 @@ impl HarnessLauncher for StrataLauncher<'_> {
         self.inner.launch(spec)
     }
 
-    fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+    fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         self.ready(&spec.harness, &spec.model)?;
-        self.inner.launch_demiurge(spec)
+        self.inner.launch_aeon(spec)
     }
 
     fn send(&self, address: &str, text: &str) -> Result<()> {

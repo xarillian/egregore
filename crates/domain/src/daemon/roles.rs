@@ -7,9 +7,9 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::aeon::{AeonConfig, AeonModelCandidate, is_aeon_terminal};
 use crate::daemon::world::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
 use crate::daemon::{DaemonConfig, HarnessPoolEntry, ScheduleConfig};
-use crate::demiurge::{DemiurgeConfig, DemiurgeModelCandidate, is_demiurge_terminal};
 use crate::error::{Error, Result};
 use crate::ports::{AgentStage, TerminalInfo};
 
@@ -19,14 +19,14 @@ use crate::ports::{AgentStage, TerminalInfo};
 pub enum Role {
     Spec,
     Implementation,
-    Demiurge,
+    Aeon,
 }
 
 impl Role {
     /// Every role, in the order `egregore status` lists them.
-    pub const ALL: [Self; 3] = [Self::Spec, Self::Implementation, Self::Demiurge];
+    pub const ALL: [Self; 3] = [Self::Spec, Self::Implementation, Self::Aeon];
 
-    /// Roles whose agents hold slots. The demiurge holds none, so its pool only orders its model chain.
+    /// Roles whose agents hold slots. The aeon holds none, so its pool only orders its model chain.
     pub const SLOT_HOLDING: [Self; 2] = [Self::Spec, Self::Implementation];
 
     /// Returns the role's name as `[[role_slots]]` spells it.
@@ -35,7 +35,7 @@ impl Role {
         match self {
             Self::Spec => "spec",
             Self::Implementation => "implementation",
-            Self::Demiurge => "demiurge",
+            Self::Aeon => "aeon",
         }
     }
 
@@ -46,8 +46,8 @@ impl Role {
     /// the `implementation` pool.
     #[must_use]
     pub fn of_terminal(terminal: &TerminalInfo) -> Option<Self> {
-        if is_demiurge_terminal(terminal) {
-            return Some(Self::Demiurge);
+        if is_aeon_terminal(terminal) {
+            return Some(Self::Aeon);
         }
         AgentStage::from_label(terminal.labels.get(STAGE_LABEL)?).map(Self::of_stage)
     }
@@ -80,7 +80,7 @@ pub struct RoleSlotEntry {
     pub model: Option<String>,
     /// Reasoning effort the role runs at. Without it, the harness's `default_effort`.
     pub effort: Option<String>,
-    /// Harness-specific agent mode. Only `demiurge` entries take one.
+    /// Harness-specific agent mode. Only `aeon` entries take one.
     pub mode: Option<String>,
     /// Agents of the role this entry may run at once during the daytime window.
     pub daytime_slots: usize,
@@ -153,10 +153,10 @@ impl PoolEntry {
             && (self.implicit || label(MODEL_LABEL) == self.model)
     }
 
-    /// Returns the demiurge launch candidate this entry describes.
+    /// Returns the aeon launch candidate this entry describes.
     #[must_use]
-    pub fn demiurge_candidate(&self) -> DemiurgeModelCandidate {
-        DemiurgeModelCandidate { harness: self.harness.clone(), model: self.model.clone(), mode: self.mode.clone() }
+    pub fn aeon_candidate(&self) -> AeonModelCandidate {
+        AeonModelCandidate { harness: self.harness.clone(), model: self.model.clone(), mode: self.mode.clone() }
     }
 }
 
@@ -168,7 +168,7 @@ impl DaemonConfig {
     /// Returns `role`'s pool in config order: its `[[role_slots]]` entries, or one implicit entry per
     /// `[harnesses.<name>]` table when it has none.
     ///
-    /// The demiurge has no implicit entries. Without `demiurge` entries it runs [`DemiurgeConfig::default_chain`].
+    /// The aeon has no implicit entries. Without `aeon` entries it runs [`AeonConfig::default_chain`].
     #[must_use]
     pub fn role_pool(&self, role: Role) -> Vec<PoolEntry> {
         let configured: Vec<PoolEntry> = self
@@ -177,34 +177,34 @@ impl DaemonConfig {
             .filter(|entry| entry.role == role)
             .filter_map(|entry| Some(PoolEntry::configured(entry, self.harness(&entry.harness)?)))
             .collect();
-        if !configured.is_empty() || role == Role::Demiurge {
+        if !configured.is_empty() || role == Role::Aeon {
             return configured;
         }
         self.harnesses.iter().map(|harness| PoolEntry::implicit(role, harness)).collect()
     }
 
-    /// Returns the demiurge's launch candidates in order: its pool entries open at `hour`, or
-    /// [`DemiurgeConfig::default_chain`] when it has no `demiurge` entries. Without `[demiurge]` there are none.
+    /// Returns the aeon's launch candidates in order: its pool entries open at `hour`, or
+    /// [`AeonConfig::default_chain`] when it has no `aeon` entries. Without `[aeon]` there are none.
     #[must_use]
-    pub fn demiurge_candidates(&self, hour: u8) -> Vec<DemiurgeModelCandidate> {
-        self.demiurge_chain_where(|entry| entry.slot_limit(self.schedule, hour) > 0)
+    pub fn aeon_candidates(&self, hour: u8) -> Vec<AeonModelCandidate> {
+        self.aeon_chain_where(|entry| entry.slot_limit(self.schedule, hour) > 0)
     }
 
-    /// Returns the demiurge's whole model chain, whatever the hour: every `demiurge` entry, or the default chain.
+    /// Returns the aeon's whole model chain, whatever the hour: every `aeon` entry, or the default chain.
     #[must_use]
-    pub fn demiurge_chain(&self) -> Vec<DemiurgeModelCandidate> {
-        self.demiurge_chain_where(|_| true)
+    pub fn aeon_chain(&self) -> Vec<AeonModelCandidate> {
+        self.aeon_chain_where(|_| true)
     }
 
-    fn demiurge_chain_where(&self, open: impl Fn(&PoolEntry) -> bool) -> Vec<DemiurgeModelCandidate> {
-        if self.demiurge.is_none() {
+    fn aeon_chain_where(&self, open: impl Fn(&PoolEntry) -> bool) -> Vec<AeonModelCandidate> {
+        if self.aeon.is_none() {
             return Vec::new();
         }
-        let pool = self.role_pool(Role::Demiurge);
+        let pool = self.role_pool(Role::Aeon);
         if pool.is_empty() {
-            return DemiurgeConfig::default_chain();
+            return AeonConfig::default_chain();
         }
-        pool.iter().filter(|entry| open(entry)).map(PoolEntry::demiurge_candidate).collect()
+        pool.iter().filter(|entry| open(entry)).map(PoolEntry::aeon_candidate).collect()
     }
 
     /// Returns the `[harnesses.<name>]` table named `name`.
@@ -213,7 +213,7 @@ impl DaemonConfig {
     }
 }
 
-/// Checks every `[[role_slots]]` entry against the harnesses, the other entries, and `[demiurge]`.
+/// Checks every `[[role_slots]]` entry against the harnesses, the other entries, and `[aeon]`.
 pub(crate) fn validate_role_slots(config: &DaemonConfig) -> Result<()> {
     for entry in &config.role_slots {
         require_listed_harness(config, entry)?;
@@ -227,7 +227,7 @@ pub(crate) fn validate_role_slots(config: &DaemonConfig) -> Result<()> {
         require_some_slots(role, &pool)?;
     }
     reject_duplicate_entries(config)?;
-    require_demiurge_table(config)
+    require_aeon_table(config)
 }
 
 fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Result<()> {
@@ -241,14 +241,14 @@ fn require_listed_harness(config: &DaemonConfig, entry: &RoleSlotEntry) -> Resul
 }
 
 fn require_role_options(entry: &RoleSlotEntry) -> Result<()> {
-    if entry.role == Role::Demiurge && entry.effort.is_some() {
+    if entry.role == Role::Aeon && entry.effort.is_some() {
         return Err(Error::Config(
-            "[[role_slots]] entry for role demiurge sets effort; set it in [demiurge] instead".to_owned(),
+            "[[role_slots]] entry for role aeon sets effort; set it in [aeon] instead".to_owned(),
         ));
     }
-    if entry.role != Role::Demiurge && entry.mode.is_some() {
+    if entry.role != Role::Aeon && entry.mode.is_some() {
         return Err(Error::Config(format!(
-            "[[role_slots]] entry for role {} sets mode, which only demiurge entries take",
+            "[[role_slots]] entry for role {} sets mode, which only aeon entries take",
             entry.role
         )));
     }
@@ -276,12 +276,12 @@ fn reject_duplicate_entries(config: &DaemonConfig) -> Result<()> {
     Ok(())
 }
 
-/// Requires `[demiurge]` beside `demiurge` entries, since the table turns the demiurge on.
-fn require_demiurge_table(config: &DaemonConfig) -> Result<()> {
-    if config.demiurge.is_some() || !config.role_slots.iter().any(|entry| entry.role == Role::Demiurge) {
+/// Requires `[aeon]` beside `aeon` entries, since the table turns the aeon on.
+fn require_aeon_table(config: &DaemonConfig) -> Result<()> {
+    if config.aeon.is_some() || !config.role_slots.iter().any(|entry| entry.role == Role::Aeon) {
         return Ok(());
     }
-    Err(Error::Config("[[role_slots]] has demiurge entries but no [demiurge] table turns the demiurge on".to_owned()))
+    Err(Error::Config("[[role_slots]] has aeon entries but no [aeon] table turns the aeon on".to_owned()))
 }
 
 #[cfg(test)]
@@ -290,9 +290,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{PoolEntry, Role};
+    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AeonConfig, AeonModelCandidate};
     use crate::daemon::DaemonConfig;
     use crate::daemon::world::{HARNESS_LABEL, MODEL_LABEL, STAGE_LABEL};
-    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DemiurgeConfig, DemiurgeModelCandidate};
     use crate::ports::{TerminalActivity, TerminalInfo};
 
     const HARNESSES: &str = r#"
@@ -367,7 +367,7 @@ nighttime_slots = 2
         ];
         assert_eq!(spec, harness_pools);
         assert_eq!(implementation, harness_pools);
-        assert!(config.role_pool(Role::Demiurge).is_empty(), "the demiurge keeps its default chain");
+        assert!(config.role_pool(Role::Aeon).is_empty(), "the aeon keeps its default chain");
     }
 
     #[test]
@@ -416,68 +416,67 @@ nighttime_slots = 2
     }
 
     #[test]
-    fn mode_belongs_to_demiurge_entries_and_effort_to_every_role_but_the_demiurge() {
+    fn mode_belongs_to_aeon_entries_and_effort_to_every_role_but_the_aeon() {
         let spec_mode = rejection(
             "[[role_slots]]\nrole = \"spec\"\nharness = \"claude\"\nmode = \"plan\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
         );
-        let demiurge_effort = rejection(
-            "[demiurge]\n\n[[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\neffort = \"high\"\n\
+        let aeon_effort = rejection(
+            "[aeon]\n\n[[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\neffort = \"high\"\n\
              daytime_slots = 1\nnighttime_slots = 1\n",
         );
 
         assert!(spec_mode.contains("role spec sets mode"), "{spec_mode}");
-        assert!(demiurge_effort.contains("role demiurge sets effort"), "{demiurge_effort}");
+        assert!(aeon_effort.contains("role aeon sets effort"), "{aeon_effort}");
     }
 
     #[test]
-    fn demiurge_entries_need_a_demiurge_table() {
+    fn aeon_entries_need_a_aeon_table() {
         // Setup
-        let entry =
-            "[[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+        let entry = "[[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
         // Execute
         let without_table = rejection(entry);
 
         // Assert
-        assert!(without_table.contains("no [demiurge] table"), "{without_table}");
+        assert!(without_table.contains("no [aeon] table"), "{without_table}");
     }
 
     #[test]
-    fn demiurge_entries_open_at_the_hour_are_its_candidates_in_order() {
+    fn aeon_entries_open_at_the_hour_are_its_candidates_in_order() {
         let config = parse(
-            "[demiurge]\neffort = \"high\"\n\n\
-             [[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\nmode = \"orchestrator\"\n\
+            "[aeon]\neffort = \"high\"\n\n\
+             [[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\nmode = \"orchestrator\"\n\
              daytime_slots = 0\nnighttime_slots = 1\n\n\
-             [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+             [[role_slots]]\nrole = \"aeon\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
         )
         .expect("config");
-        let candidate = |harness: &str, model: &str, mode: Option<&str>| DemiurgeModelCandidate {
+        let candidate = |harness: &str, model: &str, mode: Option<&str>| AeonModelCandidate {
             harness: harness.to_owned(),
             model: model.to_owned(),
             mode: mode.map(str::to_owned),
         };
 
-        let night = config.demiurge_candidates(2);
-        let day = config.demiurge_candidates(14);
+        let night = config.aeon_candidates(2);
+        let day = config.aeon_candidates(14);
 
         assert_eq!(
             night,
             [candidate("claude", "fable", Some("orchestrator")), candidate("pi", "llama.cpp/qwen", None)]
         );
         assert_eq!(day, [candidate("pi", "llama.cpp/qwen", None)], "an entry with no daytime slots is skipped by day");
-        assert_eq!(config.demiurge_chain(), night, "the whole chain ignores the hour");
+        assert_eq!(config.aeon_chain(), night, "the whole chain ignores the hour");
     }
 
     #[test]
-    fn without_demiurge_entries_the_candidates_are_the_default_chain() {
+    fn without_aeon_entries_the_candidates_are_the_default_chain() {
         // Setup
-        let config = parse("[demiurge]\neffort = \"low\"\n").expect("config");
+        let config = parse("[aeon]\neffort = \"low\"\n").expect("config");
 
         // Execute
-        let candidates = config.demiurge_candidates(14);
+        let candidates = config.aeon_candidates(14);
 
         // Assert
-        assert_eq!(candidates, DemiurgeConfig::default_chain());
+        assert_eq!(candidates, AeonConfig::default_chain());
     }
 
     fn terminal(labels: &[(&str, &str)]) -> TerminalInfo {
@@ -501,7 +500,7 @@ nighttime_slots = 2
         assert_eq!(role("spec"), Some(Role::Spec));
         assert_eq!(role("implement"), Some(Role::Implementation));
         assert_eq!(role("repair"), Some(Role::Implementation));
-        assert_eq!(Role::of_terminal(&terminal(&[(DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE)])), Some(Role::Demiurge));
+        assert_eq!(Role::of_terminal(&terminal(&[(AEON_ROLE_LABEL, AEON_ROLE_VALUE)])), Some(Role::Aeon));
         assert_eq!(Role::of_terminal(&terminal(&[])), None, "a terminal outside the daemon has no role");
     }
 

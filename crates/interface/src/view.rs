@@ -10,11 +10,11 @@ use crate::geometry::{Areas, Cell, Geometry};
 use crate::keys::{HINTS_WIDTH, hints};
 use crate::log::{LogLine, Tone};
 use crate::model::{Model, Phase, Prompt, Screen, StepState};
-use crate::palette::{
+use crate::queue::{Item, Kind, waited};
+use egregore_style::palette::{
     BAUHAUS_BLACK, BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, CONCRETE, Mode, Rgb, STUDIO_WHITE, WORKSHOP_GOLD,
 };
-use crate::probe::Images;
-use crate::queue::{Item, Kind, waited};
+use egregore_style::probe::Images;
 
 /// Marks the thing in hand: the item the maintainer has open, or the startup step running now.
 const IN_HAND: &str = "▌";
@@ -440,10 +440,10 @@ impl Canvas<'_> {
         }
         let mut row = y + 1;
         if row < rect.bottom() {
-            let watching = if model.demiurge.is_empty() {
-                "no demiurge found".to_owned()
+            let watching = if model.aeon.is_empty() {
+                "no aeon found".to_owned()
             } else {
-                format!("the demiurge is watching · {}", model.demiurge)
+                format!("the aeon is watching · {}", model.aeon)
             };
             self.put(x, row, &watching, Self::quiet(), width);
             row += 1;
@@ -624,10 +624,10 @@ mod tests {
     use crate::geometry::Cell;
     use crate::log::LogLine;
     use crate::model::{Agents, Model, Phase, Snapshot, Update};
-    use crate::palette::{BAUHAUS_BLACK, BAUHAUS_YELLOW, Mode};
-    use crate::probe::Images;
     use crate::queue::{Answerable, Item, Kind, Queue};
     use egregore_domain::ports::DaemonPollingState;
+    use egregore_style::palette::{BAUHAUS_BLACK, BAUHAUS_YELLOW, Mode};
+    use egregore_style::probe::Images;
 
     fn item(kind: Kind, answer: Answerable) -> Item {
         Item {
@@ -919,7 +919,7 @@ mod tests {
         // Setup
         let mut model = running_model(0);
         model.screen = crate::model::Screen::Config;
-        model.config = ["[demiurge]", "show = \"daemon\"", "# night by default", "interface_mode = \"night\""]
+        model.config = ["[aeon]", "show = \"daemon\"", "# night by default", "interface_mode = \"night\""]
             .map(str::to_owned)
             .to_vec();
         model.config_top = 1;
@@ -928,7 +928,7 @@ mod tests {
         let shown = text(&render_night(&model, 80, 24));
 
         // Assert
-        assert!(!shown.contains("[demiurge]"), "{shown}");
+        assert!(!shown.contains("[aeon]"), "{shown}");
         assert!(shown.contains("show = \"daemon\"") && shown.contains("interface_mode = \"night\""), "{shown}");
         assert!(shown.contains("↑ ↓ k j scroll"), "{shown}");
     }
@@ -947,7 +947,7 @@ mod tests {
         let shown = text(&render_night(&model, 80, 24));
 
         // Assert
-        let watching = row_of(&shown, "no demiurge found").expect("the demiurge line");
+        let watching = row_of(&shown, "no aeon found").expect("the aeon line");
         let first_entry = shown.lines().position(|line| line.contains("entry-")).expect("a log entry");
         assert_eq!(first_entry, watching + 2, "{shown}");
     }

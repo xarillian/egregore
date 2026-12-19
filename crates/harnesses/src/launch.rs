@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use egregore_domain::error::{Error, Result};
-use egregore_domain::ports::{AgentLaunchSpec, DemiurgeLaunchSpec};
+use egregore_domain::ports::{AeonLaunchSpec, AgentLaunchSpec};
 
 use crate::environment::{self, Harness, LaunchEnvironment, Machine};
 use crate::identity::{AgentIdentityConfig, wrap_with_identity};
@@ -26,16 +26,16 @@ pub fn build_agent_command(
     wrap_with_identity(inner, identity)
 }
 
-/// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd`, wrapped with `identity` when configured.
+/// Returns the argv that starts the aeon on `spec.harness` in `spec.cwd`, wrapped with `identity` when configured.
 ///
 /// # Errors
 /// Returns an error if writing the harness environment or wrapping the identity fails.
-pub fn build_demiurge_command(
-    spec: &DemiurgeLaunchSpec,
+pub fn build_aeon_command(
+    spec: &AeonLaunchSpec,
     identity: &AgentIdentityConfig,
     machine: &Machine,
 ) -> Result<Vec<String>> {
-    let inner = demiurge_command(spec, machine)?;
+    let inner = aeon_command(spec, machine)?;
     wrap_with_identity(inner, identity)
 }
 
@@ -51,8 +51,8 @@ pub(crate) fn agent_command(spec: &AgentLaunchSpec, machine: &Machine) -> Result
     }
 }
 
-/// Returns the argv that starts the demiurge on `spec.harness` in `spec.cwd` and its role's environment.
-pub(crate) fn demiurge_command(spec: &DemiurgeLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
+/// Returns the argv that starts the aeon on `spec.harness` in `spec.cwd` and its role's environment.
+pub(crate) fn aeon_command(spec: &AeonLaunchSpec, machine: &Machine) -> Result<Vec<String>> {
     let harness = harness_named(&spec.harness)?;
     let extra_context = match harness {
         Harness::Claude => None,
@@ -60,9 +60,9 @@ pub(crate) fn demiurge_command(spec: &DemiurgeLaunchSpec, machine: &Machine) -> 
     };
     let launch = environment::prepare(&spec.environment, harness, machine, extra_context)?;
     match harness {
-        Harness::Claude => Ok(claude_demiurge_command(spec, &launch)),
-        Harness::Antigravity => Ok(antigravity_demiurge_command(spec, &launch)),
-        Harness::Pi => Ok(pi_demiurge_command(spec, install_pi_heading_extension(machine)?, &launch)),
+        Harness::Claude => Ok(claude_aeon_command(spec, &launch)),
+        Harness::Antigravity => Ok(antigravity_aeon_command(spec, &launch)),
+        Harness::Pi => Ok(pi_aeon_command(spec, install_pi_heading_extension(machine)?, &launch)),
     }
 }
 
@@ -78,7 +78,7 @@ fn start(launch: &LaunchEnvironment, program: &str) -> Vec<String> {
     cmd
 }
 
-fn claude_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
+fn claude_aeon_command(spec: &AeonLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     let mode = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("auto");
     let mut cmd = start(launch, "claude");
     cmd.extend([
@@ -97,7 +97,7 @@ fn claude_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment
     cmd
 }
 
-fn antigravity_demiurge_command(spec: &DemiurgeLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
+fn antigravity_aeon_command(spec: &AeonLaunchSpec, launch: &LaunchEnvironment) -> Vec<String> {
     let (cli_model, cli_mode) = resolve_antigravity_model_and_mode(&spec.model, spec.mode.as_deref());
     let settings = serde_json::json!({
         "trustedWorkspaces": [spec.cwd.display().to_string()],
@@ -133,7 +133,7 @@ fn resolve_antigravity_model_and_mode(model: &str, mode: Option<&str>) -> (Strin
     }
 }
 
-fn pi_demiurge_command(spec: &DemiurgeLaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
+fn pi_aeon_command(spec: &AeonLaunchSpec, heading_extension: &Path, launch: &LaunchEnvironment) -> Vec<String> {
     pi_argv(launch, heading_extension, &spec.heading, (&spec.model, &spec.effort), None)
 }
 
@@ -232,15 +232,15 @@ mod tests {
 
     use egregore_domain::environment::AgentEnvironment;
     use egregore_domain::fingerprint::Fingerprint;
-    use egregore_domain::ports::{AgentLaunchSpec, AgentWork, DemiurgeLaunchSpec, IssueId, RepoId};
+    use egregore_domain::ports::{AeonLaunchSpec, AgentLaunchSpec, AgentWork, IssueId, RepoId};
     use egregore_test_support::write_executable;
 
     use crate::environment::{LaunchEnvironment, Machine};
     use crate::flag_value;
 
     use super::{
-        agent_command, antigravity_command, antigravity_demiurge_command, build_agent_command, claude_command,
-        claude_demiurge_command, demiurge_command, pi_command, pi_demiurge_command, write_if_changed,
+        aeon_command, agent_command, antigravity_aeon_command, antigravity_command, build_agent_command,
+        claude_aeon_command, claude_command, pi_aeon_command, pi_command, write_if_changed,
     };
     use crate::identity::{AgentIdentityConfig, ServitorLaunch};
     use crate::shell_quote;
@@ -263,7 +263,7 @@ mod tests {
             branch: "egregore/issue-86".to_owned(),
             prompt: "Implement #86".to_owned(),
             cargo_target_dir: None,
-            environment: AgentEnvironment::demiurge_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
+            environment: AgentEnvironment::aeon_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
             fingerprint: Fingerprint::parse("hndvrycm-abc123").expect("fingerprint"),
         }
     }
@@ -429,7 +429,7 @@ mod tests {
 
         // Execute
         let agent = antigravity_command(&spec("antigravity", "gemini"), &launch);
-        let demiurge = antigravity_demiurge_command(&demiurge_spec("antigravity", "gemini", None, ""), &launch);
+        let aeon = antigravity_aeon_command(&aeon_spec("antigravity", "gemini", None, ""), &launch);
 
         // Assert
         assert_eq!(
@@ -437,13 +437,13 @@ mod tests {
             ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000", "agy", "--mode"]
         );
         assert_eq!(
-            demiurge[..4],
+            aeon[..4],
             ["env", "ANTIGRAVITY_CONFIG_REL_DIR=/env", "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000", "agy"]
         );
     }
 
     #[test]
-    fn antigravity_agent_and_demiurge_carry_the_compaction_override_before_agy() {
+    fn antigravity_agent_and_aeon_carry_the_compaction_override_before_agy() {
         // Setup
         let root = std::env::temp_dir().join(format!("egregore-agy-compact-{}", std::process::id()));
         drop(fs::remove_dir_all(&root));
@@ -451,18 +451,17 @@ mod tests {
 
         // Execute
         let agent = agent_command(&spec("antigravity", "gemini"), &machine).expect("agent cmd");
-        let demiurge =
-            super::demiurge_command(&demiurge_spec("antigravity", "gemini", None, ""), &machine).expect("demiurge cmd");
+        let aeon = super::aeon_command(&aeon_spec("antigravity", "gemini", None, ""), &machine).expect("aeon cmd");
 
         // Assert
         assert_eq!(agent[0], "env");
         assert!(agent[1].starts_with("ANTIGRAVITY_CONFIG_REL_DIR="), "{agent:?}");
         assert_eq!(agent[2], "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000");
         assert_eq!(agent[3], "agy");
-        assert_eq!(demiurge[0], "env");
-        assert!(demiurge[1].starts_with("ANTIGRAVITY_CONFIG_REL_DIR="), "{demiurge:?}");
-        assert_eq!(demiurge[2], "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000");
-        assert_eq!(demiurge[3], "agy");
+        assert_eq!(aeon[0], "env");
+        assert!(aeon[1].starts_with("ANTIGRAVITY_CONFIG_REL_DIR="), "{aeon:?}");
+        assert_eq!(aeon[2], "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000");
+        assert_eq!(aeon[3], "agy");
 
         drop(fs::remove_dir_all(&root));
     }
@@ -471,33 +470,33 @@ mod tests {
     fn pi_takes_its_environment_flags_before_the_heading_extension() {
         let launch = LaunchEnvironment { prefix: Vec::new(), flags: vec!["--agent-dir".to_owned(), "/env".to_owned()] };
 
-        let cmd = pi_demiurge_command(&demiurge_spec("pi", "", None, ""), Path::new("/state/heading.ts"), &launch);
+        let cmd = pi_aeon_command(&aeon_spec("pi", "", None, ""), Path::new("/state/heading.ts"), &launch);
 
         assert_eq!(cmd[..4], ["pi", "--agent-dir", "/env", "-e"]);
     }
 
-    fn demiurge_spec(harness: &str, model: &str, mode: Option<&str>, effort: &str) -> DemiurgeLaunchSpec {
-        DemiurgeLaunchSpec {
-            name: "egregore-demiurge".to_owned(),
-            heading: "egregore-demiurge".to_owned(),
+    fn aeon_spec(harness: &str, model: &str, mode: Option<&str>, effort: &str) -> AeonLaunchSpec {
+        AeonLaunchSpec {
+            name: "egregore-aeon".to_owned(),
+            heading: "egregore-aeon".to_owned(),
             harness: harness.to_owned(),
             model: model.to_owned(),
             mode: mode.map(str::to_owned),
             effort: effort.to_owned(),
             cwd: PathBuf::from("/workspace"),
             prompt: "Run the factory".to_owned(),
-            environment: AgentEnvironment::demiurge_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
+            environment: AgentEnvironment::aeon_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
         }
     }
 
     #[test]
-    fn claude_demiurge_gets_its_prompt_as_system_context_with_no_first_message() {
+    fn claude_aeon_gets_its_prompt_as_system_context_with_no_first_message() {
         // Setup
-        let demiurge = demiurge_spec("claude", "fable", None, "high");
+        let aeon = aeon_spec("claude", "fable", None, "high");
         let launch = bare();
 
         // Execute
-        let claude = claude_demiurge_command(&demiurge, &launch);
+        let claude = claude_aeon_command(&aeon, &launch);
 
         // Assert
         assert_eq!(
@@ -513,7 +512,7 @@ mod tests {
                 "--effort",
                 "high",
                 "--name",
-                "egregore-demiurge",
+                "egregore-aeon",
                 "--append-system-prompt",
                 "Run the factory",
             ]
@@ -521,14 +520,14 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_demiurge_starts_without_a_first_message() {
+    fn antigravity_aeon_starts_without_a_first_message() {
         // Setup
-        let orch_spec = demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high");
-        let direct_spec = demiurge_spec("antigravity", "gemini-pro-orchestrator-neon", None, "");
+        let orch_spec = aeon_spec("antigravity", "gemini-neon", Some("orchestrator"), "high");
+        let direct_spec = aeon_spec("antigravity", "gemini-pro-orchestrator-neon", None, "");
 
         // Execute
-        let agy_orch = antigravity_demiurge_command(&orch_spec, &bare());
-        let agy_direct = antigravity_demiurge_command(&direct_spec, &bare());
+        let agy_orch = antigravity_aeon_command(&orch_spec, &bare());
+        let agy_direct = antigravity_aeon_command(&direct_spec, &bare());
 
         // Assert
         assert_eq!(agy_orch.len(), 9, "{agy_orch:?}");
@@ -538,7 +537,7 @@ mod tests {
         );
         let orch_settings: serde_json::Value = serde_json::from_str(&agy_orch[8]).expect("settings json");
         assert_eq!(orch_settings["trustedWorkspaces"], serde_json::json!(["/workspace"]));
-        assert_eq!(orch_settings["title"]["command"], "printf '%s' 'egregore-demiurge'");
+        assert_eq!(orch_settings["title"]["command"], "printf '%s' 'egregore-aeon'");
         assert!(!agy_orch.iter().any(|arg| arg == "--prompt-interactive" || arg.contains("Run the factory")));
 
         assert_eq!(agy_direct.len(), 7, "{agy_direct:?}");
@@ -547,14 +546,14 @@ mod tests {
     }
 
     #[test]
-    fn pi_demiurge_starts_without_a_first_message() {
+    fn pi_aeon_starts_without_a_first_message() {
         // Setup
-        let configured = demiurge_spec("pi", "qwen-32b", None, "medium");
-        let defaults = demiurge_spec("pi", "", None, " ");
+        let configured = aeon_spec("pi", "qwen-32b", None, "medium");
+        let defaults = aeon_spec("pi", "", None, " ");
 
         // Execute
-        let pi = pi_demiurge_command(&configured, Path::new("/state/heading.ts"), &bare());
-        let pi_defaults = pi_demiurge_command(&defaults, Path::new("/state/heading.ts"), &bare());
+        let pi = pi_aeon_command(&configured, Path::new("/state/heading.ts"), &bare());
+        let pi_defaults = pi_aeon_command(&defaults, Path::new("/state/heading.ts"), &bare());
 
         // Assert
         assert_eq!(
@@ -564,14 +563,14 @@ mod tests {
                 "-e",
                 "/state/heading.ts",
                 "--egregore-heading",
-                "egregore-demiurge",
+                "egregore-aeon",
                 "--model",
                 "qwen-32b",
                 "--thinking",
                 "medium",
             ]
         );
-        assert_eq!(pi_defaults, ["pi", "-e", "/state/heading.ts", "--egregore-heading", "egregore-demiurge"]);
+        assert_eq!(pi_defaults, ["pi", "-e", "/state/heading.ts", "--egregore-heading", "egregore-aeon"]);
     }
 
     struct ScratchMachine {
@@ -595,13 +594,13 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_demiurge_command_puts_prompt_in_agents_md_and_omits_it_from_argv() {
+    fn antigravity_aeon_command_puts_prompt_in_agents_md_and_omits_it_from_argv() {
         // Setup
-        let scratch = ScratchMachine::new("demiurge-cmd-agy");
-        let spec = demiurge_spec("antigravity", "gemini-neon", Some("orchestrator"), "high");
+        let scratch = ScratchMachine::new("aeon-cmd-agy");
+        let spec = aeon_spec("antigravity", "gemini-neon", Some("orchestrator"), "high");
 
         // Execute
-        let cmd = demiurge_command(&spec, &scratch.machine).expect("antigravity demiurge command");
+        let cmd = aeon_command(&spec, &scratch.machine).expect("antigravity aeon command");
 
         // Assert
         let env_dir = cmd
@@ -618,13 +617,13 @@ mod tests {
     }
 
     #[test]
-    fn pi_demiurge_command_puts_prompt_in_context_md_and_omits_it_from_argv() {
+    fn pi_aeon_command_puts_prompt_in_context_md_and_omits_it_from_argv() {
         // Setup
-        let scratch = ScratchMachine::new("demiurge-cmd-pi");
-        let spec = demiurge_spec("pi", "qwen-32b", None, "medium");
+        let scratch = ScratchMachine::new("aeon-cmd-pi");
+        let spec = aeon_spec("pi", "qwen-32b", None, "medium");
 
         // Execute
-        let cmd = demiurge_command(&spec, &scratch.machine).expect("pi demiurge command");
+        let cmd = aeon_command(&spec, &scratch.machine).expect("pi aeon command");
 
         // Assert
         let agent_dir = Path::new(flag_value(&cmd, "--agent-dir").expect("--agent-dir"));
@@ -637,13 +636,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_demiurge_command_passes_prompt_on_argv_without_duplicating_it_in_context_md() {
+    fn claude_aeon_command_passes_prompt_on_argv_without_duplicating_it_in_context_md() {
         // Setup
-        let scratch = ScratchMachine::new("demiurge-cmd-claude");
-        let spec = demiurge_spec("claude", "fable", None, "high");
+        let scratch = ScratchMachine::new("aeon-cmd-claude");
+        let spec = aeon_spec("claude", "fable", None, "high");
 
         // Execute
-        let cmd = demiurge_command(&spec, &scratch.machine).expect("claude demiurge command");
+        let cmd = aeon_command(&spec, &scratch.machine).expect("claude aeon command");
 
         // Assert
         let context_file = flag_value(&cmd, "--append-system-prompt-file").expect("--append-system-prompt-file");

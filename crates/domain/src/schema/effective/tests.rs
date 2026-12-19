@@ -19,11 +19,11 @@ default_model = "opus"
 daytime_slots = 1
 nighttime_slots = 1
 
-[demiurge]
+[aeon]
 effort = "low"
 
 [[role_slots]]
-role = "demiurge"
+role = "aeon"
 harness = "claude"
 model = "sonnet"
 daytime_slots = 1
@@ -44,7 +44,7 @@ fn a_set_key_names_its_line_and_a_left_out_key_its_default() {
     assert_eq!((path.value.as_str(), path.source), ("\"/srv/app\"", Source::Line(4)));
     let stall = setting(&settings, "harnesses.claude.stall_minutes").expect("stall minutes");
     assert_eq!(stall.source, Source::Default, "each named table gets its own defaults");
-    let watch = setting(&settings, "demiurge.watch_minutes").expect("watch minutes");
+    let watch = setting(&settings, "aeon.watch_minutes").expect("watch minutes");
     assert_eq!((watch.value.as_str(), watch.source), ("15", Source::Default));
     assert_eq!(setting(&settings, "role_slots[0].model").map(|slot| slot.source), Some(Source::Line(21)));
 }
@@ -60,7 +60,7 @@ fn a_missing_machine_table_shows_defaults_unless_its_presence_turns_a_feature_on
     // Assert
     let start = setting(&settings, "schedule.daytime_start_hour").expect("schedule default");
     assert_eq!((start.value.as_str(), start.source), ("8", Source::Default));
-    assert!(setting(&settings, "demiurge.watch_minutes").is_none(), "no [demiurge] means no demiurge");
+    assert!(setting(&settings, "aeon.watch_minutes").is_none(), "no [aeon] means no aeon");
     assert!(setting(&settings, "agents.spec.skills").is_none(), "an empty default under a missing table says nothing");
 }
 
@@ -82,8 +82,8 @@ fn pools_resolve_harness_defaults_and_name_the_line_each_entry_comes_from() {
     let pools = pools(MACHINE).expect("pools");
 
     // Assert
-    let demiurge = setting(&pools, "roles.demiurge[0]").expect("demiurge chain");
-    assert_eq!((demiurge.value.as_str(), demiurge.source), ("claude/sonnet, effort low", Source::Line(18)));
+    let aeon = setting(&pools, "roles.aeon[0]").expect("aeon chain");
+    assert_eq!((aeon.value.as_str(), aeon.source), ("claude/sonnet, effort low", Source::Line(18)));
     let implementation = setting(&pools, "roles.implementation[0]").expect("implicit pool");
     assert_eq!(implementation.value, "claude/opus, effort unset, 2 day, 3 night");
     assert_eq!(implementation.source, Source::Line(6), "an implicit entry comes from its harness table");
@@ -92,13 +92,13 @@ fn pools_resolve_harness_defaults_and_name_the_line_each_entry_comes_from() {
 }
 
 #[test]
-fn a_machine_without_a_demiurge_table_runs_no_demiurge() {
+fn a_machine_without_a_aeon_table_runs_no_aeon() {
     // Execute
     let pools = pools("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("pools");
 
     // Assert
-    let demiurge = setting(&pools, "roles.demiurge").expect("demiurge line");
-    assert!(demiurge.value.starts_with("off"), "{}", demiurge.value);
+    let aeon = setting(&pools, "roles.aeon").expect("aeon line");
+    assert!(aeon.value.starts_with("off"), "{}", aeon.value);
 }
 
 const INLINE: &str = r#"role_slots = [

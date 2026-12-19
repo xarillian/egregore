@@ -13,6 +13,6 @@ A spec agent runs this in its worktree. See [[Spec stage]]. `--file` writes the 
 ## See also
 
 - [[Spec stage]]
-- [[Demiurge]]
+- [[Aeon]]
 - [[Stall watch]]
 - [[Comment hand-over]]

@@ -7,7 +7,7 @@ use egregore_domain::daemon::comment_handover::{AgentMarker, CommentBatch, forma
 use egregore_domain::daemon::conflict_handover::ConflictRepair;
 use egregore_domain::ports::{IssueId, JobLog, RepoId};
 
-use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
+use crate::aeon::AEON_REPORT_INSTRUCTION;
 use crate::spec_folder::SpecFile;
 
 const DECISIONS_SECTION: &str = include_str!("prompts/decisions_prompt.md").trim_ascii_end();
@@ -21,9 +21,9 @@ const KICKOFF_REVIEW_PASSES_SECTION: &str = include_str!("prompts/kickoff_review
 const REPORTING_SECTION: &str = include_str!("prompts/reporting_section.md").trim_ascii_end();
 const SPEC_LANDING: &str = include_str!("prompts/spec_landing.md").trim_ascii_end();
 
-/// Whether a live demiurge terminal is running during this dispatch.
+/// Whether a live aeon terminal is running during this dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DemiurgePresence {
+pub(crate) enum AeonPresence {
     Live,
     Absent,
 }
@@ -37,7 +37,7 @@ pub(crate) struct KickoffContext<'a> {
     pub worktree: &'a Path,
     pub branch: &'a str,
     pub default_branch: &'a str,
-    pub demiurge: DemiurgePresence,
+    pub aeon: AeonPresence,
     pub review_passes: &'a [String],
     pub spec_dir: &'a Path,
     pub spec_file: Option<&'a SpecFile>,
@@ -62,10 +62,10 @@ pub(crate) fn render_review_passes_section(default_branch: &str, passes: &[Strin
     KICKOFF_REVIEW_PASSES_SECTION.replace("{{default_branch}}", default_branch).replace("{{passes}}", &list)
 }
 
-/// Renders the `## Reporting` section telling servitors when to message the demiurge.
+/// Renders the `## Reporting` section telling servitors when to message the aeon.
 #[must_use]
 pub(crate) fn render_reporting_section() -> String {
-    REPORTING_SECTION.replace("{{report_instruction}}", DEMIURGE_REPORT_INSTRUCTION)
+    REPORTING_SECTION.replace("{{report_instruction}}", AEON_REPORT_INSTRUCTION)
 }
 
 /// Renders the sentence telling a spec agent where `egregore spec submit` writes its spec.
@@ -85,7 +85,7 @@ pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
     if !ctx.review_passes.is_empty() {
         extras.push(render_review_passes_section(ctx.default_branch, ctx.review_passes));
     }
-    if ctx.demiurge == DemiurgePresence::Live {
+    if ctx.aeon == AeonPresence::Live {
         extras.push(render_reporting_section());
     }
     insert_before_issue_description(&mut rendered, &extras);
@@ -96,7 +96,7 @@ pub(crate) fn assemble_kickoff_prompt(ctx: &KickoffContext<'_>) -> String {
 #[must_use]
 pub(crate) fn assemble_spec_prompt(ctx: &KickoffContext<'_>) -> String {
     let mut rendered = fill_issue_template(DAEMON_SPEC_PROMPT_TEMPLATE, ctx);
-    if ctx.demiurge == DemiurgePresence::Live {
+    if ctx.aeon == AeonPresence::Live {
         insert_before_issue_description(&mut rendered, &[render_reporting_section()]);
     }
     rendered
@@ -109,7 +109,7 @@ pub(crate) fn assemble_ci_repair_prompt(
     worktree: &Path,
     marker: &AgentMarker,
     logs: &[JobLog],
-    demiurge: DemiurgePresence,
+    aeon: AeonPresence,
 ) -> String {
     let mut rendered = CI_REPAIR_PROMPT_TEMPLATE
         .replace("{{decisions}}", &render_decisions_section("<issue>"))
@@ -127,7 +127,7 @@ pub(crate) fn assemble_ci_repair_prompt(
     } else {
         rendered.replace("{{failed_job_logs}}", &format!("\n{}", render_failed_job_logs(logs)))
     };
-    append_demiurge_instruction(&mut rendered, demiurge);
+    append_aeon_instruction(&mut rendered, aeon);
     rendered
 }
 
@@ -173,7 +173,7 @@ pub(crate) fn assemble_conflict_repair_prompt(
     conflict: &ConflictRepair,
     worktree: &Path,
     marker: &AgentMarker,
-    demiurge: DemiurgePresence,
+    aeon: AeonPresence,
 ) -> String {
     let mut rendered = CONFLICT_REPAIR_PROMPT_TEMPLATE
         .replace("{{agent_marker}}", &marker.to_string())
@@ -184,17 +184,13 @@ pub(crate) fn assemble_conflict_repair_prompt(
         .replace("{{head_sha}}", &conflict.head_sha)
         .replace("{{default_branch}}", &conflict.default_branch)
         .replace("{{default_tip}}", &conflict.default_tip);
-    append_demiurge_instruction(&mut rendered, demiurge);
+    append_aeon_instruction(&mut rendered, aeon);
     rendered
 }
 
 /// Assembles the comment handover prompt for `batch`, filling untrusted comments last.
 #[must_use]
-pub(crate) fn assemble_comment_handover_prompt(
-    batch: &CommentBatch,
-    worktree: &Path,
-    demiurge: DemiurgePresence,
-) -> String {
+pub(crate) fn assemble_comment_handover_prompt(batch: &CommentBatch, worktree: &Path, aeon: AeonPresence) -> String {
     let mut rendered = COMMENT_HANDOVER_PROMPT_TEMPLATE
         .replace("{{target}}", &batch.work.describe())
         .replace("{{repo}}", &batch.repo.to_string())
@@ -202,7 +198,7 @@ pub(crate) fn assemble_comment_handover_prompt(
         .replace("{{branch}}", &batch.branch)
         .replace("{{agent_marker}}", &batch.work.marker().to_string())
         .replace("{{comments}}", &format_comment_entries(&batch.comments));
-    append_demiurge_instruction(&mut rendered, demiurge);
+    append_aeon_instruction(&mut rendered, aeon);
     rendered
 }
 
@@ -237,10 +233,10 @@ fn insert_before_issue_description(rendered: &mut String, extras: &[String]) {
     }
 }
 
-fn append_demiurge_instruction(rendered: &mut String, demiurge: DemiurgePresence) {
-    if demiurge == DemiurgePresence::Live {
+fn append_aeon_instruction(rendered: &mut String, aeon: AeonPresence) {
+    if aeon == AeonPresence::Live {
         rendered.push_str("\n\n");
-        rendered.push_str(DEMIURGE_REPORT_INSTRUCTION);
+        rendered.push_str(AEON_REPORT_INSTRUCTION);
     }
 }
 
@@ -283,7 +279,7 @@ mod tests {
         assert!(!passes.contains("{{"), "{passes}");
 
         assert!(reporting.starts_with("## Reporting"), "{reporting}");
-        assert!(reporting.contains("hc send egregore-demiurge"), "{reporting}");
+        assert!(reporting.contains("hc send egregore-aeon"), "{reporting}");
         assert!(!reporting.contains("{{"), "{reporting}");
 
         assert!(landing.contains("/repo/.agents/worktrees/issue-42/.agents/specs"), "{landing}");

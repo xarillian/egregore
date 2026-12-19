@@ -421,9 +421,9 @@ fn role_slots_line(slots: &RoleSlots) -> String {
             let cooling = if *cooling { ", cooling down" } else { "" };
             format!("{role}: {entry} {}{implicit}{cooling}", held(*limit, holders))
         }
-        RoleSlots::Demiurge { terminal, model } => {
+        RoleSlots::Aeon { terminal, model } => {
             let model = model.as_deref().unwrap_or("default model");
-            format!("demiurge: {model} in {terminal}, holds no harness slot")
+            format!("aeon: {model} in {terminal}, holds no harness slot")
         }
     }
 }
@@ -578,7 +578,7 @@ mod tests {
     use super::{AgentSlot, FactoryStatus, ProjectOutlook, RunningAgent, shown_state};
 
     #[test]
-    fn status_lists_each_role_entry_with_its_holders_and_the_demiurge_beside_the_harness_slots() {
+    fn status_lists_each_role_entry_with_its_holders_and_the_aeon_beside_the_harness_slots() {
         let entry = |role, entry: &str, holders: &[&str], implicit| RoleSlots::Entry {
             role,
             entry: entry.to_owned(),
@@ -599,7 +599,7 @@ mod tests {
             role_slots: vec![
                 entry(Role::Spec, "claude/fable", &["t3"], false),
                 entry(Role::Implementation, "pi/qwen", &[], true),
-                RoleSlots::Demiurge { terminal: "t1".to_owned(), model: Some("fable".to_owned()) },
+                RoleSlots::Aeon { terminal: "t1".to_owned(), model: Some("fable".to_owned()) },
             ],
             projects: Vec::new(),
         };
@@ -613,7 +613,7 @@ mod tests {
                 "Role slots",
                 "  spec: claude/fable 1 of 1 held (t3)",
                 "  implementation: pi/qwen 0 of 1 held, from harness pools",
-                "  demiurge: fable in t1, holds no harness slot",
+                "  aeon: fable in t1, holds no harness slot",
             ]
         );
     }
@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn status_says_no_role_slots_without_harnesses_or_a_live_demiurge() {
+    fn status_says_no_role_slots_without_harnesses_or_a_live_aeon() {
         let status = FactoryStatus {
             daemon_polling: super::DaemonPollingState::Polling,
             newer_daemon_binary: None,

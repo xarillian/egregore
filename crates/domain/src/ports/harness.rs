@@ -150,9 +150,9 @@ impl AgentLaunchSpec {
     }
 }
 
-/// Parameters required to spawn the long-lived demiurge terminal without a worktree or branch.
+/// Parameters required to spawn the long-lived aeon terminal without a worktree or branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DemiurgeLaunchSpec {
+pub struct AeonLaunchSpec {
     pub name: String,
     pub heading: String,
     pub harness: String,
@@ -161,11 +161,11 @@ pub struct DemiurgeLaunchSpec {
     pub effort: String,
     pub cwd: PathBuf,
     pub prompt: String,
-    /// What the demiurge receives on top of the baseline.
+    /// What the aeon receives on top of the baseline.
     pub environment: AgentEnvironment,
 }
 
-/// Outcome recorded when the demiurge reviews a submitted spec.
+/// Outcome recorded when the aeon reviews a submitted spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpecReviewOutcome {
     Approved,
@@ -233,13 +233,13 @@ pub trait HarnessLauncher: Sync {
     /// Returns [`crate::error::Error::Io`] or [`crate::error::Error::Validation`] if launching fails unexpectedly.
     fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome>;
 
-    /// Spawns the long-lived demiurge terminal in `spec.cwd` without `egregore.harness`, returning `RateLimited` only
+    /// Spawns the long-lived aeon terminal in `spec.cwd` without `egregore.harness`, returning `RateLimited` only
     /// on a real rate-limit or usage-limit refusal.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::Io`], [`crate::error::Error::Validation`], or [`crate::error::Error::Config`] if launching fails or times out.
-    fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome>;
+    fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome>;
 
     /// Submits `text` to the terminal at `address` as if typed.
     ///

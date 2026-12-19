@@ -21,7 +21,7 @@ use egregore_domain::environment::AgentEnvironment;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
-    AgentLaunchSpec, AgentWork, DaemonLog, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
+    AeonLaunchSpec, AgentLaunchSpec, AgentWork, DaemonLog, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
     NamedTab, RepoId, TabNaming, TerminalActivity, TerminalInfo,
 };
 use egregore_domain::strata::StrataModel;
@@ -204,7 +204,7 @@ impl HarnessLauncher for RecordingLauncher {
         self.record(&spec.name)
     }
 
-    fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+    fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         self.record(&spec.name)
     }
 
@@ -235,7 +235,7 @@ fn pi_agent(model: &str) -> TestResult<AgentLaunchSpec> {
         branch: "egregore/issue-200".to_owned(),
         prompt: "Implement #200".to_owned(),
         cargo_target_dir: None,
-        environment: AgentEnvironment::demiurge_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
+        environment: AgentEnvironment::aeon_outside_projects(&egregore_domain::environment::AgentsConfig::new()),
         fingerprint: Fingerprint::parse("servitor-abc123").ok_or("fingerprint")?,
     })
 }
@@ -396,13 +396,13 @@ fn concurrent_launches_run_serve_once() -> TestResult {
 }
 
 #[test]
-fn a_server_that_never_serves_refuses_the_demiurge_without_a_cooldown() -> TestResult {
+fn a_server_that_never_serves_refuses_the_aeon_without_a_cooldown() -> TestResult {
     let machine = Machine::new("strata-timeout")?;
     let strata = MockServer::start(loading)?;
     write_fake_hc(&machine.dir.path)?;
     let config = DaemonConfig::parse(&format!(
-        "[demiurge]\n\n[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
-         [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\nmodel = \"{MODEL}\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+        "[aeon]\n\n[harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
+         [[role_slots]]\nrole = \"aeon\"\nharness = \"pi\"\nmodel = \"{MODEL}\"\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
          [strata.\"{MODEL}\"]\nserve = [\"{serve}\"]\nbase_url = \"{base_url}\"\nready_timeout_secs = 1\n",
         serve = machine.path("serve.sh").display(),
         base_url = strata.base_url

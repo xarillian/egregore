@@ -12,12 +12,13 @@ const BEHIND: i64 = -1;
 const CHUNK: usize = 4096;
 
 /// Asks whether the terminal shows Kitty images, with a one-pixel image the terminal checks and drops.
-pub(crate) const QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+pub const QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 
 /// Returns the messages that put `rgba`, `width` by `height` pixels, behind the text from the top-left cell over
 /// `cols` by `rows` cells. The terminal scales the image to that rectangle, and `q=2` keeps it from answering, so no
 /// reply lands in the input. The cursor is saved and put back around the image.
-pub(crate) fn place(rgba: &[u8], width: u32, height: u32, cols: u16, rows: u16) -> String {
+#[must_use]
+pub fn place(rgba: &[u8], width: u32, height: u32, cols: u16, rows: u16) -> String {
     let encoded = STANDARD.encode(rgba);
     let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(CHUNK).collect();
     let mut out = String::from("\x1b7\x1b[1;1H");
@@ -37,7 +38,8 @@ pub(crate) fn place(rgba: &[u8], width: u32, height: u32, cols: u16, rows: u16) 
 }
 
 /// Returns the message that deletes the image and frees its data.
-pub(crate) fn delete() -> String {
+#[must_use]
+pub fn delete() -> String {
     format!("\x1b_Ga=d,d=I,i={IMAGE_ID},q=2\x1b\\")
 }
 

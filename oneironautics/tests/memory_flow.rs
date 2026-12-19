@@ -369,18 +369,21 @@ fn session_role(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Resu
 }
 
 #[test]
-fn claude_demiurge_agent_name_sets_role_whichever_comes_first() {
+fn claude_aeon_and_legacy_demiurge_agent_names_set_role_whichever_comes_first() {
     // Setup
-    let tmp = TempDir::new("demiurge");
+    let tmp = TempDir::new("aeon");
     let mut conn = open_log(&tmp.path.join("memory.db")).expect("open db");
     let proj = tmp.path.join("proj");
     fs::create_dir_all(&proj).expect("mkdir proj");
     let user = r#"{"type":"user","timestamp":"2026-12-17T10:00:00Z","message":{"role":"user","content":"How is the factory doing?"}}"#;
-    let agent_name = r#"{"type":"agent-name","agentName":"egregore-demiurge","sessionId":"d1"}"#;
+    let agent_name = r#"{"type":"agent-name","agentName":"egregore-aeon","sessionId":"d1"}"#;
+    let legacy_name = r#"{"type":"agent-name","agentName":"egregore-demiurge","sessionId":"d3"}"#;
     let name_first = tmp.path.join("d1.jsonl");
     let user_first = tmp.path.join("d2.jsonl");
+    let legacy_file = tmp.path.join("d3.jsonl");
     fs::write(&name_first, lines(&[agent_name])).expect("write d1");
     fs::write(&user_first, lines(&[user])).expect("write d2");
+    fs::write(&legacy_file, lines(&[user, legacy_name])).expect("write d3");
 
     // Execute
     ingest(&mut conn, &PassThroughMasker, HarnessKind::Claude, &name_first, "d1", &proj).expect("ingest d1 name");
@@ -390,11 +393,13 @@ fn claude_demiurge_agent_name_sets_role_whichever_comes_first() {
     let before_name = session_role(&conn, "d2").expect("session role");
     fs::write(&user_first, lines(&[user, agent_name])).expect("append d2 name");
     ingest(&mut conn, &PassThroughMasker, HarnessKind::Claude, &user_first, "d2", &proj).expect("ingest d2 name");
+    ingest(&mut conn, &PassThroughMasker, HarnessKind::Claude, &legacy_file, "d3", &proj).expect("ingest d3 legacy");
 
     // Assert
-    assert_eq!(session_role(&conn, "d1").expect("session role").as_deref(), Some("demiurge"));
+    assert_eq!(session_role(&conn, "d1").expect("session role").as_deref(), Some("aeon"));
     assert_eq!(before_name.as_deref(), Some("other"));
-    assert_eq!(session_role(&conn, "d2").expect("session role").as_deref(), Some("demiurge"));
+    assert_eq!(session_role(&conn, "d2").expect("session role").as_deref(), Some("aeon"));
+    assert_eq!(session_role(&conn, "d3").expect("session role").as_deref(), Some("aeon"));
 }
 
 #[test]

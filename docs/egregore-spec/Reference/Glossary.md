@@ -6,7 +6,7 @@ tags: [egregore/reference]
 
 ## Agent
 
-A coding agent that the daemon launches in a Herdr terminal. Also called a servitor. See [[Agent terminals and Herdr]] and [[Demiurge]].
+A coding agent that the daemon launches in a Herdr terminal. Also called a servitor. See [[Agent terminals and Herdr]] and [[Aeon]].
 
 ## Claim episode
 
@@ -36,9 +36,9 @@ The model that scores classifiers and lints. It is [[Jev]] or a local model. See
 
 The branch pull requests target. Triage reads rules, classifiers, lints, and guardrails from it, so a pull request cannot change how it is judged.
 
-## Demiurge
+## Aeon
 
-The one long-lived agent that sits between the maintainer and the servitors. See [[Demiurge]].
+The one long-lived agent that sits between the maintainer and the servitors. See [[Aeon]].
 
 ## Factory pull request
 

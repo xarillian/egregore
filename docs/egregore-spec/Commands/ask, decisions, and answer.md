@@ -10,7 +10,7 @@ Agents ask the maintainer for decisions through `egregore decision ask <issue> -
 
 An agent asks to change a guardrailed file with `egregore decision ask <issue> --file <path> <reason> [--file <path> <reason>]... [--context <text>]`, one `--file` per file, in place of a question and options. Each path must name one file inside the checkout: a directory or a glob pattern is refused with a message asking the agent to name the files, and nothing is recorded. The maintainer approves or refuses the request with a note.
 
-`egregore decision list [--all] [--ledger <path>]` lists pending decisions oldest first, one line each with ID, project, issue, age, and question (`--all` includes answered decisions and their answers). `--since <RFC 3339 time>` keeps only decisions asked or answered at or after that time, which is how the demiurge's watch reads only what changed. `egregore decision history [--find <text>]` lists answered decisions with the newest answer first, and `--find` keeps the decision with that number or those whose question or answer holds every word. `--format json` prints either listing with the scheme's parts and the issue, pull request, and agent links the [[Daemon interface]] reads. `egregore decision show <id> [--ledger <path>]` prints one decision in full.
+`egregore decision list [--all] [--ledger <path>]` lists pending decisions oldest first, one line each with ID, project, issue, age, and question (`--all` includes answered decisions and their answers). `--since <RFC 3339 time>` keeps only decisions asked or answered at or after that time, which is how the aeon's watch reads only what changed. `egregore decision history [--find <text>]` lists answered decisions with the newest answer first, and `--find` keeps the decision with that number or those whose question or answer holds every word. `--format json` prints either listing with the scheme's parts and the issue, pull request, and agent links the [[Daemon interface]] reads. `egregore decision show <id> [--ledger <path>]` prints one decision in full.
 
 `egregore decision answer <id> <text> [--ledger <path>]` records the answer and its timestamp, then sends one message with the decision ID, question, and answer to the asking terminal with `hc send`. `egregore decision answer <id> --verdict approve|refuse [note]` answers an approval request; the agent receives "Approved." or "Refused." followed by the note. Text answers to an approval request and verdicts on a decision are refused. If that terminal is gone, the command keeps the answer, marks the decision undelivered, and reports that outcome. Answering an already-answered decision fails and names when it was answered.
 
@@ -20,6 +20,6 @@ The commands touch no tracker. The ledger holds each pending decision, and `egre
 
 - [[Notifications and decisions]]
 - [[Daemon interface]]
-- [[Demiurge]]
+- [[Aeon]]
 - [[status]]
 - [[SQLite ledger]]

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use egregore_domain::aeon::is_aeon_terminal;
 use egregore_domain::daemon::comment_handover::{AgentMarker, BranchWork};
 use egregore_domain::daemon::effect::{LaunchIntent, MessagePurpose, StackOutcome};
 use egregore_domain::daemon::roles::{PoolEntry, Role};
@@ -10,7 +11,6 @@ use egregore_domain::daemon::stall::{StallReport, UsageLimitPause};
 use egregore_domain::daemon::world::{PassOverlay, WorldSnapshot};
 use egregore_domain::daemon::{CiRepairCandidate, DispatchPlan};
 use egregore_domain::daemon_log::{AgentTerminal, DaemonEvent};
-use egregore_domain::demiurge::is_demiurge_terminal;
 use egregore_domain::environment::{AgentEnvironment, AgentsConfig};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
@@ -19,9 +19,9 @@ use egregore_domain::ports::{
 use egregore_domain::servitor::Servitor;
 
 use super::{IssueKickoff, PassSummary, ProjectHandle};
-use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
+use crate::aeon::AEON_REPORT_INSTRUCTION;
 use crate::prompts::{
-    DemiurgePresence, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
+    AeonPresence, assemble_ci_repair_prompt, assemble_comment_handover_prompt, assemble_conflict_repair_prompt,
 };
 use crate::spec_folder::SpecFolder;
 
@@ -71,10 +71,10 @@ impl Executor<'_> {
                     worktree,
                     fingerprint: &candidate.fingerprint,
                 };
-                let demiurge = demiurge_presence(snapshot, overlay);
+                let aeon = aeon_presence(snapshot, overlay);
                 let logs = self.failed_job_logs(candidate)?;
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
-                    assemble_ci_repair_prompt(candidate, worktree, marker, &logs, demiurge)
+                    assemble_ci_repair_prompt(candidate, worktree, marker, &logs, aeon)
                 })?
             }
             LaunchIntent::Comments { batch, checkout, entry } => {
@@ -90,7 +90,7 @@ impl Executor<'_> {
                         Servitor::for_pull_request(*number, &batch.title, &taken),
                     ),
                 };
-                let demiurge = demiurge_presence(snapshot, overlay);
+                let aeon = aeon_presence(snapshot, overlay);
                 AgentLaunchSpec {
                     name: servitor.name,
                     title: servitor.title,
@@ -100,7 +100,7 @@ impl Executor<'_> {
                     model: entry.model.clone(),
                     effort: entry.effort.clone(),
                     work,
-                    prompt: assemble_comment_handover_prompt(batch, checkout, demiurge),
+                    prompt: assemble_comment_handover_prompt(batch, checkout, aeon),
                     worktree: checkout.clone(),
                     branch: batch.branch.clone(),
                     cargo_target_dir: self.cargo_target_dir(project),
@@ -117,9 +117,9 @@ impl Executor<'_> {
                     worktree: self.fingerprint_worktree(checkout, &conflict.fingerprint)?,
                     fingerprint: &conflict.fingerprint,
                 };
-                let demiurge = demiurge_presence(snapshot, overlay);
+                let aeon = aeon_presence(snapshot, overlay);
                 self.repair_spec(target, entry, snapshot, overlay, |worktree, marker| {
-                    assemble_conflict_repair_prompt(conflict, worktree, marker, demiurge)
+                    assemble_conflict_repair_prompt(conflict, worktree, marker, aeon)
                 })?
             }
         };
@@ -205,8 +205,8 @@ impl Executor<'_> {
         );
         let worktree = self.fingerprint_worktree(&attempt("open worktree", opened)?, &fingerprint)?;
         let description = attempt("read issue", project.tracker.get_issue(&issue.issue_id))?.body.unwrap_or_default();
-        // Review passes stay tied to the demiurge, which checks that they ran before calling a pull request ready.
-        let review_passes = if self.config.demiurge.is_some() {
+        // Review passes stay tied to the aeon, which checks that they ran before calling a pull request ready.
+        let review_passes = if self.config.aeon.is_some() {
             project.config.review.effective_passes(issue.priority, &issue.labels)
         } else {
             Vec::new()
@@ -223,7 +223,7 @@ impl Executor<'_> {
             worktree: &worktree,
             branch: &branch,
             default_branch: &project.config.default_branch,
-            demiurge_live: is_demiurge_live(snapshot, overlay),
+            aeon_live: is_aeon_live(snapshot, overlay),
             review_passes,
             spec_dir: &project.config.spec.dir,
             spec_file,
@@ -280,8 +280,8 @@ impl Executor<'_> {
         overlay: &mut PassOverlay,
         summary: &mut PassSummary,
     ) -> Outcome<Applied> {
-        let demiurge = demiurge_presence(snapshot, overlay);
-        let outgoing = message_with_demiurge_instruction(message, purpose, demiurge);
+        let aeon = aeon_presence(snapshot, overlay);
+        let outgoing = message_with_aeon_instruction(message, purpose, aeon);
         attempt("send message to agent", self.deps.launcher.send(terminal, &outgoing))?;
         if !matches!(purpose, MessagePurpose::SpecReview(_)) {
             overlay.message_terminal(terminal);
@@ -516,29 +516,29 @@ fn branch_marker(snapshot: &WorldSnapshot, project: &ProjectHandle<'_>, branch: 
     BranchWork::on_branch(branch, issues, project.config.tracker.kind, pr_number).marker()
 }
 
-fn demiurge_presence(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> DemiurgePresence {
-    if is_demiurge_live(snapshot, overlay) { DemiurgePresence::Live } else { DemiurgePresence::Absent }
+fn aeon_presence(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> AeonPresence {
+    if is_aeon_live(snapshot, overlay) { AeonPresence::Live } else { AeonPresence::Absent }
 }
 
-fn is_demiurge_live(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> bool {
+fn is_aeon_live(snapshot: &WorldSnapshot, overlay: &PassOverlay) -> bool {
     snapshot
         .terminals
         .iter()
         .chain(overlay.launched_agents.iter())
         .filter(|t| !overlay.killed_terminals.contains(&t.address))
-        .any(is_demiurge_terminal)
+        .any(is_aeon_terminal)
 }
 
-fn message_with_demiurge_instruction(message: &str, purpose: &MessagePurpose, demiurge: DemiurgePresence) -> String {
-    if demiurge == DemiurgePresence::Absent {
+fn message_with_aeon_instruction(message: &str, purpose: &MessagePurpose, aeon: AeonPresence) -> String {
+    if aeon == AeonPresence::Absent {
         return message.to_owned();
     }
     match purpose {
         MessagePurpose::CiRepair(_)
         | MessagePurpose::StackSettled(_)
         | MessagePurpose::BranchUpdated(_)
-        | MessagePurpose::Conflict(_) => format!("{message} {DEMIURGE_REPORT_INSTRUCTION}"),
-        MessagePurpose::Comments(_) => format!("{message}\n\n{DEMIURGE_REPORT_INSTRUCTION}"),
+        | MessagePurpose::Conflict(_) => format!("{message} {AEON_REPORT_INSTRUCTION}"),
+        MessagePurpose::Comments(_) => format!("{message}\n\n{AEON_REPORT_INSTRUCTION}"),
         MessagePurpose::Nudge(_) | MessagePurpose::SpecReview(_) => message.to_owned(),
     }
 }

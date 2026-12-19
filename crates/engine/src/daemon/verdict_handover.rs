@@ -10,7 +10,7 @@ use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{CommitStatus, HeldMessage, OpenPullRequest, RepoId};
 
 use super::{DaemonDeps, ProjectHandle, ReadPolicy};
-use crate::demiurge::DEMIURGE_REPORT_INSTRUCTION;
+use crate::aeon::AEON_REPORT_INSTRUCTION;
 use crate::merge_rule::REVIEW_TRIAGE;
 
 /// Whether a project's verdict handover ran or was skipped after a best-effort read failure.
@@ -134,8 +134,8 @@ fn hand_over_review_verdict(
         attempt("write daemon log", deps.log.record(&DaemonEvent::MessageHeld { repo: &project.repo, held: &held }))?;
         return Ok(Some(Delivery::Held(held)));
     }
-    let demiurge = if view.is_demiurge_live() { DemiurgePresence::Live } else { DemiurgePresence::Absent };
-    let message = verdict_message(&project.repo, pr, &status, demiurge);
+    let aeon = if view.is_aeon_live() { AeonPresence::Live } else { AeonPresence::Absent };
+    let message = verdict_message(&project.repo, pr, &status, aeon);
     attempt("send verdict to agent", deps.launcher.send(&agent.address, &message))?;
     attempt(
         "record handed-over verdict",
@@ -177,7 +177,7 @@ fn awaits_maintainer_reapproval(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DemiurgePresence {
+enum AeonPresence {
     Live,
     Absent,
 }
@@ -185,7 +185,7 @@ enum DemiurgePresence {
 const VERDICT_MESSAGE: &str = include_str!("prompts/verdict_message.md").trim_ascii_end();
 const VERDICT_TRIAGE_RUN: &str = include_str!("prompts/verdict_triage_run.md").trim_ascii_end();
 
-fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus, demiurge: DemiurgePresence) -> String {
+fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus, aeon: AeonPresence) -> String {
     let CommitStatus { verdict, target_url, .. } = status;
     let triage_run = if target_url.is_empty() {
         String::new()
@@ -199,14 +199,14 @@ fn verdict_message(repo: &RepoId, pr: &OpenPullRequest, status: &CommitStatus, d
         .replace("{{state}}", &verdict.state)
         .replace("{{triage_run}}", &triage_run)
         .replace("{{description}}", &verdict.description);
-    if demiurge == DemiurgePresence::Live { format!("{base} {DEMIURGE_REPORT_INSTRUCTION}") } else { base }
+    if aeon == AeonPresence::Live { format!("{base} {AEON_REPORT_INSTRUCTION}") } else { base }
 }
 
 #[cfg(test)]
 mod tests {
     use egregore_domain::ports::{CommitStatus, HeadCi, Mergeability, OpenPullRequest, RepoId, StatusVerdict};
 
-    use super::{DemiurgePresence, verdict_message};
+    use super::{AeonPresence, verdict_message};
 
     fn succeeded(description: &str, target_url: &str) -> CommitStatus {
         CommitStatus {
@@ -247,9 +247,9 @@ mod tests {
         let repo = RepoId::parse("acme/app").expect("slug");
         let pr = pull_request();
 
-        let linked = verdict_message(&repo, &pr, &approved("https://ci.example/runs/9"), DemiurgePresence::Absent);
-        let unlinked = verdict_message(&repo, &pr, &approved(""), DemiurgePresence::Absent);
-        let with_demiurge = verdict_message(&repo, &pr, &approved(""), DemiurgePresence::Live);
+        let linked = verdict_message(&repo, &pr, &approved("https://ci.example/runs/9"), AeonPresence::Absent);
+        let unlinked = verdict_message(&repo, &pr, &approved(""), AeonPresence::Absent);
+        let with_aeon = verdict_message(&repo, &pr, &approved(""), AeonPresence::Live);
 
         assert_eq!(
             linked,
@@ -259,8 +259,8 @@ mod tests {
              a failing lint or fixed-rule failure."
         );
         assert!(!unlinked.contains("Triage run"), "{unlinked}");
-        assert!(!unlinked.contains("hc send egregore-demiurge"), "{unlinked}");
-        assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
+        assert!(!unlinked.contains("hc send egregore-aeon"), "{unlinked}");
+        assert!(with_aeon.contains("hc send egregore-aeon"), "{with_aeon}");
     }
 
     #[test]
@@ -276,7 +276,7 @@ mod tests {
             created_at_epoch_secs: 0,
         };
 
-        let message = verdict_message(&repo, &pull_request(), &status, DemiurgePresence::Absent);
+        let message = verdict_message(&repo, &pull_request(), &status, AeonPresence::Absent);
 
         assert!(message.contains("Requires maintainer review: Classifier held diff"), "{message}");
         assert!(message.contains("wait on maintainer review and make no code changes"), "{message}");
@@ -288,7 +288,7 @@ mod tests {
         let status =
             succeeded("May merge on its own; lint:comments failed (restates; passing choices 0.57, needs 0.60)", "");
 
-        let message = verdict_message(&repo, &pull_request(), &status, DemiurgePresence::Absent);
+        let message = verdict_message(&repo, &pull_request(), &status, AeonPresence::Absent);
 
         assert!(
             message.contains(

@@ -10,8 +10,8 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
-    AgentLaunchSpec, ClassifierBackend, DemiurgeLaunchSpec, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore,
-    NamedTab, PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
+    AeonLaunchSpec, AgentLaunchSpec, ClassifierBackend, HarnessLauncher, IssueId, LaunchOutcome, LedgerStore, NamedTab,
+    PullRequestDraft, RepoId, SleepInhibitor, TabNaming, TerminalActivity, TerminalInfo, WorktreeManager,
 };
 use egregore_engine::authoring::create_pr;
 use egregore_engine::daemon::{
@@ -872,7 +872,7 @@ impl HarnessLauncher for MockWaitLauncher {
         Ok(LaunchOutcome::Launched { terminal_address: "unused".into(), tab: TabNaming::Named })
     }
 
-    fn launch_demiurge(&self, _spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+    fn launch_aeon(&self, _spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         Ok(LaunchOutcome::Launched { terminal_address: "unused".into(), tab: TabNaming::Named })
     }
 

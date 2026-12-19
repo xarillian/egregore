@@ -76,7 +76,7 @@ fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, Tone) {
         | DaemonEvent::RepairLaunched { .. }
         | DaemonEvent::CommentsLaunched { .. }
         | DaemonEvent::ConflictLaunched { .. }
-        | DaemonEvent::DemiurgeLaunched { .. } => ("launched", Tone::Plain),
+        | DaemonEvent::AeonLaunched { .. } => ("launched", Tone::Plain),
         DaemonEvent::SpecHandedOver { .. }
         | DaemonEvent::SpecSubmitted { .. }
         | DaemonEvent::SpecReviewRequested { .. }
@@ -91,11 +91,11 @@ fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, Tone) {
         | DaemonEvent::BranchUpdateMessaged { .. }
         | DaemonEvent::ConflictMessaged { .. }
         | DaemonEvent::ReapprovalNotified { .. }
-        | DaemonEvent::DemiurgeWatchPrompted { .. } => ("told", Tone::Plain),
+        | DaemonEvent::AeonWatchPrompted { .. } => ("told", Tone::Plain),
         DaemonEvent::AgentStopped { .. } => ("stopped", Tone::Plain),
         DaemonEvent::AgentPausedAtUsageLimit { .. }
         | DaemonEvent::HarnessRateLimited { .. }
-        | DaemonEvent::DemiurgeModelRateLimited { .. } => ("limit", Tone::Plain),
+        | DaemonEvent::AeonModelRateLimited { .. } => ("limit", Tone::Plain),
         DaemonEvent::PullRequestBaseChanged { .. } | DaemonEvent::BranchUpdated { .. } => ("updated", Tone::Plain),
         DaemonEvent::IssueClaimed { .. } => ("claimed", Tone::Plain),
         DaemonEvent::IssueReleased { .. } => ("released", Tone::Plain),
@@ -134,7 +134,7 @@ fn verb_and_tone(event: &DaemonEvent<'_>) -> (&'static str, Tone) {
         | DaemonEvent::SourceFailed { .. }
         | DaemonEvent::TriageRunFailed { .. }
         | DaemonEvent::StrataServerStopFailed { .. }
-        | DaemonEvent::DemiurgeUnavailable { .. }
+        | DaemonEvent::AeonUnavailable { .. }
         | DaemonEvent::ManifestRefused { .. } => ("failed", Tone::Warning),
         DaemonEvent::SpecBlocked { .. } => ("blocked", Tone::Warning),
         DaemonEvent::RoleWithoutContext { .. } => ("context", Tone::Warning),

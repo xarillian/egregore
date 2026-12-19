@@ -14,8 +14,8 @@ use egregore_domain::error::Result;
 use egregore_domain::ports::{CodeForge, RepoId};
 use egregore_domain::secrets::Secret;
 use egregore_engine::diagnose::{
-    AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_agent_identity,
-    check_compose_networks, check_decision_models, check_demiurge_config, check_github_token, check_issue_statuses,
+    AgentIdentityCheck, CheckStatus, CredentialStatus, DoctorFinding, LinearIdentityMode, check_aeon_config,
+    check_agent_identity, check_compose_networks, check_decision_models, check_github_token, check_issue_statuses,
     check_secret_scanner, check_secrets, check_strata, check_worktree_stacks, run_doctor,
 };
 use egregore_forge::github::GitHubAppTokenProvider;
@@ -150,7 +150,7 @@ fn diagnose_decision_models(
                 } else {
                     CredentialStatus::Missing
                 };
-            findings.extend(check_demiurge_config(Ok(machine.as_ref()), discord_status));
+            findings.extend(check_aeon_config(Ok(machine.as_ref()), discord_status));
             findings.extend(diagnose_strata(machine.as_ref(), search_path.as_deref()));
             findings
         }

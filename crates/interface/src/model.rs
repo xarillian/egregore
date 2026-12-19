@@ -195,8 +195,8 @@ pub(crate) struct Model {
     pub(crate) config_top: usize,
     /// Log entries the maintainer has scrolled back past, newest first, or 0 to follow the log.
     pub(crate) log_back: usize,
-    /// The demiurge's terminal, named on the status line.
-    pub(crate) demiurge: String,
+    /// The aeon's terminal, named on the status line.
+    pub(crate) aeon: String,
     pub(crate) now: u64,
     seen: BTreeSet<Answerable>,
     /// Items that began waiting and the daemon log has not recorded yet.
@@ -220,7 +220,7 @@ impl Model {
             config: Vec::new(),
             config_top: 0,
             log_back: 0,
-            demiurge: String::new(),
+            aeon: String::new(),
             now: 0,
             seen: BTreeSet::new(),
             arrived: Vec::new(),
@@ -604,7 +604,7 @@ mod tests {
 
         // Execute
         let asked = model.apply(Action::ShowConfig);
-        model.config_read(Ok("[demiurge]\nshow = \"daemon\"\n".to_owned()));
+        model.config_read(Ok("[aeon]\nshow = \"daemon\"\n".to_owned()));
         for _ in 0..5 {
             model.apply(Action::Scroll(Scroll::Down));
         }
@@ -612,7 +612,7 @@ mod tests {
         // Assert
         assert_eq!(asked, Some(Command::ReadConfig));
         assert_eq!(model.screen, Screen::Config);
-        assert_eq!(model.config, ["[demiurge]", "show = \"daemon\""]);
+        assert_eq!(model.config, ["[aeon]", "show = \"daemon\""]);
         assert_eq!(model.config_top, 1);
     }
 

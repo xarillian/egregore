@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 pub struct NotifyConfig {
     /// Sends decisions to the maintainer as Discord direct messages.
     pub discord: Option<DiscordNotifyConfig>,
-    /// Points Herdr at the demiurge terminal when a decision waits.
+    /// Points Herdr at the aeon terminal when a decision waits.
     pub herdr: Option<HerdrNotifyConfig>,
 }
 
@@ -40,7 +40,7 @@ pub struct DiscordNotifyConfig {
     pub user_id: String,
 }
 
-/// Action the Herdr notifier performs on the demiurge terminal (`focus` or `peek`).
+/// Action the Herdr notifier performs on the aeon terminal (`focus` or `peek`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum HerdrNotifyAction {
@@ -64,7 +64,7 @@ impl HerdrNotifyAction {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HerdrNotifyConfig {
-    /// What Herdr does with the demiurge terminal: `focus` switches to it and `peek` shows it without switching.
+    /// What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching.
     #[serde(default)]
     pub action: HerdrNotifyAction,
 }

@@ -13,7 +13,7 @@ const fn removed_tools(role: Role, harness: Harness) -> &'static [&'static str] 
     match (role, harness) {
         (Role::Spec, Harness::Claude) => &["Edit", "NotebookEdit"],
         (Role::Spec, Harness::Pi) => &["edit"],
-        (Role::Spec, Harness::Antigravity) | (Role::Implementation | Role::Demiurge, _) => &[],
+        (Role::Spec, Harness::Antigravity) | (Role::Implementation | Role::Aeon, _) => &[],
     }
 }
 
@@ -49,9 +49,9 @@ mod tests {
             (Role::Implementation, Harness::Claude, &[]),
             (Role::Implementation, Harness::Pi, &[]),
             (Role::Implementation, Harness::Antigravity, &[]),
-            (Role::Demiurge, Harness::Claude, &[]),
-            (Role::Demiurge, Harness::Pi, &[]),
-            (Role::Demiurge, Harness::Antigravity, &[]),
+            (Role::Aeon, Harness::Claude, &[]),
+            (Role::Aeon, Harness::Pi, &[]),
+            (Role::Aeon, Harness::Antigravity, &[]),
         ];
 
         for (role, harness, tools) in expected {

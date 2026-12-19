@@ -21,6 +21,7 @@ egregore-interface = { path = "crates/interface" }
 egregore-ipc = { path = "foundation/ipc" }
 egregore-ledger = { path = "crates/ledger" }
 egregore-runtime = { path = "crates/runtime" }
+egregore-style = { path = "foundation/style" }
 egregore-test-support = { path = "crates/test-support" }
 
 base64 = "0.23"

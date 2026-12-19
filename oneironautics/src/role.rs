@@ -3,14 +3,17 @@
 /// Role of a session the daemon did not launch, or whose first message names no known launch.
 pub const OTHER: &str = "other";
 
-/// Role of the factory demiurge.
-pub const DEMIURGE: &str = "demiurge";
+/// Role of the factory aeon.
+pub const AEON: &str = "aeon";
 
 /// Wrapper Antigravity puts around user input.
 const USER_REQUEST_TAG: &str = "<USER_REQUEST>";
 
-/// Heading that opens the demiurge prompt. Antigravity and Pi receive it inside their first message.
-const DEMIURGE_HEADING: &str = "# Egregore Demiurge";
+/// Heading that opens the aeon prompt. Antigravity and Pi receive it inside their first message.
+const AEON_HEADING: &str = "# Egregore Aeon";
+
+/// Previous heading kept for recognizing older demiurge transcripts.
+const LEGACY_DEMIURGE_HEADING: &str = "# Egregore Demiurge";
 
 /// First-line prefixes of the daemon's launch prompts (`crates/engine/src/prompts/`) and their roles.
 const KICKOFF_ROLES: [(&str, &str); 5] = [
@@ -23,8 +26,8 @@ const KICKOFF_ROLES: [(&str, &str); 5] = [
 
 /// Returns the role named by a session's first user message, after a leading `<USER_REQUEST>` wrapper.
 ///
-/// The first line selects a launch role. Otherwise a line `# Egregore Demiurge` anywhere in the text
-/// selects `demiurge`, and any other text is `other`.
+/// The first line selects a launch role. Otherwise a line `# Egregore Aeon` (or legacy `# Egregore Demiurge`)
+/// anywhere in the text selects `aeon`, and any other text is `other`.
 #[must_use]
 pub fn role_of(first_user_text: &str) -> &'static str {
     let text = first_user_text.trim_start();
@@ -33,8 +36,8 @@ pub fn role_of(first_user_text: &str) -> &'static str {
     if let Some((_, role)) = KICKOFF_ROLES.iter().find(|(prefix, _)| first_line.starts_with(prefix)) {
         return role;
     }
-    if text.lines().any(|line| line.trim_end() == DEMIURGE_HEADING) {
-        return DEMIURGE;
+    if text.lines().any(|line| matches!(line.trim_end(), AEON_HEADING | LEGACY_DEMIURGE_HEADING)) {
+        return AEON;
     }
     OTHER
 }
@@ -99,14 +102,15 @@ mod tests {
     }
 
     #[test]
-    fn role_of_finds_demiurge_heading_after_other_text() {
+    fn role_of_finds_aeon_and_legacy_demiurge_headings_after_other_text() {
         // Setup
-        let text = "Wait for the maintainer.\n\n# Egregore Demiurge\n\nYou are the factory demiurge.";
+        let aeon = "Wait for the maintainer.\n\n# Egregore Aeon\n\nYou are the factory aeon.";
+        let legacy = "Wait for the maintainer.\n\n# Egregore Demiurge\n\nYou are the factory demiurge.";
 
         // Execute
-        let role = role_of(text);
+        let roles = (role_of(aeon), role_of(legacy));
 
         // Assert
-        assert_eq!(role, DEMIURGE);
+        assert_eq!(roles, (AEON, AEON));
     }
 }

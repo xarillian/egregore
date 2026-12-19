@@ -8,7 +8,7 @@ use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::{HARNESS_LABEL, STAGE_LABEL};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TabNaming, TerminalActivity,
+    AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, RepoId, TabNaming, TerminalActivity,
     TerminalInfo, WorktreeManager,
 };
 use egregore_engine::daemon::{DaemonDeps, ProjectHandle, run_pass};
@@ -32,7 +32,7 @@ impl HarnessLauncher for ClosingLauncher {
         Ok(LaunchOutcome::Launched { terminal_address: "unused".to_owned(), tab: TabNaming::Named })
     }
 
-    fn launch_demiurge(&self, _spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+    fn launch_aeon(&self, _spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         Ok(LaunchOutcome::Launched { terminal_address: "unused".to_owned(), tab: TabNaming::Named })
     }
 

@@ -244,15 +244,14 @@ impl DaemonEvent<'_> {
             Self::TriageRunsUnsupported { repo } => {
                 format!("{repo} is on GitLab, where the daemon does not report failed triage runs.")
             }
-            Self::DemiurgeLaunched { address, harness, model, effort } => {
+            Self::AeonLaunched { address, harness, model, effort } => {
                 let effort_note = if effort.is_empty() { String::new() } else { format!(", effort {effort}") };
-                format!("Launched demiurge in terminal {address} with {harness}, model {model}{effort_note}.")
+                format!("Launched aeon in terminal {address} with {harness}, model {model}{effort_note}.")
             }
-            Self::DemiurgeModelRateLimited { harness, model, cooldown_ends_at, reason } => format!(
-                "Rate-limited demiurge model {harness}/{model} until {}: {reason}",
-                local_time(*cooldown_ends_at)
-            ),
-            Self::DemiurgeUnavailable { reason } => format!("Could not launch demiurge this pass: {reason}"),
+            Self::AeonModelRateLimited { harness, model, cooldown_ends_at, reason } => {
+                format!("Rate-limited aeon model {harness}/{model} until {}: {reason}", local_time(*cooldown_ends_at))
+            }
+            Self::AeonUnavailable { reason } => format!("Could not launch aeon this pass: {reason}"),
             Self::StrataServerStopped { model, reason } => {
                 format!("Stopped the Strata server for {model}, which egregore started, because {reason}.")
             }
@@ -263,21 +262,19 @@ impl DaemonEvent<'_> {
                 format!("Could not stop the Strata server for {model}: {error}")
             }
             Self::RoleWithoutContext { repo, role } => describe_role_without_context(*repo, *role),
-            Self::DemiurgeWatchPrompted { address, watch } => {
-                format!("Sent demiurge terminal {address} watch prompt {watch}.")
+            Self::AeonWatchPrompted { address, watch } => {
+                format!("Sent aeon terminal {address} watch prompt {watch}.")
             }
             Self::SpecReviewRequested { repo, issue_id, episode, terminal } => format!(
-                "Asked demiurge terminal {terminal} to review the spec of {} (episode {episode}).",
+                "Asked aeon terminal {terminal} to review the spec of {} (episode {episode}).",
                 issue_ref(repo, issue_id)
             ),
             Self::SpecReviewed { repo, issue_id, episode, outcome } => {
-                format!("Demiurge {} the spec of {} (episode {episode}).", outcome.as_str(), issue_ref(repo, issue_id))
+                format!("Aeon {} the spec of {} (episode {episode}).", outcome.as_str(), issue_ref(repo, issue_id))
             }
-            Self::SpecHandoverBypassedReview { repo, issue_id, bypass } => format!(
-                "Handed over {} without demiurge spec review ({}).",
-                issue_ref(repo, issue_id),
-                bypass.describe()
-            ),
+            Self::SpecHandoverBypassedReview { repo, issue_id, bypass } => {
+                format!("Handed over {} without aeon spec review ({}).", issue_ref(repo, issue_id), bypass.describe())
+            }
             Self::StartupStep { step, outcome } => format!("Startup {step}: {outcome}."),
             Self::StartupWarning { warning } => format!("Startup warning: {warning}"),
             Self::AwaitingMaintainer { ask, repo, issue, title } => {

@@ -486,7 +486,7 @@ fn web_server(url: &str) -> BTreeMap<String, McpServer> {
 fn a_role_that_names_no_mcp_server_gets_none_on_any_harness() {
     // Setup
     let fixture = Fixture::new();
-    let environment = fixture.environment(Role::Demiurge, RoleEnvironment::default());
+    let environment = fixture.environment(Role::Aeon, RoleEnvironment::default());
 
     // Execute
     let (servers, pi_launch) = mcp_servers_on_every_harness(&fixture, &environment);
@@ -550,7 +550,7 @@ fn a_role_still_adds_a_server_the_machine_lacks() {
     // Setup
     let fixture = Fixture::new();
     let declared = RoleEnvironment { mcp_servers: web_server("https://web"), ..RoleEnvironment::default() };
-    let environment = fixture.environment(Role::Demiurge, declared);
+    let environment = fixture.environment(Role::Aeon, declared);
 
     // Execute
     let (servers, _) = mcp_servers_on_every_harness(&fixture, &environment);
@@ -687,9 +687,9 @@ fn two_roles_in_one_repository_get_different_context_files() {
 fn a_role_that_lists_nothing_still_gets_its_baseline() {
     let fixture = Fixture::new();
 
-    let (_, dir) = fixture.build(&fixture.environment(Role::Demiurge, RoleEnvironment::default()), Harness::Claude);
+    let (_, dir) = fixture.build(&fixture.environment(Role::Aeon, RoleEnvironment::default()), Harness::Claude);
 
-    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(Role::Demiurge, &[]));
+    assert_eq!(names_in(&dir.join("plugin/skills")), expected_skills(Role::Aeon, &[]));
     let context = fs::read_to_string(dir.join("context.md")).expect("context");
     assert!(context.contains("Herdr") && context.contains("Crate boundaries"), "{context}");
     let script = fs::metadata(dir.join("plugin/skills/mending/scripts/mending.sh")).expect("mending.sh");
@@ -895,13 +895,13 @@ fn claude_ignores_files_git_ignores_when_it_reads_the_languages() {
 }
 
 #[test]
-fn claude_gives_the_demiurge_no_language_plugin() {
+fn claude_gives_the_aeon_no_language_plugin() {
     // Setup
     let fixture = Fixture::new();
     git_repository(&fixture, &["src/lib.rs"]);
 
     // Execute
-    let (_, dir) = fixture.build(&fixture.environment(Role::Demiurge, RoleEnvironment::default()), Harness::Claude);
+    let (_, dir) = fixture.build(&fixture.environment(Role::Aeon, RoleEnvironment::default()), Harness::Claude);
 
     // Assert
     assert_eq!(json(&dir.join("settings.json")).get("enabledPlugins"), None);
@@ -951,8 +951,7 @@ fn antigravity_appends_extra_context_to_agents_md_after_declared_context_files()
     let fixture = Fixture::new();
 
     // Execute
-    let (launch, dir) =
-        fixture.build_with_context(&fixture.restricted(), Harness::Antigravity, Some("DEMIURGE_PROMPT"));
+    let (launch, dir) = fixture.build_with_context(&fixture.restricted(), Harness::Antigravity, Some("AEON_PROMPT"));
 
     // Assert
     assert_eq!(launch.flags, ["--add-dir".to_owned(), dir.join("context").display().to_string()]);
@@ -961,7 +960,7 @@ fn antigravity_appends_extra_context_to_agents_md_after_declared_context_files()
     let instructions = fs::read_to_string(dir.join("context/AGENTS.md")).expect("context/AGENTS.md");
     let zebra_at = instructions.find("ZEBRAQUILL").expect("declared context file");
     let heading_at = instructions.find("# From Egregore").expect("extra context heading");
-    let prompt_at = instructions.find("DEMIURGE_PROMPT").expect("extra context body");
+    let prompt_at = instructions.find("AEON_PROMPT").expect("extra context body");
     assert!(zebra_at < heading_at && heading_at < prompt_at, "{instructions}");
 }
 
@@ -971,7 +970,7 @@ fn pi_appends_extra_context_to_context_md_after_declared_context_files() {
     let fixture = Fixture::new();
 
     // Execute
-    let (launch, dir) = fixture.build_with_context(&fixture.restricted(), Harness::Pi, Some("DEMIURGE_PROMPT"));
+    let (launch, dir) = fixture.build_with_context(&fixture.restricted(), Harness::Pi, Some("AEON_PROMPT"));
 
     // Assert
     assert_eq!(
@@ -981,7 +980,7 @@ fn pi_appends_extra_context_to_context_md_after_declared_context_files() {
     let context = fs::read_to_string(dir.join("context.md")).expect("context.md");
     let zebra_at = context.find("ZEBRAQUILL").expect("declared context file");
     let heading_at = context.find("# From Egregore").expect("extra context heading");
-    let prompt_at = context.find("DEMIURGE_PROMPT").expect("extra context body");
+    let prompt_at = context.find("AEON_PROMPT").expect("extra context body");
     assert!(zebra_at < heading_at && heading_at < prompt_at, "{context}");
 }
 
@@ -1065,12 +1064,12 @@ fn a_spec_agent_on_claude_starts_without_the_tools_that_edit_a_file_in_place() {
     // Execute
     let (spec, _) = fixture.build(&environment(Role::Spec), Harness::Claude);
     let (implementation, _) = fixture.build(&environment(Role::Implementation), Harness::Claude);
-    let (demiurge, _) = fixture.build(&environment(Role::Demiurge), Harness::Claude);
+    let (aeon, _) = fixture.build(&environment(Role::Aeon), Harness::Claude);
 
     // Assert
     assert_eq!(flag_value(&spec.flags, "--disallowedTools"), Some("Edit,NotebookEdit"));
     assert_eq!(spec.flags.last().map(String::as_str), Some("Edit,NotebookEdit"), "the variadic list ends the flags");
-    for launch in [implementation, demiurge] {
+    for launch in [implementation, aeon] {
         assert!(!launch.flags.iter().any(|word| word == "--disallowedTools"), "{:?}", launch.flags);
     }
 }

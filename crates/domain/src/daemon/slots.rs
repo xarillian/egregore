@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::aeon::is_aeon_terminal;
 use crate::daemon::implementing_agent::{ImplementingAgent, innermost_checkout};
 use crate::daemon::roles::{PoolEntry, Role};
 use crate::daemon::world::MODEL_LABEL;
 use crate::daemon::world::{HARNESS_LABEL, ProjectWorld, REPO_LABEL, STAGE_LABEL, WorldView};
 use crate::daemon::{ActiveHarnessState, DaemonConfig, WaitReason, full_project_limit, harness_hold};
-use crate::demiurge::is_demiurge_terminal;
 use crate::fingerprint::Fingerprint;
 use crate::ports::{AgentStage, HeadCi, OpenPullRequest, RepoId, TerminalInfo};
 
@@ -338,7 +338,7 @@ pub fn harness_slots(world: &WorldView<'_>) -> Vec<HarnessSlots> {
         .collect()
 }
 
-/// One line of role slot use: a pool entry's limit at this hour and the agents holding it, or the live demiurge.
+/// One line of role slot use: a pool entry's limit at this hour and the agents holding it, or the live aeon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleSlots {
     Entry {
@@ -353,11 +353,11 @@ pub enum RoleSlots {
         /// Whether the entry stands in for a harness pool because the role has no `[[role_slots]]`.
         implicit: bool,
     },
-    /// The live demiurge, which holds no harness slot.
-    Demiurge { terminal: String, model: Option<String> },
+    /// The live aeon, which holds no harness slot.
+    Aeon { terminal: String, model: Option<String> },
 }
 
-/// Returns slot use per role: every `spec` and `implementation` entry in pool order, then the live demiurge, if any.
+/// Returns slot use per role: every `spec` and `implementation` entry in pool order, then the live aeon, if any.
 #[must_use]
 pub fn role_slots(world: &WorldView<'_>) -> Vec<RoleSlots> {
     let entries =
@@ -369,11 +369,11 @@ pub fn role_slots(world: &WorldView<'_>) -> Vec<RoleSlots> {
             cooling: world.is_harness_cooling(&entry.harness) || world.is_model_cooling(&entry.harness, &entry.model),
             implicit: entry.implicit,
         });
-    let demiurge = world
+    let aeon = world
         .active_terminals()
-        .find(|t| is_demiurge_terminal(t))
-        .map(|t| RoleSlots::Demiurge { terminal: t.address.clone(), model: t.labels.get(MODEL_LABEL).cloned() });
-    entries.chain(demiurge).collect()
+        .find(|t| is_aeon_terminal(t))
+        .map(|t| RoleSlots::Aeon { terminal: t.address.clone(), model: t.labels.get(MODEL_LABEL).cloned() });
+    entries.chain(aeon).collect()
 }
 
 fn holders<'w, 'a>(world: &'w WorldView<'a>, harness: &'w str) -> impl Iterator<Item = &'a TerminalInfo> + 'w {
@@ -397,6 +397,7 @@ mod tests {
     use super::{
         HarnessSlots, HoldReason, RoleSlots, SkippedEntry, Slots, WaitingOn, harness_slots, role_slots, waiting_on,
     };
+    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE};
     use crate::config::{AutoMergeMode, ForgeKind, TrackerKind};
     use crate::daemon::reconciler::forecast_dispatch;
     use crate::daemon::roles::Role;
@@ -405,7 +406,6 @@ mod tests {
         WorldDiff, WorldSnapshot, WorldView,
     };
     use crate::daemon::{DaemonConfig, DispatchForecast, QueuedIssue, WaitReason};
-    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE};
     use crate::labels::Priority;
     use crate::ports::Mergeability;
     use crate::ports::{
@@ -991,10 +991,10 @@ nighttime_slots = 1
     }
 
     #[test]
-    fn role_slots_list_each_entry_with_its_holders_and_the_live_demiurge() {
-        let mut demiurge = on_harness("t-demiurge", None, "working");
-        demiurge.labels = BTreeMap::from([
-            (DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned()),
+    fn role_slots_list_each_entry_with_its_holders_and_the_live_aeon() {
+        let mut aeon = on_harness("t-aeon", None, "working");
+        aeon.labels = BTreeMap::from([
+            (AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned()),
             (MODEL_LABEL.to_owned(), "fable".to_owned()),
         ]);
         let mut world = World::new(
@@ -1003,7 +1003,7 @@ nighttime_slots = 1
             vec![
                 on_entry("t1", "spec", "claude", "", "working"),
                 on_entry("t2", "implement", "claude", "", "idle"),
-                demiurge,
+                aeon,
             ],
         );
         world.ledger.cooling_harnesses.insert("claude".to_owned());
@@ -1023,7 +1023,7 @@ nighttime_slots = 1
             [
                 entry(Role::Spec, &["t1"]),
                 entry(Role::Implementation, &[]),
-                RoleSlots::Demiurge { terminal: "t-demiurge".to_owned(), model: Some("fable".to_owned()) },
+                RoleSlots::Aeon { terminal: "t-aeon".to_owned(), model: Some("fable".to_owned()) },
             ]
         );
     }

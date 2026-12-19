@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::harnesses::{HarnessKind, NormalizedEvent, RequestUsage, TranscriptSource};
 use crate::mask::Masker;
 use crate::project::project_of;
-use crate::role::{DEMIURGE, OTHER, role_of};
+use crate::role::{AEON, OTHER, role_of};
 
 /// Ingests all unread complete JSONL lines for `session_id` and its harness sub-sources.
 ///
@@ -102,8 +102,8 @@ fn ingest_source(
         if watermark_tx(&tx, &source.file)? == from {
             append_events(&tx, &source.session_id, &events)?;
             append_requests(&tx, &source.session_id, &usages)?;
-            if harness.names_demiurge(&records) {
-                mark_demiurge(&tx, &source.session_id)?;
+            if harness.names_aeon(&records) {
+                mark_aeon(&tx, &source.session_id)?;
             }
             assign_role(&tx, &source.session_id)?;
             set_watermark(&tx, &source.file, end)?;
@@ -242,11 +242,11 @@ fn assign_role(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Marks a demiurge session, replacing `other`, because a demiurge's first user message is the maintainer's own text.
-fn mark_demiurge(conn: &Connection, session_id: &str) -> Result<()> {
+/// Marks an aeon session, replacing `other`, because an aeon's first user message is the maintainer's own text.
+fn mark_aeon(conn: &Connection, session_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET role = ?1 WHERE id = ?2 AND (role IS NULL OR role = ?3)",
-        params![DEMIURGE, session_id, OTHER],
+        params![AEON, session_id, OTHER],
     )?;
     Ok(())
 }

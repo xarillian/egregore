@@ -16,7 +16,7 @@ use egregore_domain::spec::{SpecCheckReport, check_spec_alignment};
 use crate::claim::current_episode;
 use crate::spec_folder::SpecFolder;
 
-/// Spec the daemon asked the demiurge to review, still unreviewed and inside its review window.
+/// Spec the daemon asked the aeon to review, still unreviewed and inside its review window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSpecReview {
     pub repo: RepoId,

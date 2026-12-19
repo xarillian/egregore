@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
 use crate::daemon::comment_handover::comment_key;
 use crate::daemon::effect::EffectKey;
 use crate::daemon::implementing_agent::{ImplementingAgent, classify_agents, innermost_checkout};
 use crate::daemon::{DaemonConfig, WaitReason};
 use crate::daemon_log::ClosedTerminal;
-use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use crate::fingerprint::Fingerprint;
 use crate::ports::{
-    ActivityMark, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, DemiurgeLaunchSpec, IssueId, OpenPullRequest,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, AgentStage, BranchUpdate, Checkout, IssueId, OpenPullRequest,
     RepoId, TerminalActivity, TerminalInfo,
 };
 
@@ -43,9 +43,9 @@ pub struct LedgerSnapshot {
     pub activity: BTreeMap<String, ActivityMark>,
     /// When the stall watch nudged an agent, by stall subject and event.
     pub nudges: BTreeMap<(String, String), u64>,
-    /// Claim episodes whose submitted spec has been reviewed (`approved` or `revised`) by the demiurge.
+    /// Claim episodes whose submitted spec has been reviewed (`approved` or `revised`) by the aeon.
     pub spec_reviewed: BTreeSet<(RepoId, IssueId, u64)>,
-    /// When the daemon asked the demiurge to review `(repo, issue, episode)` (Unix epoch seconds).
+    /// When the daemon asked the aeon to review `(repo, issue, episode)` (Unix epoch seconds).
     pub spec_review_requested_at: BTreeMap<(RepoId, IssueId, u64), u64>,
     /// Fingerprint stored for each issue the daemon launched an agent for.
     pub fingerprints: BTreeMap<(RepoId, IssueId), Fingerprint>,
@@ -112,9 +112,9 @@ impl PassOverlay {
         self.launched_branches.insert((spec.repo.clone(), spec.branch.clone()));
     }
 
-    /// Records a demiurge terminal launched in this pass. Leaves `egregore.harness` off so it holds no slot.
-    pub fn add_demiurge(&mut self, spec: &DemiurgeLaunchSpec, address: String) {
-        let mut labels = BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]);
+    /// Records an aeon terminal launched in this pass. Leaves `egregore.harness` off so it holds no slot.
+    pub fn add_aeon(&mut self, spec: &AeonLaunchSpec, address: String) {
+        let mut labels = BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]);
         if !spec.model.trim().is_empty() {
             labels.insert(MODEL_LABEL.to_owned(), spec.model.clone());
         }
@@ -422,7 +422,7 @@ impl<'a> WorldView<'a> {
         self.snapshot.projects.iter().any(|project| &project.repo == repo && project.spec_enabled)
     }
 
-    /// Returns how many minutes a spec hand-over in `repo` waits for the demiurge's review.
+    /// Returns how many minutes a spec hand-over in `repo` waits for the aeon's review.
     #[must_use]
     pub fn spec_review_minutes(&self, repo: &RepoId) -> u64 {
         self.snapshot
@@ -470,25 +470,25 @@ impl<'a> WorldView<'a> {
         self.ledger.claim_episodes.get(&(repo.clone(), issue_id.clone())).copied().unwrap_or(0)
     }
 
-    /// Returns the live demiurge terminal, if one is running.
+    /// Returns the live aeon terminal, if one is running.
     #[must_use]
-    pub fn active_demiurge(&self) -> Option<&'a TerminalInfo> {
-        self.active_terminals().find(|t| is_demiurge_terminal(t))
+    pub fn active_aeon(&self) -> Option<&'a TerminalInfo> {
+        self.active_terminals().find(|t| is_aeon_terminal(t))
     }
 
-    /// Returns whether a demiurge terminal is currently live.
+    /// Returns whether an aeon terminal is currently live.
     #[must_use]
-    pub fn is_demiurge_live(&self) -> bool {
-        self.active_demiurge().is_some()
+    pub fn is_aeon_live(&self) -> bool {
+        self.active_aeon().is_some()
     }
 
-    /// Returns whether `(repo, issue_id, episode)` has already been reviewed by the demiurge.
+    /// Returns whether `(repo, issue_id, episode)` has already been reviewed by the aeon.
     #[must_use]
     pub fn is_spec_reviewed(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> bool {
         self.ledger.spec_reviewed.contains(&(repo.clone(), issue_id.clone(), episode))
     }
 
-    /// Returns when the daemon requested a demiurge spec review for `(repo, issue_id, episode)`, if it did.
+    /// Returns when the daemon requested an aeon spec review for `(repo, issue_id, episode)`, if it did.
     #[must_use]
     pub fn spec_review_requested_at(&self, repo: &RepoId, issue_id: &IssueId, episode: u64) -> Option<u64> {
         self.ledger.spec_review_requested_at.get(&(repo.clone(), issue_id.clone(), episode)).copied()

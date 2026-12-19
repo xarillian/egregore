@@ -10,17 +10,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 
+use egregore_domain::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, is_aeon_terminal};
 use egregore_domain::daemon::world::{HARNESS_LABEL, is_busy_status};
-use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, is_demiurge_terminal};
 use egregore_domain::error::{Error, Result};
 use egregore_domain::ports::{
-    AgentLaunchSpec, DemiurgeLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, RepoId, TabNaming,
+    AeonLaunchSpec, AgentLaunchSpec, HarnessLauncher, LaunchOutcome, NamedTab, PaneManager, RepoId, TabNaming,
     TerminalActivity, TerminalInfo, UsageLimit,
 };
 
 use app::{AppTab, HerdrApp};
 use egregore_harnesses::environment::Machine;
-use egregore_harnesses::launch::{build_agent_command, build_demiurge_command};
+use egregore_harnesses::launch::{build_aeon_command, build_agent_command};
 use egregore_harnesses::usage_limit::{looks_rate_limited, usage_limit_on_screen};
 
 mod app;
@@ -49,12 +49,12 @@ pub struct HerdrAdapter {
     machine: Option<Machine>,
     /// Zone that reads a usage-limit notice's clock time, unless the notice names its own.
     zone: TimeZone,
-    demiurge_place: DemiurgePlace,
+    aeon_place: AeonPlace,
 }
 
-/// Where a demiurge the adapter launches appears in the Herdr window.
+/// Where an aeon the adapter launches appears in the Herdr window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum DemiurgePlace {
+pub enum AeonPlace {
     /// A tab of its own in the space of the terminal the daemon runs in.
     #[default]
     OwnTab,
@@ -81,7 +81,7 @@ impl HerdrAdapter {
             identity: AgentIdentityConfig::default(),
             machine: None,
             zone: TimeZone::system(),
-            demiurge_place: DemiurgePlace::OwnTab,
+            aeon_place: AeonPlace::OwnTab,
         }
     }
 
@@ -92,14 +92,14 @@ impl HerdrAdapter {
         self
     }
 
-    /// Puts a demiurge the adapter launches at `place`.
+    /// Puts an aeon the adapter launches at `place`.
     #[must_use]
-    pub const fn with_demiurge_place(mut self, place: DemiurgePlace) -> Self {
-        self.demiurge_place = place;
+    pub const fn with_aeon_place(mut self, place: AeonPlace) -> Self {
+        self.aeon_place = place;
         self
     }
 
-    /// Configures agent identity isolation applied to spawned agent and demiurge terminals.
+    /// Configures agent identity isolation applied to spawned agent and aeon terminals.
     #[must_use]
     pub fn with_agent_identity(mut self, identity: AgentIdentityConfig) -> Self {
         self.identity = identity;
@@ -136,7 +136,7 @@ impl HerdrAdapter {
         self
     }
 
-    /// Returns the usage-limit notice on a resting agent's screen. Working agents and the demiurge are not read,
+    /// Returns the usage-limit notice on a resting agent's screen. Working agents and the aeon are not read,
     /// which keeps the cost to one `hc read` per resting agent per listing. An agent with no rest time is not read
     /// either: its reset time cannot be resolved, and the current time would move a passed reset to the next day.
     fn usage_limit_shown(&self, terminal: &TerminalInfo) -> Option<UsageLimit> {
@@ -225,9 +225,9 @@ impl HerdrPlace {
     }
 }
 
-/// Returns the tab id and sigil of an agent or demiurge terminal whose tab still has Herdr's positional name.
+/// Returns the tab id and sigil of an agent or aeon terminal whose tab still has Herdr's positional name.
 fn unnamed_agent_tab<'a>(terminal: &'a TerminalInfo, tabs: &[AppTab]) -> Option<(&'a str, &'a str)> {
-    if !terminal.labels.contains_key(HARNESS_LABEL) && !is_demiurge_terminal(terminal) {
+    if !terminal.labels.contains_key(HARNESS_LABEL) && !is_aeon_terminal(terminal) {
         return None;
     }
     let tab_id = terminal.labels.get(TAB_LABEL)?;
@@ -347,10 +347,10 @@ impl HarnessLauncher for HerdrAdapter {
         })
     }
 
-    fn launch_demiurge(&self, spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+    fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
         self.preflight_identity()?;
-        let agent_cmd = build_demiurge_command(spec, &self.identity, &self.machine()?)?;
-        let beside = self.own_terminal.clone().filter(|_| self.demiurge_place == DemiurgePlace::BesideDaemon);
+        let agent_cmd = build_aeon_command(spec, &self.identity, &self.machine()?)?;
+        let beside = self.own_terminal.clone().filter(|_| self.aeon_place == AeonPlace::BesideDaemon);
         let place = match beside {
             Some(_) => None,
             None => self.resolve_herdr_space().map(|space| HerdrPlace::new(space, &spec.name)).transpose()?,
@@ -365,7 +365,7 @@ impl HarnessLauncher for HerdrAdapter {
             "--cwd",
             &spec.cwd.display().to_string(),
             "--label",
-            &format!("{DEMIURGE_ROLE_LABEL}={DEMIURGE_ROLE_VALUE}"),
+            &format!("{AEON_ROLE_LABEL}={AEON_ROLE_VALUE}"),
             "--label",
             &format!("egregore.title={}", spec.name),
         ]);
@@ -412,7 +412,7 @@ impl HarnessLauncher for HerdrAdapter {
                     if looks_rate_limited(msg) {
                         return Ok(LaunchOutcome::RateLimited { reason: msg.to_owned() });
                     }
-                    return Err(Error::Config(format!("demiurge terminal {} failed to start: {msg}", spec.name)));
+                    return Err(Error::Config(format!("aeon terminal {} failed to start: {msg}", spec.name)));
                 }
             }
             thread::sleep(self.poll_interval);

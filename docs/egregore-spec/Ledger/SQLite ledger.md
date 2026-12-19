@@ -21,8 +21,8 @@ Egregore stores operational history in `~/.local/share/egregore/egregore.db` usi
 - `spec_submissions`: specs submitted with `egregore spec submit`, one row per repository, issue, and claim episode, with the default-branch commit the spec was written against.
 - `resolutions`: issues closed with `egregore issue resolve`, one row per repository, issue, and claim episode, with the worktree branch the agent ran on. The daemon reads the stored issue with the project's configured tracker.
 - `decisions`: agent questions asked with `egregore decision ask`, with the project, tracker kind, issue, asking terminal, question, why now, options, recommendation, context, requested files and their reasons, the forge, repository, and issue links and the issue title taken at ask time, timestamps, answer, and delivery status. Rows written before a column existed read back with it empty.
-- `model_cooldowns`: per-`(harness, model)` cooldown deadlines and error reasons for demiurge model fallback.
-- `spec_reviews`: demiurge spec review verdicts (`approved` or `revised`) per repository, issue, and claim episode.
+- `model_cooldowns`: per-`(harness, model)` cooldown deadlines and error reasons for aeon model fallback.
+- `spec_reviews`: aeon spec review verdicts (`approved` or `revised`) per repository, issue, and claim episode.
 - `decision_notifications`: external channel and message IDs for decision notifications sent by `[notify]` adapters.
 - `notification_cursors`: latest external message ID processed per notification channel during read-only reply polling.
 - `digests`: timestamp and cursor of sent morning digests.

@@ -15,12 +15,12 @@ use egregore_domain::daemon_log::DaemonEvent;
 use egregore_domain::error::{Error, Result};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::ports::{
-    ActivityMark, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DecisionFilter,
-    DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DemiurgeLaunchSpec, DigestEmail, DigestSnapshot,
-    EmailSender, HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, NewDecision,
-    OverrideRecord, ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord,
-    SpecReviewOutcome, SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity, TerminalInfo,
-    TriageVerdictRecord, WorktreeManager,
+    ActivityMark, AeonLaunchSpec, AgentLaunchSpec, BranchUpdate, ClassifierOverrideStat, DaemonLog, DecisionFilter,
+    DecisionNotificationRecord, DecisionRecord, DeliveryStatus, DigestEmail, DigestSnapshot, EmailSender,
+    HarnessLauncher, HeldMessage, IssueId, LaunchOutcome, LedgerStore, NamedTab, NewDecision, OverrideRecord,
+    ProjectMirrorState, RepoId, Resolution, RunRecord, SleepInhibitor, SnagInput, SnagRecord, SpecReviewOutcome,
+    SpecSubmission, StackedBase, StatusVerdict, TabNaming, TerminalActivity, TerminalInfo, TriageVerdictRecord,
+    WorktreeManager,
 };
 use egregore_engine::daemon::{
     DaemonDeps, LoopOptions, ProjectHandle, WaitOptions, WakeReason, regina_hour, run_loop, run_once,
@@ -238,8 +238,8 @@ impl HarnessLauncher for FaultyLauncher {
         Ok(LaunchOutcome::Launched { terminal_address: "t1".to_owned(), tab: TabNaming::Named })
     }
 
-    fn launch_demiurge(&self, _spec: &DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
-        Ok(LaunchOutcome::Launched { terminal_address: "t-demiurge".to_owned(), tab: TabNaming::Named })
+    fn launch_aeon(&self, _spec: &AeonLaunchSpec) -> Result<LaunchOutcome> {
+        Ok(LaunchOutcome::Launched { terminal_address: "t-aeon".to_owned(), tab: TabNaming::Named })
     }
 
     fn send(&self, _address: &str, _text: &str) -> Result<()> {

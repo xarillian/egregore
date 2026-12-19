@@ -24,10 +24,10 @@ use egregore_domain::ports::{
     IssueId, IssueTracker, LedgerStore, NamedTab, RepoId, SleepInhibitor, TerminalInfo, WorktreeManager,
 };
 
-use crate::demiurge::{DemiurgeSite, ensure_demiurge_running, poll_decision_replies, prompt_demiurge_watch};
+use crate::aeon::{AeonSite, ensure_aeon_running, poll_decision_replies, prompt_aeon_watch};
 use crate::dependency_graph;
 use crate::digest::{DigestDelivery, send_due_digest};
-use crate::prompts::{DemiurgePresence, KickoffContext, assemble_kickoff_prompt, assemble_spec_prompt};
+use crate::prompts::{AeonPresence, KickoffContext, assemble_kickoff_prompt, assemble_spec_prompt};
 use crate::spec_folder::SpecFile;
 use crate::status::ProjectOutlook;
 
@@ -205,7 +205,7 @@ pub fn run_pass_with(
     )
 }
 
-/// Executes one daemon pass across `projects` with explicit reconciler, demiurge working directory, and reply reader
+/// Executes one daemon pass across `projects` with explicit reconciler, aeon working directory, and reply reader
 /// context.
 ///
 /// # Errors
@@ -249,16 +249,12 @@ pub fn run_pass_with_context(
             &fallback_cwd
         }
     };
-    let demiurge_environment = demiurge_environment(daemon_cwd, &config.agents, projects);
-    ensure_demiurge_running(
+    let aeon_environment = aeon_environment(daemon_cwd, &config.agents, projects);
+    ensure_aeon_running(
         config,
         deps,
         &observed.snapshot.terminals,
-        DemiurgeSite {
-            cwd: daemon_cwd,
-            environment: &demiurge_environment,
-            cli_help: context.cli_help.unwrap_or_default(),
-        },
+        AeonSite { cwd: daemon_cwd, environment: &aeon_environment, cli_help: context.cli_help.unwrap_or_default() },
         (current_hour, now_epoch_secs),
         &mut initial_overlay,
         context.policy,
@@ -272,12 +268,12 @@ pub fn run_pass_with_context(
         ledger: &observed.ledger,
         overlay: &start_overlay,
     };
-    let demiurge = start_view.active_demiurge();
+    let aeon = start_view.active_aeon();
     if let Some(reader) = context.reply_reader {
-        let demiurge_addr = demiurge.map(|t| t.address.as_str());
-        poll_decision_replies(projects, deps, reader, now_epoch_secs, demiurge_addr)?;
+        let aeon_addr = aeon.map(|t| t.address.as_str());
+        poll_decision_replies(projects, deps, reader, now_epoch_secs, aeon_addr)?;
     }
-    prompt_demiurge_watch(config, deps, demiurge, now_epoch_secs, &mut initial_overlay)?;
+    prompt_aeon_watch(config, deps, aeon, now_epoch_secs, &mut initial_overlay)?;
     let mut slots = Slots::from_world(&start_view);
     for (project, world) in projects.iter().zip(&observed.snapshot.projects) {
         if let (Observed::Fresh(open_prs), Observed::Fresh(_)) = (&world.open_prs, &world.checkouts) {
@@ -364,12 +360,12 @@ pub fn run_pass_with_context(
 
 /// Replaces each polled project's held messages in the ledger, an empty list included, so `egregore status` stops
 /// showing a message once it goes out.
-/// Returns the environment the machine config and the manifest of the project holding `daemon_cwd` give the demiurge,
+/// Returns the environment the machine config and the manifest of the project holding `daemon_cwd` give the aeon,
 /// comparing resolved paths so a project listed through a symlink still holds it.
-fn demiurge_environment(daemon_cwd: &Path, machine: &AgentsConfig, projects: &[ProjectHandle<'_>]) -> AgentEnvironment {
+fn aeon_environment(daemon_cwd: &Path, machine: &AgentsConfig, projects: &[ProjectHandle<'_>]) -> AgentEnvironment {
     let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let roots: Vec<PathBuf> = projects.iter().map(|project| resolved(&project.path)).collect();
-    AgentEnvironment::for_demiurge(
+    AgentEnvironment::for_aeon(
         &resolved(daemon_cwd),
         machine,
         projects.iter().zip(&roots).map(|(project, root)| (&project.repo, root.as_path(), &project.config.agents)),
@@ -492,7 +488,7 @@ where
     run_once_with_context(config, projects, deps, inhibitor, now_epoch_secs, connect_digest, &PassContext::default())
 }
 
-/// Executes a single strict daemon pass with explicit demiurge/reply context, updates the sleep inhibitor, and sends
+/// Executes a single strict daemon pass with explicit aeon/reply context, updates the sleep inhibitor, and sends
 /// a due digest.
 ///
 /// # Errors
@@ -556,7 +552,7 @@ pub fn run_loop<N, S, D, C, W>(
     run_loop_with_context(config, &mut { projects }, deps, inhibitor, options, &PassContext::default());
 }
 
-/// Runs continuous best-effort daemon passes with explicit demiurge/reply context until `options.keep_running` returns
+/// Runs continuous best-effort daemon passes with explicit aeon/reply context until `options.keep_running` returns
 /// `false`, bringing `projects` up to date before each pass.
 pub fn run_loop_with_context<N, S, D, C, W>(
     config: &DaemonConfig,
@@ -910,7 +906,7 @@ struct IssueKickoff<'a> {
     worktree: &'a Path,
     branch: &'a str,
     default_branch: &'a str,
-    demiurge_live: bool,
+    aeon_live: bool,
     review_passes: Vec<String>,
     /// Relative directory inside the worktree that holds the spec file.
     spec_dir: &'a Path,
@@ -936,7 +932,7 @@ impl IssueKickoff<'_> {
             worktree: self.worktree,
             branch: self.branch,
             default_branch: self.default_branch,
-            demiurge: if self.demiurge_live { DemiurgePresence::Live } else { DemiurgePresence::Absent },
+            aeon: if self.aeon_live { AeonPresence::Live } else { AeonPresence::Absent },
             review_passes: &self.review_passes,
             spec_dir: self.spec_dir,
             spec_file: self.spec_file.as_ref(),
@@ -980,7 +976,7 @@ mod tests {
             worktree: Path::new("/work/acme-12"),
             branch: "egregore/12-flag",
             default_branch: "trunk",
-            demiurge_live: false,
+            aeon_live: false,
             review_passes: Vec::new(),
             spec_dir: Path::new(DEFAULT_SPEC_DIR),
             spec_file: None,
@@ -1154,23 +1150,23 @@ mod tests {
     }
 
     #[test]
-    fn kickoff_and_spec_prompts_carry_report_line_only_when_demiurge_is_live_and_include_review_passes() {
+    fn kickoff_and_spec_prompts_carry_report_line_only_when_aeon_is_live_and_include_review_passes() {
         let issue = issue();
         let mut live = kickoff(&issue, "Add flag.");
-        live.demiurge_live = true;
+        live.aeon_live = true;
         live.review_passes = vec!["/simplify".to_owned(), "/code-review xhigh".to_owned()];
 
         let impl_live = live.implement_prompt();
-        assert!(impl_live.contains("hc send egregore-demiurge"), "{impl_live}");
+        assert!(impl_live.contains("hc send egregore-aeon"), "{impl_live}");
         assert!(impl_live.contains("## Review passes"), "{impl_live}");
 
         let spec_live = live.spec_prompt();
-        assert!(spec_live.contains("hc send egregore-demiurge"), "{spec_live}");
+        assert!(spec_live.contains("hc send egregore-aeon"), "{spec_live}");
 
         let quiet = kickoff(&issue, "Add flag.");
-        assert!(!quiet.implement_prompt().contains("hc send egregore-demiurge"));
+        assert!(!quiet.implement_prompt().contains("hc send egregore-aeon"));
         assert!(!quiet.implement_prompt().contains("## Review passes"));
-        assert!(!quiet.spec_prompt().contains("hc send egregore-demiurge"));
+        assert!(!quiet.spec_prompt().contains("hc send egregore-aeon"));
     }
 
     #[test]
@@ -1488,7 +1484,7 @@ mod tests {
             fn launch(&self, _: &egregore_domain::ports::AgentLaunchSpec) -> Result<LaunchOutcome> {
                 Err(egregore_domain::error::Error::Config("unused in test".to_owned()))
             }
-            fn launch_demiurge(&self, _: &egregore_domain::ports::DemiurgeLaunchSpec) -> Result<LaunchOutcome> {
+            fn launch_aeon(&self, _: &egregore_domain::ports::AeonLaunchSpec) -> Result<LaunchOutcome> {
                 Err(egregore_domain::error::Error::Config("unused in test".to_owned()))
             }
             fn send(&self, _: &str, _: &str) -> Result<()> {

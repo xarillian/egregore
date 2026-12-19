@@ -20,7 +20,7 @@ Event kinds are `user`, `assistant`, `thinking`, `tool_call`, `tool_result`, `sk
 
 ## Token usage
 
-`requests.input_tokens` is always the uncached part of the prompt. The `id` order of a session's requests is transcript order. `sessions.role` names the work the session was launched for, such as `implement` or `demiurge`. Only ingestion fills `requests` and `role`. See [[Session ingestion]] and the Role section of [[Harness transcripts]].
+`requests.input_tokens` is always the uncached part of the prompt. The `id` order of a session's requests is transcript order. `sessions.role` names the work the session was launched for, such as `implement` or `aeon`. Only ingestion fills `requests` and `role`. See [[Session ingestion]] and the Role section of [[Harness transcripts]].
 
 Three views report usage. `session_roles` gives each session its effective role: a subagent session takes its parent's role, and a session with no role is `other`. The two report views read their roles from it.
 

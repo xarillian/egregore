@@ -23,20 +23,20 @@ Both the spec prompt and the implementing agent's kickoff prompt state that the 
 
 ## Where the spec goes
 
-`egregore spec submit` writes the spec to a Markdown file in `<worktree>/<spec.dir>`, where `[spec] dir` defaults to `.agents/specs`. The file is named `<YYYY-MM-DD>-<issue key lowercased>-<slug of the issue title>.md`, such as `2026-12-10-vcm-435-count-a-texts-characters.md`, with the date of the first submission. Submitting again, or a demiurge revision, rewrites the issue's existing file instead of adding another.
+`egregore spec submit` writes the spec to a Markdown file in `<worktree>/<spec.dir>`, where `[spec] dir` defaults to `.agents/specs`. The file is named `<YYYY-MM-DD>-<issue key lowercased>-<slug of the issue title>.md`, such as `2026-12-10-vcm-435-count-a-texts-characters.md`, with the date of the first submission. Submitting again, or an aeon revision, rewrites the issue's existing file instead of adding another.
 
 The spec file is never committed and goes away when the daemon removes the worktree. When git in the worktree does not already ignore the written file, `egregore spec submit` appends `/<dir>/` to `<git-common-dir>/info/exclude` so `git status` stays clean and `run_stop` hashes do not change.
 
 Any spec section already sitting in an old issue description stays there untouched, and egregore no longer reads it.
 
-When `[demiurge]` is configured, spec hand-over gates on a demiurge review before launching the implementing agent. The daemon interface's spec review entry opens and edits the worktree file directly. See [[Demiurge]].
+When `[aeon]` is configured, spec hand-over gates on an aeon review before launching the implementing agent. The daemon interface's spec review entry opens and edits the worktree file directly. See [[Aeon]].
 
 An agent that cannot write a spec runs `egregore spec submit --blocked` instead, which sends the issue back to the maintainer. A spec agent that stops without doing either is a stall. See [[Stall watch]].
 
 ## See also
 
 - [[spec submit]]
-- [[Demiurge]]
+- [[Aeon]]
 - [[Spec review gate]]
 - [[Stall watch]]
 - [[Project manifest]]

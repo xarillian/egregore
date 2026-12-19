@@ -6,10 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use egregore_domain::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 use egregore_domain::config::ProjectConfig;
 use egregore_domain::daemon::DaemonConfig;
 use egregore_domain::daemon::world::{FINGERPRINT_LABEL, HARNESS_LABEL};
-use egregore_domain::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
 use egregore_domain::fingerprint::Fingerprint;
 use egregore_domain::notify::HerdrNotifyAction;
 use egregore_domain::ports::{
@@ -75,10 +75,10 @@ fn minimal_github_server() -> std::io::Result<MockServer> {
     })
 }
 
-/// Runs one pass that launches the demiurge from inside a project whose manifest ends in `agents`, using
+/// Runs one pass that launches the aeon from inside a project whose manifest ends in `agents`, using
 /// `daemon_preamble` before `[projects."acme/app"]` and reporting terminal state `hc_state` from `hc get`, and returns
 /// the project checkout, the `hc run` argv it logged, and the daemon log's messages.
-fn launch_demiurge_with_config(
+fn launch_aeon_with_config(
     prefix: &str,
     agents: &str,
     daemon_preamble: &str,
@@ -95,7 +95,7 @@ fn launch_demiurge_with_config(
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
-             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"{hc_state}\"}},\"labels\":{{}}}}' ;;\n  \
+             get) echo '{{\"address\":\"t-aeon\",\"parent\":null,\"status\":{{\"state\":\"{hc_state}\"}},\"labels\":{{}}}}' ;;\n  \
              run) shift; printf '%s\\n' \"$*\" >> '{dir}/runs.log' ;;\nesac\n"
         ),
     )?;
@@ -130,25 +130,25 @@ fn launch_demiurge_with_config(
     Ok((work, runs, messages))
 }
 
-fn launch_demiurge_with_agents(
+fn launch_aeon_with_agents(
     prefix: &str,
     agents: &str,
 ) -> Result<(TempRepo, String, Vec<String>), Box<dyn std::error::Error>> {
-    launch_demiurge_with_config(prefix, agents, "[demiurge]", "working")
+    launch_aeon_with_config(prefix, agents, "[aeon]", "working")
 }
 
-/// A demiurge on Claude's fable alone.
-const CLAUDE_DEMIURGE: &str = "[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+/// An aeon on Claude's fable alone.
+const CLAUDE_AEON: &str = "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n[[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
 #[test]
-fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
+fn the_aeon_launches_in_the_environment_its_projects_manifest_names() {
     // Setup
-    let manifest = "[agents.demiurge]\ncontext_files = [\"notes.md\"]\n";
+    let manifest = "[agents.aeon]\ncontext_files = [\"notes.md\"]\n";
 
     // Execute
-    let (work, runs, messages) = launch_demiurge_with_agents("demiurge-environment", manifest).expect("demiurge pass");
+    let (work, runs, messages) = launch_aeon_with_agents("aeon-environment", manifest).expect("aeon pass");
     // Assert
-    let root = work.path.join("xdg-state/egregore/environments/acme__app/demiurge/antigravity");
+    let root = work.path.join("xdg-state/egregore/environments/acme__app/aeon/antigravity");
     let prefix = format!("env ANTIGRAVITY_CONFIG_REL_DIR={}/", root.display());
     let digest = runs
         .split_once(&prefix)
@@ -163,29 +163,25 @@ fn the_demiurge_launches_in_the_environment_its_projects_manifest_names() {
     let instructions = fs::read_to_string(environment.join("context/AGENTS.md")).expect("context/AGENTS.md");
     assert!(instructions.contains("NOTEMARK"), "{instructions}");
     assert!(instructions.contains("# From Egregore"), "{instructions}");
-    assert!(instructions.contains("# Egregore Demiurge"), "{instructions}");
+    assert!(instructions.contains("# Egregore Aeon"), "{instructions}");
     assert!(instructions.contains("- `acme/app`"), "{instructions}");
     assert!(!runs.contains("--prompt-interactive"), "{runs}");
-    assert!(!runs.contains("# Egregore Demiurge"), "{runs}");
+    assert!(!runs.contains("# Egregore Aeon"), "{runs}");
     assert!(environment.join("config/skills/mending/SKILL.md").is_file());
     assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
 }
 
 #[test]
-fn pi_demiurge_loads_its_prompt_through_the_appended_system_prompt() {
+fn pi_aeon_loads_its_prompt_through_the_appended_system_prompt() {
     // Setup
-    let daemon_preamble = "[demiurge]\neffort = \"high\"\n\n\
+    let daemon_preamble = "[aeon]\neffort = \"high\"\n\n\
          [harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"qwen\"\n\n\
-         [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
+         [[role_slots]]\nrole = \"aeon\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n";
 
     // Execute
-    let (_work, runs, _messages) = launch_demiurge_with_config(
-        "demiurge-pi-system-prompt",
-        "[agents.demiurge]\nno_context = true\n",
-        daemon_preamble,
-        "idle",
-    )
-    .expect("pi demiurge pass");
+    let (_work, runs, _messages) =
+        launch_aeon_with_config("aeon-pi-system-prompt", "[agents.aeon]\nno_context = true\n", daemon_preamble, "idle")
+            .expect("pi aeon pass");
 
     // Assert
     let context_path = runs
@@ -195,21 +191,21 @@ fn pi_demiurge_loads_its_prompt_through_the_appended_system_prompt() {
         .expect("--append-system-prompt path in runs.log");
     let context = fs::read_to_string(context_path).expect("pi context.md");
     assert!(context.contains("# From Egregore"), "{context}");
-    assert!(context.contains("# Egregore Demiurge"), "{context}");
+    assert!(context.contains("# Egregore Aeon"), "{context}");
     assert!(context.contains("- `acme/app`"), "{context}");
-    assert!(!runs.contains("# Egregore Demiurge"), "{runs}");
+    assert!(!runs.contains("# Egregore Aeon"), "{runs}");
     assert!(runs.trim_end().ends_with("--thinking high"), "expected no positional prompt after flags: {runs}");
 }
 
 #[test]
-fn a_demiurge_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
-    let (_work, runs, messages) = launch_demiurge_with_agents("demiurge-baseline", "").expect("demiurge pass");
+fn a_aeon_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
+    let (_work, runs, messages) = launch_aeon_with_agents("aeon-baseline", "").expect("aeon pass");
 
     assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
     assert!(
         messages.iter().any(|message| message
-            == "demiurge agents in acme/app get only the baseline: neither the machine config nor \
-                .agents/egregore.toml has [agents.demiurge]. Set no_context = true in either to silence this."),
+            == "aeon agents in acme/app get only the baseline: neither the machine config nor \
+                .agents/egregore.toml has [agents.aeon]. Set no_context = true in either to silence this."),
         "{messages:?}"
     );
 }
@@ -217,16 +213,15 @@ fn a_demiurge_with_no_agents_table_launches_with_the_baseline_and_a_warning() {
 #[test]
 fn no_context_silences_the_baseline_warning() {
     let (_work, runs, messages) =
-        launch_demiurge_with_agents("demiurge-no-context", "[agents.demiurge]\nno_context = true\n")
-            .expect("demiurge pass");
+        launch_aeon_with_agents("aeon-no-context", "[agents.aeon]\nno_context = true\n").expect("aeon pass");
 
     assert!(runs.contains("ANTIGRAVITY_CONFIG_REL_DIR="), "{runs}");
     assert!(!messages.iter().any(|message| message.contains("only the baseline")), "{messages:?}");
 }
 
 #[test]
-fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone() {
-    let (_bare, work) = setup_repo("demiurge-launch").expect("repo");
+fn pass_launches_aeon_without_slot_or_sleep_block_and_leaves_live_one_alone() {
+    let (_bare, work) = setup_repo("aeon-launch").expect("repo");
     let daemon_dir = work.path.parent().expect("parent").join("daemon-cwd");
     fs::create_dir_all(&daemon_dir).expect("daemon dir");
 
@@ -239,8 +234,8 @@ fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone(
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
-             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ready\"}},\"labels\":{{\"egregore.role\":\"demiurge\"}}}}' ;;\n  \
-             run) printf '%s\\n' \"$*\" >> '{dir}/runs.log'\n       cat > '{dir}/terminals.json' <<'JSON'\n{{\"terminals\":[{{\"address\":\"t-demiurge\",\"name\":\"egregore-demiurge\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"demiurge\"}}}}]}}\nJSON\n       ;;\n  \
+             get) echo '{{\"address\":\"t-aeon\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ready\"}},\"labels\":{{\"egregore.role\":\"aeon\"}}}}' ;;\n  \
+             run) printf '%s\\n' \"$*\" >> '{dir}/runs.log'\n       cat > '{dir}/terminals.json' <<'JSON'\n{{\"terminals\":[{{\"address\":\"t-aeon\",\"name\":\"egregore-aeon\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}\nJSON\n       ;;\n  \
              kill|rm|send) exit 0 ;;\nesac\n",
             daemon_cwd = daemon_dir.display()
         ),
@@ -270,51 +265,51 @@ fn pass_launches_demiurge_without_slot_or_sleep_block_and_leaves_live_one_alone(
         decision_model: &|_| Ok(None),
     };
 
-    // 1. Without [demiurge], nothing launches.
-    let no_demiurge =
+    // 1. Without [aeon], nothing launches.
+    let no_aeon =
         DaemonConfig::parse(&format!("[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display())).expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&daemon_dir), ..PassContext::default() };
-    run_pass_with_context(&no_demiurge, &projects, &deps, 14, 1_000, &ctx).expect("pass without demiurge");
-    assert!(!runs_log.exists(), "no demiurge launched without [demiurge]");
+    run_pass_with_context(&no_aeon, &projects, &deps, 14, 1_000, &ctx).expect("pass without aeon");
+    assert!(!runs_log.exists(), "no aeon launched without [aeon]");
 
-    // 2. With [demiurge], pass 1 launches egregore-demiurge with default antigravity/gemini-pro-orchestrator-neon,
+    // 2. With [aeon], pass 1 launches egregore-aeon with default antigravity/gemini-pro-orchestrator-neon,
     //    without egregore.harness, and holds 0 active runs / sleep block.
-    let with_demiurge =
-        DaemonConfig::parse(&format!("[demiurge]\n[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))
+    let with_aeon =
+        DaemonConfig::parse(&format!("[aeon]\n[projects.\"acme/app\"]\npath = \"{}\"\n", work.path.display()))
             .expect("cfg");
     let mut inhibitor = SystemSleepInhibitor::with_command(vec!["cat".to_owned()]);
-    let summary1 = run_once_with_context(&with_demiurge, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx)
-        .expect("pass 1");
-    assert_eq!(summary1.active_runs, 0, "demiurge holds no harness slot");
-    assert!(!inhibitor.is_active(), "demiurge holds no sleep block");
+    let summary1 =
+        run_once_with_context(&with_aeon, &projects, &deps, &mut inhibitor, || 1_000, || None, &ctx).expect("pass 1");
+    assert_eq!(summary1.active_runs, 0, "aeon holds no harness slot");
+    assert!(!inhibitor.is_active(), "aeon holds no sleep block");
 
     let runs_content = fs::read_to_string(&runs_log).expect("runs log");
-    assert_eq!(runs_content.matches("--name egregore-demiurge").count(), 1, "{runs_content}");
-    assert!(runs_content.contains("--name egregore-demiurge"), "{runs_content}");
+    assert_eq!(runs_content.matches("--name egregore-aeon").count(), 1, "{runs_content}");
+    assert!(runs_content.contains("--name egregore-aeon"), "{runs_content}");
     assert!(runs_content.contains(&format!("--cwd {}", daemon_dir.display())), "{runs_content}");
-    assert!(runs_content.contains("egregore.role=demiurge"), "{runs_content}");
+    assert!(runs_content.contains("egregore.role=aeon"), "{runs_content}");
     assert!(!runs_content.contains(HARNESS_LABEL), "{runs_content}");
     assert!(runs_content.contains("gemini-pro-orchestrator-neon"), "{runs_content}");
 
-    // 3. Pass 2 sees the live demiurge terminal and leaves it alone (no second launch).
-    let summary2 = run_pass_with_context(&with_demiurge, &projects, &deps, 14, 1_060, &ctx).expect("pass 2");
+    // 3. Pass 2 sees the live aeon terminal and leaves it alone (no second launch).
+    let summary2 = run_pass_with_context(&with_aeon, &projects, &deps, 14, 1_060, &ctx).expect("pass 2");
     assert_eq!(summary2.active_runs, 0);
-    assert_eq!(fs::read_to_string(&runs_log).expect("runs").matches("--name egregore-demiurge").count(), 1);
+    assert_eq!(fs::read_to_string(&runs_log).expect("runs").matches("--name egregore-aeon").count(), 1);
 
-    let live_demiurge = egregore_domain::ports::TerminalInfo {
-        address: "t-demiurge".to_owned(),
-        name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+    let live_aeon = egregore_domain::ports::TerminalInfo {
+        address: "t-aeon".to_owned(),
+        name: Some(AEON_TERMINAL_NAME.to_owned()),
         cwd: daemon_dir,
         status_state: "working".to_owned(),
-        labels: BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]),
+        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
         activity: Default::default(),
     };
-    assert_eq!(count_active_runs(&[live_demiurge]), 0);
+    assert_eq!(count_active_runs(&[live_aeon]), 0);
 }
 
 #[test]
-fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_timeout() {
-    let temp = TempRepo::new("demiurge-fallback").expect("temp");
+fn aeon_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_cool_timeout() {
+    let temp = TempRepo::new("aeon-fallback").expect("temp");
     let count_file = temp.path.join("attempt.txt");
     fs::write(&count_file, "0").expect("counter");
     let runs_log = temp.path.join("runs.log");
@@ -329,13 +324,13 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
              get) n=$(cat '{dir}/attempt.txt')\n       if [ \"$n\" = \"1\" ]; then\n         \
                echo '{{\"address\":\"t-d1\",\"parent\":null,\"status\":{{\"state\":\"error\",\"msg\":\"hit your limit / usage allowance\"}},\"labels\":{{}}}}'\n       \
              else\n         \
-               echo '{{\"address\":\"t-d2\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ok\"}},\"labels\":{{\"egregore.role\":\"demiurge\"}}}}'\n       \
+               echo '{{\"address\":\"t-d2\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ok\"}},\"labels\":{{\"egregore.role\":\"aeon\"}}}}'\n       \
              fi ;;\n  kill|rm) exit 0 ;;\nesac\n"
         ),
     )
     .expect("fake hc");
 
-    let cfg = DaemonConfig::parse("[demiurge]\n").expect("default chain");
+    let cfg = DaemonConfig::parse("[aeon]\n").expect("default chain");
     let launcher = HerdrAdapter::with_bin(
         temp.path.join("fake_hc.sh").display().to_string(),
         Duration::from_secs(2),
@@ -365,12 +360,12 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
     assert!(runs.contains("--model fable"), "{runs}");
     let msgs = logged_messages(&temp.path).expect("log");
     assert!(
-        msgs.iter().any(|m| m.contains("Rate-limited demiurge model antigravity/gemini-pro-orchestrator-neon")),
+        msgs.iter().any(|m| m.contains("Rate-limited aeon model antigravity/gemini-pro-orchestrator-neon")),
         "{msgs:?}"
     );
-    assert!(msgs.iter().any(|m| m.contains("Launched demiurge in terminal t-d2 with claude, model fable")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.contains("Launched aeon in terminal t-d2 with claude, model fable")), "{msgs:?}");
 
-    // When candidate 1 is already in cooldown, demiurge skips it and launches candidate 2 directly.
+    // When candidate 1 is already in cooldown, aeon skips it and launches candidate 2 directly.
     let pre_cooled_runs = temp.path.join("pre_cooled_runs.log");
     let pre_cooled_dir = temp.path.join("pre_cooled");
     fs::create_dir_all(&pre_cooled_dir).expect("pre cooled dir");
@@ -378,7 +373,7 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         &pre_cooled_dir,
         "pre_hc.sh",
         &format!(
-            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[]}}' ;;\n  run) printf '%s\\n' \"$*\" >> '{}' ;;\n  get) echo '{{\"address\":\"t-pre\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ok\"}},\"labels\":{{\"egregore.role\":\"demiurge\"}}}}' ;;\n  kill|rm) exit 0 ;;\nesac\n",
+            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[]}}' ;;\n  run) printf '%s\\n' \"$*\" >> '{}' ;;\n  get) echo '{{\"address\":\"t-pre\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ok\"}},\"labels\":{{\"egregore.role\":\"aeon\"}}}}' ;;\n  kill|rm) exit 0 ;;\nesac\n",
             pre_cooled_runs.display()
         ),
     )
@@ -424,31 +419,31 @@ fn demiurge_launch_cools_down_rate_limited_model_and_falls_back_but_does_not_coo
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let claude_cfg = DaemonConfig::parse(CLAUDE_DEMIURGE).expect("claude cfg");
+    let claude_cfg = DaemonConfig::parse(CLAUDE_AEON).expect("claude cfg");
     let err = run_pass_with_context(&claude_cfg, &[], &slow_deps, 14, 20_000, &ctx).expect_err("timeout fails pass");
     assert!(err.to_string().contains("did not start"), "{err}");
     assert!(!slow_ledger.is_model_in_cooldown("claude", "fable", 20_010).expect("not cooled on timeout"));
 }
 
 #[test]
-fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model() {
-    let temp = TempRepo::new("demiurge-role").expect("temp");
+fn a_aeon_role_entry_open_at_the_hour_picks_the_aeons_harness_and_model() {
+    let temp = TempRepo::new("aeon-role").expect("temp");
     let runs_log = temp.path.join("runs.log");
     create_executable_script(
         &temp.path,
         "fake_hc.sh",
         &format!(
-            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[]}}' ;;\n  run) printf '%s\\n' \"$*\" >> '{}' ;;\n  get) echo '{{\"address\":\"t-d\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ok\"}},\"labels\":{{\"egregore.role\":\"demiurge\"}}}}' ;;\n  kill|rm) exit 0 ;;\nesac\n",
+            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[]}}' ;;\n  run) printf '%s\\n' \"$*\" >> '{}' ;;\n  get) echo '{{\"address\":\"t-d\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"ok\"}},\"labels\":{{\"egregore.role\":\"aeon\"}}}}' ;;\n  kill|rm) exit 0 ;;\nesac\n",
             runs_log.display()
         ),
     )
     .expect("fake hc");
     let cfg = DaemonConfig::parse(
-        "[demiurge]\neffort = \"high\"\n\n\
+        "[aeon]\neffort = \"high\"\n\n\
          [harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\n\
          [harnesses.pi]\ndaytime_slots = 1\nnighttime_slots = 1\ndefault_model = \"qwen\"\n\n\
-         [[role_slots]]\nrole = \"demiurge\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 0\nnighttime_slots = 1\n\n\
-         [[role_slots]]\nrole = \"demiurge\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
+         [[role_slots]]\nrole = \"aeon\"\nharness = \"claude\"\nmodel = \"fable\"\ndaytime_slots = 0\nnighttime_slots = 1\n\n\
+         [[role_slots]]\nrole = \"aeon\"\nharness = \"pi\"\ndaytime_slots = 1\nnighttime_slots = 1\n",
     )
     .expect("cfg");
     let launcher = HerdrAdapter::with_bin(
@@ -471,15 +466,15 @@ fn a_demiurge_role_entry_open_at_the_hour_picks_the_demiurges_harness_and_model(
     run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("daytime pass");
 
     let runs = fs::read_to_string(&runs_log).expect("runs");
-    assert_eq!(runs.matches("--name egregore-demiurge").count(), 1, "{runs}");
-    assert!(runs.contains("--model qwen"), "the daytime entry on pi runs the demiurge: {runs}");
+    assert_eq!(runs.matches("--name egregore-aeon").count(), 1, "{runs}");
+    assert!(runs.contains("--model qwen"), "the daytime entry on pi runs the aeon: {runs}");
     assert!(!runs.contains("fable"), "the claude entry has no daytime slot: {runs}");
-    assert!(!runs.contains(HARNESS_LABEL), "the demiurge still holds no harness slot: {runs}");
+    assert!(!runs.contains(HARNESS_LABEL), "the aeon still holds no harness slot: {runs}");
 }
 
 #[test]
 fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
-    let (_bare, work) = setup_repo("demiurge-spec-gate").expect("repo");
+    let (_bare, work) = setup_repo("aeon-spec-gate").expect("repo");
     let daemon_dir = work.path.parent().expect("parent").join("daemon-cwd");
     fs::create_dir_all(&daemon_dir).expect("daemon dir");
     work.git(&["branch", "-M", "main"]).ok();
@@ -496,7 +491,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[\
-             {{\"address\":\"t-demiurge\",\"name\":\"egregore-demiurge\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"demiurge\"}}}},\
+             {{\"address\":\"t-aeon\",\"name\":\"egregore-aeon\",\"cwd\":\"{daemon_cwd}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}},\
              {{\"address\":\"t-spec\",\"name\":\"spec-5\",\"cwd\":\"{dir}\",\"status\":\"done\",\"labels\":{{\"egregore.repo\":\"acme/app\",\"egregore.harness\":\"claude\",\"egregore.issue\":\"#5\",\"egregore.stage\":\"spec\",\"{FINGERPRINT_LABEL}\":\"{fingerprint}\"}}}}\
              ]}}' ;;\n  \
              get) echo '{{\"address\":\"t-impl\",\"parent\":null,\"status\":{{\"state\":\"working\",\"msg\":\"go\"}},\"labels\":{{}}}}' ;;\n  \
@@ -574,7 +569,7 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     }];
 
     let cfg = DaemonConfig::parse(&format!(
-        "[demiurge]\n\n\
+        "[aeon]\n\n\
          [harnesses.claude]\ndaytime_slots = 2\nnighttime_slots = 2\n\n\
          [projects.\"acme/app\"]\npath = \"{}\"\n",
         work.path.display()
@@ -615,22 +610,22 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     };
     desk.submit(&repo, &issue_id, "Initial spec for AC1.", "deadbeef", 1_700_000_000).expect("submit");
 
-    // Pass 1: requests spec review from demiurge and waits (no implementing agent launched).
+    // Pass 1: requests spec review from aeon and waits (no implementing agent launched).
     run_pass_with_context(&cfg, &projects, &deps, 14, 1_000, &ctx).expect("pass 1");
     assert!(!runs_log.exists(), "should wait for spec review");
     let sends = fs::read_to_string(&sends_log).expect("sends");
-    assert!(sends.contains("t-demiurge Spec submitted for acme/app #5"), "{sends}");
+    assert!(sends.contains("t-aeon Spec submitted for acme/app #5"), "{sends}");
 
     // Revise the spec before handover.
     let res = desk.review_revise(&repo, &issue_id, "Revised spec covering AC1 thoroughly.", 1_100).expect("revise");
     assert!(res.check.missing_criteria.is_empty());
 
-    // Pass 2: now hands over with revised spec in the prompt AND p0 -> /code-review xhigh + demiurge report line!
+    // Pass 2: now hands over with revised spec in the prompt AND p0 -> /code-review xhigh + aeon report line!
     run_pass_with_context(&cfg, &projects, &deps, 14, 1_200, &ctx).expect("pass 2");
     let runs = fs::read_to_string(&runs_log).expect("runs");
     assert!(runs.contains("Revised spec covering AC1 thoroughly."), "{runs}");
     assert!(runs.contains("/code-review xhigh"), "{runs}");
-    assert!(runs.contains("hc send egregore-demiurge"), "{runs}");
+    assert!(runs.contains("hc send egregore-aeon"), "{runs}");
     assert!(runs.contains(&format!("--label {FINGERPRINT_LABEL}={fingerprint}")), "{runs}");
     assert_eq!(server.requests().iter().filter(|r| r.method == "PATCH").count(), 0, "no issue body writes");
 
@@ -663,8 +658,10 @@ fn spec_handover_waits_for_approve_or_revise_and_times_out_with_log() {
     run_pass_with_context(&cfg, &projects, &deps_timeout, 14, 1_900, &ctx).expect("timeout pass 2 hands over");
     let timeout_msgs = logged_messages(&work.path).expect("log");
     assert!(
-        timeout_msgs.iter().any(|m| m
-            .contains("Handed over acme/app#5 without demiurge spec review (spec review timed out after 15 minutes).")),
+        timeout_msgs
+            .iter()
+            .any(|m| m
+                .contains("Handed over acme/app#5 without aeon spec review (spec review timed out after 15 minutes).")),
         "{timeout_msgs:?}"
     );
 }
@@ -714,7 +711,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
     })
     .expect("mock");
 
-    let (_bare, work) = setup_repo("demiurge-notify").expect("repo");
+    let (_bare, work) = setup_repo("aeon-notify").expect("repo");
     let app_log = work.path.join("herdr_app.log");
     let sends_log = work.path.join("sends.log");
     let dir = work.path.display();
@@ -722,7 +719,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         &work.path,
         "fake_hc.sh",
         &format!(
-            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[{{\"address\":\"t-dem\",\"name\":\"egregore-demiurge\",\"cwd\":\"{dir}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"demiurge\"}}}}]}}' ;;\n  \
+            "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) echo '{{\"terminals\":[{{\"address\":\"t-dem\",\"name\":\"egregore-aeon\",\"cwd\":\"{dir}\",\"status\":\"working\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}' ;;\n  \
              get) echo '{{\"address\":\"t-dem\"}}' ;;\n  \
              send) printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\n  *) exit 0 ;;\nesac\n"
         ),
@@ -758,7 +755,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         HerdrNotifyAction::Focus,
         work.path.join("fake_hc.sh").display().to_string(),
         work.path.join("fake_app.sh").display().to_string(),
-        DEMIURGE_TERMINAL_NAME,
+        AEON_TERMINAL_NAME,
     );
 
     let opts = vec!["Use SQLite".to_owned(), "Use JSON".to_owned()];
@@ -783,7 +780,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         },
     )
     .expect("ask");
-    assert!(ask_out.notified_demiurge);
+    assert!(ask_out.notified_aeon);
     assert!(ask_out.notification_errors.is_empty());
     assert!(fs::read_to_string(&app_log).expect("app log").contains("do agent.focus --terminal t-dem"));
 
@@ -808,7 +805,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         },
     )
     .expect("quiet ask");
-    assert!(!quiet_ask.notified_demiurge);
+    assert!(!quiet_ask.notified_aeon);
     assert!(quiet_ask.notification_errors.is_empty());
 
     let reqs_before_poll = discord_requests.lock().expect("lock").len();
@@ -848,7 +845,7 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
         HerdrNotifyAction::Peek,
         work.path.join("fake_hc.sh").display().to_string(),
         work.path.join("fake_app.sh").display().to_string(),
-        DEMIURGE_TERMINAL_NAME,
+        AEON_TERMINAL_NAME,
     );
     peek.notify(&DecisionNotification {
         decision_id: 99,
@@ -865,21 +862,21 @@ fn discord_and_herdr_notifiers_and_readonly_reply_polling_work_end_to_end() {
     assert!(fs::read_to_string(&app_log).expect("app log").contains("do terminal.peek --terminal t-dem"));
 }
 
-/// Whether the fake `hc` shows the demiurge live before any pass launches it.
-enum DemiurgeAtStart {
+/// Whether the fake `hc` shows the aeon live before any pass launches it.
+enum AeonAtStart {
     Absent,
     Live,
 }
 
-/// Starts a fake `hc` whose `run` makes `t-demiurge` live and whose `send` appends to `sends.log`.
-fn watch_hc(temp: &TempRepo, at_start: &DemiurgeAtStart) -> std::io::Result<HerdrAdapter> {
+/// Starts a fake `hc` whose `run` makes `t-aeon` live and whose `send` appends to `sends.log`.
+fn watch_hc(temp: &TempRepo, at_start: &AeonAtStart) -> std::io::Result<HerdrAdapter> {
     let dir = temp.path.display();
     let live = format!(
-        "{{\"terminals\":[{{\"address\":\"t-demiurge\",\"name\":\"egregore-demiurge\",\"cwd\":\"{dir}\",\"status\":\"idle\",\"labels\":{{\"egregore.role\":\"demiurge\"}}}}]}}"
+        "{{\"terminals\":[{{\"address\":\"t-aeon\",\"name\":\"egregore-aeon\",\"cwd\":\"{dir}\",\"status\":\"idle\",\"labels\":{{\"egregore.role\":\"aeon\"}}}}]}}"
     );
     let initial = match at_start {
-        DemiurgeAtStart::Absent => r#"{"terminals":[]}"#.to_owned(),
-        DemiurgeAtStart::Live => live.clone(),
+        AeonAtStart::Absent => r#"{"terminals":[]}"#.to_owned(),
+        AeonAtStart::Live => live.clone(),
     };
     fs::write(temp.path.join("terminals.json"), initial)?;
     create_executable_script(
@@ -887,7 +884,7 @@ fn watch_hc(temp: &TempRepo, at_start: &DemiurgeAtStart) -> std::io::Result<Herd
         "fake_hc.sh",
         &format!(
             "#!/usr/bin/env sh\nset -eu\ncmd=$1\nshift\ncase \"$cmd\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
-             get) echo '{{\"address\":\"t-demiurge\",\"parent\":null,\"status\":{{\"state\":\"idle\",\"msg\":\"ready\"}},\"labels\":{{\"egregore.role\":\"demiurge\"}}}}' ;;\n  \
+             get) echo '{{\"address\":\"t-aeon\",\"parent\":null,\"status\":{{\"state\":\"idle\",\"msg\":\"ready\"}},\"labels\":{{\"egregore.role\":\"aeon\"}}}}' ;;\n  \
              run) printf '%s' '{live}' > '{dir}/terminals.json' ;;\n  \
              send) printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\n  \
              kill|rm) exit 0 ;;\nesac\n"
@@ -901,7 +898,7 @@ fn watch_hc(temp: &TempRepo, at_start: &DemiurgeAtStart) -> std::io::Result<Herd
 }
 
 fn watch_prompts_sent(temp: &TempRepo) -> usize {
-    fs::read_to_string(temp.path.join("sends.log")).map_or(0, |sends| sends.matches("t-demiurge Watch pass").count())
+    fs::read_to_string(temp.path.join("sends.log")).map_or(0, |sends| sends.matches("t-aeon Watch pass").count())
 }
 
 fn last_watch_prompt(temp: &TempRepo) -> Option<String> {
@@ -910,9 +907,9 @@ fn last_watch_prompt(temp: &TempRepo) -> Option<String> {
 }
 
 #[test]
-fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
-    let temp = TempRepo::new("demiurge-watch").expect("temp");
-    let launcher = watch_hc(&temp, &DemiurgeAtStart::Absent).expect("fake hc");
+fn the_daemon_prompts_a_launched_aeon_to_watch_once_per_interval() {
+    let temp = TempRepo::new("aeon-watch").expect("temp");
+    let launcher = watch_hc(&temp, &AeonAtStart::Absent).expect("fake hc");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -922,13 +919,12 @@ fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let cfg =
-        DaemonConfig::parse(&CLAUDE_DEMIURGE.replace("[demiurge]\n", "[demiurge]\nwatch_minutes = 15\n")).expect("cfg");
+    let cfg = DaemonConfig::parse(&CLAUDE_AEON.replace("[aeon]\n", "[aeon]\nwatch_minutes = 15\n")).expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
     let pass = |now| run_pass_with_context(&cfg, &[], &deps, 14, now, &ctx).expect("pass");
 
     pass(1_000);
-    assert_eq!(watch_prompts_sent(&temp), 0, "launching the demiurge sends no watch prompt");
+    assert_eq!(watch_prompts_sent(&temp), 0, "launching the aeon sends no watch prompt");
 
     pass(1_899);
     assert_eq!(watch_prompts_sent(&temp), 0, "no watch is due before one interval has passed");
@@ -939,7 +935,7 @@ fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
     assert!(first.contains(&format!("since your last watch at {}", log.local_time(1_000))), "{first}");
     assert!(first.contains(&log.path().expect("log path").display().to_string()), "{first}");
     let msgs = logged_messages(&temp.path).expect("log");
-    assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 1.")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.contains("Sent aeon terminal t-aeon watch prompt 1.")), "{msgs:?}");
 
     pass(1_960);
     assert_eq!(watch_prompts_sent(&temp), 1, "a watch is sent once");
@@ -949,13 +945,13 @@ fn the_daemon_prompts_a_launched_demiurge_to_watch_once_per_interval() {
     let second = last_watch_prompt(&temp).expect("a watch prompt");
     assert!(second.contains(&format!("since your last watch at {}", log.local_time(1_900))), "{second}");
     let msgs = logged_messages(&temp.path).expect("log");
-    assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 4.")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.contains("Sent aeon terminal t-aeon watch prompt 4.")), "{msgs:?}");
 }
 
 #[test]
-fn a_demiurge_first_seen_live_counts_as_launched_then() {
-    let temp = TempRepo::new("demiurge-watch-seen").expect("temp");
-    let launcher = watch_hc(&temp, &DemiurgeAtStart::Live).expect("fake hc");
+fn a_aeon_first_seen_live_counts_as_launched_then() {
+    let temp = TempRepo::new("aeon-watch-seen").expect("temp");
+    let launcher = watch_hc(&temp, &AeonAtStart::Live).expect("fake hc");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -965,7 +961,7 @@ fn a_demiurge_first_seen_live_counts_as_launched_then() {
         log: &log,
         decision_model: &|_| Ok(None),
     };
-    let cfg = DaemonConfig::parse("[demiurge]\nwatch_minutes = 15\n").expect("cfg");
+    let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
     let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
 
     run_pass_with_context(&cfg, &[], &deps, 14, 50_000, &ctx).expect("first sight");
@@ -974,13 +970,13 @@ fn a_demiurge_first_seen_live_counts_as_launched_then() {
     run_pass_with_context(&cfg, &[], &deps, 14, 50_900, &ctx).expect("one interval later");
     assert_eq!(watch_prompts_sent(&temp), 1);
     let msgs = logged_messages(&temp.path).expect("log");
-    assert!(msgs.iter().any(|m| m.contains("Sent demiurge terminal t-demiurge watch prompt 1.")), "{msgs:?}");
+    assert!(msgs.iter().any(|m| m.contains("Sent aeon terminal t-aeon watch prompt 1.")), "{msgs:?}");
 }
 
 #[test]
-fn without_a_demiurge_table_no_watch_prompt_is_sent() {
-    let temp = TempRepo::new("demiurge-watch-off").expect("temp");
-    let launcher = watch_hc(&temp, &DemiurgeAtStart::Live).expect("fake hc");
+fn without_an_aeon_table_no_watch_prompt_is_sent() {
+    let temp = TempRepo::new("aeon-watch-off").expect("temp");
+    let launcher = watch_hc(&temp, &AeonAtStart::Live).expect("fake hc");
     let ledger = SqliteLedger::open_in_memory().expect("ledger");
     let log = daemon_log_in(&temp.path).expect("log");
     let deps = DaemonDeps {
@@ -997,4 +993,49 @@ fn without_a_demiurge_table_no_watch_prompt_is_sent() {
     run_pass_with_context(&cfg, &[], &deps, 14, 10_000, &ctx).expect("pass 2");
 
     assert_eq!(watch_prompts_sent(&temp), 0);
+}
+
+#[test]
+fn pre_existing_legacy_demiurge_terminal_is_recognized_without_launching_a_duplicate_aeon() {
+    // Setup
+    let temp = TempRepo::new("aeon-legacy-transition").expect("temp");
+    let dir = temp.path.display();
+    fs::write(
+        temp.path.join("terminals.json"),
+        r#"{"terminals":[{"address":"t-legacy","name":"egregore-demiurge","cwd":"/tmp","state":"live","status":"idle","labels":{"egregore.role":"demiurge"}}]}"#,
+    )
+    .expect("terminals");
+    create_executable_script(
+        &temp.path,
+        "fake_hc.sh",
+        &format!(
+            "#!/usr/bin/env sh\ncase \"$1\" in\n  ls) cat '{dir}/terminals.json' ;;\n  \
+             run) shift; printf '%s\\n' \"$*\" >> '{dir}/runs.log' ;;\n  \
+             send) shift; printf '%s\\n' \"$*\" >> '{dir}/sends.log' ;;\nesac\n"
+        ),
+    )
+    .expect("fake hc");
+    let launcher = HerdrAdapter::with_bin(
+        temp.path.join("fake_hc.sh").display().to_string(),
+        Duration::from_secs(2),
+        Duration::from_millis(10),
+    )
+    .with_machine(Machine::new(&temp.path.join("home"), &temp.path.join("xdg-state")));
+    let ledger = SqliteLedger::open_in_memory().expect("ledger");
+    let log = daemon_log_in(&temp.path).expect("log");
+    let deps = DaemonDeps {
+        worktrees: &LocalWorktreeManager,
+        launcher: &launcher,
+        ledger: &ledger,
+        log: &log,
+        decision_model: &|_| Ok(None),
+    };
+    let cfg = DaemonConfig::parse("[aeon]\nwatch_minutes = 15\n").expect("cfg");
+    let ctx = PassContext { daemon_cwd: Some(&temp.path), ..PassContext::default() };
+
+    // Execute
+    run_pass_with_context(&cfg, &[], &deps, 14, 50_000, &ctx).expect("pass 1");
+
+    // Assert
+    assert!(!temp.path.join("runs.log").exists(), "must not spawn a duplicate egregore-aeon");
 }

@@ -2,7 +2,7 @@
 //! Blue band, and the Bauhaus Yellow band while egregore polls.
 
 use crate::geometry::{Geometry, PPM};
-use crate::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, Mode, Rgb};
+use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, Mode, Rgb};
 
 /// Milli-pixels in a pixel, so the composition's coverage needs no float arithmetic.
 const MILLI_PIXEL: i64 = 1000;
@@ -174,7 +174,7 @@ fn blend(under: Rgb, over: Rgb, alpha: u32) -> Rgb {
 mod tests {
     use super::{Composition, Mask, Shown, WORDMARK};
     use crate::geometry::Geometry;
-    use crate::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, Mode, Rgb, STUDIO_WHITE};
+    use egregore_style::palette::{BAUHAUS_BLUE, BAUHAUS_RED, BAUHAUS_YELLOW, Mode, Rgb, STUDIO_WHITE};
 
     fn pixel(pixels: &[u8], width: u32, at: (i64, i64)) -> Rgb {
         let index = usize::try_from((at.1 * i64::from(width) + at.0) * 4).unwrap_or(0);

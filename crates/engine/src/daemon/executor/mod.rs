@@ -233,7 +233,7 @@ mod tests {
     use egregore_domain::fingerprint::Fingerprint;
     use egregore_domain::ports::{IssueId, JobLog, RepoId};
 
-    use crate::prompts::{DemiurgePresence, assemble_ci_repair_prompt};
+    use crate::prompts::{AeonPresence, assemble_ci_repair_prompt};
 
     fn candidate() -> CiRepairCandidate {
         CiRepairCandidate {
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn repair_prompts_tell_the_agent_to_keep_the_fingerprint_marker_in_the_pull_request_body() {
         let marker = AgentMarker::for_issue(&IssueId::GitHub(12));
-        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, &[], DemiurgePresence::Absent);
+        let ci = assemble_ci_repair_prompt(&candidate(), Path::new("/wt"), &marker, &[], AeonPresence::Absent);
 
         assert!(
             ci.contains(
@@ -274,18 +274,18 @@ mod tests {
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
             &[],
-            DemiurgePresence::Absent,
+            AeonPresence::Absent,
         );
-        assert!(!prompt.contains("hc send egregore-demiurge"), "{prompt}");
+        assert!(!prompt.contains("hc send egregore-aeon"), "{prompt}");
 
-        let with_demiurge = assemble_ci_repair_prompt(
+        let with_aeon = assemble_ci_repair_prompt(
             &candidate,
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
             &[],
-            DemiurgePresence::Live,
+            AeonPresence::Live,
         );
-        assert!(with_demiurge.contains("hc send egregore-demiurge"), "{with_demiurge}");
+        assert!(with_aeon.contains("hc send egregore-aeon"), "{with_aeon}");
 
         let decide = prompt
             .find("Make implementation, tooling, and verification choices yourself")
@@ -309,7 +309,7 @@ mod tests {
             Path::new("/wt/issue-12"),
             &AgentMarker::for_issue(&IssueId::GitHub(12)),
             &[],
-            DemiurgePresence::Absent,
+            AeonPresence::Absent,
         );
 
         assert!(prompt.contains("hold reasons for the maintainer, not targets"), "{prompt}");
@@ -327,10 +327,8 @@ mod tests {
         ];
 
         // Execute
-        let with_logs =
-            assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &logs, DemiurgePresence::Absent);
-        let without_logs =
-            assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[], DemiurgePresence::Absent);
+        let with_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &logs, AeonPresence::Absent);
+        let without_logs = assemble_ci_repair_prompt(&candidate, Path::new("/wt"), &marker, &[], AeonPresence::Absent);
 
         // Assert
         assert!(with_logs.contains("## Failed job logs"), "{with_logs}");

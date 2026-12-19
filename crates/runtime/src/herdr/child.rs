@@ -6,7 +6,7 @@ use std::process::{Command, ExitStatus};
 use std::thread;
 use std::time::Instant;
 
-use egregore_domain::demiurge::{DAEMON_ROLE_VALUE, DEMIURGE_ROLE_LABEL};
+use egregore_domain::aeon::{AEON_ROLE_LABEL, DAEMON_ROLE_VALUE};
 use egregore_domain::error::{Error, Result};
 
 use super::HerdrAdapter;
@@ -71,7 +71,7 @@ impl HerdrAdapter {
             DaemonLabel::Clear => "",
         };
         let output =
-            Command::new(&self.hc_bin).args(["label", address, &format!("{DEMIURGE_ROLE_LABEL}={value}")]).output()?;
+            Command::new(&self.hc_bin).args(["label", address, &format!("{AEON_ROLE_LABEL}={value}")]).output()?;
         if output.status.success() {
             return Ok(());
         }

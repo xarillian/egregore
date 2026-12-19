@@ -6,9 +6,9 @@ use std::ops::Range;
 use toml_edit::{Document, Item, TableLike};
 
 use super::{KeyDoc, NAME, keys};
+use crate::aeon::AeonConfig;
 use crate::daemon::DaemonConfig;
 use crate::daemon::roles::Role;
-use crate::demiurge::DemiurgeConfig;
 use crate::error::{Error, Result};
 use crate::migration::ConfigFile;
 
@@ -34,7 +34,7 @@ pub enum Source {
 /// Returns every key `text` sets, and every default it leaves in place, in schema order.
 ///
 /// A key under a table the file leaves out prints its default, except where the table's absence means something of its
-/// own. In the machine config, an `Option` table such as `[demiurge]` turns a feature on by being present. A manifest
+/// own. In the machine config, an `Option` table such as `[aeon]` turns a feature on by being present. A manifest
 /// table falls back to its defaults either way. Under a missing table, empty defaults such as `[]` are left out too.
 ///
 /// # Errors
@@ -63,8 +63,8 @@ pub fn pools(text: &str) -> Result<Vec<Setting>> {
     let document = Document::parse(text).map_err(|err| Error::Config(format!("cannot parse the file: {err}")))?;
     let mut found = Vec::new();
     for role in Role::ALL {
-        if role == Role::Demiurge {
-            found.extend(demiurge_chain(&config, &document));
+        if role == Role::Aeon {
+            found.extend(aeon_chain(&config, &document));
             continue;
         }
         for (index, entry) in config.role_pool(role).iter().enumerate() {
@@ -86,22 +86,22 @@ pub fn pools(text: &str) -> Result<Vec<Setting>> {
     Ok(found)
 }
 
-/// Returns the demiurge's model chain, which its `[[role_slots]]` entries set or the default chain fills.
-fn demiurge_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setting> {
-    let Some(demiurge) = &config.demiurge else {
-        let value = "off, since the machine config has no [demiurge] table".to_owned();
-        return vec![Setting { key: "roles.demiurge".to_owned(), value, source: Source::Default }];
+/// Returns the aeon's model chain, which its `[[role_slots]]` entries set or the default chain fills.
+fn aeon_chain(config: &DaemonConfig, document: &Document<&str>) -> Vec<Setting> {
+    let Some(aeon) = &config.aeon else {
+        let value = "off, since the machine config has no [aeon] table".to_owned();
+        return vec![Setting { key: "roles.aeon".to_owned(), value, source: Source::Default }];
     };
-    let effort = or_none(&demiurge.effort);
-    let pool = config.role_pool(Role::Demiurge);
+    let effort = or_none(&aeon.effort);
+    let pool = config.role_pool(Role::Aeon);
     if pool.is_empty() {
-        let defaults = DemiurgeConfig::default_chain();
+        let defaults = AeonConfig::default_chain();
         let models =
             defaults.iter().map(|candidate| (format!("{}/{}", candidate.harness, candidate.model), Source::Default));
         return chain_settings(models, effort);
     }
     let models =
-        pool.iter().enumerate().map(|(index, entry)| (entry.label(), role_slot_line(document, Role::Demiurge, index)));
+        pool.iter().enumerate().map(|(index, entry)| (entry.label(), role_slot_line(document, Role::Aeon, index)));
     chain_settings(models, effort)
 }
 
@@ -109,7 +109,7 @@ fn chain_settings(models: impl Iterator<Item = (String, Source)>, effort: &str) 
     models
         .enumerate()
         .map(|(index, (model, source))| Setting {
-            key: format!("roles.demiurge[{index}]"),
+            key: format!("roles.aeon[{index}]"),
             value: format!("{model}, effort {effort}"),
             source,
         })

@@ -1956,23 +1956,23 @@ fn free_slots_go_to_pull_request_work_then_spec_handovers_then_the_queue() {
 }
 
 #[test]
-fn a_spec_without_a_fingerprint_waits_before_the_demiurge_is_asked_to_review_it() {
-    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
+fn a_spec_without_a_fingerprint_waits_before_the_aeon_is_asked_to_review_it() {
+    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
 
     let green = repo("acme/green");
     let cfg =
-        DaemonConfig::parse("[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
-    let demiurge = TerminalInfo {
-        address: "t-demiurge".to_owned(),
-        name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+        DaemonConfig::parse("[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n").expect("cfg");
+    let aeon = TerminalInfo {
+        address: "t-aeon".to_owned(),
+        name: Some(AEON_TERMINAL_NAME.to_owned()),
         cwd: PathBuf::from("/repo"),
         status_state: "working".to_owned(),
-        labels: BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]),
+        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
         activity: TerminalActivity::default(),
     };
     let snapshot = WorldSnapshot {
         projects: vec![specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)])],
-        terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), demiurge],
+        terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), aeon],
         current_hour: 14,
         now_epoch_secs: 1_000,
     };
@@ -1987,14 +1987,14 @@ fn a_spec_without_a_fingerprint_waits_before_the_demiurge_is_asked_to_review_it(
 }
 
 #[test]
-fn spec_handover_gates_on_demiurge_review_and_bypasses_when_absent_or_timed_out() {
+fn spec_handover_gates_on_aeon_review_and_bypasses_when_absent_or_timed_out() {
+    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
     use crate::daemon::effect::SpecReviewBypass;
-    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
 
     let green = repo("acme/green");
     let cfg = DaemonConfig::parse(
         r#"
-[demiurge]
+[aeon]
 
 [harnesses.claude]
 daytime_slots = 1
@@ -2004,12 +2004,12 @@ default_effort = "high"
 "#,
     )
     .expect("cfg");
-    let demiurge = TerminalInfo {
-        address: "t-demiurge".to_owned(),
-        name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+    let aeon = TerminalInfo {
+        address: "t-aeon".to_owned(),
+        name: Some(AEON_TERMINAL_NAME.to_owned()),
         cwd: PathBuf::from("/repo"),
         status_state: "working".to_owned(),
-        labels: BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]),
+        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
         activity: TerminalActivity::default(),
     };
     let spec_done = agent_on("t-spec", &green, "#5", "spec", "done");
@@ -2022,24 +2022,24 @@ default_effort = "high"
     let diff = WorldDiff::default();
     let overlay = PassOverlay::default();
 
-    // 1. Live demiurge, unreviewed, not yet requested -> requests spec review and waits.
+    // 1. Live aeon, unreviewed, not yet requested -> requests spec review and waits.
     let mut ledger = LedgerSnapshot::default();
     ledger.awaiting_handover.insert((green.clone(), IssueId::GitHub(5)), 2);
     ledger.fingerprints.insert((green.clone(), IssueId::GitHub(5)), issue_fingerprint("#5"));
-    let snap1 = make_snapshot(vec![spec_done.clone(), demiurge.clone()], 1_000);
+    let snap1 = make_snapshot(vec![spec_done.clone(), aeon.clone()], 1_000);
     let view1 = WorldView { config: &cfg, snapshot: &snap1, diff: &diff, ledger: &ledger, overlay: &overlay };
     let intents1 = SpecHandover.reconcile(&view1);
     assert_eq!(intents1.len(), 1);
-    assert!(matches!(intents1[0].effect, Effect::MessageAgent { ref terminal, .. } if terminal == "t-demiurge"));
+    assert!(matches!(intents1[0].effect, Effect::MessageAgent { ref terminal, .. } if terminal == "t-aeon"));
 
     // 2. Requested at t=1_000, now=1_600 (< 15 min) -> waits silently.
     ledger.spec_review_requested_at.insert((green.clone(), IssueId::GitHub(5), 2), 1_000);
-    let snap2 = make_snapshot(vec![spec_done.clone(), demiurge.clone()], 1_600);
+    let snap2 = make_snapshot(vec![spec_done.clone(), aeon.clone()], 1_600);
     let view2 = WorldView { config: &cfg, snapshot: &snap2, diff: &diff, ledger: &ledger, overlay: &overlay };
     assert!(SpecHandover.reconcile(&view2).is_empty());
 
     // 3. Timed out at t=1_900 (15 min elapsed) -> hands over with TimedOut bypass.
-    let snap3 = make_snapshot(vec![spec_done.clone(), demiurge.clone()], 1_900);
+    let snap3 = make_snapshot(vec![spec_done.clone(), aeon.clone()], 1_900);
     let view3 = WorldView { config: &cfg, snapshot: &snap3, diff: &diff, ledger: &ledger, overlay: &overlay };
     let intents3 = SpecHandover.reconcile(&view3);
     let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents3)[..] else {
@@ -2056,43 +2056,43 @@ default_effort = "high"
     };
     assert_eq!(*bypass, None);
 
-    // 5. No live demiurge -> hands over immediately with NoDemiurge bypass.
+    // 5. No live aeon -> hands over immediately with NoAeon bypass.
     ledger.spec_reviewed.clear();
     ledger.spec_review_requested_at.clear();
     let snap5 = make_snapshot(vec![spec_done], 1_000);
     let view5 = WorldView { config: &cfg, snapshot: &snap5, diff: &diff, ledger: &ledger, overlay: &overlay };
     let intents5 = SpecHandover.reconcile(&view5);
     let [LaunchIntent::HandOver { bypass, .. }] = launches(&intents5)[..] else {
-        panic!("expected handover with no-demiurge bypass: {intents5:?}");
+        panic!("expected handover with no-aeon bypass: {intents5:?}");
     };
-    assert_eq!(*bypass, Some(SpecReviewBypass::NoDemiurge));
+    assert_eq!(*bypass, Some(SpecReviewBypass::NoAeon));
 }
 
 #[test]
 fn a_project_with_a_shorter_spec_review_wait_hands_over_when_its_own_wait_ends() {
+    use crate::aeon::{AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME};
     use crate::daemon::effect::SpecReviewBypass;
-    use crate::demiurge::{DEMIURGE_ROLE_LABEL, DEMIURGE_ROLE_VALUE, DEMIURGE_TERMINAL_NAME};
 
     // Setup
     let green = repo("acme/green");
     let cfg = DaemonConfig::parse(
-        "[demiurge]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
+        "[aeon]\n\n[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n\
          default_model = \"sonnet\"\ndefault_effort = \"high\"\n",
     )
     .expect("cfg");
-    let demiurge = TerminalInfo {
-        address: "t-demiurge".to_owned(),
-        name: Some(DEMIURGE_TERMINAL_NAME.to_owned()),
+    let aeon = TerminalInfo {
+        address: "t-aeon".to_owned(),
+        name: Some(AEON_TERMINAL_NAME.to_owned()),
         cwd: PathBuf::from("/repo"),
         status_state: "working".to_owned(),
-        labels: BTreeMap::from([(DEMIURGE_ROLE_LABEL.to_owned(), DEMIURGE_ROLE_VALUE.to_owned())]),
+        labels: BTreeMap::from([(AEON_ROLE_LABEL.to_owned(), AEON_ROLE_VALUE.to_owned())]),
         activity: TerminalActivity::default(),
     };
     let mut project = specced_project(&green, vec![issue_at(&green, 5, Stage::InProgress)]);
     project.spec_review_minutes = 5;
     let snapshot = WorldSnapshot {
         projects: vec![project],
-        terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), demiurge],
+        terminals: vec![agent_on("t-spec", &green, "#5", "spec", "done"), aeon],
         current_hour: 14,
         now_epoch_secs: 1_300,
     };

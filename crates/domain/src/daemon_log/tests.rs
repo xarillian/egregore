@@ -57,7 +57,7 @@ fn a_role_without_context_names_the_project_the_role_and_the_silencing_key() {
     let green = repo("acme/green");
 
     let in_project = describe(&DaemonEvent::RoleWithoutContext { repo: Some(&green), role: Role::Implementation });
-    let outside = describe(&DaemonEvent::RoleWithoutContext { repo: None, role: Role::Demiurge });
+    let outside = describe(&DaemonEvent::RoleWithoutContext { repo: None, role: Role::Aeon });
 
     assert_eq!(
         in_project,
@@ -66,7 +66,7 @@ fn a_role_without_context_names_the_project_the_role_and_the_silencing_key() {
     );
     assert_eq!(
         outside,
-        "The demiurge gets only the baseline: no project holds the daemon's directory. Add [agents.demiurge] to the \
+        "The aeon gets only the baseline: no project holds the daemon's directory. Add [agents.aeon] to the \
          machine config."
     );
 }

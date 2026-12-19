@@ -349,7 +349,7 @@ pub struct PiEnvironment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentEnvironment {
     pub role: Role,
-    /// The project the agent serves, or `None` for a demiurge outside every project.
+    /// The project the agent serves, or `None` for an aeon outside every project.
     pub repo: Option<RepoId>,
     /// The checkout relative paths resolve against and the repository's own instruction file is read from.
     pub repo_root: Option<PathBuf>,
@@ -375,10 +375,10 @@ impl AgentEnvironment {
         }
     }
 
-    /// Returns the demiurge's environment in the project whose checkout holds `daemon_cwd`, or the machine config's
-    /// `[agents.demiurge]` alone when no project holds it.
+    /// Returns the aeon's environment in the project whose checkout holds `daemon_cwd`, or the machine config's
+    /// `[agents.aeon]` alone when no project holds it.
     #[must_use]
-    pub fn for_demiurge<'a>(
+    pub fn for_aeon<'a>(
         daemon_cwd: &Path,
         machine: &AgentsConfig,
         projects: impl IntoIterator<Item = (&'a RepoId, &'a Path, &'a AgentsConfig)>,
@@ -388,16 +388,16 @@ impl AgentEnvironment {
             .filter(|(_, root, _)| daemon_cwd.starts_with(root))
             .max_by_key(|(_, root, _)| root.components().count())
             .map_or_else(
-                || Self::demiurge_outside_projects(machine),
-                |(repo, root, manifest)| Self::for_project(Role::Demiurge, repo, root, machine, manifest),
+                || Self::aeon_outside_projects(machine),
+                |(repo, root, manifest)| Self::for_project(Role::Aeon, repo, root, machine, manifest),
             )
     }
 
-    /// Returns the environment of a demiurge whose directory lies in no project: the machine config's
-    /// `[agents.demiurge]` alone.
+    /// Returns the environment of an aeon whose directory lies in no project: the machine config's
+    /// `[agents.aeon]` alone.
     #[must_use]
-    pub fn demiurge_outside_projects(machine: &AgentsConfig) -> Self {
-        Self { role: Role::Demiurge, repo: None, repo_root: None, declared: table(machine, Role::Demiurge) }
+    pub fn aeon_outside_projects(machine: &AgentsConfig) -> Self {
+        Self { role: Role::Aeon, repo: None, repo_root: None, declared: table(machine, Role::Aeon) }
     }
 }
 
@@ -521,9 +521,9 @@ mod tests {
 
     #[test]
     fn a_role_with_no_table_or_only_no_context_names_nothing_extra() {
-        let parsed = agents("[agents.demiurge]\nno_context = true\n").expect("parses");
+        let parsed = agents("[agents.aeon]\nno_context = true\n").expect("parses");
 
-        assert!(!parsed[&Role::Demiurge].is_unconfigured());
+        assert!(!parsed[&Role::Aeon].is_unconfigured());
         assert!(!parsed.contains_key(&Role::Spec));
         assert!(RoleEnvironment::default().is_unconfigured());
     }
@@ -536,27 +536,27 @@ mod tests {
     }
 
     #[test]
-    fn the_demiurge_takes_its_table_from_the_project_holding_the_daemon_directory() {
+    fn the_aeon_takes_its_table_from_the_project_holding_the_daemon_directory() {
         let green = crate::ports::RepoId::parse("acme/green").expect("repo");
         let red = crate::ports::RepoId::parse("acme/red").expect("repo");
-        let configured = agents("[agents.demiurge]\ncontext_files = [\"notes.md\"]\n").expect("parses");
+        let configured = agents("[agents.aeon]\ncontext_files = [\"notes.md\"]\n").expect("parses");
         let empty = AgentsConfig::new();
         let projects = [(&red, Path::new("/src/red"), &empty), (&green, Path::new("/src/green"), &configured)];
 
         let machine = AgentsConfig::new();
 
-        let inside = AgentEnvironment::for_demiurge(Path::new("/src/green/sub"), &machine, projects);
-        let outside = AgentEnvironment::for_demiurge(Path::new("/elsewhere"), &machine, projects);
+        let inside = AgentEnvironment::for_aeon(Path::new("/src/green/sub"), &machine, projects);
+        let outside = AgentEnvironment::for_aeon(Path::new("/elsewhere"), &machine, projects);
 
         assert_eq!(inside.repo.as_ref(), Some(&green));
         assert_eq!(inside.repo_root.as_deref(), Some(Path::new("/src/green")));
         assert_eq!(inside.declared.context_files, ["notes.md"]);
-        assert_eq!(outside, AgentEnvironment::demiurge_outside_projects(&machine));
-        assert_eq!(outside.role, Role::Demiurge);
+        assert_eq!(outside, AgentEnvironment::aeon_outside_projects(&machine));
+        assert_eq!(outside.role, Role::Aeon);
     }
 
     #[test]
-    fn the_demiurge_takes_the_innermost_project_holding_its_directory() {
+    fn the_aeon_takes_the_innermost_project_holding_its_directory() {
         let (outer, inner) = (
             crate::ports::RepoId::parse("acme/outer").expect("repo"),
             crate::ports::RepoId::parse("acme/inner").expect("repo"),
@@ -564,7 +564,7 @@ mod tests {
         let agents = AgentsConfig::new();
         let projects = [(&outer, Path::new("/src"), &agents), (&inner, Path::new("/src/inner"), &agents)];
 
-        let environment = AgentEnvironment::for_demiurge(Path::new("/src/inner/sub"), &agents, projects);
+        let environment = AgentEnvironment::for_aeon(Path::new("/src/inner/sub"), &agents, projects);
 
         assert_eq!(environment.repo.as_ref(), Some(&inner));
     }
@@ -781,12 +781,12 @@ mod tests {
         // Execute
         let environment =
             AgentEnvironment::for_project(Role::Implementation, &repo, Path::new("/src/green"), &machine, &manifest);
-        let outside = AgentEnvironment::demiurge_outside_projects(&machine);
+        let outside = AgentEnvironment::aeon_outside_projects(&machine);
 
         // Assert
         assert_eq!(environment.declared.context_files, ["~/AGENTS.md"]);
         assert_eq!(environment.declared.skills, ["skills/truesight"]);
-        assert!(outside.declared.is_unconfigured(), "the machine names nothing for the demiurge");
+        assert!(outside.declared.is_unconfigured(), "the machine names nothing for the aeon");
     }
 
     #[test]

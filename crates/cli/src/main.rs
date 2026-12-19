@@ -31,7 +31,7 @@ pub(crate) enum OutputFormat {
     name = "egregore",
     version = VERSION,
     about = "Egregore is a software factory for agent-driven development",
-    long_about = "Egregore is a software factory for agent-driven development. Runs the paused daemon's interface in this terminal, and starts the demiurge beside it, when run with no subcommand."
+    long_about = "Egregore is a software factory for agent-driven development. Runs the paused daemon's interface in this terminal, and starts the aeon beside it, when run with no subcommand."
 )]
 struct Cli {
     /// Path to the daemon config TOML (defaults to ~/.config/egregore/config.toml).
