@@ -141,10 +141,8 @@ pub(crate) fn draw(
     }
     canvas.head(model);
     let link_rect = if model.phase == Phase::Running {
-        let (unread_posts, new_posts) = model.counts();
         let ctx = SlotContext {
-            unread_posts,
-            new_posts,
+            unread_posts: model.unread(),
             working_agents: model.agents.working,
             waiting_agents: model.agents.waiting,
             aeon: &model.aeon,
@@ -345,11 +343,12 @@ impl Canvas<'_> {
             let after_board = self.put(after_badge + 1, row, &item.board_id, board_style, 16);
             let status_tag = if item.status == BoardStatus::Resolved { " [resolved]" } else { "" };
             let title = format!("{}{status_tag}", item.title);
-            let title_style = if offset == model.selected { self.bold() } else { self.ink() };
+            let title_style = if offset == model.selected || item.is_unread() { self.bold() } else { self.ink() };
+            let unread = if item.is_unread() { "unread · " } else { "" };
             let meta = if item.unresolved_attachments > 0 {
-                format!("{}r · {} open", item.reply_count, item.unresolved_attachments)
+                format!("{unread}{}r · {} open", item.reply_count, item.unresolved_attachments)
             } else {
-                format!("{}r", item.reply_count)
+                format!("{unread}{}r", item.reply_count)
             };
             let meta_w = width_of(&meta);
             let room = rect.right().saturating_sub(after_board + 2 + meta_w);
@@ -571,6 +570,7 @@ mod tests {
                 unresolved_attachments: 1,
                 last_activity_at: 100,
                 score: 50.0,
+                read_at: 0,
             }],
             agents: Agents { working: agents, waiting: 0 },
             polling: DaemonPollingState::Polling,
@@ -604,7 +604,7 @@ mod tests {
 
         // Assert
         assert!(link_rect.is_some());
-        assert!(shown.contains("m board · 1 unread · 1 new"), "{shown}");
+        assert!(shown.contains("m board · 1 unread"), "{shown}");
         assert!(shown.contains("12 working"), "{shown}");
     }
 
@@ -627,5 +627,33 @@ mod tests {
         assert!(shown.contains("Approve Cargo.toml"), "{shown}");
         assert!(shown.contains("acme-app"), "{shown}");
         assert!(buf.content().iter().any(|c| c.bg == BAUHAUS_YELLOW.color() || c.fg == BAUHAUS_YELLOW.color()));
+    }
+
+    #[test]
+    fn the_board_marks_threads_with_activity_since_the_operator_read_them() {
+        // Setup
+        let mut model = running_model(1);
+        model.panel = Panel::Board;
+        let mut read = model.feed[0].clone();
+        read.id = "thr-2".to_owned();
+        read.title = "Already read".to_owned();
+        read.read_at = read.last_activity_at;
+        model.feed.push(read);
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        let look = Look { mode: Mode::Day, images: Images::TextOnly, cell: Cell::ASSUMED };
+        let composition = Composition { mode: Mode::Day, rule: Shown::No, band: Shown::No };
+
+        // Execute
+        let _drawn = draw(&model, &look, &composition, &BoardLinkWidget, area, &mut buf);
+        let shown = text(&buf);
+
+        // Assert
+        let marked: Vec<bool> = ["Approve Cargo.toml", "Already read"]
+            .iter()
+            .map(|title| shown.lines().find(|line| line.contains(title)).is_some_and(|line| line.contains("unread ·")))
+            .collect();
+        assert_eq!(marked, [true, false], "{shown}");
+        assert!(shown.contains("m board · 1 unread"), "{shown}");
     }
 }

@@ -232,6 +232,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_ranked_feed_says_when_the_operator_last_read_each_thread() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let read = handle.post_thread(sample_new_thread("acme", "Read")).await.expect("read thread");
+        handle.post_thread(sample_new_thread("acme", "Unread")).await.expect("unread thread");
+        let reply = NewReply {
+            id: None,
+            thread_id: read.summary.id.clone(),
+            parent_message_id: None,
+            author_id: "xarillian".to_owned(),
+            author_role: AuthorRole::Operator,
+            body: "Seen".to_owned(),
+            created_at: 10_100,
+        };
+        handle.add_reply(reply).await.expect("reply");
+
+        // Execute
+        let feed = handle.ranked_feed(None, ThreadFilter::OpenOnly, 10_200).await.expect("feed");
+
+        // Assert
+        let reads: Vec<(&str, Option<u64>)> =
+            feed.iter().map(|thread| (thread.summary.title.as_str(), thread.read_at)).collect();
+        assert!(reads.contains(&("Read", Some(10_100))), "{reads:?}");
+        assert!(reads.contains(&("Unread", None)), "{reads:?}");
+    }
+
+    #[tokio::test]
     async fn scoped_poster_denies_other_boards_and_verdicts() {
         // Setup
         let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));

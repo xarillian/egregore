@@ -1,6 +1,5 @@
 //! Message board data model, engagement batching buffer, and swappable slot widget for the TUI.
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
@@ -52,6 +51,21 @@ pub struct BoardFeedItem {
     pub unresolved_attachments: u32,
     pub last_activity_at: u64,
     pub score: f64,
+    /// When the operator last read the thread, or 0 if they never have.
+    pub read_at: u64,
+}
+
+impl BoardFeedItem {
+    /// Checks whether the thread has activity the operator has not read.
+    #[must_use]
+    pub const fn is_unread(&self) -> bool {
+        self.last_activity_at > self.read_at
+    }
+
+    /// Marks everything on the thread so far as read.
+    pub(crate) fn mark_read(&mut self) {
+        self.read_at = self.read_at.max(self.last_activity_at);
+    }
 }
 
 /// Nested reply displayed inside an expanded thread.
@@ -215,7 +229,6 @@ impl EngagementBuffer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotContext<'a> {
     pub unread_posts: usize,
-    pub new_posts: usize,
     pub working_agents: usize,
     pub waiting_agents: usize,
     pub aeon: &'a str,
@@ -228,7 +241,7 @@ pub trait SlotWidget: std::fmt::Debug + Send {
     fn render(&self, rect: Rect, ctx: &SlotContext<'_>, buf: &mut Buffer) -> Option<Rect>;
 }
 
-/// Default slot widget showing a clickable board link (`m board`), unread/new post counts, and swarm status.
+/// Default slot widget showing a clickable board link (`m board`), the unread thread count, and swarm status.
 #[derive(Debug, Default)]
 pub struct BoardLinkWidget;
 
@@ -242,12 +255,7 @@ impl SlotWidget for BoardLinkWidget {
         let quiet = Style::new().fg(CONCRETE.color());
         let accent = Style::new().fg(BAUHAUS_RED.color()).add_modifier(Modifier::BOLD);
 
-        let badge = match (ctx.unread_posts, ctx.new_posts) {
-            (0, 0) => "0 unread".to_owned(),
-            (unread, 0) => format!("{unread} unread"),
-            (unread, new) => format!("{unread} unread · {new} new"),
-        };
-        let label = format!(" m board · {badge} ");
+        let label = format!(" m board · {} unread ", ctx.unread_posts);
         let room = usize::from(rect.width);
         let link_style = if ctx.unread_posts > 0 { accent } else { bold };
         let (end_x, _) = buf.set_stringn(rect.x, rect.y, &label, room, link_style);
@@ -280,10 +288,7 @@ impl SlotWidget for BoardLinkWidget {
     }
 }
 
-/// Counts unread (open/unresolved) and newly arrived thread IDs relative to `seen`.
-#[must_use]
-pub(crate) fn board_counts(feed: &[BoardFeedItem], seen: &BTreeSet<String>) -> (usize, usize) {
-    let unread = feed.iter().filter(|t| t.status == BoardStatus::Open).count();
-    let new = feed.iter().filter(|t| t.status == BoardStatus::Open && !seen.contains(&t.id)).count();
-    (unread, new)
+/// Counts the threads with activity the operator has not read.
+pub(crate) fn unread_count(feed: &[BoardFeedItem]) -> usize {
+    feed.iter().filter(|item| item.is_unread()).count()
 }

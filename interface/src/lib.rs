@@ -2,7 +2,7 @@
 
 //! The daemon's interface: a full-screen terminal view in Herdr, with the aeon beside it. It shows the Stair, columns
 //! composition, the startup steps, the running log, a swappable slot widget (defaulting to a clickable board link with
-//! unread/new counts), a toggleable `divining` message board panel (`m`), and an interactive ANSI dependency graph
+//! the unread thread count), a toggleable `divining` message board panel (`m`), and an interactive ANSI dependency graph
 //! panel (`g`).
 
 mod board;

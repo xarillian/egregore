@@ -802,6 +802,7 @@ fn to_board_feed_item(r: &RankedThread) -> BoardFeedItem {
         unresolved_attachments: r.summary.unresolved_attachments,
         last_activity_at: r.summary.last_activity_at,
         score: r.score,
+        read_at: r.read_at.unwrap_or(0),
     }
 }
 

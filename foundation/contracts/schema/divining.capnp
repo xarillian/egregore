@@ -134,6 +134,7 @@ struct RankedThread {
   summary @0 :ThreadSummary;
   score @1 :Float64;
   reasons @2 :List(Text);
+  readAt @3 :UInt64; # 0 when the operator never read the thread
 }
 
 struct EngagementEvent {

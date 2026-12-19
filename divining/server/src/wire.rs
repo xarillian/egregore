@@ -330,6 +330,7 @@ pub(crate) fn read_detail(r: dc::thread_detail::Reader<'_>) -> Result<ThreadDeta
 pub(crate) fn write_ranked(mut b: dc::ranked_thread::Builder<'_>, r: &RankedThread) {
     write_summary(b.reborrow().init_summary(), &r.summary);
     b.set_score(r.score);
+    b.set_read_at(r.read_at.unwrap_or(0));
     let len = u32::try_from(r.reasons.len()).unwrap_or(u32::MAX);
     let mut reasons = b.init_reasons(len);
     for (idx, reason) in r.reasons.iter().enumerate() {
@@ -346,7 +347,8 @@ pub(crate) fn read_ranked(r: dc::ranked_thread::Reader<'_>) -> Result<RankedThre
     for item in r.get_reasons()? {
         reasons.push(text_str(item?)?.to_owned());
     }
-    Ok(RankedThread { summary, score, reasons })
+    let read_at = Some(r.get_read_at()).filter(|at| *at > 0);
+    Ok(RankedThread { summary, score, reasons, read_at })
 }
 
 pub(crate) fn write_event(mut b: dc::thread_event::Builder<'_>, ev: &ThreadEvent) {

@@ -5,6 +5,7 @@ use egregore_contracts::ids::{BoardId, Cursor, Seq, ThreadId};
 use egregore_divining_domain::{EngagementEvent, EngagementKind, NewEngagementEvent};
 use rusqlite::{OptionalExtension as _, params};
 
+use crate::reads::mark_read;
 use crate::{DiviningStore, db_err, to_i64, to_u64};
 
 impl DiviningStore {
@@ -36,6 +37,11 @@ impl DiviningStore {
             )
             .map_err(|e| db_err(&e))?;
             last_seq = to_u64(tx.last_insert_rowid(), "attention_log.seq")?;
+            if let Some(thread_id) = &event.thread_id
+                && matches!(event.kind, EngagementKind::ThreadOpened | EngagementKind::ReplySent)
+            {
+                mark_read(&tx, thread_id.as_str(), to_i64(event.created_at, "created_at")?)?;
+            }
         }
         tx.commit().map_err(|e| db_err(&e))?;
         Ok(Seq::new(last_seq))

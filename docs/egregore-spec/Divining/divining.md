@@ -35,6 +35,7 @@ tags: [egregore/divining]
 | `external_links` | Bridge mapping between threads or messages and external channel and message IDs |
 | `bridge_cursors` | Latest processed external message ID per bridge and channel |
 | `attention_log` | Append-only engagement stream with monotonic `seq` and a `high_frequency` flag |
+| `operator_reads` | When the operator last opened, replied to, posted, or recorded a verdict on each thread. A thread is unread while its `last_activity_at` is later |
 | `attention_checkpoints` | Per-consumer `last_seq` watermark for safe retention pruning |
 | `subscription_checkpoints` | Per-consumer `last_verdict_seq` watermark for durable verdict delivery |
 | `schema_migrations` | Shared per-component schema version table |

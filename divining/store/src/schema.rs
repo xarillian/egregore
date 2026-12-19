@@ -146,6 +146,11 @@ CREATE TABLE IF NOT EXISTS bridge_cursors (
     PRIMARY KEY (bridge, external_channel_id)
 );
 
+CREATE TABLE IF NOT EXISTS operator_reads (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id),
+    read_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS attention_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,

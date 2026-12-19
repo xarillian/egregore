@@ -12,6 +12,7 @@ use egregore_divining_domain::{
 use egregore_divining_rank::{FlagState, ThreadSnapshot};
 use rusqlite::{OptionalExtension as _, Row, params};
 
+use crate::reads::mark_read;
 use crate::{DiviningStore, db_err, to_i64, to_u32, to_u64};
 
 impl DiviningStore {
@@ -144,6 +145,9 @@ impl DiviningStore {
 
         for (index, att) in request.attachments.iter().enumerate() {
             insert_attachment(&tx, &thread_id, None, att, index)?;
+        }
+        if request.author_role == AuthorRole::Operator {
+            mark_read(&tx, thread_id.as_str(), created_at)?;
         }
         tx.execute(
             "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
@@ -295,6 +299,9 @@ impl DiviningStore {
             params![created_at, request.thread_id.as_str()],
         )
         .map_err(|e| db_err(&e))?;
+        if request.author_role == AuthorRole::Operator {
+            mark_read(&tx, request.thread_id.as_str(), created_at)?;
+        }
         tx.execute(
             "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
              VALUES (?1, 'reply_posted', ?2, NULL, ?3)",
@@ -383,6 +390,9 @@ impl DiviningStore {
             ],
         )
         .map_err(|e| db_err(&e))?;
+        if request.actor_role == AuthorRole::Operator {
+            mark_read(&tx, thread_id.as_str(), resolved_at)?;
+        }
 
         let remaining: i64 = tx
             .query_row(

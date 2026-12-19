@@ -672,5 +672,10 @@ fn compute_ranked_feed(
         snapshots.iter().map(|s| (s.summary.id.clone(), s.summary.author_id.clone())).collect();
     let signals = AttentionSignals::from_events(&events, &authors);
     let active = store.active_weights()?;
-    Ok(rank(&snapshots, &signals, &active.weights, now_epoch_secs))
+    let reads = store.operator_reads()?;
+    let mut ranked = rank(&snapshots, &signals, &active.weights, now_epoch_secs);
+    for thread in &mut ranked {
+        thread.read_at = reads.get(&thread.summary.id).copied();
+    }
+    Ok(ranked)
 }

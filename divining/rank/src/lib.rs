@@ -94,6 +94,8 @@ pub struct RankedThread {
     pub summary: ThreadSummary,
     pub score: f64,
     pub reasons: Vec<String>,
+    /// When the operator last opened, answered, or posted on the thread, or `None` if they never have.
+    pub read_at: Option<u64>,
 }
 
 /// Ranks `threads` deterministically by heuristic score (highest first), breaking ties by newest
@@ -207,7 +209,7 @@ fn score_thread(
         reasons.push(format!("snoozed (-{:.1})", weights.snooze_penalty));
     }
 
-    RankedThread { summary: s.clone(), score, reasons }
+    RankedThread { summary: s.clone(), score, reasons, read_at: None }
 }
 
 #[cfg(test)]

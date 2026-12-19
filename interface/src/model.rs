@@ -1,6 +1,6 @@
 //! What the interface knows and shows, and how each action of the operator's changes it.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use egregore_contracts::graph::GraphSnapshot;
@@ -8,7 +8,7 @@ use egregore_contracts::{AgentCounts, DaemonPollingState, operator_name};
 
 use crate::board::{
     BoardAttachment, BoardAttachmentKind, BoardEngagement, BoardFeedItem, BoardReaction, BoardThreadDetail,
-    BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, board_counts,
+    BoardVerdict, EngagementBuffer, EngagementEventKind, Panel, unread_count,
 };
 use crate::graph::{GraphDir, move_focus};
 use crate::log::{LogLine, Tone};
@@ -195,7 +195,6 @@ pub(crate) struct Model {
     /// The aeon's terminal, named on the status line.
     pub(crate) aeon: String,
     pub(crate) now: u64,
-    pub(crate) seen_threads: BTreeSet<String>,
     pub(crate) engagement: EngagementBuffer,
     immediate_engagement: Vec<BoardEngagement>,
     /// Last rendered clickable board-link region from the slot widget.
@@ -228,7 +227,6 @@ impl Model {
             log_back: 0,
             aeon: String::new(),
             now: 0,
-            seen_threads: BTreeSet::new(),
             engagement: EngagementBuffer::new(),
             immediate_engagement: Vec::new(),
             board_link_rect: None,
@@ -240,9 +238,15 @@ impl Model {
         }
     }
 
-    /// Returns `(unread_posts, new_posts)` for the default slot widget.
-    pub(crate) fn counts(&self) -> (usize, usize) {
-        board_counts(&self.feed, &self.seen_threads)
+    /// Returns how many threads have activity the operator has not read.
+    pub(crate) fn unread(&self) -> usize {
+        unread_count(&self.feed)
+    }
+
+    fn mark_read(&mut self, thread_id: &str) {
+        if let Some(item) = self.feed.iter_mut().find(|item| item.id == thread_id) {
+            item.mark_read();
+        }
     }
 
     /// Shows step `label` as running, saying what it is `doing`.
@@ -299,7 +303,7 @@ impl Model {
                 self.now = snapshot.now;
             }
             Update::ThreadLoaded(detail) => {
-                self.seen_threads.insert(detail.id.clone());
+                self.mark_read(&detail.id);
                 self.open_thread = Some(detail);
             }
         }
@@ -496,7 +500,7 @@ impl Model {
 
     fn open_selected_thread(&mut self) -> Option<Command> {
         let item = self.selected_item()?.clone();
-        self.seen_threads.insert(item.id.clone());
+        self.mark_read(&item.id);
         self.immediate_engagement.push(BoardEngagement {
             kind: EngagementEventKind::ThreadOpened,
             thread_id: Some(item.id.clone()),
@@ -690,6 +694,7 @@ mod tests {
             unresolved_attachments: 1,
             last_activity_at: 100,
             score: 42.0,
+            read_at: 0,
         }
     }
 
@@ -704,23 +709,23 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_board_records_impressions_and_opening_thread_marks_it_seen() {
+    fn switching_to_board_records_impressions_and_opening_thread_marks_it_read() {
         // Setup
         let mut model = Model::new();
         model.phase = Phase::Running;
         model.update(snapshot(vec![sample_feed_item("thr-1", BoardStatus::Open)]));
 
         // Execute
-        let before = model.counts();
+        let before = model.unread();
         model.apply(Action::SwitchPanel(Panel::Board));
         let cmd = model.apply(Action::OpenSelectedThread);
-        let after = model.counts();
+        let after = model.unread();
         let immediate = model.take_immediate_engagement();
 
         // Assert
-        assert_eq!(before, (1, 1));
+        assert_eq!(before, 1);
         assert_eq!(cmd, Some(Command::OpenThread { thread_id: "thr-1".to_owned() }));
-        assert_eq!(after, (1, 0));
+        assert_eq!(after, 0);
         assert_eq!(immediate.len(), 1);
         assert_eq!(immediate[0].kind, EngagementEventKind::ThreadOpened);
     }

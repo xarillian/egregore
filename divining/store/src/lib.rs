@@ -7,6 +7,7 @@
 mod attention;
 mod links;
 mod migrate;
+mod reads;
 mod schema;
 mod search;
 mod specs;
@@ -318,6 +319,43 @@ mod tests {
         assert_eq!(after_approval.weights.urgency_urgent, 99.0);
         assert_eq!(after_approval.source_proposal_id.as_deref(), Some(proposal.id.as_str()));
         assert_eq!(active_rows, 1);
+    }
+
+    #[test]
+    fn opening_or_answering_a_thread_reads_it_and_a_later_agent_reply_does_not() {
+        // Setup
+        let store = DiviningStore::open_in_memory().expect("store");
+        let thread = sample_thread(&store, "general", "Bump ureq?");
+        let id = thread.summary.id.clone();
+        let reply = |author_role: AuthorRole, created_at: u64| NewReply {
+            id: None,
+            thread_id: id.clone(),
+            parent_message_id: None,
+            author_id: "someone".to_owned(),
+            author_role,
+            body: "More".to_owned(),
+            created_at,
+        };
+        let opened = NewEngagementEvent {
+            kind: EngagementKind::ThreadOpened,
+            thread_id: Some(id.clone()),
+            board_id: None,
+            dwell_ms: 0,
+            metadata_json: "{}".to_owned(),
+            created_at: 1_010,
+        };
+
+        // Execute
+        let before = store.operator_reads().expect("reads").get(&id).copied();
+        store.record_engagement(&[opened]).expect("open");
+        let after_opening = store.operator_reads().expect("reads").get(&id).copied();
+        store.add_reply(&reply(AuthorRole::Servitor, 1_020)).expect("agent reply");
+        let after_agent = store.operator_reads().expect("reads").get(&id).copied();
+        store.add_reply(&reply(AuthorRole::Operator, 1_030)).expect("operator reply");
+        let after_answer = store.operator_reads().expect("reads").get(&id).copied();
+
+        // Assert
+        assert_eq!((before, after_opening, after_agent, after_answer), (None, Some(1_010), Some(1_010), Some(1_030)));
     }
 
     #[test]
