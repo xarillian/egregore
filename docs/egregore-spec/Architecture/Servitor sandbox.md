@@ -13,17 +13,17 @@ The sandbox mounts these paths:
 | `/usr`, `/etc`, and the resolver in `/run/systemd/resolve` | Read-only |
 | `/tmp`, the home directory, and `$XDG_RUNTIME_DIR` | Empty, so the operator's files, keys, `egregore.db`, and other sockets are hidden |
 | The main checkout | Read-only |
-| The main checkout's `.git` | Writable for objects, refs, and the servitor's own HEAD and index |
-| `.git/config`, `.git/hooks`, `.git/worktrees`, the worktree's `.git` file, and its `commondir` and `gitdir` | Read-only |
+| The main checkout's `.git` | Writable for objects, refs, and each worktree's HEAD and index |
 | The servitor's worktree and the shared cargo target | Writable |
 | Every path `.agents/guardrails` covers in the worktree | Read-only |
 | Every file the operator approved for this servitor | Writable |
+| The machine's `[sandbox] read_only` paths in the checkout | Read-only, mounted last so no approval reopens them |
 | Harness state and sign-in (`~/.claude`, `~/.claude.json`, `~/.pi`, `~/.gemini`, `~/.config/antigravity`, and their caches), `~/.config/egregore/gh`, and the cargo registry | Writable |
 | The directory holding `memory.db` (`$ONEIRONAUTICS_DB`, or `~/.agents/insights`) | Writable, so servitors share memory with the daemon and every other session |
 | Harness and tool binaries, `~/.rustup`, git config, `~/.ssh/known_hosts` and `~/.ssh/config`, `~/.agents`, the symlink targets inside the harness config, and `$XDG_STATE_HOME/egregore` | Read-only |
 | `broker.sock` and the servitor's own board socket | Reachable |
 
-Git reads `.git/config`, hooks, and each worktree's pointers on the host too, and they can name programs to run, such as `core.fsmonitor` or a hook. That is why they stay read-only. A servitor cannot run `git config`, and `git push -u` pushes but leaves the upstream unrecorded. The daemon sets `core.hooksPath` before launch, since the `start` hook cannot write it inside the sandbox.
+Git reads `.git/config`, hooks, and each worktree's pointers on the host too, and they can name programs to run, such as `core.fsmonitor` or a hook. `[sandbox] read_only` in the [[Machine config]] keeps them read-only in every repository. It defaults to `.git/config`, `.git/hooks/`, each worktree's `commondir`, `gitdir`, and `config.worktree`, and the `.git` pointer files under `.agents/worktrees`. A project's `.agents/guardrails` cannot list them, since it covers only files inside the worktree, where `.git` is a one-line pointer. A servitor cannot run `git config`, and `git push -u` pushes but leaves the upstream unrecorded. The daemon sets `core.hooksPath` before launch, since the `start` hook cannot write it inside the sandbox.
 
 A listed guardrail directory that does not exist yet is created before launch, so the servitor cannot create it either. A granted file that does not exist yet is created empty, since `bwrap` can only mount a path that exists.
 

@@ -268,6 +268,9 @@ pub struct DaemonConfig {
     /// Paths and servers on this machine that each role receives in every project, under the manifest's tables.
     #[serde(default)]
     pub agents: AgentsConfig,
+    /// What the sandbox every servitor runs in keeps read-only in every repository.
+    #[serde(default)]
+    pub sandbox: crate::sandbox::SandboxConfig,
 }
 
 impl DaemonConfig {
@@ -335,6 +338,7 @@ impl DaemonConfig {
         }
         validate_entries(&config.strata)?;
         validate_role_slots(&config)?;
+        config.sandbox.validate()?;
         Ok(config)
     }
 

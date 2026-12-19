@@ -124,6 +124,8 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `role_slots[].model` | string |  | Model the role runs. Without it, the harness's `default_model`. |
 | `role_slots[].nighttime_slots` | integer |  | Agents of the role this entry may run at once outside the daytime window. |
 | `role_slots[].role` | string |  | Role the entry serves. Allowed: `spec`, `implementation`, `aeon`. |
+| `sandbox` | table |  | What the sandbox every servitor runs in keeps read-only in every repository. |
+| `sandbox.read_only` | list of strings | `[".git/config",".git/hooks/",".git/worktrees/*/commondir",".git/worktrees/*/gitdir",".git/worktrees/*/config.worktree",".agents/worktrees/*/.git"]` | Paths relative to each repository's main checkout that no servitor can write, whatever the project's `.agents/guardrails` says and whatever the operator approved. A trailing `/` names a directory, and a `*` matches any run of characters within one path component. The defaults keep git from running a program a servitor named: the shared git config and hooks, and each worktree's pointers to its git directory. |
 | `schedule` | table |  | The daytime window, in which harnesses use their daytime slots. |
 | `schedule.daytime_end_hour` | integer | `22` | Local hour (0 to 23) when the daytime window closes. An end before the start wraps past midnight. |
 | `schedule.daytime_start_hour` | integer | `8` | Local hour (0 to 23) when the daytime window opens and harnesses switch to their daytime slots. |

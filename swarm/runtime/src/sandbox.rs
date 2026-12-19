@@ -73,6 +73,8 @@ pub struct SandboxHost {
     pub read_only: Vec<PathBuf>,
     /// Extra paths mounted writable.
     pub writable: Vec<PathBuf>,
+    /// Paths relative to each main checkout, in `[sandbox] read_only` syntax, mounted read-only over every writable path.
+    pub locked: Vec<String>,
     /// Files hidden behind `/dev/null`, such as `hc`, which inside the sandbox would start a Herdr of its own that the
     /// operator never sees.
     pub masked: Vec<PathBuf>,
@@ -97,6 +99,7 @@ impl SandboxHost {
             broker_socket: crate::secrets::broker::socket_path()?,
             read_only: linked_targets(&home),
             writable: Vec::new(),
+            locked: Vec::new(),
             // Mask the file itself, since bubblewrap cannot mount over a symlink such as `~/.local/bin/hc`.
             masked: on_path("hc").and_then(|hc| fs::canonicalize(hc).ok()).into_iter().collect(),
             home,
@@ -168,9 +171,9 @@ impl Sandbox {
             Error::Config("servitors run in bubblewrap, and `bwrap` is not on PATH: install bubblewrap".to_owned())
         })?;
         let paths = RoomPaths {
-            git_admin: git_admin_dir(room.worktree)?,
             guarded: guarded_paths(room.worktree)?,
             granted: granted_paths(room.worktree, &(self.grants)(name)?)?,
+            locked: locked_paths(room.checkout, &self.host.locked)?,
         };
         let mut command = vec![bwrap.display().to_string()];
         command.extend(bwrap_args(&self.host, room, &paths));
@@ -190,24 +193,37 @@ pub struct AgentRoom<'a> {
 
 /// The paths inside one agent's room that get their own mounts.
 struct RoomPaths {
-    /// The worktree's own directory under `.git/worktrees`, absent when the worktree is the main checkout.
-    git_admin: Option<PathBuf>,
     guarded: Vec<PathBuf>,
     granted: Vec<PathBuf>,
+    /// The machine's `[sandbox] read_only` paths in this checkout.
+    locked: Vec<PathBuf>,
 }
 
-/// Returns the directory git keeps `worktree`'s HEAD and index in, read from the `gitdir:` line of its `.git` file.
-fn git_admin_dir(worktree: &Path) -> Result<Option<PathBuf>> {
-    let dot_git = worktree.join(".git");
-    if !dot_git.is_file() {
-        return Ok(None);
+/// Returns the paths under `checkout` that `patterns` name. A listed directory without a wildcard that does not exist
+/// yet is created, so a servitor cannot create it either.
+fn locked_paths(checkout: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
+    let mut locked = Vec::new();
+    for pattern in patterns {
+        if let Some(dir) = pattern.strip_suffix('/').filter(|dir| !dir.contains('*')) {
+            fs::create_dir_all(checkout.join(dir))?;
+        }
+        let mut found = vec![checkout.to_path_buf()];
+        for part in pattern.split('/').filter(|part| !part.is_empty()) {
+            found = found.iter().flat_map(|dir| named_in(dir, part)).collect();
+        }
+        locked.extend(found.into_iter().filter(|path| path.exists()));
     }
-    let pointer = fs::read_to_string(&dot_git)?;
-    let target = pointer
-        .lines()
-        .find_map(|line| line.strip_prefix("gitdir:"))
-        .ok_or_else(|| Error::Git(format!("{} names no git directory", dot_git.display())))?;
-    Ok(Some(worktree.join(target.trim())))
+    locked.sort();
+    locked.dedup();
+    Ok(locked)
+}
+
+/// Returns the entries of `dir` that the path component `part` names, which may hold `*` wildcards.
+fn named_in(dir: &Path, part: &str) -> Vec<PathBuf> {
+    if !part.contains('*') {
+        return vec![dir.join(part)];
+    }
+    entries(dir).into_iter().filter(|path| path.file_name().is_some_and(|name| covers(part, Path::new(name)))).collect()
 }
 
 /// Returns the paths under `worktree` that `.agents/guardrails` covers. A listed directory that does not exist yet is
@@ -281,7 +297,8 @@ fn granted_paths(worktree: &Path, grants: &[String]) -> Result<Vec<PathBuf>> {
 }
 
 /// Returns the `bwrap` argv for one agent. Later mounts cover earlier ones, so the order is the policy: the checkout
-/// read-only, the worktree writable over it, the guardrails read-only over that, and the grants writable last.
+/// read-only, the worktree writable over it, the guardrails read-only over that, the grants writable over those, and
+/// the machine's read-only paths last, so no grant reopens them.
 fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Vec<String> {
     let mut args = Args::default();
     args.flags(&["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL"]);
@@ -294,11 +311,9 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
         args.at("--tmpfs", runtime_dir);
     }
     args.mount("--ro-bind", room.checkout);
-    args.git(room.checkout, paths.git_admin.as_deref());
+    // Git writes objects, refs, and each worktree's HEAD and index here.
+    args.mount("--bind", &room.checkout.join(".git"));
     args.mount("--bind", room.worktree);
-    if paths.git_admin.is_some() {
-        args.mount("--ro-bind", &room.worktree.join(".git"));
-    }
     if let Some(target) = room.cargo_target {
         args.mount("--bind-try", target);
     }
@@ -307,6 +322,9 @@ fn bwrap_args(host: &SandboxHost, room: &AgentRoom<'_>, paths: &RoomPaths) -> Ve
     }
     for path in &paths.granted {
         args.mount("--bind", path);
+    }
+    for path in &paths.locked {
+        args.mount("--ro-bind", path);
     }
     for relative in HOME_READ_ONLY {
         args.home_mount("--ro-bind-try", &host.home, relative);
@@ -363,22 +381,6 @@ impl Args {
         let path = home.join(relative);
         let source = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         self.mount_at(flag, &source, &path);
-    }
-
-    /// Mounts the shared `.git` writable for objects, refs, and the agent's own HEAD and index. Host git reads the
-    /// config, the hooks, and each worktree's pointers too, and they can name programs to run, so those stay read-only.
-    fn git(&mut self, checkout: &Path, admin: Option<&Path>) {
-        let git = checkout.join(".git");
-        self.mount("--bind", &git);
-        for read_only in ["config", "hooks", "worktrees"] {
-            self.mount("--ro-bind-try", &git.join(read_only));
-        }
-        if let Some(admin) = admin {
-            self.mount("--bind", admin);
-            for read_only in ["commondir", "gitdir", "config.worktree"] {
-                self.mount("--ro-bind-try", &admin.join(read_only));
-            }
-        }
     }
 
     /// Mounts `/usr` and recreates the top-level directories that link into it.

@@ -84,6 +84,7 @@ impl Lab {
             broker_socket: home.join("broker.sock"),
             read_only: Vec::new(),
             writable: Vec::new(),
+            locked: Vec::new(),
             masked: Vec::new(),
             home,
         };

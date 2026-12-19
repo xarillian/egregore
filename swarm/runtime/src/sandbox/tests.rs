@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use egregore_config::sandbox::SandboxConfig;
+
 use super::{AgentRoom, Sandbox, SandboxHost};
 
 fn scratch(label: &str) -> PathBuf {
@@ -24,6 +26,7 @@ fn host(home: &Path) -> SandboxHost {
         broker_socket: PathBuf::from("/run/user/1000/egregore/broker.sock"),
         read_only: vec![home.join("dotfiles/AGENTS.md")],
         writable: Vec::new(),
+        locked: SandboxConfig::default().read_only,
         masked: vec![home.join(".local/bin/herdr-core")],
     }
 }
@@ -46,6 +49,8 @@ fn guardrails_stay_read_only_over_the_worktree_until_a_grant_opens_one() {
     write(&worktree.join("crates/a/AGENTS.md"), "");
     let admin = checkout.join(".git/worktrees/issue-86");
     write(&worktree.join(".git"), &format!("gitdir: {}\n", admin.display()));
+    write(&admin.join("commondir"), "../..\n");
+    write(&checkout.join(".git/config"), "");
     write(&worktree.join("target/AGENTS.md"), "");
     let sandbox = Sandbox::new(host(&home), |agent| {
         Ok(if agent == "ldthmrgp" { vec!["Cargo.toml".to_owned(), "new/lib.rs".to_owned()] } else { Vec::new() })
@@ -68,12 +73,10 @@ fn guardrails_stay_read_only_over_the_worktree_until_a_grant_opens_one() {
     assert!(at("--ro-bind", &worktree.join("target/AGENTS.md")).is_none(), "build output is not walked");
     assert!(at("--bind", &worktree.join("new/lib.rs")).is_some() && worktree.join("new/lib.rs").is_file());
     let git_rw = at("--bind", &checkout.join(".git")).expect("git writable");
-    let config_lock = at("--ro-bind-try", &checkout.join(".git/config")).expect("git config read-only");
-    let admin_rw = at("--bind", &admin).expect("own HEAD and index writable");
-    let pointer_lock = at("--ro-bind-try", &admin.join("commondir")).expect("commondir read-only");
-    assert!(git_rw < config_lock && config_lock < admin_rw && admin_rw < pointer_lock);
-    assert!(at("--ro-bind-try", &checkout.join(".git/hooks")).is_some());
-    assert!(at("--ro-bind", &worktree.join(".git")).expect("pointer read-only") > worktree_rw);
+    let locks = [".git/config", ".git/hooks", ".git/worktrees/issue-86/commondir", ".agents/worktrees/issue-86/.git"]
+        .map(|path| at("--ro-bind", &checkout.join(path)).expect(path));
+    assert!(checkout.join(".git/hooks").is_dir(), "a listed directory exists before launch");
+    assert!(git_rw < worktree_rw && locks.iter().all(|lock| *lock > grant_rw), "{args:?}");
     assert!(at("--ro-bind-try", &home.join(".agents")).is_some());
     assert!(at("--ro-bind-try", &home.join("dotfiles/AGENTS.md")).is_some());
     assert!(!args.iter().any(|arg| arg.ends_with(".sock") && !arg.ends_with("broker.sock")), "{args:?}");

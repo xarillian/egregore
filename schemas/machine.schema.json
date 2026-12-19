@@ -858,6 +858,28 @@
       },
       "type": "array"
     },
+    "sandbox": {
+      "additionalProperties": false,
+      "description": "What the sandbox every servitor runs in keeps read-only in every repository.",
+      "properties": {
+        "read_only": {
+          "default": [
+            ".git/config",
+            ".git/hooks/",
+            ".git/worktrees/*/commondir",
+            ".git/worktrees/*/gitdir",
+            ".git/worktrees/*/config.worktree",
+            ".agents/worktrees/*/.git"
+          ],
+          "description": "Paths relative to each repository's main checkout that no servitor can write, whatever the project's\n`.agents/guardrails` says and whatever the operator approved. A trailing `/` names a directory, and a `*` matches\nany run of characters within one path component. The defaults keep git from running a program a servitor named:\nthe shared git config and hooks, and each worktree's pointers to its git directory.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "schedule": {
       "additionalProperties": false,
       "description": "The daytime window, in which harnesses use their daytime slots.",

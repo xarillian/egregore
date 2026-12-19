@@ -14,6 +14,7 @@ pub mod migration;
 pub mod notify;
 pub mod pickup;
 pub mod roles;
+pub mod sandbox;
 pub mod schema;
 pub mod secrets;
 pub mod stage;
