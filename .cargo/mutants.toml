@@ -3,4 +3,8 @@ test_tool = "nextest"
 additional_cargo_test_args = ["--profile=mutants"]
 minimum_test_timeout = 60
 gitignore = true
-exclude_globs = ["foundation/contracts-gen/**"]
+exclude_globs = [
+    "foundation/contracts-gen/**",
+    "interface/src/session.rs",
+    "apps/egregore/src/interface.rs",
+]

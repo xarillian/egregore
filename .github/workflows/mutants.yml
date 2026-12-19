@@ -7,19 +7,157 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/mutants.yml
+      - "**/*.rs"
+      - Cargo.toml
+      - Cargo.lock
       - .cargo/mutants.toml
+      - .cargo/mutants-policy.toml
       - .config/nextest.toml
+      - .github/workflows/mutants.yml
+      - .github/scripts/score_mutants.py
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  TARGET_SCORE: 95
 
 jobs:
+  pr-plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      shards: ${{ steps.plan.outputs.shards }}
+      total_shards: ${{ steps.plan.outputs.total_shards }}
+      mutant_count: ${{ steps.plan.outputs.mutant_count }}
+      capped_warning: ${{ steps.plan.outputs.capped_warning }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Install Cap'n Proto
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - name: Build pull request diff and count mutants
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff "${BASE_SHA}...${HEAD_SHA}" > pr.diff
+          if [ ! -s pr.diff ]; then
+            count=0
+          else
+            count=$(cargo mutants --list --json --in-diff pr.diff | jq 'length')
+          fi
+          python3 .github/scripts/score_mutants.py plan-pr \
+            --policy .cargo/mutants-policy.toml \
+            --mutant-count "$count" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.run == 'true'
+        with:
+          name: pr-diff
+          path: pr.diff
+
+  pr-mutants:
+    if: github.event_name == 'pull_request' && needs.pr-plan.outputs.run == 'true'
+    needs: pr-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: ${{ fromJson(needs.pr-plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-diff
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
+
+      - name: Install Cap'n Proto
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - name: Mutate pull request diff shard
+        env:
+          TOTAL_SHARDS: ${{ needs.pr-plan.outputs.total_shards }}
+        run: |
+          status=0
+          cargo mutants \
+            --in-diff pr.diff \
+            --test-workspace=false \
+            --jobs 2 \
+            --sharding round-robin \
+            --shard "${{ matrix.shard }}/${TOTAL_SHARDS}" || status=$?
+          case "$status" in
+            0 | 2 | 3) ;;
+            *) exit "$status" ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pr-mutants-shard-${{ matrix.shard }}
+          path: mutants.out
+
+  pr-score:
+    if: always() && github.event_name == 'pull_request'
+    needs: [pr-plan, pr-mutants]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if planning failed
+        if: needs.pr-plan.result != 'success'
+        run: |
+          echo "Pull request mutation planning failed." >&2
+          exit 1
+
+      - name: Record empty diff
+        if: needs.pr-plan.outputs.run != 'true'
+        run: |
+          echo "## Pull request mutation score: no mutable Rust changes" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.pr-plan.outputs.run == 'true'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.pr-plan.outputs.run == 'true'
+        with:
+          pattern: pr-mutants-shard-*
+          path: shards
+
+      - name: Score pull request diff
+        if: needs.pr-plan.outputs.run == 'true'
+        env:
+          TOTAL_SHARDS: ${{ needs.pr-plan.outputs.total_shards }}
+          CAPPED_WARNING: ${{ needs.pr-plan.outputs.capped_warning }}
+        run: |
+          if [ -n "$CAPPED_WARNING" ]; then
+            echo "> Warning: $CAPPED_WARNING" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 .github/scripts/score_mutants.py score \
+            --mode pr \
+            --policy .cargo/mutants-policy.toml \
+            --shards-dir shards \
+            --expected-shards "$TOTAL_SHARDS" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
   mutants:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     # A full run needs about 100 runner-hours, so it runs as 48 shards of about two hours each.
@@ -29,9 +167,6 @@ jobs:
       max-parallel: 16
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
-    env:
-      # A pull request tests every hundredth mutant. That proves the configuration without a full run.
-      SHARDS: ${{ github.event_name == 'pull_request' && 4800 || 48 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -45,7 +180,7 @@ jobs:
       - name: Mutate one shard of the workspace
         run: |
           status=0
-          cargo mutants --jobs 2 --sharding round-robin --shard "${{ matrix.shard }}/$SHARDS" || status=$?
+          cargo mutants --jobs 2 --sharding round-robin --shard "${{ matrix.shard }}/48" || status=$?
           case "$status" in
             0 | 2 | 3) ;;
             *) exit "$status" ;;
@@ -58,43 +193,21 @@ jobs:
           path: mutants.out
 
   score:
+    if: always() && github.event_name != 'pull_request'
     needs: mutants
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mutants-shard-*
           path: shards
 
-      - name: Score the run
-        id: score
+      - name: Score the run against per-package policy
         run: |
-          total() { jq -s "map(.$1) | add" shards/*/outcomes.json; }
-          caught=$(total caught)
-          missed=$(total missed)
-          timeout=$(total timeout)
-          unviable=$(total unviable)
-          viable=$((caught + missed + timeout))
-          score=$(jq -n "($caught + $timeout) * 100 / $viable | . * 100 | floor / 100")
-
-          {
-            echo "## Mutation score: ${score}% (target ${TARGET_SCORE}%)"
-            echo
-            echo "| Caught | Timed out | Missed | Unviable |"
-            echo "|---|---|---|---|"
-            echo "| $caught | $timeout | $missed | $unviable |"
-            echo
-            if [ "$missed" -gt 0 ]; then
-              echo
-              echo "### Missed"
-              echo
-              echo '```'
-              sort shards/*/missed.txt
-              echo '```'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "score=$score" >> "$GITHUB_OUTPUT"
-
-      - name: Fail below the target
-        if: github.event_name != 'pull_request'
-        run: jq -n --exit-status "${{ steps.score.outputs.score }} >= $TARGET_SCORE" > /dev/null
+          python3 .github/scripts/score_mutants.py score \
+            --mode weekly \
+            --policy .cargo/mutants-policy.toml \
+            --shards-dir shards \
+            --summary-file "$GITHUB_STEP_SUMMARY"
