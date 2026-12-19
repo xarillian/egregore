@@ -11,7 +11,7 @@ use egregore_factory_rules::ports::{CodeForge, IssueTracker, RepoId};
 
 use super::ProjectHandle;
 
-/// The projects each pass of [`super::run_loop_with_context`] runs over.
+/// The projects each pass of a [`super::FactoryController`] runs over.
 pub trait ProjectRoster {
     /// Brings the projects up to date before a pass, passing each change to `record`.
     fn reload(&mut self, record: &mut dyn FnMut(&DaemonEvent<'_>));
