@@ -183,7 +183,23 @@ pub fn write_workflow_stubs(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::{ForgeKind, render_workflow_stubs};
+
+    #[test]
+    fn the_forgejo_triage_workflow_matches_its_github_copy() {
+        // Setup
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let github = fs::read_to_string(root.join(".github/workflows/review-triage.yml")).expect("github workflow");
+        let forgejo = fs::read_to_string(root.join(".forgejo/workflows/review-triage.yml")).expect("forgejo workflow");
+
+        // Execute
+        let differ = github != forgejo;
+
+        // Assert
+        assert!(!differ, "the two copies of review-triage.yml must stay identical");
+    }
 
     #[test]
     fn a_forgejo_caller_asks_for_triage_only_through_dispatch() {
