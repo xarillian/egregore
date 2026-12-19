@@ -28,8 +28,9 @@ Every subcommand except `migrate` selects its transport in this order:
 
 1. `--db <path>`: opens that SQLite file directly.
 2. `--socket <path>`: connects to that Unix domain socket via Cap'n Proto RPC.
-3. Auto-detect: connects to `$XDG_RUNTIME_DIR/egregore/divining.sock` when it exists and accepts a connection.
-4. Fallback: opens `$XDG_DATA_HOME/egregore/egregore.db` directly in WAL mode.
+3. `EGREGORE_BOARD_SOCKET`: connects to the agent socket the daemon gave a servitor, and never falls back to the database. The socket refuses `list`, `show`, and `search`, because an agent reads answers from the message that wakes it.
+4. Auto-detect: connects to `$XDG_RUNTIME_DIR/egregore/divining.sock` when it exists and accepts a connection.
+5. Fallback: opens `$XDG_DATA_HOME/egregore/egregore.db` directly in WAL mode.
 
 ## When agents post to the board
 

@@ -45,11 +45,27 @@ Each caller receives only the capability its role requires. Operations outside t
 - `factory.sock` (`FactoryService`)
 - `oneironautics.sock` (`OneironauticsService`, started when `memory.db` resolves)
 
-The same thread runs the 60-second Discord bridge poll loop when `[notify.discord]` and `DISCORD_BOT_TOKEN` are set, and a 300-second `oneironautics` dreaming loop over in-process `AttentionLogReader` and `RankWeightProposer` clients. Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses.
+The same thread runs these tasks:
+
+- A 300-second `oneironautics` dreaming loop over in-process `AttentionLogReader` and `RankWeightProposer` clients.
+- A daily prune of high-frequency attention events older than 30 days.
+- The agent sockets described below.
+- The board relay, which wakes agents with answers to their threads. See [[Divining bridges]].
+
+Blocking SQLite, HTTP, `git`, and `hc` work runs off the `LocalSet` so slow calls do not stall RPC responses. The maintainer bridge (Discord and Herdr notifications) runs every 60 seconds on its own `maintainer-bridge` thread.
+
+## Agent sockets
+
+Before `hc run` starts a servitor, the daemon binds `$XDG_RUNTIME_DIR/egregore/agents/<agent-id>.sock` and starts the agent under `env EGREGORE_BOARD_SOCKET=<path>`, because `hc run` has no environment flag. The socket serves a `DiviningService` that grants only two capabilities:
+
+- A `BoardPoster` that posts and replies as the agent with the `servitor` role, whatever author the caller sends, and cannot submit verdicts.
+- A `ThreadSubscription` on the threads the agent started.
+
+Every other capability request fails. Every 30 seconds the daemon retires the sockets of agents whose terminals are gone, after a 3-minute grace period for terminals still starting. It also binds sockets for live agents that lack one, such as agents that outlived a daemon restart.
 
 All RPC sockets live in `$XDG_RUNTIME_DIR/egregore/` (mode `0700`), falling back to `~/.cache/egregore/` when `XDG_RUNTIME_DIR` is unset. `broker.sock` remains a separate 64-byte line-protocol socket with no Cap'n Proto parser. See [[Secrets]].
 
-CLI commands such as `egregore board` connect to `divining.sock` when a daemon is live, and fall back to opening `egregore.db` directly in SQLite WAL mode when no socket responds. `egregore status` queries `swarm.sock` through `SwarmObserver` and falls back to an empty in-memory state when no daemon runs.
+CLI commands such as `egregore board` use the socket in `EGREGORE_BOARD_SOCKET` when it is set. Otherwise they connect to `divining.sock` when a daemon is live, and fall back to opening `egregore.db` directly in SQLite WAL mode when no socket responds. `egregore status` queries `swarm.sock` through `SwarmObserver` and falls back to an empty in-memory state when no daemon runs.
 
 ## Security scope
 

@@ -25,7 +25,7 @@ When configured, `DaemonRpcHost` (`apps/egregore/src/interface.rs`) polls the Di
 
 `[notify.herdr]` resolves `egregore-aeon` through `hc get --json` and calls `herdr-app do agent.focus` (`action = "focus"`, the default) or `herdr-app do terminal.peek` (`action = "peek"`).
 
-Herdr notifications are for maintainer attention only. `divining` does not invoke `hc send` to wake servitors. Instead, `swarm` subscribes to `ThreadSubscription` for active agents and delivers replies and verdicts to their terminals.
+Herdr notifications are for maintainer attention only. `divining` does not invoke `hc send` to wake servitors. Instead, `swarm` subscribes to `ThreadSubscription` from its `subscription_checkpoints` watermark. For each reply or verdict on a thread that a live agent started, written by someone other than that agent, it sends the whole reply or verdict to the agent's terminal with `hc send`. The daemon log records each delivery, or the error when the terminal is gone, and the watermark moves past the event either way.
 
 ## See also
 
