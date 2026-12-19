@@ -1,5 +1,7 @@
 //! `egregore daemon run` and `egregore daemon pause`: control and run the dispatch and cleanup daemon.
 
+mod live;
+
 use std::env;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -61,6 +63,10 @@ pub(crate) enum DaemonAction {
     Run(DaemonRunArgs),
     /// Pause a running daemon. The pass in progress stops before its next step.
     Pause(DaemonPauseArgs),
+    /// Stop a running daemon, as `q` in its interface does.
+    Stop,
+    /// Print the running daemon's latest log records.
+    Log(live::DaemonLogArgs),
 }
 
 #[derive(Args)]
@@ -110,6 +116,8 @@ pub(crate) fn handle_daemon(action: DaemonAction) -> Result<ExitCode> {
     match action {
         DaemonAction::Run(args) => handle_run(args),
         DaemonAction::Pause(args) => handle_pause(args.ledger.as_deref()),
+        DaemonAction::Stop => live::handle_stop(),
+        DaemonAction::Log(args) => live::handle_log(&args),
     }
 }
 
