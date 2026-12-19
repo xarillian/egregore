@@ -710,3 +710,65 @@ fn migrating_spec_destination_refuses_an_invalid_dir() {
     // Assert
     assert!(refused.contains("spec.dir must be relative to the worktree"), "{refused}");
 }
+
+#[test]
+fn exclude_mcp_servers_fails_to_load_in_either_file_naming_its_replacement() {
+    // Setup
+    let old = "[agents.spec]\nexclude_mcp_servers = [\"linear\"]\n";
+
+    // Execute
+    let refusals = [
+        DaemonConfig::parse(old).expect_err("old machine config").to_string(),
+        ProjectConfig::parse(old).expect_err("old manifest").to_string(),
+    ];
+
+    // Assert
+    for refused in refusals {
+        assert!(refused.contains("[agents.spec] exclude_mcp_servers"), "{refused}");
+        assert!(refused.contains("user_mcp_servers") && refused.contains("egregore config migrate"), "{refused}");
+    }
+}
+
+#[test]
+fn migrate_deletes_exclude_mcp_servers_from_every_role_table() {
+    // Setup
+    let old = "# Spec roles.\n[agents.spec]\nuser_mcp_servers = [\"figma\"] # kept\nexclude_mcp_servers = [\"linear\"]\n\n\
+               [agents.implementation]\nexclude_mcp_servers = [\"playwright\"]\nno_context = true\n";
+
+    // Execute
+    let migrations: Vec<Migration> = [ConfigFile::Machine, ConfigFile::Manifest]
+        .into_iter()
+        .map(|file| migrate(file, old).expect("migration"))
+        .collect();
+
+    // Assert
+    for migration in &migrations {
+        assert!(!migration.text.contains("exclude_mcp_servers"), "{}", migration.text);
+        assert!(
+            migration.text.contains("# Spec roles.\n[agents.spec]\nuser_mcp_servers = [\"figma\"] # kept\n"),
+            "{}",
+            migration.text
+        );
+        let deletions = migration.changes.iter().filter(|change| change.contains("exclude_mcp_servers")).count();
+        assert_eq!(deletions, 2, "{:?}", migration.changes);
+    }
+    let machine = DaemonConfig::parse(&migrations[0].text).expect("machine config");
+    assert!(machine.agents[&Role::Implementation].no_context);
+    let manifest = ProjectConfig::parse(&migrations[1].text).expect("manifest");
+    assert_eq!(manifest.agents[&Role::Spec].user_mcp_servers, ["figma"]);
+}
+
+#[test]
+fn migrate_drops_a_role_table_that_held_only_exclude_mcp_servers_and_keeps_an_empty_one() {
+    // Setup
+    let old = "[agents.spec]\nexclude_mcp_servers = [\"linear\"]\n\n[agents.implementation]\n";
+
+    // Execute
+    let migration = migrate(ConfigFile::Manifest, old).expect("migration");
+
+    // Assert
+    assert!(!migration.text.contains("[agents.spec]"), "{}", migration.text);
+    assert!(migration.text.contains("[agents.implementation]"), "{}", migration.text);
+    let manifest = ProjectConfig::parse(&migration.text).expect("manifest");
+    assert!(manifest.agents.contains_key(&Role::Implementation));
+}

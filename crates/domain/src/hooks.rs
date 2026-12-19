@@ -12,6 +12,18 @@ pub enum HarnessKind {
     Pi,
 }
 
+impl HarnessKind {
+    /// Returns the name of the harness's tool that runs a shell command.
+    #[must_use]
+    pub const fn shell_tool(self) -> &'static str {
+        match self {
+            Self::Claude => "Bash",
+            Self::Antigravity => "run_command",
+            Self::Pi => "bash",
+        }
+    }
+}
+
 /// Lifecycle hook event triggered by a harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
@@ -22,6 +34,8 @@ pub enum HookEvent {
     Stop,
     /// Checks a tool call for secrets before it runs.
     Secrets,
+    /// Replaces a shell command's output with a filtered copy after it runs.
+    Filter,
 }
 
 /// Result of evaluating a hook rule.

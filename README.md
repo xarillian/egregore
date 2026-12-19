@@ -34,6 +34,11 @@ cargo install --path crates/cli --root ~/.local
 
 Agents run `egregore` commands by name from shells that read no interactive shell setup, so install into a directory on the login `PATH`, such as `~/.local/bin`. A `~/.cargo/bin` that only `~/.bashrc` adds is not enough.
 
+Egregore gives Claude Code agents the code intelligence plugin of each language a repository uses (see `docs/egregore-spec/Configuration/Agent environments.md`). This repository is Rust, so a machine that runs its agents needs two things:
+
+- The `rust-analyzer-lsp@claude-plugins-official` plugin, installed in Claude Code. `claude plugin list` lists it.
+- The `rust-analyzer` binary for the toolchain in `rust-toolchain.toml`. That toolchain installs only `rustfmt` and `clippy`, so with rustup, run `rustup component add rust-analyzer` in the checkout, and again after the `channel` changes. Without the component, `rust-analyzer` exits with `Unknown binary 'rust-analyzer'`.
+
 `egregore update` builds the head of `main` and installs it over the running binary. `egregore --version` prints the commit a binary was built from.
 
 To onboard a repository:

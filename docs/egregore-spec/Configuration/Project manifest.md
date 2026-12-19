@@ -152,9 +152,8 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.demiurge.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
 | `agents.demiurge.commands` | list of strings | `[]` | Slash command or prompt template files. |
 | `agents.demiurge.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.demiurge.exclude_mcp_servers` | list of strings | `[]` | Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`. |
 | `agents.demiurge.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.demiurge.mcp_servers` | table of tables |  | MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives. |
+| `agents.demiurge.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
 | `agents.demiurge.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
 | `agents.demiurge.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.demiurge.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
@@ -163,6 +162,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.demiurge.pi` | table |  | Extensions only pi loads. |
 | `agents.demiurge.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
 | `agents.demiurge.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.demiurge.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `agents.implementation` | table |  | What one role receives on top of the baseline. |
 | `agents.implementation.antigravity` | table |  | Settings and hooks only Antigravity reads. |
 | `agents.implementation.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
@@ -171,9 +171,8 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.implementation.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
 | `agents.implementation.commands` | list of strings | `[]` | Slash command or prompt template files. |
 | `agents.implementation.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.implementation.exclude_mcp_servers` | list of strings | `[]` | Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`. |
 | `agents.implementation.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.implementation.mcp_servers` | table of tables |  | MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives. |
+| `agents.implementation.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
 | `agents.implementation.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
 | `agents.implementation.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.implementation.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
@@ -182,6 +181,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.implementation.pi` | table |  | Extensions only pi loads. |
 | `agents.implementation.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
 | `agents.implementation.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.implementation.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `agents.spec` | table |  | What one role receives on top of the baseline. |
 | `agents.spec.antigravity` | table |  | Settings and hooks only Antigravity reads. |
 | `agents.spec.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
@@ -190,9 +190,8 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.spec.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
 | `agents.spec.commands` | list of strings | `[]` | Slash command or prompt template files. |
 | `agents.spec.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.spec.exclude_mcp_servers` | list of strings | `[]` | Names of MCP servers the role does not get, from the harness's own setup or from `mcp_servers`. |
 | `agents.spec.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.spec.mcp_servers` | table of tables |  | MCP servers by name, each a `command` or a `url`, added to the servers the harness's own setup gives. |
+| `agents.spec.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
 | `agents.spec.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
 | `agents.spec.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
 | `agents.spec.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
@@ -201,6 +200,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `agents.spec.pi` | table |  | Extensions only pi loads. |
 | `agents.spec.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
 | `agents.spec.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.spec.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `ci` | table |  | When and how often the daemon repairs failed CI. |
 | `ci.max_repair_attempts` | integer | `2` | CI repairs a pull request's head gets, and separately conflict hand-overs, before the maintainer takes over. |
 | `ci.repair_delay_minutes` | integer | `10` | Minutes a pull request's CI failure must age before the daemon hands it to an agent to repair. |

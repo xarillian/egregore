@@ -4,6 +4,8 @@ use std::env;
 use std::path::PathBuf;
 
 use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
+use egregore_domain::output_filter::{FilteredOutput, filter_shell_output, filter_shell_streams, reads_files};
+use serde_json::{Value, json};
 
 /// Formatted response for a harness lifecycle hook invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,11 +107,68 @@ pub fn format_hook_reply(harness: HarnessKind, event: HookEvent, verdict: &HookV
     }
 }
 
+/// Returns what a `filter` hook prints to replace a shell command's output with its filtered copy. Returns `None`,
+/// or `{}` on agy, when the payload is not a shell command's result, the command prints a file, or the filter
+/// changes nothing, so the harness keeps the original.
+#[must_use]
+pub fn format_filter_reply(harness: HarnessKind, mut payload: Value) -> Option<String> {
+    let (name_pointer, command_pointer) = match harness {
+        HarnessKind::Claude => ("/tool_name", "/tool_input/command"),
+        HarnessKind::Antigravity => ("/toolCall/name", "/toolCall/args/CommandLine"),
+        HarnessKind::Pi => ("/tool_name", "/command"),
+    };
+    let reads_a_file = payload.pointer(command_pointer).and_then(Value::as_str).is_some_and(reads_files);
+    if reads_a_file || payload.pointer(name_pointer).and_then(Value::as_str) != Some(harness.shell_tool()) {
+        return (harness == HarnessKind::Antigravity).then(|| json!({}).to_string());
+    }
+    match harness {
+        HarnessKind::Claude => {
+            let response = claude_filtered_response(payload.get_mut("tool_response")?)?;
+            Some(
+                json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "updatedToolOutput": response } })
+                    .to_string(),
+            )
+        }
+        HarnessKind::Antigravity => {
+            let filtered = payload.get("result").and_then(Value::as_str).and_then(filter_shell_output);
+            let reply = filtered.map_or_else(|| json!({}), |output| json!({ "overwriteResult": output.into_footed() }));
+            Some(reply.to_string())
+        }
+        HarnessKind::Pi => {
+            payload.get("output").and_then(Value::as_str).and_then(filter_shell_output).map(FilteredOutput::into_footed)
+        }
+    }
+}
+
+/// Returns Claude Code's `Bash` `response` with `stdout` and `stderr` filtered and every other field kept, so the
+/// replacement matches the tool's output shape. Returns `None` for an interrupted command or an image.
+fn claude_filtered_response(response: &mut Value) -> Option<Value> {
+    if ["interrupted", "isImage"].iter().any(|flag| response.get(flag) == Some(&Value::Bool(true))) {
+        return None;
+    }
+    let stream = |key: &str| response.get(key).and_then(Value::as_str);
+    let (stdout, stderr) = filter_shell_streams(stream("stdout")?, stream("stderr")?)?;
+    response["stdout"] = Value::String(stdout);
+    response["stderr"] = Value::String(stderr);
+    Some(response.take())
+}
+
 #[cfg(test)]
 mod tests {
     use egregore_domain::hooks::{HarnessKind, HookEvent, HookVerdict};
+    use serde_json::{Value, json};
 
-    use super::format_hook_reply;
+    use super::{format_filter_reply, format_hook_reply};
+
+    /// agy 1.5.32's `PostToolUse` input for `run_command`, captured from a live run, with paths shortened and the
+    /// output changed to cargo's.
+    const AGY_PAYLOAD: &str = r#"{"artifactDirectoryPath":"/home/u/.gemini/antigravity-cli/brain/8425f512","conversationId":"8425f512","cwd":"/work","error":"","hookEventName":"PostToolUse","lastUserInput":"Run the build","modelName":"gemini-4-hydrogen-medium","result":"Command exited with code 0.\n\nCommand output:\n   Compiling fx v0.1.0 (/work)\r\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s\r\n","rootConversationId":"8425f512","stepIdx":7,"toolCall":{"args":{"CommandLine":"cargo build","WaitMsBeforeAsync":5000,"toolSummary":"Build"},"id":"call_5756334249818662278","name":"run_command"},"transcriptPath":"/home/u/.gemini/antigravity-cli/brain/8425f512/.system_generated/logs/transcript_full.jsonl","workspacePaths":["/work"]}"#;
+
+    const PROGRESS: &str = "   Compiling fx v0.1.0 (/work)\n    Finished `dev` profile\n";
+
+    fn claude_payload(tool: &str, response: &Value) -> Value {
+        json!({ "tool_name": tool, "tool_input": { "command": "cargo build" }, "tool_response": response })
+    }
 
     fn antigravity_reply(event: HookEvent, verdict: &HookVerdict) -> String {
         format_hook_reply(HarnessKind::Antigravity, event, verdict).stdout.expect("agy always gets a reply")
@@ -150,5 +209,128 @@ mod tests {
 
         // Assert
         assert_eq!(reply, r#"{"decision":"allow"}"#);
+    }
+
+    #[test]
+    fn claude_gets_its_bash_response_back_filtered_with_every_other_field_kept() {
+        // Setup
+        let response = json!({ "stdout": PROGRESS, "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false });
+
+        // Execute
+        let reply = format_filter_reply(HarnessKind::Claude, claude_payload("Bash", &response));
+
+        // Assert
+        let stdout: Value = serde_json::from_str(&reply.expect("a replacement")).expect("JSON");
+        assert_eq!(stdout["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+        assert_eq!(
+            stdout["hookSpecificOutput"]["updatedToolOutput"],
+            json!({
+                "stdout": "    Finished `dev` profile\n[egregore filtered this output: removed 1 line]",
+                "stderr": "",
+                "interrupted": false,
+                "isImage": false,
+                "noOutputExpected": false,
+            })
+        );
+    }
+
+    #[test]
+    fn claude_gets_the_footer_on_stderr_when_stdout_is_empty() {
+        // Setup
+        let response = json!({ "stdout": "", "stderr": PROGRESS, "interrupted": false, "isImage": false });
+
+        // Execute
+        let reply = format_filter_reply(HarnessKind::Claude, claude_payload("Bash", &response));
+
+        // Assert
+        let stdout: Value = serde_json::from_str(&reply.expect("a replacement")).expect("JSON");
+        let updated = &stdout["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(updated["stdout"], "");
+        assert_eq!(updated["stderr"], "    Finished `dev` profile\n[egregore filtered this output: removed 1 line]");
+    }
+
+    #[test]
+    fn claude_keeps_an_interrupted_command_a_non_bash_tool_and_unfilterable_output() {
+        // Setup
+        let interrupted = json!({ "stdout": PROGRESS, "stderr": "", "interrupted": true, "isImage": false });
+        let plain = json!({ "stdout": "ok\n", "stderr": "", "interrupted": false, "isImage": false });
+        let payloads = [
+            claude_payload("Bash", &interrupted),
+            claude_payload("Read", &json!({ "stdout": PROGRESS, "stderr": "" })),
+            claude_payload("Bash", &plain),
+        ];
+
+        // Execute
+        let replies = payloads.map(|payload| format_filter_reply(HarnessKind::Claude, payload));
+
+        // Assert
+        assert_eq!(replies, [None, None, None]);
+    }
+
+    #[test]
+    fn antigravity_gets_the_filtered_result_as_its_only_key() {
+        // Setup
+        let payload: Value = serde_json::from_str(AGY_PAYLOAD).expect("fixture");
+
+        // Execute
+        let reply = format_filter_reply(HarnessKind::Antigravity, payload);
+
+        // Assert
+        let expected = json!({
+            "overwriteResult": "Command exited with code 0.\n\nCommand output:\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s\r\n[egregore filtered this output: removed 1 line]"
+        });
+        assert_eq!(reply, Some(expected.to_string()));
+    }
+
+    #[test]
+    fn antigravity_gets_an_empty_object_for_another_tool() {
+        // Setup
+        let mut payload: Value = serde_json::from_str(AGY_PAYLOAD).expect("fixture");
+        payload["toolCall"]["name"] = json!("view_file");
+
+        // Execute
+        let reply = format_filter_reply(HarnessKind::Antigravity, payload);
+
+        // Assert
+        assert_eq!(reply.as_deref(), Some("{}"));
+    }
+
+    #[test]
+    fn pi_gets_the_filtered_text_and_nothing_for_another_tool() {
+        // Setup
+        let bash = json!({ "tool_name": "bash", "output": PROGRESS, "cwd": "/work" });
+        let read = json!({ "tool_name": "read", "output": PROGRESS, "cwd": "/work" });
+
+        // Execute
+        let replies = [bash, read].map(|payload| format_filter_reply(HarnessKind::Pi, payload));
+
+        // Assert
+        assert_eq!(
+            replies,
+            [Some("    Finished `dev` profile\n[egregore filtered this output: removed 1 line]".to_owned()), None]
+        );
+    }
+
+    #[test]
+    fn a_command_that_prints_a_file_keeps_its_output_on_every_harness() {
+        // Setup
+        let claude = json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cat fixtures.rs" },
+            "tool_response": { "stdout": PROGRESS, "stderr": "", "interrupted": false, "isImage": false }
+        });
+        let mut agy: Value = serde_json::from_str(AGY_PAYLOAD).expect("fixture");
+        agy["toolCall"]["args"]["CommandLine"] = json!("cat fixtures.rs");
+        let pi = json!({ "tool_name": "bash", "command": "cat fixtures.rs", "output": PROGRESS, "cwd": "/work" });
+
+        // Execute
+        let replies = [
+            format_filter_reply(HarnessKind::Claude, claude),
+            format_filter_reply(HarnessKind::Antigravity, agy),
+            format_filter_reply(HarnessKind::Pi, pi),
+        ];
+
+        // Assert
+        assert_eq!(replies, [None, Some("{}".to_owned()), None]);
     }
 }

@@ -43,7 +43,7 @@ impl Fixture {
         self.write("home/.claude/CLAUDE.md", "Ganbatte!\n");
         self.write(
             "home/.claude.json",
-            r#"{"numStartups":3,"mcpServers":{"linear":{"type":"http","url":"https://x"}}}"#,
+            r#"{"numStartups":3,"mcpServers":{"linear":{"type":"http","url":"https://x"},"playwright":{"command":"pw"}}}"#,
         );
         self.write("home/.gemini/AGENTS.md", "Ganbatte!\n");
         self.write("home/.pi/agent/AGENTS.md", "Ganbatte!\n");
@@ -57,7 +57,10 @@ impl Fixture {
             "home/.gemini/config/hooks.json",
             r#"{"memory":{"Stop":[{"type":"command","command":"memory ingest"}]}}"#,
         );
-        self.write("home/.gemini/config/mcp_config.json", r#"{"mcpServers":{"linear":{"serverUrl":"https://x"}}}"#);
+        self.write(
+            "home/.gemini/config/mcp_config.json",
+            r#"{"mcpServers":{"linear":{"serverUrl":"https://x"},"playwright":{"command":"pw"}}}"#,
+        );
         self.write("home/.gemini/antigravity-cli/state.db", "state");
         self.write("home/.pi/agent/auth.json", "{}");
         self.write("home/.pi/agent/models.json", "{}");
@@ -65,7 +68,10 @@ impl Fixture {
             "home/.pi/agent/settings.json",
             r#"{"defaultProvider":"openrouter","packages":["./packages/memory"]}"#,
         );
-        self.write("home/.pi/agent/mcp.json", r#"{"mcpServers":{"linear":{"url":"https://x"}}}"#);
+        self.write(
+            "home/.pi/agent/mcp.json",
+            r#"{"mcpServers":{"linear":{"url":"https://x"},"playwright":{"command":"pw"}}}"#,
+        );
         self.write("home/.pi/agent/prompts/mend.md", "Mend.\n");
     }
 
@@ -174,14 +180,9 @@ fn claude_gets_the_baseline_and_the_role_set_and_nothing_the_machine_installed()
         flag_value(&launch.flags, "--append-system-prompt-file"),
         Some(dir.join("context.md").to_str().expect("utf8"))
     );
-    assert!(!launch.flags.iter().any(|flag| flag == "--strict-mcp-config"), "the user's MCP servers pass through");
+    assert!(!launch.flags.iter().any(|flag| flag == "--strict-mcp-config"), "the MCP config alone names the servers");
     assert!(!launch.flags.iter().any(|flag| flag == "--safe-mode" || flag == "--bare"));
-    let servers = json(&dir.join("mcp.json"))["mcpServers"].clone();
-    assert_eq!(
-        servers,
-        serde_json::json!({ "linear": { "type": "http", "url": "https://x" } }),
-        "the user's servers pass through"
-    );
+    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }), "the role names no server");
 }
 
 #[test]
@@ -355,12 +356,7 @@ fn antigravity_gets_the_baseline_and_the_role_set_through_its_config_dir() {
     assert!(!instructions.contains("Ganbatte"), "{instructions}");
     // agy reads the workspace's AGENTS.md itself.
     assert!(!instructions.contains("Crate boundaries"), "{instructions}");
-    let servers = json(&dir.join("config/mcp_config.json"))["mcpServers"].clone();
-    assert_eq!(
-        servers,
-        serde_json::json!({ "linear": { "serverUrl": "https://x" } }),
-        "the user's servers pass through"
-    );
+    assert_eq!(json(&dir.join("config/mcp_config.json")), serde_json::json!({ "mcpServers": {} }));
     assert!(fs::symlink_metadata(dir.join("antigravity-cli")).expect("state").file_type().is_symlink());
 }
 
@@ -412,12 +408,8 @@ fn pi_gets_the_baseline_and_the_role_set_through_its_agent_dir() {
         "{context}"
     );
     assert!(!context.contains("Ganbatte"), "{context}");
-    assert_eq!(
-        json(&dir.join("mcp.json"))["mcpServers"]["linear"]["url"],
-        "https://x",
-        "the user's servers pass through"
-    );
-    assert!(!flags.iter().any(|word| word == "--no-mcp"), "{flags:?}");
+    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }));
+    assert!(flags.iter().any(|word| word == "--no-mcp"), "{flags:?}");
     assert!(names_in(&dir.join("prompts")).is_empty());
 }
 
@@ -453,42 +445,183 @@ fn pi_connects_mcp_and_loads_extensions_only_when_the_role_names_them() {
     assert_eq!(json(&dir.join("mcp.json"))["mcpServers"]["web"]["url"], "https://x");
 }
 
-#[test]
-fn an_excluded_mcp_server_reaches_no_harness_and_the_role_s_own_servers_join_the_users() {
-    // Setup
-    let fixture = Fixture::new();
-    let declared = RoleEnvironment {
-        mcp_servers: BTreeMap::from([(
-            "web".to_owned(),
-            McpServer::Http { url: "https://web".to_owned(), headers: BTreeMap::new() },
-        )]),
-        exclude_mcp_servers: vec!["linear".to_owned()],
+/// Returns the `mcpServers` object each harness's MCP file holds for `environment`, in claude, agy, pi order, and
+/// the pi launch.
+fn mcp_servers_on_every_harness(fixture: &Fixture, environment: &AgentEnvironment) -> ([Value; 3], LaunchEnvironment) {
+    let (_, claude) = fixture.build(environment, Harness::Claude);
+    let (_, agy) = fixture.build(environment, Harness::Antigravity);
+    let (pi_launch, pi) = fixture.build(environment, Harness::Pi);
+    let servers = [
+        json(&claude.join("mcp.json"))["mcpServers"].clone(),
+        json(&agy.join("config/mcp_config.json"))["mcpServers"].clone(),
+        json(&pi.join("mcp.json"))["mcpServers"].clone(),
+    ];
+    (servers, pi_launch)
+}
+
+fn naming_user_servers(names: &[&str]) -> RoleEnvironment {
+    RoleEnvironment {
+        user_mcp_servers: names.iter().map(|name| (*name).to_owned()).collect(),
         ..RoleEnvironment::default()
-    };
-    let environment = fixture.environment(Role::Demiurge, declared);
+    }
+}
 
-    // Execute
-    let (_, claude) = fixture.build(&environment, Harness::Claude);
-    let (_, agy) = fixture.build(&environment, Harness::Antigravity);
-    let (_, pi) = fixture.build(&environment, Harness::Pi);
-
-    // Assert
-    let settings = json(&claude.join("settings.json"));
-    assert_eq!(settings["permissions"]["deny"], serde_json::json!(["mcp__linear"]));
-    assert_eq!(settings["permissions"]["allow"], serde_json::json!(["Bash(ls)"]), "the user's rules stay");
-    let claude_servers = json(&claude.join("mcp.json"))["mcpServers"].clone();
-    assert_eq!(claude_servers, serde_json::json!({ "web": { "type": "http", "url": "https://web", "headers": {} } }));
-    let agy_servers = json(&agy.join("config/mcp_config.json"))["mcpServers"].clone();
-    assert_eq!(agy_servers, serde_json::json!({ "web": { "serverUrl": "https://web", "headers": {} } }));
-    let pi_servers = json(&pi.join("mcp.json"))["mcpServers"].clone();
-    assert_eq!(pi_servers, serde_json::json!({ "web": { "url": "https://web", "headers": {} } }));
+fn web_server(url: &str) -> BTreeMap<String, McpServer> {
+    BTreeMap::from([("web".to_owned(), McpServer::Http { url: url.to_owned(), headers: BTreeMap::new() })])
 }
 
 #[test]
-fn every_harness_writes_the_users_mcp_servers_owner_only() {
+fn a_role_that_names_no_mcp_server_gets_none_on_any_harness() {
     // Setup
     let fixture = Fixture::new();
-    let environment = fixture.restricted();
+    let environment = fixture.environment(Role::Demiurge, RoleEnvironment::default());
+
+    // Execute
+    let (servers, pi_launch) = mcp_servers_on_every_harness(&fixture, &environment);
+
+    // Assert
+    assert_eq!(servers, [serde_json::json!({}), serde_json::json!({}), serde_json::json!({})]);
+    assert!(pi_launch.flags.iter().any(|word| word == "--no-mcp"), "{:?}", pi_launch.flags);
+}
+
+#[test]
+fn a_named_user_server_is_copied_as_the_user_set_it_up_on_every_harness() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = fixture.environment(Role::Implementation, naming_user_servers(&["linear"]));
+
+    // Execute
+    let (servers, _) = mcp_servers_on_every_harness(&fixture, &environment);
+
+    // Assert
+    assert_eq!(
+        servers,
+        [
+            serde_json::json!({ "linear": { "type": "http", "url": "https://x" } }),
+            serde_json::json!({ "linear": { "serverUrl": "https://x" } }),
+            serde_json::json!({ "linear": { "url": "https://x" } }),
+        ]
+    );
+}
+
+#[test]
+fn a_user_server_name_the_harness_lacks_fails_the_launch() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = fixture.environment(Role::Spec, naming_user_servers(&["linear", "figma"]));
+
+    // Execute
+    let errors: Vec<String> = [Harness::Claude, Harness::Antigravity, Harness::Pi]
+        .into_iter()
+        .map(|harness| prepare(&environment, harness, &fixture.machine).expect_err("figma is missing").to_string())
+        .collect();
+
+    // Assert
+    let configs = [
+        fixture.machine.claude_json.clone(),
+        fixture.machine.gemini_dir.join("config/mcp_config.json"),
+        fixture.machine.pi_agent_dir.join("mcp.json"),
+    ];
+    for (error, config) in errors.iter().zip(configs) {
+        let expected = format!(
+            "[agents.spec] user_mcp_servers names figma, but {} has no such server in mcpServers",
+            config.display()
+        );
+        assert!(error.contains(&expected), "{error}");
+    }
+}
+
+#[test]
+fn a_role_still_adds_a_server_the_machine_lacks() {
+    // Setup
+    let fixture = Fixture::new();
+    let declared = RoleEnvironment { mcp_servers: web_server("https://web"), ..RoleEnvironment::default() };
+    let environment = fixture.environment(Role::Demiurge, declared);
+
+    // Execute
+    let (servers, _) = mcp_servers_on_every_harness(&fixture, &environment);
+
+    // Assert
+    assert_eq!(
+        servers,
+        [
+            serde_json::json!({ "web": { "type": "http", "url": "https://web", "headers": {} } }),
+            serde_json::json!({ "web": { "serverUrl": "https://web", "headers": {} } }),
+            serde_json::json!({ "web": { "url": "https://web", "headers": {} } }),
+        ]
+    );
+}
+
+#[test]
+fn a_role_definition_replaces_the_user_server_of_the_same_name() {
+    // Setup
+    let fixture = Fixture::new();
+    let declared = RoleEnvironment {
+        user_mcp_servers: vec!["linear".to_owned(), "playwright".to_owned()],
+        mcp_servers: BTreeMap::from([(
+            "linear".to_owned(),
+            McpServer::Http { url: "https://role".to_owned(), headers: BTreeMap::new() },
+        )]),
+        ..RoleEnvironment::default()
+    };
+    let environment = fixture.environment(Role::Spec, declared);
+
+    // Execute
+    let (servers, _) = mcp_servers_on_every_harness(&fixture, &environment);
+
+    // Assert
+    let playwright = serde_json::json!({ "command": "pw" });
+    assert_eq!(
+        servers,
+        [
+            serde_json::json!({ "linear": { "type": "http", "url": "https://role", "headers": {} }, "playwright": playwright }),
+            serde_json::json!({ "linear": { "serverUrl": "https://role", "headers": {} }, "playwright": playwright }),
+            serde_json::json!({ "linear": { "url": "https://role", "headers": {} }, "playwright": playwright }),
+        ]
+    );
+}
+
+#[test]
+fn a_role_definition_stands_in_for_a_user_server_the_harness_lacks() {
+    // Setup
+    let fixture = Fixture::new();
+    let declared = RoleEnvironment {
+        user_mcp_servers: vec!["web".to_owned()],
+        mcp_servers: web_server("https://web"),
+        ..RoleEnvironment::default()
+    };
+    let environment = fixture.environment(Role::Spec, declared);
+
+    // Execute
+    let (servers, _) = mcp_servers_on_every_harness(&fixture, &environment);
+
+    // Assert
+    assert!(servers.iter().all(|servers| servers.get("web").is_some()), "{servers:?}");
+}
+
+#[test]
+fn claude_turns_off_account_connectors_whatever_the_role_settings_say() {
+    // Setup
+    let fixture = Fixture::new();
+    let mut role_settings = serde_json::Map::new();
+    role_settings.insert("disableClaudeAiConnectors".to_owned(), Value::Bool(false));
+    let declared =
+        RoleEnvironment { claude: Some(ClaudeEnvironment { settings: role_settings }), ..RoleEnvironment::default() };
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Spec, declared), Harness::Claude);
+
+    // Assert
+    let settings = json(&dir.join("settings.json"));
+    assert_eq!(settings["disableClaudeAiConnectors"], true);
+    assert!(settings["permissions"].get("deny").is_none(), "{settings}");
+}
+
+#[test]
+fn every_harness_writes_its_mcp_config_owner_only() {
+    // Setup
+    let fixture = Fixture::new();
+    let environment = fixture.environment(Role::Spec, naming_user_servers(&["linear"]));
 
     // Execute
     let (_, claude) = fixture.build(&environment, Harness::Claude);
@@ -514,20 +647,6 @@ fn a_file_made_owner_only_changes_the_environment_digest() {
 
     // Assert
     assert_ne!(super::tree_digest(&tree).expect("digest"), readable);
-}
-
-#[test]
-fn pi_runs_without_mcp_when_the_role_excludes_every_server_the_user_has() {
-    // Setup
-    let fixture = Fixture::new();
-    let declared = RoleEnvironment { exclude_mcp_servers: vec!["linear".to_owned()], ..RoleEnvironment::default() };
-
-    // Execute
-    let (launch, dir) = fixture.build(&fixture.environment(Role::Spec, declared), Harness::Pi);
-
-    // Assert
-    assert!(launch.flags.iter().any(|word| word == "--no-mcp"), "{:?}", launch.flags);
-    assert_eq!(json(&dir.join("mcp.json")), serde_json::json!({ "mcpServers": {} }));
 }
 
 #[test]
@@ -665,14 +784,17 @@ fn a_claude_md_linked_to_agents_md_enters_the_context_once() {
 
 #[test]
 fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch_them_off() {
+    // Setup
     let fixture = Fixture::new();
     fixture.write("repo/.claude/settings.json", r#"{"disableAllHooks":true}"#);
     let environment = fixture.restricted();
 
+    // Execute
     let (_, claude) = fixture.build(&environment, Harness::Claude);
     let (_, agy) = fixture.build(&environment, Harness::Antigravity);
     let (pi_launch, pi) = fixture.build(&environment, Harness::Pi);
 
+    // Assert
     let settings: Value = serde_json::from_str(&fs::read_to_string(claude.join("settings.json")).expect("settings"))
         .expect("settings json");
     assert_eq!(settings["disableAllHooks"], false);
@@ -681,6 +803,8 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert!(claude_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook claude start")));
     assert!(claude_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook claude guard")));
     assert!(claude_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook claude secrets")));
+    assert!(claude_hook("PostToolUse", 0).is_some_and(|hook| hook.ends_with(" hook claude filter")));
+    assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash");
     assert_eq!(claude_hook("Stop", 0).as_deref(), Some("memory ingest"));
     assert!(claude_hook("Stop", 1).is_some_and(|hook| hook.ends_with(" hook claude stop")));
     let hooks: Value =
@@ -690,15 +814,118 @@ fn every_harness_environment_runs_egregores_hooks_and_a_repository_cannot_switch
     assert!(agy_hook("SessionStart", 0).is_some_and(|hook| hook.ends_with(" hook antigravity start")));
     assert!(agy_hook("PreToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity guard")));
     assert!(agy_hook("PreToolUse", 1).is_some_and(|hook| hook.ends_with(" hook antigravity secrets")));
+    assert!(agy_hook("PostToolUse", 0).is_some_and(|hook| hook.ends_with(" hook antigravity filter")));
+    assert_eq!(hooks["egregore"]["PostToolUse"][0]["matcher"], "run_command");
     assert!(agy_hook("Stop", 0).is_some_and(|hook| hook.ends_with(" hook antigravity stop")));
     assert_eq!(hooks["memory"]["Stop"][0]["command"], "memory ingest");
     let extension = pi.join("egregore-hooks.ts");
     let source = fs::read_to_string(&extension).expect("extension");
-    for event in ["\"start\"", "\"guard\"", "\"secrets\"", "\"stop\""] {
+    for event in ["\"start\"", "\"guard\"", "\"secrets\"", "\"filter\"", "\"stop\""] {
         assert!(source.contains(&format!("runHook(bin, {event}")), "{event} in the pi extension");
     }
     assert_eq!(flag_value(&pi_launch.flags, "--egregore-bin").map(Path::new), std::env::current_exe().ok().as_deref());
     assert!(pi_launch.flags.windows(2).any(|pair| pair[0] == "-e" && Path::new(&pair[1]) == extension));
+}
+
+/// Makes the fixture's repository a git repository holding `files`, so egregore can list its languages.
+fn git_repository(fixture: &Fixture, files: &[&str]) {
+    for file in files {
+        fixture.write(&format!("repo/{file}"), "");
+    }
+    let mut git = std::process::Command::new("git");
+    for var in super::code_intelligence::GIT_LOCATION_VARS {
+        git.env_remove(var);
+    }
+    let status = git.arg("-C").arg(fixture.repo()).args(["init", "-q"]).status().expect("git runs");
+    assert!(status.success());
+}
+
+#[test]
+fn claude_turns_on_the_plugin_of_each_language_the_repository_uses() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", "scripts/bench.py"]);
+
+    // Execute
+    let (_, dir) =
+        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({
+            "pyright-lsp@claude-plugins-official": true,
+            "rust-analyzer-lsp@claude-plugins-official": true,
+        })
+    );
+}
+
+#[test]
+fn claude_ignores_files_git_ignores_when_it_reads_the_languages() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", ".gitignore", "venv/lib/site.py"]);
+    fixture.write("repo/.gitignore", "venv/\n");
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Spec, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({ "rust-analyzer-lsp@claude-plugins-official": true })
+    );
+}
+
+#[test]
+fn claude_gives_the_demiurge_no_language_plugin() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs"]);
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Demiurge, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(json(&dir.join("settings.json")).get("enabledPlugins"), None);
+}
+
+#[test]
+fn claude_gives_no_language_plugin_for_a_root_outside_git() {
+    // Setup
+    let fixture = Fixture::new();
+    fixture.write("repo/src/lib.rs", "");
+
+    // Execute
+    let (_, dir) =
+        fixture.build(&fixture.environment(Role::Implementation, RoleEnvironment::default()), Harness::Claude);
+
+    // Assert
+    assert_eq!(json(&dir.join("settings.json")).get("enabledPlugins"), None);
+}
+
+#[test]
+fn a_roles_own_setting_turns_one_language_plugin_off_and_keeps_the_rest() {
+    // Setup
+    let fixture = Fixture::new();
+    git_repository(&fixture, &["src/lib.rs", "cmd/main.go"]);
+    let settings = serde_json::json!({ "enabledPlugins": { "rust-analyzer-lsp@claude-plugins-official": false } });
+    let declared = RoleEnvironment {
+        claude: Some(ClaudeEnvironment { settings: settings.as_object().expect("object").clone() }),
+        ..RoleEnvironment::default()
+    };
+
+    // Execute
+    let (_, dir) = fixture.build(&fixture.environment(Role::Implementation, declared), Harness::Claude);
+
+    // Assert
+    assert_eq!(
+        json(&dir.join("settings.json"))["enabledPlugins"],
+        serde_json::json!({
+            "gopls-lsp@claude-plugins-official": true,
+            "rust-analyzer-lsp@claude-plugins-official": false,
+        })
+    );
 }
 
 #[test]

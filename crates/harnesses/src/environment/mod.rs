@@ -1,13 +1,15 @@
 //! Builds the directory each launched agent reads its skills, commands, context, and MCP servers from.
 //!
 //! Each harness starts with its own discovery turned off and pointed at that directory, so an agent receives its
-//! role's baseline plus what its role's `[agents.<role>]` tables name, and nothing else the machine has installed. MCP
-//! servers are the exception: the machine's own pass through, less the ones the role excludes. Where the harness allows
-//! it, a role also loses the built-in tools its prompts rule out.
+//! role's baseline plus what its role's `[agents.<role>]` tables name, and nothing else the machine has installed. That
+//! holds for MCP servers too: a role gets the servers of the user's own setup that `user_mcp_servers` names, signed in
+//! as the user is, and the ones `mcp_servers` defines. Where the harness allows it, a role also loses the built-in tools
+//! its prompts rule out.
 
 mod antigravity;
 mod baseline;
 mod claude;
+mod code_intelligence;
 mod egregore_hooks;
 mod pi;
 mod tools;
@@ -270,30 +272,49 @@ impl<'a> Contents<'a> {
         self.agents_md.iter().chain(self.claude_md.iter().filter(|claude| !repeats(claude))).collect()
     }
 
-    /// Returns the role's own MCP servers less the ones it excludes, in the JSON shape every harness shares.
+    /// Returns the role's own MCP servers, in the JSON shape every harness shares.
     fn mcp_servers(&self, url_key: &str, http_type: Option<&str>) -> Map<String, Value> {
-        let declared = &self.environment.declared;
-        let kept = declared.mcp_servers.iter().filter(|(name, _)| !self.excludes_mcp_server(name));
-        kept.map(|(name, server)| (name.clone(), mcp_server_json(server, url_key, http_type))).collect()
+        let declared = &self.environment.declared.mcp_servers;
+        declared.iter().map(|(name, server)| (name.clone(), mcp_server_json(server, url_key, http_type))).collect()
     }
 
-    /// Returns the MCP servers in the harness's own `config` file with the role's added over them by name, less the
-    /// ones the role excludes, as the `mcpServers` object every harness reads.
+    /// Returns the servers of the harness's own `config` file that the role names, with the role's own added over
+    /// them by name, as the `mcpServers` object every harness reads. A role that names none gets none.
     fn mcp_config(&self, config: &Path, url_key: &str, http_type: Option<&str>) -> Result<Value> {
-        let mut servers = match read_json_object(config)?.remove("mcpServers") {
+        let mut servers = self.named_user_servers(config)?;
+        servers.extend(self.mcp_servers(url_key, http_type));
+        Ok(serde_json::json!({ "mcpServers": servers }))
+    }
+
+    /// Returns each server `user_mcp_servers` names and `mcp_servers` does not define, copied unchanged from the
+    /// `mcpServers` of `config`. The copy keeps its name, since the harness finds the user's stored sign-in for a server
+    /// by it.
+    fn named_user_servers(&self, config: &Path) -> Result<Map<String, Value>> {
+        let declared = &self.environment.declared;
+        let names: Vec<&String> =
+            declared.user_mcp_servers.iter().filter(|name| !declared.mcp_servers.contains_key(*name)).collect();
+        if names.is_empty() {
+            return Ok(Map::new());
+        }
+        let available = match read_json_object(config)?.remove("mcpServers") {
             Some(Value::Object(servers)) => servers,
             Some(_) => {
                 return Err(Error::Config(format!("{} holds `mcpServers` that is not an object", config.display())));
             }
             None => Map::new(),
         };
-        servers.retain(|name, _| !self.excludes_mcp_server(name));
-        servers.extend(self.mcp_servers(url_key, http_type));
-        Ok(serde_json::json!({ "mcpServers": servers }))
-    }
-
-    fn excludes_mcp_server(&self, name: &str) -> bool {
-        self.environment.declared.exclude_mcp_servers.iter().any(|excluded| excluded == name)
+        let mut named = Map::new();
+        for name in names {
+            let Some(server) = available.get(name) else {
+                return Err(Error::Config(format!(
+                    "[agents.{}] user_mcp_servers names {name}, but {} has no such server in mcpServers",
+                    self.environment.role,
+                    config.display()
+                )));
+            };
+            named.insert((*name).clone(), server.clone());
+        }
+        Ok(named)
     }
 
     /// Copies the role's baseline skills and then the manifest's into `target`, returning each skill's name.

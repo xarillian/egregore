@@ -75,10 +75,18 @@ fn first_machine_path(table: &toml::Table) -> Option<String> {
 }
 
 /// Takes every path on the machine out of the manifest's role tables, then drops the tables that taking emptied.
-/// A table that was already empty, such as a bare `[agents.spec.pi]`, is configuration and stays.
 fn take_machine_paths(document: &mut DocumentMut, moved: &mut Vec<MovedPath>) -> Result<Vec<String>> {
+    Ok(rewrite_roles(document, |role, declared| take_from_role(role, declared, moved)))
+}
+
+/// Applies `rewrite` to every role table, which returns one sentence per change, then drops the tables that a change
+/// emptied. A table that was already empty, such as a bare `[agents.spec]`, is configuration and stays.
+pub(super) fn rewrite_roles(
+    document: &mut DocumentMut,
+    mut rewrite: impl FnMut(&str, &mut dyn TableLike) -> Vec<String>,
+) -> Vec<String> {
     let Some(roles) = document.get_mut("agents").and_then(Item::as_table_like_mut) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let mut changes = Vec::new();
     let mut emptied = Vec::new();
@@ -86,16 +94,16 @@ fn take_machine_paths(document: &mut DocumentMut, moved: &mut Vec<MovedPath>) ->
         let Some(declared) = declared.as_table_like_mut() else {
             continue;
         };
-        let taken = take_from_role(role.get(), declared, moved);
-        if !taken.is_empty() && declared.is_empty() {
+        let changed = rewrite(role.get(), declared);
+        if !changed.is_empty() && declared.is_empty() {
             emptied.push(role.get().to_owned());
         }
-        changes.extend(taken);
+        changes.extend(changed);
     }
     for role in emptied {
         roles.remove(&role);
     }
-    Ok(changes)
+    changes
 }
 
 /// Takes the paths on the machine out of one role table and returns one sentence per path.

@@ -77,20 +77,19 @@ impl ToolCall {
     ///
     /// Returns why the payload cannot be read: it names no tool, or a shell call carries no command.
     pub fn from_hook_payload(harness: HarnessKind, payload: &Value) -> Result<Self, String> {
-        let (tool, input, shell_tool, command_key, cwd) = match harness {
+        let (tool, input, command_key, cwd) = match harness {
             HarnessKind::Claude | HarnessKind::Pi => {
-                let shell_tool = if harness == HarnessKind::Claude { "Bash" } else { "bash" };
-                (payload.get("tool_name"), payload.get("tool_input"), shell_tool, "command", payload.get("cwd"))
+                (payload.get("tool_name"), payload.get("tool_input"), "command", payload.get("cwd"))
             }
             HarnessKind::Antigravity => {
                 let call = payload.get("toolCall");
                 let cwd = payload.get("cwd").or_else(|| payload.get("workspacePaths").and_then(|paths| paths.get(0)));
-                (call.and_then(|c| c.get("name")), call.and_then(|c| c.get("args")), "run_command", "CommandLine", cwd)
+                (call.and_then(|c| c.get("name")), call.and_then(|c| c.get("args")), "CommandLine", cwd)
             }
         };
         let tool = tool.and_then(Value::as_str).filter(|name| !name.is_empty()).ok_or("the payload names no tool")?;
         let input = input.unwrap_or(&Value::Null);
-        let input = if tool == shell_tool {
+        let input = if tool == harness.shell_tool() {
             let command = input.get(command_key).and_then(Value::as_str).ok_or("the shell call carries no command")?;
             ToolInput::Shell(command.to_owned())
         } else {
