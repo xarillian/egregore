@@ -17,9 +17,6 @@ use capnp::capability::Rc;
 use egregore_contracts::ids::{BoardId, ThreadId};
 use egregore_contracts::xdg::runtime_socket_path;
 use egregore_contracts::{LogBlock, StructuredLog, swarm_capnp as sc};
-use egregore_divining_bridge::{
-    DiscordBridge, ParsedBridgeReply, TrackedLink, match_inbound_message, parse_reply_for_attachment,
-};
 use egregore_divining_domain::{
     AttachmentId, AttachmentPayload, AuthorRole, EngagementKind, NewEngagementEvent, NewReply, NewVerdict,
     ReactionKind, ReactionTarget, ThreadDetail, ThreadFilter, ThreadStatus, Urgency, VerdictKind,
@@ -52,12 +49,17 @@ use tokio::sync::oneshot;
 use tokio::task::LocalSet;
 
 use crate::credentials::{hold_secrets, unlock_prompts};
+use crate::maintainer_bridge::{BridgeThread, MaintainerBridge};
 use crate::wiring::now_epoch_secs;
 
 /// How often the feed snapshots the ranked board, swarm counts, and dependency graphs.
 const FEED_EVERY: Duration = Duration::from_secs(2);
 /// How often the daemon runs `oneironautics` dreaming against the in-process `divining` handle.
 const DREAM_EVERY: Duration = Duration::from_secs(300);
+/// How often the daemon prunes the attention log.
+const PRUNE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long high-frequency attention rows (impressions, skips, and dwell samples) are kept.
+const ATTENTION_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// Socket paths hosted by [`DaemonRpcHost`].
 #[derive(Debug, Clone)]
@@ -73,6 +75,7 @@ pub(crate) struct DaemonRpcHost {
     sockets: RpcSockets,
     stop: Option<oneshot::Sender<()>>,
     join: Option<thread::JoinHandle<()>>,
+    _bridge: Option<BridgeThread>,
 }
 
 impl DaemonRpcHost {
@@ -84,9 +87,10 @@ impl DaemonRpcHost {
     pub(crate) fn start(
         db_path: &Path,
         memory_db: Option<&Path>,
-        discord: Option<DiscordBridge>,
+        bridge: MaintainerBridge,
         swarm_handle: SwarmHandle,
         graph_registry: GraphRegistry,
+        log: &Arc<FaceLog>,
     ) -> Result<Self> {
         let oneironautics_sock = match memory_db {
             Some(_) => Some(runtime_socket_path("oneironautics").map_err(|err| Error::Config(err.to_string()))?),
@@ -99,11 +103,12 @@ impl DaemonRpcHost {
         };
         let store = DiviningStore::open(db_path).map_err(|err| Error::Database(err.to_string()))?;
         let divining_handle = StoreHandle::spawn(store);
+        let bridge = BridgeThread::start(bridge, divining_handle.clone(), Arc::clone(log))?;
+        let prune_log = Arc::clone(log);
         let memory_db_owned = memory_db.map(Path::to_path_buf);
-        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let socks = sockets.clone();
-        let db_for_bridge = db_path.to_path_buf();
         let join = thread::Builder::new()
             .name("egregore-rpc".to_owned())
             .spawn(move || {
@@ -117,6 +122,7 @@ impl DaemonRpcHost {
                 let local = LocalSet::new();
                 local.block_on(&rt, async move {
                     let dream_handle = divining_handle.clone();
+                    let prune_task = tokio::task::spawn_local(prune_attention(divining_handle.clone(), prune_log));
                     let divining_srv = match spawn_divining_uds_server(&socks.divining, divining_handle) {
                         Ok(srv) => srv,
                         Err(err) => {
@@ -180,20 +186,9 @@ impl DaemonRpcHost {
                         }
                     }
                     drop(ready_tx.send(Ok(())));
-                    if let Some(bridge) = discord {
-                        let mut tick = tokio::time::interval(Duration::from_secs(60));
-                        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                        loop {
-                            tokio::select! {
-                                _ = &mut stop_rx => break,
-                                _ = tick.tick() => {
-                                    drop(poll_discord_bridge_once(&db_for_bridge, &bridge, now_epoch_secs()));
-                                }
-                            }
-                        }
-                    } else {
-                        drop(stop_rx.await);
-                    }
+                    // A dropped sender also means stop.
+                    drop(stop_rx.await);
+                    prune_task.abort();
                     if let Some(task) = dream_task {
                         task.abort();
                         drop(task.await);
@@ -208,7 +203,7 @@ impl DaemonRpcHost {
             })
             .map_err(|err| Error::Config(format!("failed to spawn rpc thread: {err}")))?;
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self { sockets, stop: Some(stop_tx), join: Some(join) }),
+            Ok(Ok(())) => Ok(Self { sockets, stop: Some(stop_tx), join: Some(join), _bridge: bridge }),
             Ok(Err(err)) => Err(err),
             Err(err) => Err(Error::Config(format!("rpc thread exited before ready: {err}"))),
         }
@@ -232,85 +227,18 @@ impl Drop for DaemonRpcHost {
     }
 }
 
-fn poll_discord_bridge_once(db_path: &Path, bridge: &DiscordBridge, now: u64) -> Result<()> {
-    let store = DiviningStore::open(db_path).map_err(|err| Error::Database(err.to_string()))?;
-    let links = store.list_external_links("discord").map_err(|err| Error::Database(err.to_string()))?;
-    if links.is_empty() {
-        return Ok(());
-    }
-    let mut by_channel: std::collections::BTreeMap<String, Vec<TrackedLink>> = std::collections::BTreeMap::new();
-    for link in links {
-        by_channel
-            .entry(link.external_channel_id)
-            .or_default()
-            .push(TrackedLink { thread_id: link.thread_id, external_message_id: link.external_message_id });
-    }
-    for (channel_id, tracked) in by_channel {
-        let cursor = store.bridge_cursor("discord", &channel_id).map_err(|err| Error::Database(err.to_string()))?;
-        let Ok(messages) = bridge.read_replies(&channel_id, cursor.as_deref()) else {
-            continue;
-        };
-        let mut latest = cursor;
-        for msg in messages {
-            latest = Some(msg.message_id.clone());
-            if msg.author_id != bridge.expected_author_id() || msg.content.trim().is_empty() {
-                continue;
-            }
-            let Some((thread_id, text)) =
-                match_inbound_message(msg.reply_to_message_id.as_deref(), &msg.content, &tracked)
-            else {
-                continue;
-            };
-            let Ok(Some(detail)) = store.get_thread(&thread_id) else {
-                continue;
-            };
-            let unresolved = detail.attachments.iter().find(|a| a.verdict.is_none());
-            if let Some(att) = unresolved
-                && let Ok(payload) = att.decode_payload()
-            {
-                match parse_reply_for_attachment(&payload, &text) {
-                    ParsedBridgeReply::Verdict { verdict, choice, note } => {
-                        drop(store.submit_verdict(&NewVerdict {
-                            attachment_id: att.id.clone(),
-                            actor_id: "maintainer".to_owned(),
-                            actor_role: AuthorRole::Maintainer,
-                            verdict,
-                            choice,
-                            note,
-                            message_id: None,
-                            resolved_at: now,
-                        }));
-                        continue;
-                    }
-                    ParsedBridgeReply::Reply { body } => {
-                        drop(store.add_reply(&NewReply {
-                            id: None,
-                            thread_id,
-                            parent_message_id: None,
-                            author_id: "maintainer".to_owned(),
-                            author_role: AuthorRole::Maintainer,
-                            body,
-                            created_at: now,
-                        }));
-                        continue;
-                    }
-                }
-            }
-            drop(store.add_reply(&NewReply {
-                id: None,
-                thread_id,
-                parent_message_id: None,
-                author_id: "maintainer".to_owned(),
-                author_role: AuthorRole::Maintainer,
-                body: text,
-                created_at: now,
-            }));
-        }
-        if let Some(new_cursor) = latest {
-            drop(store.set_bridge_cursor("discord", &channel_id, &new_cursor));
+/// Prunes old high-frequency attention rows once a day on the store's worker thread.
+async fn prune_attention(store: StoreHandle, log: Arc<FaceLog>) {
+    let mut tick = tokio::time::interval(PRUNE_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let cutoff = now_epoch_secs().saturating_sub(ATTENTION_RETENTION_SECS);
+        if let Err(error) = store.prune_high_frequency_attention(cutoff).await {
+            // A log that cannot record has nowhere left to report to.
+            drop(log.record(&DaemonEvent::CallFailed { repo: None, call: "prune the attention log", error: &error }));
         }
     }
-    Ok(())
 }
 
 fn with_rpc_client<C, T, F, Fut>(socket_path: &Path, f: F) -> std::result::Result<T, String>

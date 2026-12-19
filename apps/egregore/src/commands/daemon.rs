@@ -43,6 +43,7 @@ use crate::divining_adapter::DiviningSpecStore;
 use crate::interface::{
     CliOperator, DaemonRpcHost, Face, FaceLog, InterfaceErrors, LoopErrors, Paths, Steps, feed, subscribe_logs,
 };
+use crate::maintainer_bridge::MaintainerBridge;
 use crate::projects::{ProjectScope, ProjectScopeArgs};
 use crate::wiring::{
     LoadedProject, build_herdr_launcher, connect_projects, decision_model, digest_addresses, digest_delivery,
@@ -221,8 +222,9 @@ fn run_foreground(
     let daemon_cfg = load_daemon_config(config_path)?;
     let (sender, updates) = mpsc::channel();
     let log_hub = Arc::new(LogHub::default());
-    let log = FaceLog::open(face, Arc::clone(&log_hub))?;
-    let mut startup = Steps::open(&log, &daemon_cfg)?;
+    let shared_log = Arc::new(FaceLog::open(face, Arc::clone(&log_hub))?);
+    let log: &FaceLog = &shared_log;
+    let mut startup = Steps::open(log, &daemon_cfg)?;
     startup.begin("config", "reading the config")?;
     startup.finish("config", &plural(daemon_cfg.projects.len(), "project configured", "projects configured"))?;
     startup.begin("secrets", "reading secrets")?;
@@ -258,13 +260,14 @@ fn run_foreground(
     let mirrors = InMemoryMirrorStore::new();
     let graph_registry = GraphRegistry::new();
     let specs = DiviningSpecStore::open(&db_path)?;
-    let discord_bridge = match daemon_cfg.notify.as_ref().and_then(|n| n.discord.as_ref()) {
-        Some(discord) => secret(Secret::DiscordBotToken)
-            .ok()
-            .flatten()
-            .map(|tok| egregore_divining_bridge::DiscordBridge::new(tok, discord.user_id.clone())),
+    let bot_token = match daemon_cfg.notify.as_ref().and_then(|notify| notify.discord.as_ref()) {
+        Some(_) => secret(Secret::DiscordBotToken).or_else(|err| {
+            startup.warn(&format!("Discord notifications are off: the bot token cannot be read: {err}"))?;
+            Ok::<_, Error>(None)
+        })?,
         None => None,
     };
+    let bridge = MaintainerBridge::from_config(daemon_cfg.notify.as_ref(), bot_token);
     let db_for_polling = db_path.clone();
     let swarm_handle = SwarmHandle {
         state: runtime_state.clone(),
@@ -279,8 +282,14 @@ fn run_foreground(
         now_epoch_secs: Arc::new(now_epoch_secs),
     };
     let memory_db = oneironautics::log::default_db_path().ok();
-    let rpc_host =
-        DaemonRpcHost::start(&db_path, memory_db.as_deref(), discord_bridge, swarm_handle, graph_registry.clone())?;
+    let rpc_host = DaemonRpcHost::start(
+        &db_path,
+        memory_db.as_deref(),
+        bridge,
+        swarm_handle,
+        graph_registry.clone(),
+        &shared_log,
+    )?;
     startup.finish("ledger", &db_path.display().to_string())?;
     let worktrees = LocalWorktreeManager;
     let aeon_place = match face {
@@ -304,7 +313,7 @@ fn run_foreground(
         ..PassContext::default()
     };
 
-    let keeper = StrataKeeper::new(&strata, &daemon_cfg.strata, &herdr, &log);
+    let keeper = StrataKeeper::new(&strata, &daemon_cfg.strata, &herdr, log);
     startup.begin("strata", "looking for idle Strata servers")?;
     keeper.tend(Occasion::Startup)?;
     startup.finish("strata", "checked for idle Strata servers")?;
@@ -316,7 +325,7 @@ fn run_foreground(
         runtime_state: &runtime_state,
         mirrors: &mirrors,
         specs: &specs,
-        log: &log,
+        log,
         decision_model: &judge,
     };
     startup.begin("aeon", "summoning aeon")?;
