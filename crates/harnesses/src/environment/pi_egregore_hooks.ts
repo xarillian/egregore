@@ -1,11 +1,11 @@
 // Runs egregore's hooks in a pi agent that egregore launched: `start` when the session starts, `guard` before each
-// edit or write, `secrets` before each tool call, and `stop` when the agent finishes. Compacts the session after any
-// completed turn whose context reaches 400,000 tokens. `--egregore-hooks` names the hooks the agent's role runs.
-// Each payload goes on stdin, so a secret in a tool call never appears in `ps`.
+// edit or write, `secrets` before each tool call, `filter` after each bash command, and `stop` when the agent
+// finishes. Compacts the session after any completed turn whose context reaches 400,000 tokens. `--egregore-hooks`
+// names the hooks the agent's role runs. Each payload goes on stdin, so a secret in a tool call never appears in `ps`.
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-type HookResult = { status: number | null; stderr: string; error?: Error };
+type HookResult = { status: number | null; stdout: string; stderr: string; error?: Error };
 
 /** The exit status `egregore hook` uses to refuse. */
 const REFUSED = 2;
@@ -23,12 +23,19 @@ const COMPACT_AT_TOKENS = 400_000;
 function runHook(bin: string, event: string, payload: string, timeout = 30_000): Promise<HookResult> {
 	return new Promise((resolve) => {
 		const child = spawn(bin, ["hook", "pi", event], { timeout });
+		let stdout = "";
 		let stderr = "";
+		// Decode as one stream, so a character split across two chunks stays whole.
+		child.stdout.setEncoding("utf8");
+		child.stderr.setEncoding("utf8");
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk;
+		});
 		child.stderr.on("data", (chunk) => {
 			stderr += chunk;
 		});
-		child.on("error", (error) => resolve({ status: null, stderr, error }));
-		child.on("close", (status) => resolve({ status, stderr }));
+		child.on("error", (error) => resolve({ status: null, stdout, stderr, error }));
+		child.on("close", (status) => resolve({ status, stdout, stderr }));
 		child.stdin.on("error", () => {});
 		child.stdin.end(payload);
 	});
@@ -95,6 +102,24 @@ export default function (pi: ExtensionAPI) {
 			return { block: true, reason: secrets.stderr.trim() || `Refused by the secret guard: it could not run (${why}).` };
 		}
 		return undefined;
+	});
+
+	// Replace a bash command's text with the filtered copy `filter` prints, keeping any image after it. An empty reply or
+	// a failure keeps the original, since a filter that cannot run must not cost the agent its result.
+	pi.on("tool_result", async (event, ctx) => {
+		const bin = egregore();
+		if (event.toolName !== "bash" || bin === undefined || !runs("filter")) {
+			return undefined;
+		}
+		const output = event.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+		const command = (event.input as { command?: string }).command;
+		const payload = JSON.stringify({ tool_name: event.toolName, command, output, cwd: ctx.cwd });
+		const filter = await runHook(bin, "filter", payload);
+		if (filter.error !== undefined || filter.status !== 0 || filter.stdout === "") {
+			return undefined;
+		}
+		const images = event.content.filter((block) => block.type !== "text");
+		return { content: [{ type: "text" as const, text: filter.stdout }, ...images] };
 	});
 
 	// A message this extension sends back arrives as input too, and must not reset the flag it set.
