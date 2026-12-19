@@ -10,7 +10,7 @@ Agents see tokens, keys, and credentials, and transcripts record them. `oneirona
 
 - Every event in a batch, as one scan.
 - Session titles.
-- The text of each recorded fact.
+- The text of each saved note.
 - Any `memory query` statement that writes.
 
 ## How a finding is replaced
@@ -27,7 +27,7 @@ If `betterleaks` is missing, exits with an error, or returns output that is not 
 ## See also
 
 - [[Session ingestion]]
-- [[Facts and pins]]
+- [[Notes and pins]]
 - [[memory CLI]]
 - [[Memory setup]]
 - [[Secret guard]]

@@ -1,0 +1,164 @@
+//! `egregore status`: shows daemon state, harness/role slots, running agents, queue order, and open PRs.
+
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Args;
+
+use egregore_contracts::xdg::runtime_socket_path;
+use egregore_contracts::{ActivityMark, HeldMessage, SwarmRuntimeState, swarm_capnp as sc};
+use egregore_factory_rules::daemon_log::StructuredDaemonLog;
+use egregore_factory_rules::error::Result;
+use egregore_factory_workflows::daemon::{DaemonDeps, InMemoryMirrorStore, OwnedProject, ProjectHandle};
+use egregore_factory_workflows::status::collect_status;
+use egregore_factory_workflows::time::regina_hour;
+use egregore_ipc::rpc::connect_uds;
+use egregore_swarm_core::InMemorySwarmState;
+use egregore_swarm_runtime::daemon_log::StructuredLogWriter;
+use egregore_swarm_runtime::worktree::LocalWorktreeManager;
+use egregore_swarm_server::{
+    rpc_agent_activity, rpc_held_messages, rpc_is_harness_in_cooldown, rpc_is_model_in_cooldown,
+};
+use tokio::task::LocalSet;
+
+use crate::credentials::daemon_build;
+use crate::divining_adapter::DiviningSpecStore;
+use crate::projects::{ProjectScopeArgs, chosen_projects};
+use crate::wiring::{
+    build_readonly_herdr_launcher, decision_model, load_daemon_config, now_epoch_secs, open_ledger, open_projects,
+    resolve_ledger_path,
+};
+
+#[derive(Args)]
+pub(crate) struct StatusArgs {
+    /// Path to the machine configuration TOML (`~/.config/egregore/config.toml`).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    scope: ProjectScopeArgs,
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+}
+
+/// Queries live swarm state from `swarm.sock` when a daemon is running, falling back to an empty in-memory state.
+struct RpcOrMemorySwarmState {
+    socket: Option<PathBuf>,
+    fallback: InMemorySwarmState,
+}
+
+impl RpcOrMemorySwarmState {
+    fn open() -> Self {
+        Self { socket: runtime_socket_path("swarm").ok().filter(|p| p.exists()), fallback: InMemorySwarmState::new() }
+    }
+
+    fn query<T, F, Fut>(&self, f: F) -> Option<T>
+    where
+        F: FnOnce(sc::swarm_service::Client) -> Fut,
+        Fut: std::future::Future<Output = egregore_contracts::error::Result<T>>,
+    {
+        let sock = self.socket.as_ref()?.clone();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        let local = LocalSet::new();
+        local.block_on(&rt, async move {
+            let (service, task) = connect_uds::<sc::swarm_service::Client>(&sock).await.ok()?;
+            let out = f(service).await.ok();
+            task.abort();
+            drop(task.await);
+            out
+        })
+    }
+}
+
+impl SwarmRuntimeState for RpcOrMemorySwarmState {
+    fn load_agent_activity(&self) -> Result<Vec<ActivityMark>> {
+        if let Some(marks) = self.query(|svc| async move { rpc_agent_activity(&svc).await }) {
+            return Ok(marks);
+        }
+        self.fallback.load_agent_activity()
+    }
+
+    fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()> {
+        self.fallback.save_agent_activity(marks)
+    }
+
+    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()> {
+        self.fallback.replace_held_messages(repo, held, at_epoch_secs)
+    }
+
+    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>> {
+        let key = repo.to_owned();
+        if let Some(held) = self.query(move |svc| async move { rpc_held_messages(&svc, &key).await }) {
+            return Ok(held);
+        }
+        self.fallback.held_messages(repo)
+    }
+
+    fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool> {
+        let h = harness.to_owned();
+        if let Some(c) =
+            self.query(move |svc| async move { rpc_is_harness_in_cooldown(&svc, &h, now_epoch_secs).await })
+        {
+            return Ok(c);
+        }
+        self.fallback.is_harness_in_cooldown(harness, now_epoch_secs)
+    }
+
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
+        self.fallback.set_harness_cooldown(harness, until_epoch_secs, reason)
+    }
+
+    fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool> {
+        let (h, m) = (harness.to_owned(), model.to_owned());
+        if let Some(c) =
+            self.query(move |svc| async move { rpc_is_model_in_cooldown(&svc, &h, &m, now_epoch_secs).await })
+        {
+            return Ok(c);
+        }
+        self.fallback.is_model_in_cooldown(harness, model, now_epoch_secs)
+    }
+
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()> {
+        self.fallback.set_model_cooldown(harness, model, until_epoch_secs, reason)
+    }
+}
+
+pub(crate) fn handle_status(args: &StatusArgs) -> Result<ExitCode> {
+    let daemon_cfg = load_daemon_config(args.config.as_deref())?;
+    let scope = args.scope.scope()?;
+    let owned = open_projects(&chosen_projects(&daemon_cfg, &scope)?, &daemon_cfg, args.ledger.as_deref())?;
+    let ledger_path = resolve_ledger_path(args.ledger.as_deref())?;
+    let ledger = open_ledger(Some(&ledger_path))?;
+    let runtime_state = RpcOrMemorySwarmState::open();
+    let mirrors = InMemoryMirrorStore::new();
+    let specs = DiviningSpecStore::open(&ledger_path)?;
+    let handles: Vec<ProjectHandle<'_>> = owned.iter().map(OwnedProject::handle).collect();
+    let worktrees = LocalWorktreeManager;
+    let launcher = build_readonly_herdr_launcher();
+    let writer = StructuredLogWriter::console_only(io::stderr());
+    let log = StructuredDaemonLog::new(&writer);
+    let judge = decision_model(None, args.config.as_deref());
+    let deps = DaemonDeps {
+        worktrees: &worktrees,
+        launcher: &launcher,
+        ledger: &ledger,
+        runtime_state: &runtime_state,
+        mirrors: &mirrors,
+        specs: &specs,
+        log: &log,
+        decision_model: &judge,
+    };
+
+    let now = now_epoch_secs();
+    let mut status = collect_status(&daemon_cfg, &handles, &deps, regina_hour(now), now)?;
+    match daemon_build().and_then(|build| build.map_or(Ok(None), |build| build.newer_binary())) {
+        Ok(newer) => status.newer_daemon_binary = newer,
+        Err(err) => writeln!(io::stderr().lock(), "warning: cannot tell which build the daemon runs: {err}")?,
+    }
+    let mut out = io::stdout().lock();
+    for line in status.lines() {
+        writeln!(out, "{line}")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}

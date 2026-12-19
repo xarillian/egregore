@@ -15,7 +15,7 @@ The second line is the Herdr space and the tab name, such as `egregore - hndvryc
 
 ## Agent identity
 
-`hc run` does not pass the daemon's environment to the terminal it starts, so Egregore sets the agent identity inside the launched command. It wraps every agent and demiurge command in `/bin/sh -c '...; exec "$@"'`. The steps depend on the machine's `identity`. See [[Secrets]].
+`hc run` does not pass the daemon's environment to the terminal it starts, so Egregore sets the agent identity inside the launched command. It wraps every agent and aeon command in `/bin/sh -c '...; exec "$@"'`. The steps depend on the machine's `identity`. See [[Secrets]].
 
 As the operator, the wrapper unsets every variable that can hold a secret Egregore reads, such as `GH_TOKEN`, `GITHUB_TOKEN`, and `LINEAR_API_KEY`. Agents keep the operator's own logins, such as `gh`'s login and git's credential helper.
 

@@ -1,0 +1,277 @@
+//! Git worktree lifecycle adapter implementing [`WorktreeManager`].
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use egregore_contracts::error::{Error, Result};
+use egregore_contracts::fingerprint::Fingerprint;
+use egregore_contracts::git::CommitMessage;
+use egregore_contracts::{Checkout, WorktreeManager};
+
+use crate::git::{COMMIT_LOG_FORMAT, main_checkout_root, parse_commit_log};
+use crate::logged_command::{Exit, run_logged};
+
+const FINGERPRINT_FILE: &str = "egregore-fingerprint";
+
+/// How long a worktree's teardown may run before it is stopped, so a hung command cannot stall the daemon's pass.
+const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How often a running teardown is checked for its exit.
+const TEARDOWN_POLL: Duration = Duration::from_millis(200);
+
+/// Manages isolated git worktrees under `.agents/worktrees/` of the main checkout.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocalWorktreeManager;
+
+impl WorktreeManager for LocalWorktreeManager {
+    fn list_managed(&self, repo_path: &Path) -> Result<Vec<Checkout>> {
+        let worktree_root = worktrees_dir(&main_checkout_root(repo_path)?);
+        let checkouts = self.list_checkouts(repo_path)?;
+        Ok(checkouts.into_iter().filter(|c| c.path.starts_with(&worktree_root)).collect())
+    }
+
+    fn list_checkouts(&self, repo_path: &Path) -> Result<Vec<Checkout>> {
+        let output = run_git(repo_path, &["worktree", "list", "--porcelain"])?;
+        let mut checkouts = parse_worktree_list(&output);
+        for checkout in &mut checkouts {
+            // An unreadable fingerprint lists as none; the launch reads it again and fails loudly there.
+            checkout.fingerprint = self.read_fingerprint(&checkout.path).ok().flatten();
+        }
+        Ok(checkouts)
+    }
+
+    fn open_or_reuse(&self, repo_path: &Path, default_branch: &str, slug: &str, branch: &str) -> Result<PathBuf> {
+        let root = main_checkout_root(repo_path)?;
+        let worktree = worktrees_dir(&root).join(slug);
+        if worktree.is_dir() {
+            return Ok(worktree);
+        }
+
+        let _fetch = run_git(&root, &["fetch", "--quiet", "origin", default_branch])?;
+        let wt_str = worktree.to_string_lossy().into_owned();
+        if has_local_branch(&root, branch)? {
+            let _out = run_git(&root, &["worktree", "add", "--quiet", &wt_str, branch])?;
+        } else {
+            let start_point = format!("origin/{default_branch}");
+            let _out = run_git(&root, &["worktree", "add", "--quiet", "-b", branch, &wt_str, &start_point])?;
+        }
+
+        Ok(worktree)
+    }
+
+    fn open_for_pull_request(&self, repo_path: &Path, slug: &str, head_ref: &str) -> Result<PathBuf> {
+        let root = main_checkout_root(repo_path)?;
+        let worktree = worktrees_dir(&root).join(slug);
+        if worktree.is_dir() {
+            return Ok(worktree);
+        }
+
+        let remote_ref = format!("origin/{head_ref}");
+        let refspec = format!("+refs/heads/{head_ref}:refs/remotes/{remote_ref}");
+        let _fetch = run_git(&root, &["fetch", "--quiet", "origin", &refspec])?;
+        let wt_str = worktree.to_string_lossy().into_owned();
+        if !has_local_branch(&root, head_ref)? {
+            let _out =
+                run_git(&root, &["worktree", "add", "--quiet", "--track", "-b", head_ref, &wt_str, &remote_ref])?;
+            return Ok(worktree);
+        }
+
+        let _out = run_git(&root, &["worktree", "add", "--quiet", &wt_str, head_ref])?;
+        // Never reset a diverged branch: it may hold commits nobody pushed.
+        if let Err(err) = run_git(&worktree, &["merge", "--ff-only", "--quiet", &remote_ref]) {
+            let removal = match run_git(&root, &["worktree", "remove", "--force", &wt_str]) {
+                Ok(_) => String::new(),
+                Err(removal) => format!("; removing {wt_str} also failed: {removal}"),
+            };
+            return Err(Error::Git(format!(
+                "local branch `{head_ref}` has diverged from the pull request's head `{remote_ref}`: {err}{removal}"
+            )));
+        }
+        let _upstream = run_git(&worktree, &["branch", "--quiet", "--set-upstream-to", &remote_ref])?;
+        Ok(worktree)
+    }
+
+    fn write_fingerprint(&self, worktree: &Path, fingerprint: &Fingerprint) -> Result<()> {
+        let path = fingerprint_path(worktree)?
+            .ok_or_else(|| Error::Git(format!("{} is not a git checkout", worktree.display())))?;
+        fs::write(&path, format!("{fingerprint}\n"))
+            .map_err(|err| Error::Git(format!("failed to write {}: {err}", path.display())))
+    }
+
+    fn read_fingerprint(&self, worktree: &Path) -> Result<Option<Fingerprint>> {
+        let Some(path) = fingerprint_path(worktree)? else {
+            return Ok(None);
+        };
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Fingerprint::parse(text.trim())),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(Error::Git(format!("failed to read {}: {err}", path.display()))),
+        }
+    }
+
+    fn is_dirty(&self, worktree: &Path) -> Result<bool> {
+        let status = run_git(worktree, &["status", "--porcelain"])?;
+        Ok(!status.trim().is_empty())
+    }
+
+    fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>> {
+        let log =
+            run_git(worktree, &[&["log"], COMMIT_LOG_FORMAT.as_slice(), &["HEAD", "--not", "--remotes"]].concat())?;
+        Ok(parse_commit_log(&log))
+    }
+
+    fn has_commits_beyond(&self, worktree: &Path, base: &str) -> Result<bool> {
+        let count = run_git(worktree, &["rev-list", "--count", &format!("{base}..HEAD")])?;
+        let count: u64 =
+            count.trim().parse().map_err(|err| Error::Git(format!("git rev-list --count printed `{count}`: {err}")))?;
+        Ok(count > 0)
+    }
+
+    fn tear_down(&self, worktree: &Path, command: &[String]) -> Result<()> {
+        let log = teardown_log(worktree)?;
+        let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+        match run_logged(command, Some(worktree), &log, deadline, TEARDOWN_POLL)? {
+            Exit::Success => Ok(()),
+            Exit::Failed(reason) => Err(Error::RuleCommand(format!("teardown {reason}"))),
+        }
+    }
+
+    fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()> {
+        let root = main_checkout_root(repo_path)?;
+        let wt_str = worktree.to_string_lossy().into_owned();
+        let _rm = run_git(&root, &["worktree", "remove", &wt_str])?;
+        let _branch = run_git(&root, &["branch", "--quiet", "-D", branch])?;
+        Ok(())
+    }
+
+    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf {
+        main_checkout_root(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()).join(".agents").join("target")
+    }
+}
+
+/// Returns where the teardown of `worktree` writes its output: a file in the repository's shared git directory, which
+/// outlives the worktree and is never committed.
+fn teardown_log(worktree: &Path) -> Result<PathBuf> {
+    let common = run_git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let name = worktree.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    Ok(PathBuf::from(common.trim()).join(format!("egregore-teardown-{name}.log")))
+}
+
+/// Returns the directory that holds the managed worktrees of the repository containing `repo_path`.
+///
+/// # Errors
+///
+/// Returns [`Error::Git`] if `repo_path` is not inside a git checkout.
+pub fn managed_worktrees_dir(repo_path: &Path) -> Result<PathBuf> {
+    Ok(worktrees_dir(&main_checkout_root(repo_path)?))
+}
+
+/// Returns the directory holding the managed worktrees of the main checkout at `root`.
+fn worktrees_dir(root: &Path) -> PathBuf {
+    root.join(".agents").join("worktrees")
+}
+
+/// Returns where `worktree` keeps its fingerprint: `egregore-fingerprint` in its git directory. A linked worktree's
+/// `.git` is a file naming that directory, possibly relative to the worktree. The main checkout's is the directory.
+/// Returns `None` when `worktree` has no `.git`, as a worktree git still lists after its directory was deleted.
+fn fingerprint_path(worktree: &Path) -> Result<Option<PathBuf>> {
+    let dot_git = worktree.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let pointer = match fs::read_to_string(&dot_git) {
+            Ok(pointer) => pointer,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(Error::Git(format!("failed to read {}: {err}", dot_git.display()))),
+        };
+        let target = pointer
+            .lines()
+            .find_map(|line| line.strip_prefix("gitdir:"))
+            .ok_or_else(|| Error::Git(format!("{} names no git directory", dot_git.display())))?;
+        worktree.join(target.trim())
+    };
+    Ok(Some(git_dir.join(FINGERPRINT_FILE)))
+}
+
+fn has_local_branch(root: &Path, branch: &str) -> Result<bool> {
+    let status = Command::new("git")
+        .args(["show-ref", "--quiet", "--verify", &format!("refs/heads/{branch}")])
+        .current_dir(root)
+        .status()
+        .map_err(|err| Error::Git(format!("failed checking branch ref `{branch}`: {err}")))?;
+    Ok(status.success())
+}
+
+/// Reads `git worktree list --porcelain`, skipping bare and detached entries since they have no branch.
+fn parse_worktree_list(porcelain: &str) -> Vec<Checkout> {
+    let mut checkouts = Vec::new();
+    let mut current_path: Option<PathBuf> = None;
+    let mut current_head: Option<String> = None;
+    for line in porcelain.lines() {
+        if let Some(path_str) = line.strip_prefix("worktree ") {
+            current_path = Some(PathBuf::from(path_str));
+            current_head = None;
+        } else if let Some(head_sha) = line.strip_prefix("HEAD ") {
+            current_head = Some(head_sha.trim().to_owned());
+        } else if let Some(branch_ref) = line.strip_prefix("branch ")
+            && let Some(path) = current_path.take()
+        {
+            let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref).to_owned();
+            let head = current_head.take().unwrap_or_default();
+            checkouts.push(Checkout { path, branch, head, fingerprint: None });
+        } else if line.is_empty() {
+            current_path = None;
+            current_head = None;
+        }
+    }
+    checkouts
+}
+
+fn run_git(repo_path: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(repo_path)
+        .output()
+        .map_err(|err| Error::Git(format!("failed to run git: {err}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Git(format!("git {} failed: {}", args.join(" "), stderr.trim())));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use egregore_contracts::Checkout;
+
+    use super::parse_worktree_list;
+
+    #[test]
+    fn worktree_list_keeps_every_branch_checkout_and_skips_detached_and_bare_ones() {
+        let porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n\
+                         worktree /repo/.agents/worktrees/issue-7\nHEAD bbb\nbranch refs/heads/egregore/issue-7\n\n\
+                         worktree /scratch/bisect\nHEAD ccc\ndetached\n\n\
+                         worktree /mirror.git\nbare\n\n\
+                         worktree /side\nHEAD ddd\nbranch refs/heads/fix/red-ci\n";
+
+        let checkouts = parse_worktree_list(porcelain);
+
+        let expected = [
+            ("/repo", "main", "aaa"),
+            ("/repo/.agents/worktrees/issue-7", "egregore/issue-7", "bbb"),
+            ("/side", "fix/red-ci", "ddd"),
+        ]
+        .map(|(path, branch, head)| Checkout {
+            path: PathBuf::from(path),
+            branch: branch.to_owned(),
+            head: head.to_owned(),
+            fingerprint: None,
+        });
+        assert_eq!(checkouts, expected);
+    }
+}

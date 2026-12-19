@@ -1,69 +1,79 @@
 ---
-summary: The full-screen interface the daemon draws in the terminal bare `egregore` runs in, where the maintainer answers decisions, approvals, and spec reviews.
+summary: The full-screen terminal interface drawn with ratatui, with swappable log, board, and dependency graph panels over Cap'n Proto RPC.
 tags: [egregore/daemon]
 ---
 # Daemon interface
 
-Bare `egregore` runs the paused daemon in the terminal it starts in, and labels that terminal `egregore.role=daemon` until it stops. The daemon draws its startup, its log, and what waits on the maintainer there, and the maintainer answers there. The `demiurge` startup step starts the demiurge with no Herdr tab of its own and shows it in a new pane beside the interface's, in the same tab. The new pane goes right of a pane at least twice as many columns wide as it is rows tall, and below any other. It appears as soon as the demiurge's terminal starts, so a prompt it opens with can be answered there. A demiurge the daemon restarts later takes the same place. The `egregore-interface` crate draws it with ratatui.
+Bare `egregore` runs the paused daemon in the terminal it starts in and labels that terminal `egregore.role=daemon` until it stops. The `aeon` startup step launches `egregore-aeon` beside the interface in the same tab (right of a pane at least twice as many columns wide as it is rows tall, and below any other). An aeon restarted later takes the same place. The `egregore-interface` crate draws the interface with ratatui using the palette and Kitty graphics helpers from `foundation/style`.
 
 ## Startup
 
-From its first frame, the interface shows the composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
+From its first frame, the interface shows the Bauhaus composition and `[egregore: initializing]`. Each startup step prints one line while it runs and updates that line when it finishes:
+
 1. `config` reads the machine config.
-2. `secrets` reads the secrets file. When a password manager will ask for a password, the interface hands the terminal back for this step and prints one line for each, such as `Unlock Bitwarden to read FORGEJO_TOKEN.` A Bitwarden reference asks only when `BW_SESSION` is unset.
-3. `projects` connects each project and names them.
-4. `socket` opens the credential socket.
-5. `ledger` opens the ledger.
-6. `strata` looks for Strata servers that egregore started and no agent has used for their `idle_stop_minutes`, and stops them. Each server it stops gets its own log line.
-7. `demiurge` reads `summoning demiurge` while it starts the demiurge beside the interface, and `demiurge summoned` with the demiurge's terminal when it finishes. It comes after `strata`, since a demiurge on a local model needs its Strata server.
+2. `secrets` reads `secrets.env`. When a password manager prompts for a password, the interface hands the terminal back for this step.
+3. `projects` connects each configured project and names them.
+4. `socket` opens the credential socket (`broker.sock`).
+5. `ledger` opens `egregore.db`, initializes the in-memory `swarm` state and mirror store, and starts `DaemonRpcHost` serving `divining.sock`, `swarm.sock`, `factory.sock`, and `oneironautics.sock`. See [[Capabilities and IPC]].
+6. `strata` stops idle Strata servers started by egregore that no agent has used for `idle_stop_minutes`.
+7. `aeon` launches `egregore-aeon` beside the interface (after `strata`, since a local-model aeon needs its server).
 8. `daemon` starts the loop, paused.
 
-Each startup warning prints as its own line. Once startup is over, the steps become the first lines of the log, and the status line reads `the demiurge is watching` with the demiurge's terminal.
+Each startup warning prints on its own line. After startup, the steps move into the log and the status line names the live aeon terminal.
 
 ## Layout
 
-The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar, a Bauhaus Red rule above it, and Bauhaus Blue and Bauhaus Yellow bands below it. The Bauhaus Red rule shows while a decision waits. The Bauhaus Yellow band shows while the daemon polls.
+The composition is a diagonal: the `egregore` wordmark along a Bauhaus Black bar, a Bauhaus Red rule above it, and Bauhaus Blue and Bauhaus Yellow bands below it.
 
-The log sits in a rectangle that stops before the bar. The queue holds three kinds in their own columns, each headed by a chip with its colour, its shape, the column's name, and the number waiting:
-- Decisions are Bauhaus Red, marked ■, under `decisions`.
-- Approvals are Bauhaus Yellow with Bauhaus Black text, marked ▲, under `approvals`.
-- Spec reviews are Bauhaus Blue, marked ●, under `specs`.
+The main panel switches between three views (defaulting to `Panel::Log`):
 
-Below the queue, two counts give the factory's agents: `working`, and `waiting` for an agent whose terminal reports it idle, done, or in error. The agents are counts, so the layout does not grow with the number of agents. Workshop Gold marks the thing in hand, the open item and the running startup step. Concrete carries time and structure, such as timestamps, ages, and key hints.
+- `Panel::Log` (`l`): daemon log stream subscribed from `swarm`'s `LogStream::subscribe`.
+- `Panel::Board` (`m`): `divining` ranked feed, thread expansion, nested replies, reactions, and inline verdicts on `file_request`, `spec_draft`, and `poll` attachments via `FeedViewer`. A thread with activity since the operator last read it shows a bold title and `unread` in its row. The operator reads a thread by opening it, replying to it, or recording a verdict on it, from the interface, the CLI, or Discord.
+- `Panel::Graph` (`g`): interactive ANSI box-drawing dependency graph rendered from `factory`'s `GraphViewer` snapshots. See [[graph]].
 
-In a pane wider than three times its height, the queue sits right of the log. Otherwise the queue sits above it. A pane too narrow for a log after the bar stacks the queue, the log, and the key hints above the bar, which needs 59 columns: 53 for the widest line of key hints and 3 on each side. A smaller pane falls back to a compact form without the composition, where the log starts under the queue's last row. The config view drops the composition too. The interface redraws when the pane is resized.
+A swappable widget slot replaces the legacy three-column queue. By default, it renders a clickable board link (`m board`) with the number of unread threads alongside `working` and `waiting` agent counts from `SwarmObserver::snapshot`. Key hints reserve `HINTS_WIDTH = 54` columns so hints never wrap. In small panes, the interface falls back to a compact layout without the composition. The config view (`c`) drops the composition as well.
 
 ## Keys
 
-The interface reads these keys:
+Panel-switch keys apply outside text-input prompts.
 
-| Key | Action |
-|---|---|
-| `r`, `p` | Resume or pause polling, as `egregore daemon run` and `egregore daemon pause` do |
-| `a`, `s`, `d` | Open the oldest approval, spec review, or decision |
-| `1` to `9` | Answer the open decision with that option |
-| `t` | Write an answer to the open decision, sent with Enter |
-| `y`, `n` | Approve or refuse the open approval, or approve the open spec |
-| `e` | Open the open spec in `$EDITOR` and submit the saved copy as its revision |
-| `c` | Show the machine config, read-only, scrolled with the arrow keys or `j` and `k`, and closed with `c`, `q`, or `Esc` |
-| `Esc` | Close the open item |
-| `↑`, `↓`, `k`, `j` | Scroll the log back and forward, one entry at a time |
-| `q`, `Ctrl+C` | Ask to quit. A second `q` or `Ctrl+C` quits and stops the daemon, and any other key stays |
+| Key | Context | Action |
+|---|---|---|
+| `l`, `m`, `g` | Outside prompts | Switch main panel to Log, Board, or Graph |
+| `p`, `r` | Outside prompts | Pause or resume polling via `DaemonControl::setPollingState` |
+| `c` | Outside prompts | Toggle read-only machine config view |
+| `↑`, `↓`, `k`, `j` | Main, Board, Graph, Config | Scroll log, move board selection, cycle graph node, or scroll config |
+| `Enter` | Board feed | Open selected thread (`FeedViewer::get_thread`) |
+| `Esc` | Open thread, prompt, config | Close open thread, cancel prompt, or leave config view |
+| `t` | Open thread | Write a reply, sent with Enter (`FeedViewer::reply`) |
+| `1` to `9` | Open thread with `poll` | Submit chosen option (`FeedViewer::submit_verdict`) |
+| `y`, `n` | Open thread with `file_request` or `spec_draft` | Approve (`y`) or refuse (`n`) the attachment |
+| `e` | Open thread with `spec_draft` | Fetch spec via `FeedViewer::getSpec`, edit in `$EDITOR`, and save via `FeedViewer::reviseSpec` |
+| `d`, `u`, `s` | Board feed or open thread | Dismiss, upvote, or snooze the thread (`FeedViewer::set_reaction`) |
+| `←`, `→`, `↑`, `↓`, `Tab`, `Shift+Tab`, `0`, `Home` | Graph panel | Move focus or pan, switch projects, reset view |
+| `q`, `Ctrl+C` | Any | Ask to quit. A second `q` or `Ctrl+C` calls `DaemonControl::requestShutdown` |
 
-The interface records answers through the same commands a maintainer runs: `egregore decision answer <id> -- <text>`, `egregore decision answer <id> --verdict approve|refuse`, and `egregore spec review <issue> --approve` or `--revise <file>` in the project's checkout. It reads what waits every two seconds from `egregore decision list --format json` and `egregore spec pending --format json`, and counts agents from `hc ls`.
+## Engagement batching
+
+Actions in `Panel::Board` emit engagement events into `divining`'s `attention_log` through `FeedViewer::recordEngagement`:
+
+- High-frequency events (`feed_impression`, `scroll_skip`, `dwell_sample`) buffer in memory and flush every 3 seconds, at 64 buffered events, or on panel switch and exit.
+- Immediate events (`thread_opened`, `reply_sent`, `reaction_set`, `thread_dismissed`, `thread_snoozed`) flush right away.
 
 ## Image and modes
 
-In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition is an image drawn over the cell backgrounds and under the text. Herdr names itself Ghostty but does not answer the query. Every cell carries the ground colour, and the image leaves bare ground transparent, so chips keep their colour and Herdr extends the ground into the pane's padding. Elsewhere, the interface paints the bands in cell backgrounds. Day mode has a Studio White ground with Bauhaus Black ink, and night mode has a Bauhaus Black ground with Studio White ink. `[demiurge] interface_mode` picks `day`, `night`, or `auto`, where `auto` takes night on a dark terminal background and day otherwise. `[demiurge] show = "demiurge"` makes bare `egregore` focus the demiurge's pane in place of the interface's.
+In a terminal that answers a Kitty graphics query, or whose `TERM_PROGRAM` is `ghostty` or `kitty`, the composition draws as an image over the ground color and under the text. Elsewhere, the interface paints the bands in cell backgrounds. Day mode uses Studio White with Bauhaus Black ink; night mode uses Bauhaus Black with Studio White ink. `[aeon] interface_mode` picks `day`, `night`, or `auto`. `[aeon] show = "aeon"` focuses the aeon pane instead of the interface on bare `egregore`.
 
 ## Log
 
-Every event the interface's log shows also goes to `daemon.log`, as [[Daemon log and console]] describes. While the daemon is paused, the status line reads `paused`. A pause shows once in the log, as `paused` with `hit r to begin polling`, where `daemon.log` names `egregore daemon run` instead. The `daemon` startup step reads `started`, or `started, polling` when the ledger already says to poll. Lines the daemon loop writes to its error stream show as warnings in the log.
-
-The log follows its newest entry. A blank row comes before each `pass` line, which opens a pass, and on each side of an entry that wraps. A pass's summary line reads `done`. Scrolled back, the log's last row counts the newer entries it leaves out, as `↓ 3 newer`, and keeps showing the same entries while new ones arrive.
+Every event the interface shows also appends to `daemon.log`, as [[Daemon log and console]] describes. When paused, the status line reads `paused`, and the log shows `hit r to begin polling`.
 
 ## See also
 
-- [[Demiurge]]
+- [[divining]]
+- [[board]]
+- [[graph]]
+- [[Capabilities and IPC]]
+- [[Aeon]]
 - [[Daemon log and console]]
 - [[Herdr]]

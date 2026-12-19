@@ -1,0 +1,981 @@
+//! Primitive side effects emitted by reconcilers and idempotency keys tracked by the executor.
+
+use std::path::PathBuf;
+
+use crate::config::MergeMethod;
+use crate::daemon::comment_handover::{CommentBatch, SkipReason, comment_key, format_comment_message};
+use crate::daemon::conflict_handover::{ConflictRepair, format_conflict_message};
+use crate::daemon::merge_queue::{BranchUpdateNotice, format_branch_update_message, notice_key};
+use crate::daemon::roles::PoolEntry;
+use crate::daemon::slots::HoldReason;
+use crate::daemon::stall::{NUDGE, STOP, StallNotice, StallReport, USAGE_LIMIT, UsageLimitPause, stall_key};
+use crate::daemon::{CiRepairCandidate, DispatchPlan, WaitReason};
+use crate::daemon_log::{CleanupReason, ClosedTerminal};
+use crate::ports::{
+    ClosedIssue, ClosedPullRequest, ForgeComment, HeldMessage, IssueId, ManagedWorktree, MergeBasis, RepoId, Stage,
+};
+
+/// Effect kind used to count launch/claim episodes per issue.
+pub const CLAIM: &str = "claim";
+
+/// Effect kind used to count the closes of a pull request that returned its issue to implementation.
+pub const RETURN: &str = "return";
+
+/// Effect kind used to count the conflict hand-overs on a pull request's head, apart from its CI repairs.
+pub const CONFLICT: &str = "conflict";
+
+/// Effect kind used to record when the daemon asked the aeon to review an issue's submitted spec.
+pub const SPEC_REVIEW_REQUEST: &str = "spec-review-request";
+
+/// Effect kind recording that the daemon logged a failed triage workflow run, or that it cannot read a repository's runs.
+pub const TRIAGE_RUN: &str = "triage-run";
+
+/// Effect kind recording that the daemon dispatched review triage for one pull request head.
+pub const TRIAGE_DISPATCH: &str = "triage-dispatch";
+
+/// Reason spec hand-over went ahead without an aeon spec review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecReviewBypass {
+    NoAeon,
+    TimedOut { minutes: u64 },
+}
+
+impl SpecReviewBypass {
+    /// Returns a human-readable explanation for daemon logs.
+    #[must_use]
+    pub fn describe(self) -> String {
+        match self {
+            Self::NoAeon => "no live aeon".to_owned(),
+            Self::TimedOut { minutes } => format!("spec review timed out after {minutes} minutes"),
+        }
+    }
+}
+
+/// Request sent to the aeon asking it to review a submitted spec before hand-over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecReviewRequest {
+    pub repo: RepoId,
+    pub issue_id: IssueId,
+    pub title: String,
+    pub episode: u64,
+}
+
+/// Unique key preventing an effect from running twice for the same underlying event, including after restarts.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EffectKey {
+    pub kind: &'static str,
+    pub subject: String,
+    pub event: String,
+}
+
+/// Event of an effect the daemon applied, and when (Unix epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedEffect {
+    pub event: String,
+    pub applied_at: u64,
+}
+
+/// Effect the daemon applied, with the subject it applied to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedEffect {
+    pub subject: String,
+    pub event: String,
+    pub applied_at: u64,
+}
+
+/// Agent launch parameters for an issue's spec or implementation, or for CI repair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchIntent {
+    /// Spec agent for a newly claimed issue.
+    Spec(DispatchPlan),
+    /// Implementing agent for a newly claimed issue.
+    Implement(DispatchPlan),
+    /// Implementing agent for a specced issue, started after closing its finished spec agents' terminals.
+    HandOver { plan: DispatchPlan, spec_agents: Vec<String>, bypass: Option<SpecReviewBypass> },
+    CiRepair {
+        candidate: CiRepairCandidate,
+        /// Existing checkout path of the PR's head branch, or `None` when a new worktree must be created.
+        checkout: Option<PathBuf>,
+        entry: PoolEntry,
+    },
+    /// Agent for new comments on a branch whose checkout has no live agent, started in that checkout.
+    Comments { batch: CommentBatch, checkout: PathBuf, entry: PoolEntry },
+    /// Agent resolving a pull request's conflicts with the default branch, started in the existing checkout of its
+    /// branch.
+    ConflictRepair { conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry },
+}
+
+/// Purpose of a message sent to a live agent terminal, used for telemetry and log formatting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessagePurpose {
+    CiRepair(Box<CiRepairCandidate>),
+    Nudge(Box<StallNotice>),
+    Comments(Box<CommentBatch>),
+    StackSettled(Box<StackSettlement>),
+    BranchUpdated(Box<BranchUpdateNotice>),
+    Conflict(Box<ConflictRepair>),
+    SpecReview(Box<SpecReviewRequest>),
+}
+
+impl MessagePurpose {
+    /// Returns what the message is about, such as `CI repair for pull request #145`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::CiRepair(candidate) => format!("CI repair for pull request #{}", candidate.pr_number),
+            Self::Nudge(notice) => format!("a stall nudge ({})", notice.stall.event(&notice.observation)),
+            Self::Comments(batch) => {
+                let count = batch.comments.len();
+                let noun = if count == 1 { "comment" } else { "comments" };
+                format!("{count} {noun} on {}", batch.work.describe())
+            }
+            Self::StackSettled(settlement) => {
+                let ended = match settlement.outcome {
+                    StackOutcome::Merged { .. } => "merge",
+                    StackOutcome::Closed => "close",
+                };
+                format!(
+                    "the {ended} of pull request #{} under pull request #{}",
+                    settlement.underneath, settlement.pr_number
+                )
+            }
+            Self::BranchUpdated(notice) => {
+                format!("{} brought into pull request #{}", notice.default_branch, notice.pr_number)
+            }
+            Self::Conflict(conflict) => {
+                format!("the conflict of pull request #{} with {}", conflict.pr_number, conflict.default_branch)
+            }
+            Self::SpecReview(req) => {
+                format!("spec review for {} {}", req.repo, req.issue_id)
+            }
+        }
+    }
+}
+
+/// The pull request under a stacked pull request merged or closed, and the stacked one's agent has yet to hear of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackSettlement {
+    pub repo: RepoId,
+    pub pr_number: u64,
+    pub head_ref: String,
+    pub recorded_base: String,
+    /// Number of the pull request whose head is `recorded_base`.
+    pub underneath: u64,
+    pub outcome: StackOutcome,
+}
+
+/// How the pull request under a stacked pull request ended. A merge names its commit and the base it merged into,
+/// which the stacked pull request moves onto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StackOutcome {
+    Merged { merge_commit_sha: String, new_base: String },
+    Closed,
+}
+
+/// Pull request event that moves the stage of the issue it closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestEvent {
+    ClosedUnmerged,
+    Reopened,
+    /// The pull request is open, so the issue's work waits for review.
+    AwaitsReview,
+}
+
+/// Stage to move an issue to because of an event on the pull request that closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageMove {
+    pub issue_id: IssueId,
+    pub pr_number: u64,
+    pub cause: PullRequestEvent,
+    pub to: Stage,
+}
+
+/// Primitive port mutation executed by the daemon pass executor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    RemoveWorktree {
+        worktree: ManagedWorktree,
+        reason: CleanupReason,
+        terminals: Vec<ClosedTerminal>,
+    },
+    LaunchAgent(Box<LaunchIntent>),
+    MessageAgent {
+        terminal: String,
+        message: String,
+        purpose: MessagePurpose,
+    },
+    ClaimIssue {
+        issue_id: IssueId,
+    },
+    RemoveIssueLabels {
+        issue_id: IssueId,
+        labels: Vec<String>,
+    },
+    MoveIssueStage(StageMove),
+    /// Runs issue triage on an offered issue the daemon would launch now.
+    TriageIssue {
+        issue_id: IssueId,
+    },
+    /// Asks the forge to run review triage on a pull request head whose CI concluded.
+    DispatchTriage {
+        pr_number: u64,
+        head_sha: String,
+    },
+    RecordPause {
+        failed_run_url: String,
+    },
+    RecordStackedBase {
+        pr_number: u64,
+        base_ref: String,
+    },
+    ChangePullRequestBase {
+        pr_number: u64,
+        underneath: u64,
+        from: String,
+        to: String,
+    },
+    /// Records a hand-over's key without telling any agent, because none works on the branch.
+    ConcludeHandover,
+    SkipComment {
+        comment: ForgeComment,
+        reason: SkipReason,
+    },
+    MergePullRequest {
+        pr_number: u64,
+        head_sha: String,
+        method: MergeMethod,
+        basis: MergeBasis,
+    },
+    UpdatePullRequestBranch {
+        pr_number: u64,
+        head_sha: String,
+        default_tip: String,
+        /// Whether `head_sha` was signed off by maintainer approval before the update.
+        was_approved: bool,
+    },
+    /// Posts a comment noting that updating an approved branch created a new head that needs a fresh approval.
+    NotifyReapprovalNeeded {
+        pr_number: u64,
+        old_head_sha: String,
+        new_head_sha: String,
+    },
+    /// Reverts an issue moved to `Ready` by an unauthorized actor back to `target` and comments `note`.
+    RevertReadyStage {
+        issue_id: IssueId,
+        actor: String,
+        target: Stage,
+        note: String,
+    },
+    /// A message for an idle agent that waits for a slot on its harness.
+    HoldMessage(HeldMessage),
+    /// A launch for work with no live agent that waits for a slot in its role's pool.
+    LaunchWaiting {
+        work: String,
+        reason: WaitReason,
+    },
+    /// Stops a stalled agent's terminal and releases its issue, if it has one.
+    StopAgent(Box<StallReport>),
+    /// Cools an agent's harness down until its usage limit resets, and logs the pause.
+    RecordUsageLimit(Box<UsageLimitPause>),
+}
+
+/// Whether the pull request head being updated already carried a maintainer approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorApproval {
+    /// Head passed triage without a maintainer approval sign-off.
+    None,
+    /// Head passed triage through a maintainer approval that a branch update will invalidate.
+    Maintainer,
+}
+
+impl PriorApproval {
+    /// Returns whether the head carried a maintainer approval.
+    #[must_use]
+    pub const fn is_maintainer(self) -> bool {
+        matches!(self, Self::Maintainer)
+    }
+}
+
+/// Effect targeted at one repository with an optional idempotency key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Intent {
+    pub repo: RepoId,
+    pub key: Option<EffectKey>,
+    pub effect: Effect,
+}
+
+impl Intent {
+    /// Constructs a worktree-removal intent keyed by the worktree's head commit.
+    #[must_use]
+    pub fn remove_worktree(
+        repo: RepoId,
+        worktree: ManagedWorktree,
+        reason: CleanupReason,
+        terminals: Vec<ClosedTerminal>,
+    ) -> Self {
+        let key = EffectKey {
+            kind: "remove-worktree",
+            subject: worktree.path.display().to_string(),
+            event: format!("at {}", worktree.head),
+        };
+        Self { repo, key: Some(key), effect: Effect::RemoveWorktree { worktree, reason, terminals } }
+    }
+
+    /// Constructs a red-branch pause intent keyed by the failing default-branch CI run URL.
+    #[must_use]
+    pub fn record_pause(repo: RepoId, failed_run_url: String) -> Self {
+        let key = EffectKey { kind: "pause", subject: repo.to_string(), event: failed_run_url.clone() };
+        Self { repo, key: Some(key), effect: Effect::RecordPause { failed_run_url } }
+    }
+
+    /// Constructs a CI-repair launch intent keyed by pull request, head SHA, and attempt number.
+    #[must_use]
+    pub fn repair_ci(candidate: CiRepairCandidate, checkout: Option<PathBuf>, entry: PoolEntry) -> Self {
+        let repo = candidate.repo.clone();
+        let key = repair_effect_key(&candidate);
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::CiRepair { candidate, checkout, entry })),
+        }
+    }
+
+    /// Constructs a CI-repair message intent keyed by pull request, head SHA, and attempt number.
+    #[must_use]
+    pub fn message_ci_repair(candidate: CiRepairCandidate, terminal: String) -> Self {
+        let repo = candidate.repo.clone();
+        let key = repair_effect_key(&candidate);
+        let message = format_ci_repair_message(&candidate);
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::CiRepair(Box::new(candidate)) },
+        }
+    }
+
+    /// Constructs the intent nudging a stalled agent, once per stall.
+    #[must_use]
+    pub fn nudge_agent(notice: StallNotice) -> Self {
+        let key = stall_key(NUDGE, &notice.observation, &notice.stall);
+        let (repo, terminal) = (notice.observation.agent.repo.clone(), notice.observation.agent.terminal.clone());
+        let message = notice.nudge_message();
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::Nudge(Box::new(notice)) },
+        }
+    }
+
+    /// Constructs the intent stopping an agent still stalled after its nudge, once per stall.
+    #[must_use]
+    pub fn stop_agent(report: StallReport) -> Self {
+        let key = stall_key(STOP, &report.observation, &report.stall);
+        Self {
+            repo: report.observation.agent.repo.clone(),
+            key: Some(key),
+            effect: Effect::StopAgent(Box::new(report)),
+        }
+    }
+
+    /// Constructs the intent recording an agent paused at its harness's usage limit, once per pause.
+    #[must_use]
+    pub fn record_usage_limit(pause: UsageLimitPause) -> Self {
+        let key = EffectKey { kind: USAGE_LIMIT, subject: pause.agent.stall_subject(), event: pause.event() };
+        Self { repo: pause.agent.repo.clone(), key: Some(key), effect: Effect::RecordUsageLimit(Box::new(pause)) }
+    }
+
+    /// Constructs a launch intent for the first agent of a claim episode, keyed by issue and episode.
+    ///
+    /// `launch` is a [`LaunchIntent::Spec`] or [`LaunchIntent::Implement`] for `issue_id`.
+    #[must_use]
+    pub fn launch_issue(repo: RepoId, issue_id: &IssueId, launch: LaunchIntent, episode: u64) -> Self {
+        let key =
+            EffectKey { kind: "launch", subject: issue_subject(&repo, issue_id), event: format!("episode {episode}") };
+        Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
+    }
+
+    /// Constructs the intent handing a specced issue to an implementing agent, once per claim episode.
+    #[must_use]
+    pub fn hand_over_spec(plan: DispatchPlan, spec_agents: Vec<String>, episode: u64) -> Self {
+        Self::hand_over_spec_with_bypass(plan, spec_agents, episode, None)
+    }
+
+    /// Constructs the intent handing a specced issue to an implementing agent, recording an optional review bypass.
+    #[must_use]
+    pub fn hand_over_spec_with_bypass(
+        plan: DispatchPlan,
+        spec_agents: Vec<String>,
+        episode: u64,
+        bypass: Option<SpecReviewBypass>,
+    ) -> Self {
+        let repo = plan.issue.repo.clone();
+        let key = handover_key(&repo, &plan.issue.issue_id, episode);
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::LaunchAgent(Box::new(LaunchIntent::HandOver { plan, spec_agents, bypass })),
+        }
+    }
+
+    /// Constructs the intent asking the live aeon terminal to review a submitted spec before hand-over.
+    #[must_use]
+    pub fn request_spec_review(request: SpecReviewRequest, terminal: String) -> Self {
+        let repo = request.repo.clone();
+        let key = EffectKey {
+            kind: SPEC_REVIEW_REQUEST,
+            subject: issue_subject(&repo, &request.issue_id),
+            event: format!("episode {}", request.episode),
+        };
+        let message = format_spec_review_request_message(&request);
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::MessageAgent { terminal, message, purpose: MessagePurpose::SpecReview(Box::new(request)) },
+        }
+    }
+
+    /// Constructs an issue-claim intent keyed by issue and dispatch episode.
+    #[must_use]
+    pub fn claim_issue(repo: RepoId, issue_id: IssueId, episode: u64) -> Self {
+        let key =
+            EffectKey { kind: CLAIM, subject: issue_subject(&repo, &issue_id), event: format!("episode {episode}") };
+        Self { repo, key: Some(key), effect: Effect::ClaimIssue { issue_id } }
+    }
+
+    /// Constructs an unkeyed intent recording that `pr_number` is stacked on `base_ref`.
+    #[must_use]
+    pub fn record_stacked_base(repo: RepoId, pr_number: u64, base_ref: String) -> Self {
+        Self { repo, key: None, effect: Effect::RecordStackedBase { pr_number, base_ref } }
+    }
+
+    /// Constructs an unkeyed intent moving a stacked pull request from its recorded base onto `new_base`.
+    ///
+    /// The reconciler emits it only while the pull request still targets its recorded base, so observation keeps it
+    /// from running twice.
+    #[must_use]
+    pub fn change_stacked_base(settlement: &StackSettlement, new_base: &str) -> Self {
+        Self {
+            repo: settlement.repo.clone(),
+            key: None,
+            effect: Effect::ChangePullRequestBase {
+                pr_number: settlement.pr_number,
+                underneath: settlement.underneath,
+                from: settlement.recorded_base.clone(),
+                to: new_base.to_owned(),
+            },
+        }
+    }
+
+    /// Constructs the message telling a stacked pull request's agent how the pull request underneath ended, keyed by
+    /// that event.
+    #[must_use]
+    pub fn message_stack_settled(settlement: StackSettlement, terminal: String) -> Self {
+        let key = stack_handover_key(&settlement);
+        let message = format_stack_message(&settlement);
+        Self {
+            repo: settlement.repo.clone(),
+            key: Some(key),
+            effect: Effect::MessageAgent {
+                terminal,
+                message,
+                purpose: MessagePurpose::StackSettled(Box::new(settlement)),
+            },
+        }
+    }
+
+    /// Constructs the intent settling a stacked pull request's hand-over with no agent to tell, keyed as
+    /// [`Intent::message_stack_settled`] is so an agent started later never hears of it.
+    #[must_use]
+    pub fn conclude_stack_handover(settlement: &StackSettlement) -> Self {
+        let key = stack_handover_key(settlement);
+        Self { repo: settlement.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
+    }
+
+    /// Constructs the intent merging `pr_number` while its head is `head_sha`, keyed by the head so a forge that still
+    /// lists the merged pull request as open on the next pass is not asked twice.
+    #[must_use]
+    pub fn merge_pull_request(
+        repo: RepoId,
+        pr_number: u64,
+        head_sha: String,
+        method: MergeMethod,
+        basis: MergeBasis,
+    ) -> Self {
+        let key = EffectKey { kind: "merge", subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::MergePullRequest { pr_number, head_sha, method, basis } }
+    }
+
+    /// Constructs the intent bringing the default branch at `default_tip` into `pr_number` at `head_sha`, keyed by
+    /// both so the same update is asked for once.
+    #[must_use]
+    pub fn update_branch(
+        repo: RepoId,
+        pr_number: u64,
+        head_sha: String,
+        default_tip: String,
+        prior_approval: PriorApproval,
+    ) -> Self {
+        let key = EffectKey {
+            kind: "update-branch",
+            subject: pr_subject(&repo, pr_number),
+            event: format!("{head_sha} onto {default_tip}"),
+        };
+        Self {
+            repo,
+            key: Some(key),
+            effect: Effect::UpdatePullRequestBranch {
+                pr_number,
+                head_sha,
+                default_tip,
+                was_approved: prior_approval.is_maintainer(),
+            },
+        }
+    }
+
+    /// Constructs the intent posting a re-approval comment after updating an approved pull request branch.
+    #[must_use]
+    pub fn notify_reapproval_needed(repo: RepoId, pr_number: u64, old_head_sha: String, new_head_sha: String) -> Self {
+        let key = EffectKey {
+            kind: "reapproval-notice",
+            subject: pr_subject(&repo, pr_number),
+            event: format!("{old_head_sha}->{new_head_sha}"),
+        };
+        Self { repo, key: Some(key), effect: Effect::NotifyReapprovalNeeded { pr_number, old_head_sha, new_head_sha } }
+    }
+
+    /// Constructs an unkeyed intent reverting an unauthorized move to `Ready`.
+    ///
+    /// It carries no key because once reverted, the issue leaves `Ready`; a repeat unauthorized move must be reverted
+    /// again.
+    #[must_use]
+    pub fn revert_ready_stage(repo: RepoId, issue_id: IssueId, actor: String, target: Stage, note: String) -> Self {
+        Self { repo, key: None, effect: Effect::RevertReadyStage { issue_id, actor, target, note } }
+    }
+
+    /// Constructs the message telling the agent in `terminal` that the default branch came into its branch.
+    #[must_use]
+    pub fn message_branch_updated(notice: BranchUpdateNotice, terminal: String) -> Self {
+        let key = notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha);
+        let message = format_branch_update_message(&notice);
+        let repo = notice.repo.clone();
+        let purpose = MessagePurpose::BranchUpdated(Box::new(notice));
+        Self { repo, key: Some(key), effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent settling a branch update with no agent to tell, keyed as
+    /// [`Intent::message_branch_updated`] is.
+    #[must_use]
+    pub fn conclude_branch_update(notice: &BranchUpdateNotice) -> Self {
+        let key = notice_key(&notice.repo, notice.pr_number, &notice.old_head_sha);
+        Self { repo: notice.repo.clone(), key: Some(key), effect: Effect::ConcludeHandover }
+    }
+
+    /// Constructs the message handing `conflict` to the agent in `terminal`, keyed by head SHA and attempt.
+    #[must_use]
+    pub fn message_conflict(conflict: ConflictRepair, terminal: String) -> Self {
+        let key = conflict_key(&conflict);
+        let message = format_conflict_message(&conflict);
+        let repo = conflict.repo.clone();
+        let purpose = MessagePurpose::Conflict(Box::new(conflict));
+        Self { repo, key: Some(key), effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent launching an agent for `conflict` in the existing `checkout` of its branch, keyed as
+    /// [`Intent::message_conflict`] is.
+    #[must_use]
+    pub fn repair_conflict(conflict: ConflictRepair, checkout: PathBuf, entry: PoolEntry) -> Self {
+        let (repo, key) = (conflict.repo.clone(), conflict_key(&conflict));
+        let launch = LaunchIntent::ConflictRepair { conflict, checkout, entry };
+        Self { repo, key: Some(key), effect: Effect::LaunchAgent(Box::new(launch)) }
+    }
+
+    /// Constructs the intent messaging `batch` to the agent in `terminal`.
+    ///
+    /// It carries no key because the executor records one key per comment.
+    #[must_use]
+    pub fn message_comments(batch: CommentBatch, terminal: String) -> Self {
+        let (repo, message) = (batch.repo.clone(), format_comment_message(&batch));
+        let purpose = MessagePurpose::Comments(Box::new(batch));
+        Self { repo, key: None, effect: Effect::MessageAgent { terminal, message, purpose } }
+    }
+
+    /// Constructs the intent launching an agent for `batch` in the existing `checkout` of its branch.
+    ///
+    /// It carries no key because the executor records one key per comment.
+    #[must_use]
+    pub fn launch_for_comments(batch: CommentBatch, checkout: PathBuf, entry: PoolEntry) -> Self {
+        let repo = batch.repo.clone();
+        let launch = LaunchIntent::Comments { batch, checkout, entry };
+        Self { repo, key: None, effect: Effect::LaunchAgent(Box::new(launch)) }
+    }
+
+    /// Constructs the intent logging that the message `purpose` for `terminal` waits for a slot.
+    ///
+    /// It carries no key, so each pass logs the message again until it goes out.
+    #[must_use]
+    pub fn hold_message(repo: RepoId, terminal: &str, purpose: &MessagePurpose, reason: &HoldReason) -> Self {
+        let held = HeldMessage { terminal: terminal.to_owned(), about: purpose.describe(), reason: reason.to_string() };
+        Self { repo, key: None, effect: Effect::HoldMessage(held) }
+    }
+
+    /// Constructs the intent logging that a launch for `work` waits for a slot in its role's pool.
+    ///
+    /// It carries no key, so each pass logs the wait again until the launch goes ahead.
+    #[must_use]
+    pub fn launch_waiting(repo: RepoId, work: String, reason: WaitReason) -> Self {
+        Self { repo, key: None, effect: Effect::LaunchWaiting { work, reason } }
+    }
+
+    /// Constructs the intent logging a skipped comment, keyed by the comment so it is logged once.
+    #[must_use]
+    pub fn skip_comment(repo: RepoId, comment: ForgeComment, reason: SkipReason) -> Self {
+        let key = comment_key(&repo, &comment);
+        Self { repo, key: Some(key), effect: Effect::SkipComment { comment, reason } }
+    }
+
+    /// Constructs a closed-issue label release intent keyed by issue and close timestamp.
+    #[must_use]
+    pub fn release_issue(repo: RepoId, issue: ClosedIssue) -> Self {
+        let key = EffectKey {
+            kind: "release",
+            subject: issue_subject(&repo, &issue.id),
+            event: format!("closed at {}", issue.closed_at),
+        };
+        Self { repo, key: Some(key), effect: Effect::RemoveIssueLabels { issue_id: issue.id, labels: issue.labels } }
+    }
+
+    /// Constructs the intent moving `issue_id` to stage `to` after `pr` closed unmerged, keyed by pull request and close
+    /// timestamp.
+    #[must_use]
+    pub fn return_issue(repo: RepoId, issue_id: IssueId, pr: &ClosedPullRequest, to: Stage) -> Self {
+        let key = EffectKey {
+            kind: RETURN,
+            subject: pr_subject(&repo, pr.number),
+            event: format!("closed at {}", pr.closed_at_epoch_secs),
+        };
+        let cause = PullRequestEvent::ClosedUnmerged;
+        let effect = Effect::MoveIssueStage(StageMove { issue_id, pr_number: pr.number, cause, to });
+        Self { repo, key: Some(key), effect }
+    }
+
+    /// Constructs the intent moving `issue_id` back to `InProgress` after pull request `pr_number` reopened, keyed by
+    /// the count of `returns` the reopen undoes.
+    ///
+    /// Neither forge timestamps a reopen in its open pull request list, so the key names the latest return instead.
+    #[must_use]
+    pub fn reclaim_issue(repo: RepoId, issue_id: IssueId, pr_number: u64, returns: u64) -> Self {
+        let key = EffectKey {
+            kind: "reopen",
+            subject: pr_subject(&repo, pr_number),
+            event: format!("after return {returns}"),
+        };
+        let effect = Effect::MoveIssueStage(StageMove {
+            issue_id,
+            pr_number,
+            cause: PullRequestEvent::Reopened,
+            to: Stage::InProgress,
+        });
+        Self { repo, key: Some(key), effect }
+    }
+
+    /// Constructs the unkeyed intent moving `issue_id` to `InReview` while pull request `pr_number` is open.
+    ///
+    /// It carries no key because it fires only while the issue is in progress, so the move itself ends it.
+    #[must_use]
+    pub fn review_issue(repo: RepoId, issue_id: IssueId, pr_number: u64) -> Self {
+        let cause = PullRequestEvent::AwaitsReview;
+        let effect = Effect::MoveIssueStage(StageMove { issue_id, pr_number, cause, to: Stage::InReview });
+        Self { repo, key: None, effect }
+    }
+
+    /// Constructs the unkeyed intent triaging the offered issue `issue_id`.
+    ///
+    /// Constructs a review triage dispatch for `pr_number`'s head, keyed by that head.
+    #[must_use]
+    pub fn dispatch_triage(repo: RepoId, pr_number: u64, head_sha: String) -> Self {
+        let key = EffectKey { kind: TRIAGE_DISPATCH, subject: pr_subject(&repo, pr_number), event: head_sha.clone() };
+        Self { repo, key: Some(key), effect: Effect::DispatchTriage { pr_number, head_sha } }
+    }
+
+    /// It carries no key because triage moves the issue on: a pass claims an issue that passes, and a failing one leaves
+    /// the daemon's view. An issue offered again is triaged again.
+    #[must_use]
+    pub fn triage_issue(repo: RepoId, issue_id: IssueId) -> Self {
+        Self { repo, key: None, effect: Effect::TriageIssue { issue_id } }
+    }
+}
+
+/// Returns the key recording that `issue_id`'s spec from claim `episode` reached an implementing agent.
+#[must_use]
+pub fn handover_key(repo: &RepoId, issue_id: &IssueId, episode: u64) -> EffectKey {
+    EffectKey { kind: "handover", subject: issue_subject(repo, issue_id), event: format!("episode {episode}") }
+}
+
+/// Returns the key recording that the daemon logged failed triage run `run_id` in `repo`.
+#[must_use]
+pub fn triage_run_key(repo: &RepoId, run_id: u64) -> EffectKey {
+    EffectKey { kind: TRIAGE_RUN, subject: repo.to_string(), event: format!("run {run_id}") }
+}
+
+/// Returns the key recording that the daemon logged that it cannot report failed triage runs in `repo`.
+#[must_use]
+pub fn triage_runs_unsupported_key(repo: &RepoId) -> EffectKey {
+    EffectKey { kind: TRIAGE_RUN, subject: repo.to_string(), event: "unsupported".to_owned() }
+}
+
+/// Formats `repo` and `issue_id` as the ledger subject string for issue-scoped effects.
+#[must_use]
+pub fn issue_subject(repo: &RepoId, issue_id: &IssueId) -> String {
+    format!("{repo} {issue_id}")
+}
+
+/// Formats `repo` and pull request `number` as the ledger subject string for pull-request-scoped effects.
+#[must_use]
+pub fn pr_subject(repo: &RepoId, number: u64) -> String {
+    format!("{repo} pull request {number}")
+}
+
+/// Formats the single-line prompt sent to an implementing agent when its pull request's CI fails.
+#[must_use]
+pub fn format_ci_repair_message(candidate: &CiRepairCandidate) -> String {
+    let failed_run = if candidate.run_url.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", CI_REPAIR_FAILED_RUN.replace("{{run_url}}", &candidate.run_url))
+    };
+    CI_REPAIR_MESSAGE
+        .replace("{{workflow_name}}", &candidate.workflow_name)
+        .replace("{{repo}}", &candidate.repo.to_string())
+        .replace("{{pr_number}}", &candidate.pr_number.to_string())
+        .replace("{{head_sha}}", &candidate.head_sha)
+        .replace("{{head_ref}}", &candidate.head_ref)
+        .replace("{{failed_run}}", &failed_run)
+}
+
+const CI_REPAIR_MESSAGE: &str = include_str!("prompts/ci_repair_message.md").trim_ascii_end();
+const CI_REPAIR_FAILED_RUN: &str = include_str!("prompts/ci_repair_failed_run.md").trim_ascii_end();
+
+/// Formats the single-line message telling a stacked pull request's agent how the pull request underneath ended.
+#[must_use]
+pub fn format_stack_message(settlement: &StackSettlement) -> String {
+    let StackSettlement { repo, pr_number, head_ref, recorded_base, underneath, outcome } = settlement;
+    let message = match outcome {
+        StackOutcome::Merged { merge_commit_sha, new_base } => STACK_MERGED_MESSAGE
+            .replace("{{merge_commit_sha}}", merge_commit_sha)
+            .replace("{{new_base}}", new_base)
+            .replace("{{head_ref}}", head_ref),
+        StackOutcome::Closed => STACK_CLOSED_MESSAGE.replace("{{recorded_base}}", recorded_base),
+    };
+    message
+        .replace("{{repo}}", &repo.to_string())
+        .replace("{{underneath}}", &underneath.to_string())
+        .replace("{{pr_number}}", &pr_number.to_string())
+}
+
+const STACK_MERGED_MESSAGE: &str = include_str!("prompts/stack_merged_message.md").trim_ascii_end();
+const STACK_CLOSED_MESSAGE: &str = include_str!("prompts/stack_closed_message.md").trim_ascii_end();
+
+/// Formats the single-line message asking the aeon to review a submitted spec.
+#[must_use]
+pub fn format_spec_review_request_message(request: &SpecReviewRequest) -> String {
+    let issue_arg = request.issue_id.to_string();
+    let issue_arg = issue_arg.trim_start_matches('#');
+    SPEC_REVIEW_REQUEST_MESSAGE
+        .replace("{{repo}}", &request.repo.to_string())
+        .replace("{{issue_id}}", &request.issue_id.to_string())
+        .replace("{{episode}}", &request.episode.to_string())
+        .replace("{{issue_arg}}", issue_arg)
+        .replace("{{title}}", &request.title)
+}
+
+const SPEC_REVIEW_REQUEST_MESSAGE: &str = include_str!("prompts/spec_review_request_message.md").trim_ascii_end();
+
+/// Names the event, not only the base, so a pull request underneath that closes and later merges hands over twice.
+fn stack_handover_key(settlement: &StackSettlement) -> EffectKey {
+    let ended = match settlement.outcome {
+        StackOutcome::Merged { .. } => "merged",
+        StackOutcome::Closed => "closed",
+    };
+    EffectKey {
+        kind: "stack",
+        subject: pr_subject(&settlement.repo, settlement.pr_number),
+        event: format!("base {}: pull request {} {ended}", settlement.recorded_base, settlement.underneath),
+    }
+}
+
+fn repair_effect_key(candidate: &CiRepairCandidate) -> EffectKey {
+    EffectKey {
+        kind: "repair",
+        subject: pr_subject(&candidate.repo, candidate.pr_number),
+        event: format!("{} attempt {}", candidate.head_sha, candidate.attempt),
+    }
+}
+
+fn conflict_key(conflict: &ConflictRepair) -> EffectKey {
+    EffectKey {
+        kind: CONFLICT,
+        subject: conflict_subject(&conflict.repo, conflict.pr_number, &conflict.head_sha),
+        event: format!("attempt {}", conflict.attempt),
+    }
+}
+
+/// Formats the ledger subject of the conflict hand-overs on pull request `pr_number` at `head_sha`, so counting
+/// effects of kind [`CONFLICT`] under it counts that head's attempts.
+#[must_use]
+pub fn conflict_subject(repo: &RepoId, pr_number: u64, head_sha: &str) -> String {
+    format!("{} at {head_sha}", pr_subject(repo, pr_number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Intent, MessagePurpose, StackOutcome, StackSettlement, format_ci_repair_message, format_stack_message,
+    };
+    use crate::config::ForgeKind;
+    use crate::daemon::comment_handover::{BranchWork, CommentBatch};
+    use crate::daemon::conflict_handover::ConflictRepair;
+    use crate::daemon::merge_queue::BranchUpdateNotice;
+    use crate::daemon::roles::Role;
+    use crate::daemon::{CiRepairCandidate, DaemonConfig};
+    use crate::fingerprint::Fingerprint;
+    use crate::ports::{CommentKind, CommentTarget, ForgeComment, IssueId, RepoId};
+
+    fn settlement(outcome: StackOutcome) -> StackSettlement {
+        StackSettlement {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number: 105,
+            head_ref: "egregore/issue-105".to_owned(),
+            recorded_base: "egregore/issue-87".to_owned(),
+            underneath: 87,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn a_merged_base_message_names_both_pull_requests_the_merge_commit_and_the_new_base() {
+        let merged = StackOutcome::Merged { merge_commit_sha: "abc123".to_owned(), new_base: "main".to_owned() };
+
+        let message = format_stack_message(&settlement(merged));
+
+        assert_eq!(
+            message,
+            "acme/app pull request #87, the base of your pull request #105, merged as abc123. Pull request #105 now \
+             targets `main`. Work you held for #87 can go on. egregore will bring `main` into your branch \
+             `egregore/issue-105`, or ask you to resolve conflicts if it cannot."
+        );
+    }
+
+    #[test]
+    fn a_closed_base_message_says_it_closed_unmerged_and_names_the_unchanged_base() {
+        let message = format_stack_message(&settlement(StackOutcome::Closed));
+
+        assert_eq!(
+            message,
+            "acme/app pull request #87, the base of your pull request #105, closed without merging. Pull request #105 \
+             still targets `egregore/issue-87`."
+        );
+    }
+
+    fn candidate(run_url: &str) -> CiRepairCandidate {
+        CiRepairCandidate {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            pr_number: 47,
+            title: "Fix CI".to_owned(),
+            head_sha: "deadbeef".to_owned(),
+            head_ref: "egregore/47-fix".to_owned(),
+            workflow_name: "CI".to_owned(),
+            run_url: run_url.to_owned(),
+            run_id: None,
+            failed_at_epoch_secs: 100,
+            attempt: 1,
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+        }
+    }
+
+    #[test]
+    fn ci_repair_message_names_pr_sha_workflow_link_and_stays_single_line() {
+        let with_url = format_ci_repair_message(&candidate("https://ci.example/runs/9"));
+        assert!(!with_url.contains('\n'), "{with_url}");
+        assert!(with_url.contains("CI workflow `CI` failed on acme/app pull request #47 at deadbeef."), "{with_url}");
+        assert!(with_url.contains("Failed run: https://ci.example/runs/9."), "{with_url}");
+        assert!(with_url.contains("on branch `egregore/47-fix`"), "{with_url}");
+
+        let without_url = format_ci_repair_message(&candidate(""));
+        assert!(!without_url.contains("Failed run"), "{without_url}");
+    }
+
+    #[test]
+    fn repair_ci_and_message_ci_repair_share_the_same_effect_key() {
+        let c = candidate("https://ci.example/runs/9");
+        let entry = DaemonConfig::parse("[harnesses.claude]\ndaytime_slots = 1\nnighttime_slots = 1\n")
+            .expect("config")
+            .role_pool(Role::Implementation)
+            .remove(0);
+        let launched = Intent::repair_ci(c.clone(), None, entry);
+        let messaged = Intent::message_ci_repair(c, "t1".to_owned());
+        assert_eq!(launched.key, messaged.key);
+    }
+
+    fn comments(count: u64) -> MessagePurpose {
+        let comment = |id| ForgeComment {
+            id,
+            kind: CommentKind::Comment,
+            target: CommentTarget::PullRequest(12),
+            author: "xarillian".to_owned(),
+            author_can_write: true,
+            body: String::new(),
+            url: String::new(),
+            created_at_epoch_secs: 0,
+            location: None,
+        };
+        MessagePurpose::Comments(Box::new(CommentBatch {
+            repo: RepoId::parse("acme/app").expect("repo"),
+            branch: "egregore/issue-86".to_owned(),
+            work: BranchWork::Issue { issue: IssueId::GitHub(86), pull_request: Some(12) },
+            title: String::new(),
+            comments: (1..=count).map(comment).collect(),
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+        }))
+    }
+
+    #[test]
+    fn a_message_purpose_reads_as_what_a_held_message_is_about() {
+        let merged = StackOutcome::Merged { merge_commit_sha: "abc123".to_owned(), new_base: "main".to_owned() };
+        let about = |purpose: MessagePurpose| purpose.describe();
+
+        assert_eq!(about(MessagePurpose::CiRepair(Box::new(candidate("")))), "CI repair for pull request #47");
+        assert_eq!(about(comments(1)), "1 comment on pull request #12 and issue #86");
+        assert_eq!(about(comments(2)), "2 comments on pull request #12 and issue #86");
+        assert_eq!(
+            about(MessagePurpose::StackSettled(Box::new(settlement(merged)))),
+            "the merge of pull request #87 under pull request #105"
+        );
+        assert_eq!(
+            about(MessagePurpose::StackSettled(Box::new(settlement(StackOutcome::Closed)))),
+            "the close of pull request #87 under pull request #105"
+        );
+        let repo = RepoId::parse("acme/app").expect("repo");
+        let notice = BranchUpdateNotice {
+            repo: repo.clone(),
+            forge: ForgeKind::GitHub,
+            pr_number: 7,
+            head_ref: "egregore/issue-7".to_owned(),
+            default_branch: "main".to_owned(),
+            old_head_sha: "old".to_owned(),
+            new_head_sha: "new".to_owned(),
+        };
+        assert_eq!(about(MessagePurpose::BranchUpdated(Box::new(notice))), "main brought into pull request #7");
+        let conflict = ConflictRepair {
+            repo,
+            pr_number: 7,
+            title: "Fix 7".to_owned(),
+            head_sha: "sha-7".to_owned(),
+            head_ref: "egregore/issue-7".to_owned(),
+            default_branch: "main".to_owned(),
+            default_tip: "tip".to_owned(),
+            attempt: 1,
+            fingerprint: Fingerprint::parse("tst-abc123").expect("fingerprint"),
+        };
+        assert_eq!(about(MessagePurpose::Conflict(Box::new(conflict))), "the conflict of pull request #7 with main");
+    }
+}

@@ -1,28 +1,58 @@
 ---
-summary: The eleven-crate workspace, the public repository, and the caller stub each GitHub repository carries.
+summary: The eight-pillar, 28-crate workspace, DAG enforcement, and reusable CI workflows.
 tags: [egregore/architecture]
 ---
 # Workspace and distribution
 
-- **Single agentic monorepo:** The `egregore` repository is the primary home for shared agentic tooling, skills, and factory workflows. Machine dotfiles (`~/.agents`) hold only host-specific harness wiring, personal profiles, and symlinks into this repository.
-- **Workspace architecture:** `egregore` is a Rust workspace of ten factory crates whose dependency boundaries the compiler enforces, plus `crates/betterleaks` and the standalone `oneironautics` crate:
-  - `crates/domain`: pure domain types, `.agents/egregore.toml` config, guardrail matching, fixed triage rules, classifier scoring, Markdown summary rendering, reconcilers, and port traits (no HTTP, SQLite, or CLI dependencies).
-  - `crates/engine`: orchestration workflows (triage, lints, hooks, authoring, the daemon pass, CI repair, snags, the digest, `sync`, and `diagnose`) depending only on `egregore-domain`.
-  - `crates/forge`: `IssueTracker` and `CodeForge` implementations for GitHub, GitLab, and Linear.
-  - `crates/ledger`: SQLite `LedgerStore` implementation holding runs, triage, decisions, daemon polling state, and snags.
-  - `crates/classify`: `ClassifierBackend` and `DecisionModel` implementations for Jev, CLI harness voting, and local decision models through `chorus-decide`.
-  - `crates/harnesses`: agent environment preparation, hook templates, usage-limit parsing, and launch command builders for Claude Code, Antigravity, and Pi.
-  - `crates/runtime`: Herdr (`hc`) terminal launcher and `PaneManager`, Strata integration, local git and rule execution, git worktrees, daemon logging, notifications, email, and sleep inhibition.
-  - `crates/interface`: the [[Daemon interface]], drawn with ratatui: its composition, layout, keys, and Kitty graphics image.
-  - `crates/betterleaks`: the one `betterleaks` invocation that the [[Secret guard]] and the memory log's [[Secret masking]] in [[oneironautics]] share, so both find the same secrets.
-  - `crates/cli`: the `egregore` CLI binary parsing arguments and wiring concrete adapters from project configuration.
-  - `crates/integration`: walking-skeleton integration tests against local HTTP servers, temporary git repositories, and SQLite.
-  - [[oneironautics]]: a separate binary that logs agent session transcripts to SQLite, recalls them by keyword (FTS5) or by meaning (embeddings), and keeps pinned facts. It shares only `egregore-betterleaks` with the `egregore` crates.
-- **Public repository:** `xarillian/egregore` is public so target repositories can call the centralized GitHub reusable workflow `review-triage.yml` through `workflow_call`.
-- **Caller stub:** Each participating GitHub repository carries one caller workflow, `.github/workflows/egregore.yml`, pinned to an `egregore` ref (`--egregore-ref`, `main` by default). `egregore sync` writes and updates that file. On GitLab, `sync` reconciles labels only.
+The `egregore` repository is the primary home for shared agentic tooling, skills, and factory workflows. Machine dotfiles (`~/.agents`) hold only host-specific harness wiring, personal profiles, and symlinks into this repository.
+
+## Workspace layout
+
+The Cargo workspace contains 28 crates organized into eight top-level pillar directories:
+
+| Pillar | Crates | Responsibility |
+|---|---|---|
+| `foundation/` (8) | `betterleaks`, `config`, `contracts`, `contracts-gen`, `fulltext`, `ipc`, `style`, `test-support` | Leaf crates shared across pillars: secret scanner wrapper, composed TOML config and schemas, hand-written IDs and errors, `capnpc`-generated bindings, `websearch()` FTS5 translator, UDS Cap'n Proto transport, Bauhaus UI palette and Kitty helpers, and shared test fixtures. |
+| `harness/` (3) | `core`, `adapters`, `env` | Stateless leaf tier for Claude Code, Antigravity, and pi: generic event types, launch builders, hook replies, transcript parsers, environment assembly, guardrails, secret guard, output filter, and usage-limit parsing. |
+| `divining/` (5) | `domain`, `rank`, `store`, `server`, `bridge` | Message board, ranked feed, specs, attention log, `thread_search` FTS5 index, Cap'n Proto RPC server, and Discord and Herdr bridges. Owns the `divining` tables in `egregore.db`. See [[divining]]. |
+| `oneironautics/` (1) | `oneironautics` | Standalone `memory` binary backed by `~/.agents/insights/memory.db`, with transcript ingestion, `memory query` (`websearch()`), non-binding dated notes, dreaming and salience pipeline, and `OneironauticsService` RPC. See [[oneironautics]]. |
+| `swarm/` (4) | `core`, `runtime`, `daemon`, `server` | Generic agent, slot pool, mailbox, terminal activity stall tracking, Herdr (`hc`), git, worktrees, Strata, secret broker (`broker.sock`), sleep inhibition, structured `LogStream`, `tokio::signal` shutdown, and `SwarmService` RPC. Owns zero SQLite tables; live state lives in RAM. |
+| `factory/` (6) | `classify`, `forge`, `graph`, `ledger`, `rules`, `workflows` | Jev, `chorus-decide`, and CLI harness voting; GitHub, GitLab, Forgejo, and Linear adapters; dependency graph layout and `GraphViewer` RPC; 14 durable factory tables in `egregore.db`; triage rules, lints, and pickup filters; issue, spec, PR, CI repair, merge queue, and pillar DAG workflows. |
+| `interface/` (1) | `egregore-interface` | Ratatui terminal interface consuming `foundation/style` and Cap'n Proto capabilities (`FeedViewer`, `LogStream`, `SwarmObserver`, `DaemonControl`, `GraphViewer`). See [[Daemon interface]]. |
+| `apps/` (2) | `egregore`, `integration` | Thin CLI binary wiring pillars, RPC host (`DaemonRpcHost`), and hooks, plus walking-skeleton integration tests. |
+
+## Dependency DAG and enforcement
+
+The workspace enforces a strict pillar dependency DAG in `factory/workflows/src/pillar_dag.rs`, run by `egregore diagnose --pillar-dag`, `.githooks/pre-commit`, and CI:
+
+- `foundation/*` depends only on `foundation/*`. `foundation/style` is restricted to `interface/` and `apps/`.
+- `harness/*` depends only on `foundation/*`.
+- `oneironautics/` and `swarm/` depend only on `foundation/*` and `harness/*`.
+- `divining/`, `factory/`, and `interface/` depend only on `foundation/*` (never `harness/*`).
+- No stateful pillar imports another stateful pillar's implementation crate. Cross-pillar calls go through Cap'n Proto object capabilities; see [[Capabilities and IPC]].
+- `swarm/*` must not depend on `rusqlite` (zero SQLite tables).
+- Legacy `crates/*` packages are rejected.
+- `foundation/contracts-gen` omits `[lints] workspace = true` so `capnpc`-generated `#[allow(...)]` output does not weaken root lints, and is excluded from `cargo mutants`.
+- Every other library crate root and `apps/egregore/src/main.rs` opens with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
+
+Verify the workspace layout locally with:
+
+```sh
+cargo run --package egregore -- diagnose --pillar-dag
+```
+
+## Public repository and workflows
+
+`xarillian/egregore` is public so target repositories can call the centralized reusable review-triage workflow through `workflow_call`:
+
+- GitHub repositories carry `.github/workflows/egregore.yml`, written by `egregore sync` (pinned to `--egregore-ref`, `main` by default), calling `.github/workflows/review-triage.yml`.
+- Forgejo projects call `.forgejo/workflows/review-triage.yml`, kept identical to the GitHub workflow by a test.
+- On GitLab, `egregore sync` reconciles labels only.
+- Weekly mutation testing runs via `.github/workflows/mutants.yml`, split across 48 round-robin shards (at most 16 in parallel) with a `score` job applying the 95% gate.
 
 ## See also
 
+- [[Capabilities and IPC]]
 - [[Glossary]]
 - [[Project boundary]]
 - [[Shared skills]]

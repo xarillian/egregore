@@ -31,7 +31,7 @@ The file accepts these names:
 | `GITLAB_TOKEN`, or its alias `GL_TOKEN` | GitLab |
 | `TYPESAFE_API_KEY` | [[Jev]] |
 | `RESEND_API_KEY` | The [[Morning digest]] email |
-| `DISCORD_BOT_TOKEN` | Decisions sent by Discord. See [[Notifications and decisions]] |
+| `DISCORD_BOT_TOKEN` | Thread notifications and reply polling via Discord. See [[Divining bridges]] |
 
 A line with an unknown name, a repeated name, or an empty value fails with its line number. No error message holds a secret's value.
 
@@ -63,16 +63,16 @@ After every project connects, the daemon listens on `$XDG_RUNTIME_DIR/egregore/b
 
 A client sends one line and reads one line back. The request is `github`, `linear`, `gitlab`, `ready`, `warnings`, or `build`. The answer is `ok <value>` or `err <reason>`. For `build`, the value is the modification time in Unix seconds and the path of the executable the daemon started from, as they were at startup, such as `1796600000 /home/me/.cargo/bin/egregore`. For `github`, `linear`, and `gitlab`, the value is the credential for the machine's identity: an App installation token or the operator's token, a Linear `Authorization` header value, or the GitLab token. The daemon never sends `TYPESAFE_API_KEY`, `RESEND_API_KEY`, `DISCORD_BOT_TOKEN`, the Linear client secret, or the App's private key.
 
-`egregore token` and every other Egregore command ask the socket first. When no daemon answers, the command reads the secrets it needs itself.
+`egregore token` and every other Egregore command ask the socket first. When no daemon answers, the command reads the secrets it needs itself. `broker.sock` stays separate from the Cap'n Proto RPC sockets (`divining.sock`, `swarm.sock`, `factory.sock`, and `oneironautics.sock`) so credential issuance has no Cap'n Proto parser in its code path. See [[Capabilities and IPC]].
 
 ## Startup
 
-`egregore` starts the daemon terminal and waits until the socket answers `ready` before it shows the demiurge.
+`egregore` starts the daemon terminal and waits until the socket answers `ready` before it shows the aeon.
 - After 3 seconds, `egregore` says to answer any password manager prompt in the daemon's tab.
-- If the daemon terminal exits first, `egregore` fails with the last line the daemon printed, and it stops the demiurge it started.
+- If the daemon terminal exits first, `egregore` fails with the last line the daemon printed, and it stops the aeon it started.
 - After 300 seconds, `egregore` fails and names the daemon's tab.
 
-An optional secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the demiurge, in these cases:
+An optional secret that is missing never stops the daemon. The daemon prints a warning in its own tab, and `egregore` prints the same warnings before it shows the aeon, in these cases:
 - A password manager fails. The warning names the secrets it left unset, and the other secrets still load.
 - `[notify.discord]` is set, and `DISCORD_BOT_TOKEN` is not.
 - `[digest]` is enabled and names a recipient, and `RESEND_API_KEY` is not set.

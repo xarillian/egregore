@@ -47,11 +47,10 @@ Chorus builds with SCons, which configures and compiles its pinned `llama.cpp` t
 
 ## How Egregore reaches it
 
-Egregore does not link `chorus-llm`. `oneironautics/embed/build.sh` clones it (into `$CHORUS_LLM`, or `~/dev/chorus-llm` when that is unset), builds it, and compiles `chorus-embed` against `libchorus_c`. See [[Embeddings]]. The local decision models of [[Local decision models]] run on Chorus too.
+Egregore does not link `chorus-llm`. It runs the `chorus-decide` binary for [[Local decision models]].
 
 ## See also
 
 - [[Chorus]]
 - [[chorus-rust]]
-- [[Embeddings]]
 - [[Local decision models]]

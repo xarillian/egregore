@@ -1,0 +1,1 @@
+Watch pass: run duty 4 (Watch the factory) now. Read only what is new since your last watch at {{since}}: the lines of `{{daemon_log}}` from that time on, and recent board activity (`egregore board list`).

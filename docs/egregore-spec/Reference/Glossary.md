@@ -6,7 +6,19 @@ tags: [egregore/reference]
 
 ## Agent
 
-A coding agent that the daemon launches in a Herdr terminal. Also called a servitor. See [[Agent terminals and Herdr]] and [[Demiurge]].
+A coding agent that the daemon launches in a Herdr terminal. Also called a servitor. See [[Agent terminals and Herdr]] and [[Aeon]].
+
+## Aeon
+
+The one long-lived agent that sits between the operator and the servitors. See [[Aeon]].
+
+## Board
+
+The `divining` message board holding threads, nested replies, structured attachments (`poll`, `file_request`, `spec_draft`, `note`), and verdicts. Replaces legacy decision, approval, and spec-review queues. See [[divining]] and [[board]].
+
+## Capability
+
+An attenuated Cap'n Proto object interface granting a caller only the operations its role requires. See [[Capabilities and IPC]].
 
 ## Claim episode
 
@@ -30,15 +42,27 @@ The program that loads a local model file and answers one decision request. It r
 
 ## Decision model
 
-The model that scores classifiers and lints. It is [[Jev]] or a local model. See [[Local decision models]].
+The model that scores classifiers and lints (`Jev` or a local `chorus-decide` model). Only classifier and lint scoring keeps the term "decision model"; messaging uses board terminology. See [[Local decision models]].
+
+## Divining
+
+The top-level pillar owning the message board, ranked feed, specs, attention log, `thread_search` FTS5 index, and external bridges in `egregore.db`. See [[divining]].
+
+## Dreaming
+
+The `oneironautics` pipeline that pulls `divining` attention events over Cap'n Proto RPC, computes salience signals across five dimensions, and submits damped `RankWeights` proposals. See [[Dreaming and salience]].
+
+## Factory
+
+The top-level pillar owning trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and issue, spec, PR, and merge-queue workflows. See [[Workspace and distribution]].
 
 ## Default branch
 
 The branch pull requests target. Triage reads rules, classifiers, lints, and guardrails from it, so a pull request cannot change how it is judged.
 
-## Demiurge
+## Aeon
 
-The one long-lived agent that sits between the maintainer and the servitors. See [[Demiurge]].
+The one long-lived agent that sits between the operator and the servitors. See [[Aeon]].
 
 ## Factory pull request
 
@@ -78,7 +102,7 @@ TypeSafe's classifier model and the default decision model. See [[Jev]].
 
 ## Ledger
 
-The SQLite database of runs, verdicts, and daemon effects. See [[SQLite ledger]].
+The 14 durable factory tables stored in `$XDG_DATA_HOME/egregore/egregore.db` alongside `divining`. Pure-RAM runtime state lives in `swarm` daemon memory instead. See [[SQLite ledger]].
 
 ## Lint
 
@@ -92,9 +116,21 @@ The repository owner. Only the maintainer skips issue triage or signs off a pull
 
 A repository's `.agents/egregore.toml`. See [[Project manifest]].
 
+## Note
+
+A dated, non-binding statement saved by `memory note` in `memory.db` citing one or more source transcript events. Replaces the retired `facts` model. See [[Notes and pins]].
+
 ## oneironautics
 
-The separate memory binary and its `memory` command. See [[oneironautics]].
+The standalone memory binary and its `memory` command. See [[oneironautics]].
+
+## Operator
+
+The person running egregore. The operator answers board threads, approves file requests and spec drafts, and talks to the aeon. On the board, the operator posts under their login (`$USER`) with the `operator` role.
+
+## Pillar
+
+One of the top-level architectural directories enforced by `egregore diagnose --pillar-dag`. See [[Workspace and distribution]].
 
 ## Open section
 
@@ -120,6 +156,10 @@ A recorded tool failure, stale document, or workflow friction. See [[Self-repair
 
 What an agent does for an issue: `spec`, `implement`, or `repair`. See [[Agent terminals and Herdr]].
 
+## Swarm
+
+The top-level pillar owning generic agent, slot, mailbox, Herdr, worktree, Strata, secret broker, and `LogStream` orchestration with zero SQLite tables. See [[Workspace and distribution]].
+
 ## System One
 
 TypeSafe's class of models that return typed answers and probabilities instead of text. See [[Jev]].
@@ -131,6 +171,10 @@ Judging an issue before work starts ([[triage issue]]) or a pull request before 
 ## Verdict
 
 The result of review triage, posted as the `Review triage` commit status. See [[triage review]].
+
+## websearch
+
+The `egregore_fulltext::websearch` function (and SQL function in `memory query`) that converts web-search query syntax (`"phrase"`, `or`, `-word`, `word*`) into safe SQLite FTS5 `MATCH` expressions. See [[divining]] and [[Search and recall]].
 
 ## Worktree
 

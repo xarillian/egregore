@@ -1,0 +1,492 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! Cap'n Proto RPC server implementing attenuated capabilities for `divining`.
+
+mod capabilities;
+mod client;
+mod wire;
+mod worker;
+
+pub use capabilities::{
+    BoardIdentity, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
+    board_reader_client, feed_viewer_client, rank_weight_proposer_client, service_client, spawn_agent_uds_server,
+    spawn_divining_uds_server, thread_subscription_client,
+};
+pub use client::{
+    rpc_ack_events, rpc_get_spec, rpc_get_thread, rpc_latest_spec, rpc_list_proposals, rpc_list_threads,
+    rpc_post_thread, rpc_ranked_feed, rpc_record_engagement, rpc_reply, rpc_resolve_proposal, rpc_revise_spec,
+    rpc_save_spec, rpc_search_threads, rpc_set_reaction, rpc_submit_verdict, rpc_subscribe_since,
+};
+pub use worker::StoreHandle;
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::rc::Rc as StdRc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use capnp::capability::Rc;
+    use egregore_contracts::divining_capnp as dc;
+    use egregore_contracts::ids::{BoardId, Cursor, Seq};
+    use egregore_contracts::wire::{read_cursor, read_seq, write_cursor, write_seq};
+    use egregore_divining_domain::{
+        AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, NewVerdict, RankWeights, RequestedFile,
+        ThreadEvent, ThreadFilter, Urgency, VerdictKind,
+    };
+    use egregore_divining_store::DiviningStore;
+    use egregore_ipc::rpc::{connect_duplex, connect_uds};
+    use tokio::task::LocalSet;
+
+    use super::{
+        BoardIdentity, StoreHandle, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
+        feed_viewer_client, rank_weight_proposer_client, rpc_get_thread, rpc_list_threads, rpc_post_thread,
+        rpc_ranked_feed, rpc_submit_verdict, spawn_agent_uds_server, spawn_divining_uds_server,
+        thread_subscription_client,
+    };
+    use crate::wire::{
+        read_engagement, read_event, read_proposal, read_weights, write_new_thread_request, write_weights,
+    };
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_socket_dir(label: &str) -> PathBuf {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("eg-div-{label}-{}-{seq}", std::process::id()))
+    }
+
+    struct RecordingSink {
+        events: StdRc<RefCell<Vec<ThreadEvent>>>,
+    }
+
+    impl dc::thread_event_sink::Server for RecordingSink {
+        async fn on_event(
+            self: Rc<Self>,
+            params: dc::thread_event_sink::OnEventParams,
+            mut results: dc::thread_event_sink::OnEventResults,
+        ) -> capnp::Result<()> {
+            let ev = read_event(params.get()?.get_event()?).map_err(|e| capnp::Error::failed(e.to_string()))?;
+            let seq = ev.seq;
+            self.events.borrow_mut().push(ev);
+            results.get().init_ack().set_acked_seq(seq.value());
+            Ok(())
+        }
+    }
+
+    fn sample_new_thread(board: &str, title: &str) -> NewThread {
+        NewThread {
+            id: None,
+            board_id: BoardId::parse(board).expect("board"),
+            author_id: "servitor-1".to_owned(),
+            author_role: AuthorRole::Servitor,
+            title: title.to_owned(),
+            body: "Needs review".to_owned(),
+            urgency: Urgency::Urgent,
+            parent_ref: Some("acme/app#1".to_owned()),
+            attachments: vec![NewAttachment {
+                id: None,
+                payload: AttachmentPayload::FileRequest {
+                    files: vec![RequestedFile { path: "src/lib.rs".to_owned(), reason: "refactor".to_owned() }],
+                },
+            }],
+            created_at: 10_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn uds_round_trip_posts_lists_reads_and_ranks_threads() {
+        // Setup
+        let dir = temp_socket_dir("uds");
+        let sock = dir.join("divining.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let local = LocalSet::new();
+
+        // Execute
+        let (posted, listed, fetched, ranked) = local
+            .run_until(async {
+                let server = spawn_divining_uds_server(&sock, handle).expect("spawn server");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+
+                let posted =
+                    rpc_post_thread(&service, &sample_new_thread("acme", "Need approval")).await.expect("post");
+                let listed =
+                    rpc_list_threads(&service, Some(&BoardId::parse("acme").expect("board")), ThreadFilter::OpenOnly)
+                        .await
+                        .expect("list");
+                let fetched = rpc_get_thread(&service, &posted.summary.id).await.expect("get");
+                let ranked = rpc_ranked_feed(&service, None, ThreadFilter::OpenOnly, 10_010).await.expect("ranked");
+
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (posted, listed, fetched, ranked)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(listed.len(), 1);
+        assert_eq!(fetched.summary.id, posted.summary.id);
+        assert_eq!(ranked.len(), 1);
+        assert!(ranked[0].score > 75.0);
+        assert!(!sock.exists());
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn an_agent_socket_posts_as_its_agent_and_reads_the_whole_board() {
+        // Setup
+        let dir = temp_socket_dir("agent");
+        let sock = dir.join("421-ldthmrgp.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let mut other = sample_new_thread("acme", "Someone else's question");
+        other.author_id = "7-qrstvwxz".to_owned();
+        let other = handle.post_thread(other).await.expect("other thread");
+        let local = LocalSet::new();
+
+        // Execute
+        let (posted, listed, verdict_refused, heard) = local
+            .run_until(async {
+                let server =
+                    spawn_agent_uds_server(&sock, handle.clone(), BoardIdentity::servitor("421-ldthmrgp".to_owned()))
+                        .expect("serve");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+                let mut spoofed = sample_new_thread("acme", "May I edit the lockfile?");
+                spoofed.author_id = "operator".to_owned();
+                spoofed.author_role = AuthorRole::Operator;
+                let posted = rpc_post_thread(&service, &spoofed).await.expect("post");
+                let listed: Vec<String> = rpc_list_threads(&service, None, ThreadFilter::OpenOnly)
+                    .await
+                    .expect("list")
+                    .iter()
+                    .map(|thread| thread.title.clone())
+                    .collect();
+                let verdict_refused = rpc_submit_verdict(
+                    &service,
+                    &NewVerdict {
+                        attachment_id: posted.attachments[0].id.clone(),
+                        actor_id: "421-ldthmrgp".to_owned(),
+                        actor_role: AuthorRole::Operator,
+                        verdict: VerdictKind::Approve,
+                        choice: None,
+                        note: String::new(),
+                        message_id: None,
+                        resolved_at: 10_050,
+                    },
+                )
+                .await
+                .is_err();
+                for thread_id in [&posted.summary.id, &other.summary.id] {
+                    let reply = NewReply {
+                        id: None,
+                        thread_id: thread_id.clone(),
+                        parent_message_id: None,
+                        author_id: "operator".to_owned(),
+                        author_role: AuthorRole::Operator,
+                        body: "Answered".to_owned(),
+                        created_at: 10_100,
+                    };
+                    handle.add_reply(reply).await.expect("reply");
+                }
+                let subscription = service
+                    .thread_subscription_request()
+                    .send()
+                    .promise
+                    .await
+                    .expect("subscription")
+                    .get()
+                    .expect("results")
+                    .get_subscription()
+                    .expect("capability");
+                let mut since = subscription.events_since_request();
+                write_cursor(since.get().init_cursor(), Cursor::START);
+                let events = since.send().promise.await.expect("events");
+                let heard: Vec<String> = events
+                    .get()
+                    .expect("results")
+                    .get_events()
+                    .expect("events")
+                    .iter()
+                    .map(|event| read_event(event).expect("event").thread_id.to_string())
+                    .collect();
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (posted, listed, verdict_refused, heard)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(
+            (posted.summary.author_id.as_str(), posted.summary.author_role),
+            ("421-ldthmrgp", AuthorRole::Servitor)
+        );
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(verdict_refused, "a servitor cannot approve its own request");
+        let (mine, theirs) = (posted.summary.id.to_string(), other.summary.id.to_string());
+        assert_eq!(heard, [theirs.clone(), mine.clone(), mine, theirs], "both posts, then both replies");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn the_ranked_feed_says_when_the_operator_last_read_each_thread() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let read = handle.post_thread(sample_new_thread("acme", "Read")).await.expect("read thread");
+        handle.post_thread(sample_new_thread("acme", "Unread")).await.expect("unread thread");
+        let reply = NewReply {
+            id: None,
+            thread_id: read.summary.id.clone(),
+            parent_message_id: None,
+            author_id: "xarillian".to_owned(),
+            author_role: AuthorRole::Operator,
+            body: "Seen".to_owned(),
+            created_at: 10_100,
+        };
+        handle.add_reply(reply).await.expect("reply");
+
+        // Execute
+        let feed = handle.ranked_feed(None, ThreadFilter::OpenOnly, 10_200).await.expect("feed");
+
+        // Assert
+        let reads: Vec<(&str, Option<u64>)> =
+            feed.iter().map(|thread| (thread.summary.title.as_str(), thread.read_at)).collect();
+        assert!(reads.contains(&("Read", Some(10_100))), "{reads:?}");
+        assert!(reads.contains(&("Unread", None)), "{reads:?}");
+    }
+
+    #[tokio::test]
+    async fn scoped_poster_denies_other_boards_and_verdicts() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let local = LocalSet::new();
+
+        // Execute
+        let (wrong_board_err, verdict_err, ok_author) = local
+            .run_until(async {
+                let root = board_poster_client(
+                    handle,
+                    Some("servitor-a".to_owned()),
+                    Some(BoardId::parse("board-a").expect("board")),
+                    VerdictPermission::Denied,
+                );
+                let (poster, ct, st) = connect_duplex::<dc::board_poster::Client>(root.client, 8192);
+
+                let mut bad_req = poster.post_thread_request();
+                write_new_thread_request(bad_req.get().init_request(), &sample_new_thread("board-b", "Escape"))
+                    .expect("encode");
+                let wrong_board_err = bad_req.send().promise.await.is_err();
+
+                let mut good_req = poster.post_thread_request();
+                let mut t = sample_new_thread("board-a", "Allowed");
+                t.author_id = "spoofed".to_owned();
+                write_new_thread_request(good_req.get().init_request(), &t).expect("encode");
+                let good_resp = good_req.send().promise.await.expect("good post");
+                let ok_author = good_resp
+                    .get()
+                    .expect("results")
+                    .get_thread()
+                    .expect("thread")
+                    .get_summary()
+                    .expect("summary")
+                    .get_author_id()
+                    .expect("author")
+                    .to_str()
+                    .expect("utf8")
+                    .to_owned();
+
+                let mut v_req = poster.submit_verdict_request();
+                v_req.get().set_attachment_id("any-att");
+                v_req.get().set_actor_id("servitor-a");
+                v_req.get().set_actor_role(dc::AuthorRole::Servitor);
+                v_req.get().set_verdict(dc::VerdictKind::Approve);
+                let verdict_err = v_req.send().promise.await.is_err();
+
+                drop(poster);
+                ct.abort();
+                st.abort();
+                drop(ct.await);
+                drop(st.await);
+                (wrong_board_err, verdict_err, ok_author)
+            })
+            .await;
+
+        // Assert
+        assert!(wrong_board_err);
+        assert!(verdict_err);
+        assert_eq!(ok_author, "servitor-a");
+    }
+
+    #[tokio::test]
+    async fn subscription_replays_and_streams_only_scoped_threads() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let local = LocalSet::new();
+
+        // Execute
+        let received_ids = local
+            .run_until(async {
+                let t1 = handle.post_thread(sample_new_thread("b", "One")).await.expect("t1");
+                let t2 = handle.post_thread(sample_new_thread("b", "Two")).await.expect("t2");
+                let mut scope = BTreeSet::new();
+                scope.insert(t1.summary.id.clone());
+
+                handle
+                    .add_reply(egregore_divining_domain::NewReply {
+                        id: None,
+                        thread_id: t1.summary.id.clone(),
+                        parent_message_id: None,
+                        author_id: "m".to_owned(),
+                        author_role: AuthorRole::Operator,
+                        body: "replayed".to_owned(),
+                        created_at: 10_001,
+                    })
+                    .await
+                    .expect("reply t1");
+                handle
+                    .add_reply(egregore_divining_domain::NewReply {
+                        id: None,
+                        thread_id: t2.summary.id.clone(),
+                        parent_message_id: None,
+                        author_id: "m".to_owned(),
+                        author_role: AuthorRole::Operator,
+                        body: "filtered".to_owned(),
+                        created_at: 10_002,
+                    })
+                    .await
+                    .expect("reply t2");
+
+                let sub = thread_subscription_client(handle.clone(), ThreadScope::Threads(scope));
+                let sink_events = StdRc::new(RefCell::new(Vec::new()));
+                let sink: dc::thread_event_sink::Client =
+                    capnp_rpc::new_client(RecordingSink { events: StdRc::clone(&sink_events) });
+
+                let mut sub_req = sub.subscribe_since_request();
+                write_cursor(sub_req.get().init_cursor(), Cursor::START);
+                sub_req.get().set_sink(sink);
+                sub_req.send().promise.await.expect("subscribe");
+
+                handle
+                    .add_reply(egregore_divining_domain::NewReply {
+                        id: None,
+                        thread_id: t1.summary.id.clone(),
+                        parent_message_id: None,
+                        author_id: "m".to_owned(),
+                        author_role: AuthorRole::Operator,
+                        body: "live".to_owned(),
+                        created_at: 10_003,
+                    })
+                    .await
+                    .expect("live reply");
+                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+                sink_events.borrow().iter().map(|e| e.thread_id.to_string()).collect::<Vec<_>>()
+            })
+            .await;
+
+        // Assert
+        assert_eq!(received_ids.len(), 3, "the post, the replayed reply, and the live reply");
+        assert!(received_ids.iter().all(|id| id == "thr-1"));
+    }
+
+    #[tokio::test]
+    async fn attention_reader_and_weight_proposer_respect_capability_boundaries() {
+        // Setup
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let local = LocalSet::new();
+
+        // Execute
+        let (event_count, active_before, active_after, proposal_status) = local
+            .run_until(async {
+                let viewer = feed_viewer_client(handle.clone());
+                let reader = attention_log_reader_client(handle.clone());
+                let proposer = rank_weight_proposer_client(handle.clone());
+
+                let mut rec = viewer.record_engagement_request();
+                let mut ev = rec.get().init_events(1);
+                ev.reborrow().get(0).set_kind(dc::EngagementKind::ThreadOpened);
+                ev.reborrow().get(0).set_metadata_json("{}");
+                ev.reborrow().get(0).set_created_at(500);
+                let last_seq =
+                    read_seq(rec.send().promise.await.expect("record").get().expect("r").get_last_seq().expect("s"));
+
+                let mut read_req = reader.read_since_request();
+                write_cursor(read_req.get().init_cursor(), Cursor::START);
+                read_req.get().set_limit(10);
+                let read_resp = read_req.send().promise.await.expect("read");
+                let mut events = Vec::new();
+                for item in read_resp.get().expect("r").get_events().expect("e") {
+                    events.push(read_engagement(item).expect("ev"));
+                }
+
+                let mut ack = reader.ack_checkpoint_request();
+                ack.get().set_consumer("oneironautics");
+                write_seq(ack.get().init_seq(), last_seq);
+                ack.send().promise.await.expect("ack");
+
+                let mut prop_req = proposer.propose_weights_request();
+                prop_req.get().set_proposer_id("oneironautics");
+                write_weights(
+                    prop_req.get().init_weights(),
+                    &RankWeights { urgency_urgent: 88.0, ..RankWeights::default() },
+                );
+                prop_req.get().set_rationale("test");
+                write_seq(prop_req.get().init_based_on_seq(), last_seq);
+                prop_req.get().set_created_at(600);
+                let proposed = read_proposal(
+                    prop_req.send().promise.await.expect("propose").get().expect("r").get_proposal().expect("p"),
+                )
+                .expect("proposal");
+
+                let before = read_weights(
+                    proposer
+                        .active_weights_request()
+                        .send()
+                        .promise
+                        .await
+                        .expect("w1")
+                        .get()
+                        .expect("r")
+                        .get_weights()
+                        .expect("w"),
+                );
+
+                let mut resolve = viewer.resolve_proposal_request();
+                resolve.get().set_proposal_id(&proposed.id);
+                resolve.get().set_approve(true);
+                resolve.get().set_resolved_at(650);
+                let resolved = read_proposal(
+                    resolve.send().promise.await.expect("resolve").get().expect("r").get_proposal().expect("p"),
+                )
+                .expect("resolved");
+
+                let after = read_weights(
+                    proposer
+                        .active_weights_request()
+                        .send()
+                        .promise
+                        .await
+                        .expect("w2")
+                        .get()
+                        .expect("r")
+                        .get_weights()
+                        .expect("w"),
+                );
+
+                let _cursor_unused = read_cursor;
+                let _seq_unused = Seq::new(0);
+                (events.len(), before.urgency_urgent, after.urgency_urgent, resolved.status)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(event_count, 1);
+        assert_eq!(active_before, 75.0);
+        assert_eq!(active_after, 88.0);
+        assert_eq!(proposal_status, egregore_divining_domain::ProposalStatus::Approved);
+    }
+}

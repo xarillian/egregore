@@ -1,0 +1,16 @@
+[package]
+name = "egregore-swarm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egregore-config = { workspace = true }
+egregore-contracts = { workspace = true }
+egregore-harness-core = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

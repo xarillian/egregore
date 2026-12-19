@@ -1,0 +1,43 @@
+//! Shared handle backing the `swarm` Cap'n Proto RPC service.
+
+use std::fmt;
+use std::sync::Arc;
+
+use egregore_contracts::error::Result;
+use egregore_contracts::{DaemonPollingState, TerminalInfo};
+use egregore_swarm_core::InMemorySwarmState;
+use egregore_swarm_runtime::daemon_log::LogHub;
+use egregore_swarm_runtime::shutdown::ShutdownSignal;
+
+/// Callback listing live terminals for `SwarmObserver::snapshot`.
+pub type TerminalLister = Arc<dyn Fn() -> Result<Vec<TerminalInfo>> + Send + Sync>;
+/// Optional callback persisting polling state changes across daemon restarts.
+pub type PollingHook = Arc<dyn Fn(DaemonPollingState, u64) -> Result<()> + Send + Sync>;
+/// Optional callback forwarding text to a live terminal.
+pub type SendHook = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
+/// Optional callback terminating and removing a live terminal.
+pub type KillHook = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+/// Clock returning the current Unix epoch second.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Thread-safe handle shared by the `swarm` RPC server capabilities.
+#[derive(Clone)]
+pub struct SwarmHandle {
+    pub state: InMemorySwarmState,
+    pub log_hub: Arc<LogHub>,
+    pub shutdown: ShutdownSignal,
+    pub list_terminals: TerminalLister,
+    pub on_polling_change: Option<PollingHook>,
+    pub send_terminal: Option<SendHook>,
+    pub kill_terminal: Option<KillHook>,
+    pub now_epoch_secs: Clock,
+}
+
+impl fmt::Debug for SwarmHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SwarmHandle")
+            .field("state", &self.state)
+            .field("log_hub", &self.log_hub)
+            .finish_non_exhaustive()
+    }
+}

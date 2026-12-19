@@ -8,8 +8,8 @@ A harness is an agent program that Egregore starts in a [[Herdr]] terminal. The 
 
 | Harness | How Egregore gives it the issue heading | Notes |
 |---|---|---|
-| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Demiurge]] is `fable`, then `opus`. The environment's `settings.json` holds the [[Secret guard]] hook |
-| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the demiurge. The environment's `config/hooks.json` holds the [[Secret guard]] hook |
+| `claude` (Claude Code) | `--name` sets the session name | Egregore passes the routed model as `--model` and the effort as `--effort`, each only when set. Default model fallback for the [[Aeon]] is `fable`, then `opus`. The environment's `settings.json` holds the [[Secret guard]] hook |
+| `antigravity` | A `title` command in `--settings` prints it | Default first choice for the aeon. The environment's `config/hooks.json` holds the [[Secret guard]] hook |
 | `pi` | An extension loaded with `-e` takes `--egregore-heading` | Egregore writes the extension under its state directory. The environment holds the [[Secret guard]] extension, loaded the same way with `--egregore-bin`. Egregore passes the role pool entry's model as `--model` and the effort as `--thinking`. A model that a `[strata."<model>"]` table names runs on a local Strata server, which Egregore checks and starts before the launch: see [[Local coding model]] |
 
 ## What a harness config sets
@@ -27,7 +27,7 @@ A harness can also act as a decision model: `[classifier] backend = "harness"` r
 
 ## Compaction
 
-Every agent session that Egregore launches (spec, implementation, and demiurge) compacts at 400,000 tokens. The maintainer set this limit on 2026-12-17. When a model's context window is smaller than 400,000 tokens, the session compacts at that model's own limit instead.
+Every agent session that Egregore launches (spec, implementation, and aeon) compacts at 400,000 tokens. The maintainer set this limit on 2026-12-17. When a model's context window is smaller than 400,000 tokens, the session compacts at that model's own limit instead.
 
 Each harness receives the 400,000-token limit through its own mechanism:
 

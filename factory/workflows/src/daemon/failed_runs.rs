@@ -1,0 +1,131 @@
+//! Lines for failed review triage workflow runs on tracked pull requests, each logged once across passes. A run a later
+//! verdict superseded is recorded without a line.
+
+use egregore_factory_rules::config::ForgeKind;
+use egregore_factory_rules::daemon::effect::{triage_run_key, triage_runs_unsupported_key};
+use egregore_factory_rules::daemon::triage_runs::{run_pull_request, status_supersedes_run, verdict_on_run_head};
+use egregore_factory_rules::daemon::world::{ProjectWorld, WorldSnapshot};
+use egregore_factory_rules::daemon_log::DaemonEvent;
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::ports::{CodeForge, FailedTriageRun, RepoId};
+
+use super::{DaemonDeps, ProjectHandle};
+use crate::merge_rule::REVIEW_TRIAGE;
+
+/// Logs each failed triage run in `snapshot` that ran for a tracked pull request and that no earlier pass logged.
+///
+/// A run that a later verdict superseded is recorded without a line. A run that matches nothing tracked, or whose
+/// supersession the daemon could not check, is left unrecorded, so a later pass can still decide it.
+///
+/// # Errors
+///
+/// Returns an error if the ledger cannot be read or written, or the log cannot be written.
+pub(super) fn log_failed_triage_runs(
+    deps: &DaemonDeps<'_>,
+    projects: &[ProjectHandle<'_>],
+    snapshot: &WorldSnapshot,
+) -> Result<()> {
+    for (handle, project) in projects.iter().zip(&snapshot.projects) {
+        let Some(runs) = project.failed_runs.as_ref() else {
+            continue;
+        };
+        if project.forge == ForgeKind::GitLab {
+            log_unsupported_once(deps, &project.repo, snapshot.now_epoch_secs)?;
+            continue;
+        }
+        for run in runs {
+            log_run_once(deps, handle.forge, project, run, snapshot.now_epoch_secs)?;
+        }
+    }
+    Ok(())
+}
+
+fn log_run_once(
+    deps: &DaemonDeps<'_>,
+    forge: &dyn CodeForge,
+    project: &ProjectWorld,
+    run: &FailedTriageRun,
+    now_epoch_secs: u64,
+) -> Result<()> {
+    let repo = &project.repo;
+    let open_prs = project.open_prs.as_ref().map_or(&[][..], Vec::as_slice);
+    let Some(pr) = run_pull_request(run, open_prs) else {
+        return Ok(());
+    };
+    let key = triage_run_key(repo, run.id);
+    if deps.check(Some(repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
+        return Ok(());
+    }
+    match review_status_supersedes(deps, forge, repo, run)? {
+        Supersession::Unknown => return Ok(()),
+        Supersession::Superseded => {
+            return deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs));
+        }
+        Supersession::Standing => {}
+    }
+    let error = first_error_line(deps, forge, repo, run.id)?;
+    let verdict = verdict_on_run_head(run, pr);
+    deps.log.record(&DaemonEvent::TriageRunFailed { repo, run, pr, error: error.as_deref(), verdict })?;
+    deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs))
+}
+
+/// Whether a later verdict covers a failed run.
+enum Supersession {
+    Superseded,
+    Standing,
+    /// The `Review triage` status on the run's head could not be read, so the next pass decides.
+    Unknown,
+}
+
+/// Returns whether a later `Review triage` status covers `run`. A failed status read is logged.
+fn review_status_supersedes(
+    deps: &DaemonDeps<'_>,
+    forge: &dyn CodeForge,
+    repo: &RepoId,
+    run: &FailedTriageRun,
+) -> Result<Supersession> {
+    match forge.commit_status(&run.head_sha, REVIEW_TRIAGE) {
+        Ok(status) if status.as_ref().is_some_and(|status| status_supersedes_run(status, run)) => {
+            Ok(Supersession::Superseded)
+        }
+        Ok(_) => Ok(Supersession::Standing),
+        Err(error) => {
+            deps.log.record(&DaemonEvent::CallFailed {
+                repo: Some(repo),
+                call: "read review triage status",
+                error: &error,
+            })?;
+            Ok(Supersession::Unknown)
+        }
+    }
+}
+
+/// Reads the run's first error line. A failed read is logged and leaves the line without one, since the run's line is
+/// written only once.
+fn first_error_line(
+    deps: &DaemonDeps<'_>,
+    forge: &dyn CodeForge,
+    repo: &RepoId,
+    run_id: u64,
+) -> Result<Option<String>> {
+    match forge.first_error_line(run_id) {
+        Ok(line) => Ok(line),
+        Err(error) => {
+            deps.log.record(&DaemonEvent::CallFailed {
+                repo: Some(repo),
+                call: "read triage run log",
+                error: &error,
+            })?;
+            Ok(None)
+        }
+    }
+}
+
+fn log_unsupported_once(deps: &DaemonDeps<'_>, repo: &RepoId, now_epoch_secs: u64) -> Result<()> {
+    let key = triage_runs_unsupported_key(repo);
+    if deps.check(Some(repo), "read applied effects", deps.ledger.is_effect_applied(&key))? {
+        return Ok(());
+    }
+    deps.log.record(&DaemonEvent::TriageRunsUnsupported { repo })?;
+    deps.check(Some(repo), "record triage run", deps.ledger.record_effect(&key, now_epoch_secs))
+}

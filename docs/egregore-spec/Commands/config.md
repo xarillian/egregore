@@ -30,11 +30,15 @@ The command applies these rewrites:
 | Machine config | `[[routing]]` | Commented out at the end of the file. Role pools have no issue type or label matchers, so you rewrite the entries as `[[role_slots]]` pools yourself. See [[Usage optimization]]. |
 | Machine config | `digest_hour` | Moved to `[digest] hour`. When `[digest] hour` is already set, it took precedence, and the command deletes `digest_hour`. |
 | Machine config | `worktree_base_dir` | Deleted. No code read it. |
-| Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "demiurge"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When it would drop every model, it refuses the file and names them, so you add a harness table or `demiurge` entries yourself. When `demiurge` entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Demiurge configuration]]. |
+| Machine config | `[demiurge] harness` and `[demiurge.models]` | One `[[role_slots]]` entry with `role = "aeon"` for each model of the chain the keys chose, in order, with one daytime and one nighttime slot. The command drops a model whose harness has no `[harnesses.<name>]` table and names it. When it would drop every model, it refuses the file and names them, so you add a harness table or `aeon` entries yourself. When `aeon` (or legacy `demiurge`) entries already exist, they set the chain, and the command deletes the keys. A harness other than `claude` or `antigravity` without `[demiurge.models]` has no chain, so the command refuses the file. See [[Aeon configuration]]. |
 | Machine config | `ci_repair_delay_minutes`, `max_ci_repair_attempts`, and `[demiurge]` `review_passes`, `thorough_priorities`, and `spec_review_minutes` | Moved to `[ci] repair_delay_minutes`, `[ci] max_repair_attempts`, `[review] passes`, `[review] thorough_priorities`, and `[spec] review_minutes` in every manifest the command migrates. A manifest that already sets the key keeps its own value. A key that set its default is deleted, since every manifest already gets the default. Without a manifest to receive a value other than the default, the command refuses the files. |
+| Machine config | `[demiurge]` | Renamed to `[aeon]` in place, keeping comments and a bare header. Refused if `[aeon]` already exists. |
+| Machine config | `[aeon] show = "demiurge"` or `[demiurge] show = "demiurge"` | Changed to `show = "aeon"`. |
+| Machine config | `[[role_slots]]` with `role = "demiurge"` | Changed to `role = "aeon"` (table and inline array forms). |
+| Either file | `[agents.demiurge]` | Renamed to `[agents.aeon]` in place, keeping nested subtables and comments. Refused if `[agents.aeon]` already exists. |
 | Manifest | `[tracker] project` | Moved to `[pickup] project`. On GitLab, `[pickup]` has no project filter, so the command refuses the file and you set `[pickup] labels` or `raw` yourself. |
 | Manifest | `[tracker] assignee` | Moved to `[pickup] assignee` as a one-item list |
-| Manifest | `[spec] destination` | Deleted. Specs live only in a gitignored file in the issue's worktree. |
+| Manifest | `[spec] destination` | Deleted. Specs live in `egregore.db` (`specs` table) owned by `divining`. |
 | Either file | No `#:schema` first line | A first line `#:schema https://raw.githubusercontent.com/xarillian/egregore/main/schemas/<file>.schema.json`, where `<file>` is `machine` or `manifest`. Taplo and Tombi read the line and validate the file against the schema. |
 | Manifest | A `~/` or `/` path under `[agents.<role>]` | Moved to the same key of `[agents.<role>]` in the machine config, once, where it applies to the role in every project. A manifest table that the move leaves empty is deleted. Without a machine config, the command refuses the files. |
 
@@ -47,21 +51,21 @@ The daemon reads keyed tables in file order. The order of the `[harnesses.<name>
 `egregore config show` prints every effective key of the machine config and the project manifest, one per line. Each line ends with the file and line that set the value, or `default` when the file leaves the key out. Machine keys start with `machine.` and manifest keys with `manifest.`. The first lines name the files the command read.
 
 ```text
-$ egregore config show demiurge
+$ egregore config show aeon
 # machine config: /home/maintainer/.config/egregore/config.toml
 # project manifest: /home/maintainer/dev/projects/egregore/.agents/egregore.toml
-machine.demiurge.effort = "low"                                         # ~/.config/egregore/config.toml:74
-machine.demiurge.watch_minutes = 15                                     # default
-resolved.roles.demiurge[0] = antigravity/gemini-4-neon-low, effort low  # ~/.config/egregore/config.toml:51
+machine.aeon.effort = "low"                                         # ~/.config/egregore/config.toml:74
+machine.aeon.watch_minutes = 15                                     # default
+resolved.roles.aeon[0] = antigravity/gemini-4-neon-low, effort low  # ~/.config/egregore/config.toml:51
 ```
 
-A prefix keeps the keys whose dotted segments start with it, so `demiurge` matches `demiurge.effort` but not `demiurge_x`. A prefix that starts with `machine.`, `manifest.`, or `resolved.` matches only that namespace. Without a namespace, the prefix matches keys in all three. When no key matches, the command exits with failure.
+A prefix keeps the keys whose dotted segments start with it, so `aeon` matches `aeon.effort` but not `aeon_x`. A prefix that starts with `machine.`, `manifest.`, or `resolved.` matches only that namespace. Without a namespace, the prefix matches keys in all three. When no key matches, the command exits with failure.
 
-The `resolved.roles` lines give each role's pool after harness defaults apply: harness and model, effort, and daytime and nighttime slots. An entry from `[[role_slots]]` names the entry's line. A role without entries draws from every harness, and each of those entries names its `[harnesses.<name>]` table. The demiurge's lines give its model chain. A prefix that names a role, such as `demiurge`, also prints that role's pool.
+The `resolved.roles` lines give each role's pool after harness defaults apply: harness and model, effort, and daytime and nighttime slots. An entry from `[[role_slots]]` names the entry's line. A role without entries draws from every harness, and each of those entries names its `[harnesses.<name>]` table. The aeon's lines give its model chain. A prefix that names a role, such as `aeon`, also prints that role's pool.
 
 A key under a table the file leaves out prints its default, with two exceptions:
 
-- In the machine config, an optional table such as `[demiurge]`, `[decision]`, `[notify]`, or `[github_app]` turns its feature on by being present. Without the table, the command prints none of its keys.
+- In the machine config, an optional table such as `[aeon]`, `[decision]`, `[notify]`, or `[github_app]` turns its feature on by being present. Without the table, the command prints none of its keys.
 - An empty default such as `[]` under a missing table prints nothing.
 
 The command reads the machine config even when it does not load, such as before `egregore config migrate`. It then prints the keys the file sets and notes that it cannot resolve the pools.
@@ -70,7 +74,7 @@ The command reads the machine config even when it does not load, such as before 
 
 `egregore config schema machine` and `egregore config schema manifest` print the JSON Schema of each file. Egregore generates the schema from the types that parse the file, so the schema lists every key Egregore reads, with its type, default, allowed values, and description. A default that holds for only one forge or tracker kind, such as the GitLab host or a Linear state, is not a schema default. The key's description gives it instead. The repository commits the output as `schemas/machine.schema.json` and `schemas/manifest.schema.json`, and a unit test fails when either file is stale.
 
-`egregore config explain <key>` prints a key's description, type, default, and allowed values, then those of every key under it. Write the key as dotted TOML, such as `demiurge.watch_minutes` or `projects."owner/repo".path`. A key the file chooses, such as the repository under `[projects]`, matches any name. A list entry's key matches with or without its `[]`, so `role_slots.role` and `role_slots[].role` name the same key. A table lists its keys, so `explain review` prints every key of `[review]`, and `explain projects."owner/repo"` prints every key of a project. When both files have the key, as `agents.spec.skills` is, the command prints both. When no key of either file starts with the given segments, the command exits with failure.
+`egregore config explain <key>` prints a key's description, type, default, and allowed values, then those of every key under it. Write the key as dotted TOML, such as `aeon.watch_minutes` or `projects."owner/repo".path`. A key the file chooses, such as the repository under `[projects]`, matches any name. A list entry's key matches with or without its `[]`, so `role_slots.role` and `role_slots[].role` name the same key. A table lists its keys, so `explain review` prints every key of `[review]`, and `explain projects."owner/repo"` prints every key of a project. When both files have the key, as `agents.spec.skills` is, the command prints both. When no key of either file starts with the given segments, the command exits with failure.
 
 [[Machine config]] and [[Project manifest]] list every key in a table generated from the same schema.
 
@@ -79,7 +83,7 @@ The command reads the machine config even when it does not load, such as before 
 - [[Machine config]]
 - [[Project manifest]]
 
-- [[Demiurge configuration]]
+- [[Aeon configuration]]
 - [[Usage optimization]]
 - [[Pickup filter]]
 - [[sync, diagnose, brief, tally]]

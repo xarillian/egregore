@@ -1,0 +1,14 @@
+[package]
+name = "egregore-factory-workflows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egregore-contracts = { workspace = true }
+egregore-factory-graph = { workspace = true }
+egregore-factory-rules = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

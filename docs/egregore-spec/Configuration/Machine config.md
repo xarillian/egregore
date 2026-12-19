@@ -22,26 +22,31 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 
 | Key | Type | Default | Description |
 |---|---|---|---|
+| `aeon` | table |  | Turns the aeon on and sets its effort and watch interval. |
+| `aeon.effort` | string | `""` | Reasoning effort the aeon runs at. An `aeon` role pool entry takes no effort of its own. |
+| `aeon.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
+| `aeon.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the aeon. Allowed: `daemon`, `aeon`. |
+| `aeon.watch_minutes` | integer | `15` | Minutes between the daemon's watch prompts to the aeon. |
 | `agents` | table |  | Paths and servers on this machine that each role receives in every project, under the manifest's tables. |
-| `agents.demiurge` | table |  | What one role receives on top of the baseline. |
-| `agents.demiurge.antigravity` | table |  | Settings and hooks only Antigravity reads. |
-| `agents.demiurge.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
-| `agents.demiurge.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
-| `agents.demiurge.claude` | table |  | Settings only Claude Code reads. |
-| `agents.demiurge.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
-| `agents.demiurge.commands` | list of strings | `[]` | Slash command or prompt template files. |
-| `agents.demiurge.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.demiurge.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.demiurge.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
-| `agents.demiurge.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
-| `agents.demiurge.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
-| `agents.demiurge.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
-| `agents.demiurge.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
-| `agents.demiurge.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
-| `agents.demiurge.pi` | table |  | Extensions only pi loads. |
-| `agents.demiurge.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
-| `agents.demiurge.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
-| `agents.demiurge.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
+| `agents.aeon` | table |  | What one role receives on top of the baseline. |
+| `agents.aeon.antigravity` | table |  | Settings and hooks only Antigravity reads. |
+| `agents.aeon.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
+| `agents.aeon.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
+| `agents.aeon.claude` | table |  | Settings only Claude Code reads. |
+| `agents.aeon.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
+| `agents.aeon.commands` | list of strings | `[]` | Slash command or prompt template files. |
+| `agents.aeon.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
+| `agents.aeon.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
+| `agents.aeon.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
+| `agents.aeon.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
+| `agents.aeon.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
+| `agents.aeon.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
+| `agents.aeon.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.aeon.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
+| `agents.aeon.pi` | table |  | Extensions only pi loads. |
+| `agents.aeon.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
+| `agents.aeon.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.aeon.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `agents.implementation` | table |  | What one role receives on top of the baseline. |
 | `agents.implementation.antigravity` | table |  | Settings and hooks only Antigravity reads. |
 | `agents.implementation.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
@@ -86,11 +91,6 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `decision.models.<name>.command` | list of strings | `["chorus-decide"]` | Command that runs the model, with the model path appended as its last argument. |
 | `decision.models.<name>.path` | string |  | Absolute path to the model file, passed to `command` as its last argument. |
 | `default_cooldown_minutes` | integer | `30` | Minutes the daemon avoids a harness after a rate limit that names no reset time. |
-| `demiurge` | table |  | Turns the demiurge on and sets its effort and watch interval. |
-| `demiurge.effort` | string | `""` | Reasoning effort the demiurge runs at. A `demiurge` role pool entry takes no effort of its own. |
-| `demiurge.interface_mode` | string | `"auto"` | Whether the daemon's interface draws in day mode, night mode, or the mode closer to the terminal's background. Allowed: `day`, `night`, `auto`. |
-| `demiurge.show` | string | `"daemon"` | Which pane Herdr shows once bare `egregore` has started: the daemon's interface or the demiurge. Allowed: `daemon`, `demiurge`. |
-| `demiurge.watch_minutes` | integer | `15` | Minutes between the daemon's watch prompts to the demiurge. |
 | `digest` | table |  | The morning digest email. |
 | `digest.enabled` | boolean | `true` | Sends the morning digest email. |
 | `digest.from` | string |  | Address the digest comes from. |
@@ -110,8 +110,8 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `notify` | table |  | Where the maintainer hears about pending decisions. |
 | `notify.discord` | table |  | Sends decisions to the maintainer as Discord direct messages. |
 | `notify.discord.user_id` | string |  | Numeric Discord user ID of the maintainer. |
-| `notify.herdr` | table |  | Points Herdr at the demiurge terminal when a decision waits. |
-| `notify.herdr.action` | string |  | What Herdr does with the demiurge terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
+| `notify.herdr` | table |  | Points Herdr at the aeon terminal when a decision waits. |
+| `notify.herdr.action` | string |  | What Herdr does with the aeon terminal: `focus` switches to it and `peek` shows it without switching. Allowed: `focus`, `peek`. |
 | `poll_interval_secs` | integer | `300` | Seconds between daemon passes. |
 | `projects` | table of tables |  | Repositories that `egregore run` manages, one table per `owner/repo`. |
 | `projects.<name>.max_concurrent` | integer |  | Most agents the daemon runs on the repository at once. Without it, only the harness slots limit them. |
@@ -120,10 +120,10 @@ A key written `<name>` is one the file chooses, such as a repository under `[pro
 | `role_slots[].daytime_slots` | integer |  | Agents of the role this entry may run at once during the daytime window. |
 | `role_slots[].effort` | string |  | Reasoning effort the role runs at. Without it, the harness's `default_effort`. |
 | `role_slots[].harness` | string |  | Harness the role runs on. It needs a `[harnesses.<name>]` table. |
-| `role_slots[].mode` | string |  | Harness-specific agent mode. Only `demiurge` entries take one. |
+| `role_slots[].mode` | string |  | Harness-specific agent mode. Only `aeon` entries take one. |
 | `role_slots[].model` | string |  | Model the role runs. Without it, the harness's `default_model`. |
 | `role_slots[].nighttime_slots` | integer |  | Agents of the role this entry may run at once outside the daytime window. |
-| `role_slots[].role` | string |  | Role the entry serves. Allowed: `spec`, `implementation`, `demiurge`. |
+| `role_slots[].role` | string |  | Role the entry serves. Allowed: `spec`, `implementation`, `aeon`. |
 | `schedule` | table |  | The daytime window, in which harnesses use their daytime slots. |
 | `schedule.daytime_end_hour` | integer | `22` | Local hour (0 to 23) when the daytime window closes. An end before the start wraps past midnight. |
 | `schedule.daytime_start_hour` | integer | `8` | Local hour (0 to 23) when the daytime window opens and harnesses switch to their daytime slots. |

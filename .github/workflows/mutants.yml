@@ -21,7 +21,17 @@ env:
 jobs:
   mutants:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 300
+    # A full run needs about 100 runner-hours, so it runs as 48 shards of about two hours each.
+    # Sixteen shards at a time leave runners free for other workflows.
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+    env:
+      # A pull request tests every hundredth mutant. That proves the configuration without a full run.
+      SHARDS: ${{ github.event_name == 'pull_request' && 4800 || 48 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -29,23 +39,41 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.151
 
-      - name: Mutate the workspace
+      - name: Install Cap'n Proto
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends capnproto
+
+      - name: Mutate one shard of the workspace
         run: |
           status=0
-          cargo mutants --jobs 2 || status=$?
+          cargo mutants --jobs 2 --sharding round-robin --shard "${{ matrix.shard }}/$SHARDS" || status=$?
           case "$status" in
             0 | 2 | 3) ;;
             *) exit "$status" ;;
           esac
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: mutants.out
+
+  score:
+    needs: mutants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-shard-*
+          path: shards
+
       - name: Score the run
         id: score
         run: |
-          outcomes=mutants.out/outcomes.json
-          caught=$(jq '.caught' "$outcomes")
-          missed=$(jq '.missed' "$outcomes")
-          timeout=$(jq '.timeout' "$outcomes")
-          unviable=$(jq '.unviable' "$outcomes")
+          total() { jq -s "map(.$1) | add" shards/*/outcomes.json; }
+          caught=$(total caught)
+          missed=$(total missed)
+          timeout=$(total timeout)
+          unviable=$(total unviable)
           viable=$((caught + missed + timeout))
           score=$(jq -n "($caught + $timeout) * 100 / $viable | . * 100 | floor / 100")
 
@@ -61,7 +89,7 @@ jobs:
               echo "### Missed"
               echo
               echo '```'
-              cat mutants.out/missed.txt
+              sort shards/*/missed.txt
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -70,9 +98,3 @@ jobs:
       - name: Fail below the target
         if: github.event_name != 'pull_request'
         run: jq -n --exit-status "${{ steps.score.outputs.score }} >= $TARGET_SCORE" > /dev/null
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: mutants.out
-          path: mutants.out

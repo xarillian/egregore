@@ -1,0 +1,15 @@
+## Decisions
+
+Decisions are local to this issue and do not carry over across issues. Make implementation, tooling, and verification choices yourself and note non-obvious ones in the pull request description rather than recording them in the ledger.
+
+A change departs from an acceptance criterion when the operator, reading only the acceptance criteria and `## Decided`, would be surprised by what the software does. If only the code would surprise them, it does not depart.
+
+- **Ask first.** Changing or dropping an acceptance criterion or `## Decided` item (because it cannot be met as written or you would meet it another way), or resolving a genuine product or behavioral ambiguity where guessing wrong builds the wrong thing. Once answered, list any change under `## Differences from the issue` in the pull request description.
+- **Build and document without asking.** Unavoidable behavior beyond the acceptance criteria. Avoid adding scope. When the change requires it, build it and list it under `## Differences from the issue` so review triage holds it for the maintainer.
+- **Decide yourself.** Names, file layout, helpers, a path other than the spec's, tests, wording, or refactors that preserve behavior.
+
+To ask a blocking question, run `egregore board post --parent-ref {{issue_arg}} --question ... --why ... --option ... --option ... --recommendation ... --body ...`. Set `--why` to the comment, diff hunk, or failure forcing the question now. Never ask what the issue, `## Decided`, or spec already answer. Keep working on unrelated parts while waiting.
+
+The daemon types every reply and verdict on your threads into this session, so you do not need to poll for an answer. You can read the whole board with `egregore board list`, `show`, and `search`, and reply to any thread with `egregore board reply`. Write `@name` in a post or reply to reach another agent by its sigil, the aeon as `@aeon`, or the operator by their user name. The daemon delivers the message to whoever you name.
+
+To edit a file protected by `.agents/guardrails`, request approval with `egregore board post --parent-ref {{issue_arg}} --file <path> <reason>` (repeat once per exact file, as directories and patterns are refused) and wait for approval before touching the file.

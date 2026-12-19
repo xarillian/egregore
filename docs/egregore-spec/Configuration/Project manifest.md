@@ -61,7 +61,7 @@ max_diff_lines = 500 # 0 turns the size hold off; generated files and size_exclu
 min_probability = 0.8
 auto_merge = "squash" # how the daemon merges passing pull requests: "off" | "merge" | "squash" | "rebase"
 # Optional. Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine
-# runs a demiurge. The demiurge checks that they ran.
+# runs an aeon. The aeon checks that they ran.
 passes = ["/simplify", "/code-review medium"]
 # Optional. Priorities and labels whose issues get /code-review xhigh in place of the level passes names.
 thorough_priorities = ["p0"]
@@ -79,12 +79,11 @@ shared_target_dir = true
 # teardown_cmd = ["docker", "compose", "down", "--volumes"]
 
 [spec]
-# Optional. When true, a spec agent writes a spec for each issue before an implementing agent starts.
+# Optional. When true, a spec agent stores a spec in egregore.db before an implementing agent starts.
 enabled = false
-# Optional. Relative directory inside the issue's worktree that holds the spec file. Git ignores it.
-# Files are named <YYYY-MM-DD>-<issue key>-<title slug>.md and left uncommitted.
+# Optional. Retained for backwards compatibility with older configs; specs now live in egregore.db.
 dir = ".agents/specs"
-# Optional. Minutes the spec hand-over waits for the demiurge's review before it proceeds without one.
+# Optional. Minutes the spec hand-over waits for the aeon's review before it proceeds without one.
 review_minutes = 15
 
 [ci]
@@ -118,7 +117,7 @@ target = "tracker" # "tracker" (this repository's own tracker, the default) | "l
 # project = "Tech Debt"
 
 [agents.implementation]
-# Optional, one table per role (spec, implementation, demiurge): what an agent in the role receives on top of the
+# Optional, one table per role (spec, implementation, aeon): what an agent in the role receives on top of the
 # baseline. See [[Agent environments]] for every key.
 # Paths are relative to the repository root. Paths on the machine go in the machine config's [agents.<role>].
 skills = ["skills/truesight"]
@@ -144,25 +143,25 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `agents` | table |  | What each agent role receives on top of the baseline. Paths are relative to the repository root. |
-| `agents.demiurge` | table |  | What one role receives on top of the baseline. |
-| `agents.demiurge.antigravity` | table |  | Settings and hooks only Antigravity reads. |
-| `agents.demiurge.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
-| `agents.demiurge.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
-| `agents.demiurge.claude` | table |  | Settings only Claude Code reads. |
-| `agents.demiurge.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
-| `agents.demiurge.commands` | list of strings | `[]` | Slash command or prompt template files. |
-| `agents.demiurge.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
-| `agents.demiurge.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
-| `agents.demiurge.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
-| `agents.demiurge.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
-| `agents.demiurge.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
-| `agents.demiurge.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
-| `agents.demiurge.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
-| `agents.demiurge.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
-| `agents.demiurge.pi` | table |  | Extensions only pi loads. |
-| `agents.demiurge.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
-| `agents.demiurge.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
-| `agents.demiurge.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
+| `agents.aeon` | table |  | What one role receives on top of the baseline. |
+| `agents.aeon.antigravity` | table |  | Settings and hooks only Antigravity reads. |
+| `agents.aeon.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
+| `agents.aeon.antigravity.settings` | table | `{}` | Antigravity `config.json` settings, such as `plugins`, merged over the user's. |
+| `agents.aeon.claude` | table |  | Settings only Claude Code reads. |
+| `agents.aeon.claude.settings` | table | `{}` | Claude Code settings, such as `enabledPlugins`, merged over the baseline settings. |
+| `agents.aeon.commands` | list of strings | `[]` | Slash command or prompt template files. |
+| `agents.aeon.context_files` | list of strings | `[]` | Instruction files added to the agent's context. |
+| `agents.aeon.exclude_skills` | list of strings | `[]` | Skills, or directories of them, taken back out of what `skills` gives. |
+| `agents.aeon.mcp_servers` | table of tables |  | MCP servers the role receives, defined here by name, each a `command` or a `url`, over `user_mcp_servers`. |
+| `agents.aeon.mcp_servers.<name>.command` | list of strings |  | Command that starts a stdio server. |
+| `agents.aeon.mcp_servers.<name>.env` | table of strings |  | Environment variables for the `command`. |
+| `agents.aeon.mcp_servers.<name>.headers` | table of strings |  | HTTP headers sent to the `url`. |
+| `agents.aeon.mcp_servers.<name>.url` | string |  | URL of an HTTP server. |
+| `agents.aeon.no_context` | boolean | `false` | Silences the warning the daemon logs when a role gets the baseline alone. |
+| `agents.aeon.pi` | table |  | Extensions only pi loads. |
+| `agents.aeon.pi.extensions` | list of strings | `[]` | pi extensions loaded on top of the user's own packages. |
+| `agents.aeon.skills` | list of strings | `[]` | Skill directories, each holding a `SKILL.md`, or directories whose subdirectories are skills. |
+| `agents.aeon.user_mcp_servers` | list of strings | `[]` | Names of MCP servers from the harness's own setup that the role receives, signed in as the user is. |
 | `agents.implementation` | table |  | What one role receives on top of the baseline. |
 | `agents.implementation.antigravity` | table |  | Settings and hooks only Antigravity reads. |
 | `agents.implementation.antigravity.hooks` | string |  | Hooks file merged into the user's Antigravity hooks. |
@@ -239,7 +238,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `review.auto_merge` | string | `"off"` | How the daemon merges passing pull requests. Allowed: `off`, `merge`, `squash`, `rebase`. |
 | `review.max_diff_lines` | integer | `500` | Code lines a change may add or remove before review triage holds it. Zero turns the size hold off. |
 | `review.min_probability` | float | `0.8` | Lowest classifier probability review triage accepts. |
-| `review.passes` | list of strings | `["/simplify","/code-review medium"]` | Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs a demiurge. |
+| `review.passes` | list of strings | `["/simplify","/code-review medium"]` | Slash commands an implementing agent runs, in order, before it opens a pull request, when the machine runs an aeon. |
 | `review.size_exclude` | list of strings | `["**/tests/","crates/integration/","**/*_test.rs","**/tests.rs","**/*.md"]` | Path patterns, in `.agents/guardrails` syntax, whose lines `max_diff_lines` does not count. A list replaces the default. |
 | `review.thorough_priorities` | list of strings | `["p0"]` | Priorities and labels whose issues get `/code-review xhigh` in place of the level `passes` names. |
 | `review_rules_cmd` | list of strings |  | Command that review triage runs from the default branch to find diff rules that hold a pull request. It prints one JSON object per line: `{"reason": "...", "findings": ["..."]}`. |
@@ -251,7 +250,7 @@ The first line of the manifest names its JSON Schema, which editors with Taplo o
 | `spec` | table |  | The spec stage that runs before an implementing agent starts. |
 | `spec.dir` | string | `".agents/specs"` | Relative directory in the issue's worktree that holds the spec file. Git ignores it. |
 | `spec.enabled` | boolean | `false` | Runs a spec agent for each issue before an implementing agent starts. |
-| `spec.review_minutes` | integer | `15` | Minutes the spec hand-over waits for the demiurge's review before it proceeds without one. |
+| `spec.review_minutes` | integer | `15` | Minutes the spec hand-over waits for the aeon's review before it proceeds without one. |
 | `tracker` | table |  | Where the repository's issues live, and the Linear states. |
 | `tracker.claimed_state` | string |  | Linear state of an issue an agent works on. For Linear, defaults to `In Progress`. |
 | `tracker.closed_state` | string |  | Linear state of a completed or closed issue. For Linear, defaults to `Done`. |

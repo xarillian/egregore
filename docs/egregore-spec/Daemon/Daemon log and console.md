@@ -17,7 +17,7 @@ Before it acts, a pass logs each change it observed since the previous pass, whe
 - A `Review triage` verdict that changed on a pull request head.
 - An agent terminal that went idle, done, or into error.
 
-Changes the daemon makes itself, such as a claim's status move, appear on the next pass like any other. New comments get no observed-change line, because comment hand-over already logs each one once, as handed to its agent or skipped. The first pass after the `observed_watch` table holds no row for a project records what it sees and logs no observed changes, so it logs no opened pull requests either.
+Changes the daemon makes itself, such as a claim's status move, appear on the next pass like any other. New comments get no observed-change line, because comment hand-over already logs each one once, as handed to its agent or skipped. The first pass after the daemon starts records what it sees in `InMemoryMirrorStore` and logs no observed changes, so it logs no opened pull requests either. Live log records stream to clients through `swarm/runtime`'s `LogHub` and `LogStream` Cap'n Proto capability.
 
 Next, the pass logs each failed run of the `Egregore` workflow that ran for an open pull request. Review triage runs in GitHub Actions, outside the daemon, so these lines are the only place the daemon log shows that a run failed, even after it posted its verdict. The line names the pull request, the job, the run URL, when the run was created, and the first `Error:` line of the failed job's log when GitHub has one. The creation time is local time in the same form as the line's own time, so a run that failed days ago does not read as one that just failed:
 

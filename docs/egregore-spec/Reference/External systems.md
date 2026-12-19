@@ -11,14 +11,16 @@ tags: [egregore/reference]
 | Linear | Issue tracker | Workflow states stand in for stage labels. See [[Project manifest]] |
 | [[Jev]] (TypeSafe) | Hosted decision model | `TYPESAFE_API_KEY` |
 | `chorus-decide` | Local decision model | See [[Chorus]] and [[Local decision models]] |
-| [[Chorus]] (`chorus-llm`, `chorus-rust`) | Local inference runtime behind local decision models and memory embeddings | Maintainer's own projects |
+| [[Chorus]] (`chorus-llm`, `chorus-rust`) | Local inference runtime behind local decision models | Maintainer's own projects |
 | [[Herdr]] | Terminals the agents run in | `hc` and `herdr-app` |
+| Cap'n Proto | Inter-pillar and cross-process RPC with object capabilities | See [[Capabilities and IPC]] |
 | Resend | Sends the [[Morning digest]] | `RESEND_API_KEY` |
-| Discord | Optional channel for maintainer decisions | See [[Notifications and decisions]] |
-| SQLite | The [[SQLite ledger]] | Local file; no server |
-| GitHub Actions | Runs triage in CI through reusable workflows | See [[Workspace and distribution]] |
+| Discord | Optional DM bridge for `divining` threads and verdict replies | See [[Divining bridges]] |
+| SQLite | `egregore.db` (`divining` and durable factory ledger) and `memory.db` (`oneironautics`) | Local WAL files; `swarm` owns zero SQLite tables |
+| GitHub Actions and Forgejo Actions | Runs review triage in CI through reusable workflows | See [[Workspace and distribution]] |
 
 ## See also
 
 - [[Glossary]]
 - [[Forge and tracker contract]]
+- [[Capabilities and IPC]]

@@ -8,10 +8,12 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use crate::error::{Error, Result};
-use crate::harnesses::{HarnessKind, NormalizedEvent, RequestUsage, TranscriptSource};
 use crate::mask::Masker;
 use crate::project::project_of;
-use crate::role::{DEMIURGE, OTHER, role_of};
+use crate::role::{AEON, OTHER, role_of};
+use egregore_harness_adapters::transcript;
+use egregore_harness_core::HarnessKind;
+use egregore_harness_core::transcript::{NormalizedEvent, RequestUsage, TranscriptSource};
 
 /// Ingests all unread complete JSONL lines for `session_id` and its harness sub-sources.
 ///
@@ -26,7 +28,7 @@ pub fn ingest(
     session_id: &str,
     cwd: &Path,
 ) -> Result<()> {
-    let sources = harness.sources(transcript, session_id, &|path| watermark(conn, path).unwrap_or(0) > 0);
+    let sources = transcript::sources(harness, transcript, session_id, &|path| watermark(conn, path).unwrap_or(0) > 0);
     for source in sources {
         ingest_source(conn, masker, harness, &source, cwd)?;
     }
@@ -73,7 +75,7 @@ fn ingest_source(
 ) -> Result<()> {
     let from = watermark(conn, &source.file)?;
     let (records, end) = records_since(&source.file, from)?;
-    let raw_title = harness.title(&records, source);
+    let raw_title = transcript::title(harness, &records, source);
     if end == from && raw_title.is_none() {
         return Ok(());
     }
@@ -102,8 +104,8 @@ fn ingest_source(
         if watermark_tx(&tx, &source.file)? == from {
             append_events(&tx, &source.session_id, &events)?;
             append_requests(&tx, &source.session_id, &usages)?;
-            if harness.names_demiurge(&records) {
-                mark_demiurge(&tx, &source.session_id)?;
+            if transcript::names_aeon(harness, &records) {
+                mark_aeon(&tx, &source.session_id)?;
             }
             assign_role(&tx, &source.session_id)?;
             set_watermark(&tx, &source.file, end)?;
@@ -125,7 +127,7 @@ fn events_in(
 
     let mut out = Vec::new();
     for record in records {
-        for mut ev in harness.events(record) {
+        for mut ev in transcript::events(harness, record) {
             if ev.kind == "tool_call"
                 && let (Some(call_id), Some(tool)) = (&ev.call_id, &ev.tool)
             {
@@ -191,7 +193,7 @@ fn append_events(conn: &Connection, session_id: &str, events: &[NormalizedEvent]
 }
 
 fn usage_in(harness: HarnessKind, records: &[serde_json::Value]) -> Vec<RequestUsage> {
-    records.iter().filter_map(|r| harness.usage(r)).collect()
+    records.iter().filter_map(|r| transcript::usage(harness, r)).collect()
 }
 
 /// Stores each request once per key, so lines that repeat a request, even in a later batch, add nothing.
@@ -242,11 +244,11 @@ fn assign_role(conn: &Connection, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Marks a demiurge session, replacing `other`, because a demiurge's first user message is the maintainer's own text.
-fn mark_demiurge(conn: &Connection, session_id: &str) -> Result<()> {
+/// Marks an aeon session, replacing `other`, because an aeon's first user message is the operator's own text.
+fn mark_aeon(conn: &Connection, session_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET role = ?1 WHERE id = ?2 AND (role IS NULL OR role = ?3)",
-        params![DEMIURGE, session_id, OTHER],
+        params![AEON, session_id, OTHER],
     )?;
     Ok(())
 }

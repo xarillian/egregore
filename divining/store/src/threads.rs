@@ -1,0 +1,884 @@
+//! Board, thread, message, attachment, verdict, reaction, and subscription operations.
+
+use std::collections::BTreeSet;
+
+use egregore_contracts::error::{Error, Result};
+use egregore_contracts::ids::{BoardId, Cursor, MessageId, Seq, ThreadId};
+use egregore_divining_domain::{
+    Attachment, AttachmentId, AttachmentKind, AttachmentVerdict, AuthorRole, Board, Message, NewAttachment, NewReply,
+    NewThread, NewVerdict, Reaction, ReactionKind, ReactionTarget, ThreadDetail, ThreadEvent, ThreadEventBody,
+    ThreadFilter, ThreadStatus, ThreadSummary, Urgency, VerdictKind, validate_verdict_for_kind,
+};
+use egregore_divining_rank::{FlagState, ThreadSnapshot};
+use rusqlite::{OptionalExtension as _, Row, params};
+
+use crate::reads::mark_read;
+use crate::{DiviningStore, db_err, to_i64, to_u32, to_u64};
+
+impl DiviningStore {
+    /// Creates `slug` if absent and returns the resulting [`Board`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `slug` is invalid or [`Error::Database`] on SQLite failure.
+    pub fn ensure_board(&self, slug: &str, project_scope: &str, description: &str, created_at: u64) -> Result<Board> {
+        let board_id = BoardId::parse(slug)?;
+        let id = board_id.as_str().to_owned();
+        self.conn
+            .execute(
+                "INSERT INTO boards (id, slug, project_scope, description, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(slug) DO NOTHING",
+                params![id, id, project_scope, description, to_i64(created_at, "created_at")?],
+            )
+            .map_err(|e| db_err(&e))?;
+        self.conn
+            .query_row(
+                "SELECT id, slug, project_scope, description, created_at FROM boards WHERE slug = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .map_err(|e| db_err(&e))
+            .and_then(|(id, slug, project_scope, description, created_at)| {
+                Ok(Board { id, slug, project_scope, description, created_at: to_u64(created_at, "created_at")? })
+            })
+    }
+
+    /// Lists all boards sorted by slug.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn list_boards(&self) -> Result<Vec<Board>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, slug, project_scope, description, created_at FROM boards ORDER BY slug ASC")
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|e| db_err(&e))?;
+        let mut boards = Vec::new();
+        for row in rows {
+            let (id, slug, project_scope, description, created_at) = row.map_err(|e| db_err(&e))?;
+            boards.push(Board { id, slug, project_scope, description, created_at: to_u64(created_at, "created_at")? });
+        }
+        Ok(boards)
+    }
+
+    /// Creates a new thread and any initial structured attachments atomically inside a transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the title or any attachment payload is invalid, or
+    /// [`Error::Database`] on SQLite failure.
+    pub fn post_thread(&self, request: &NewThread) -> Result<ThreadDetail> {
+        self.post_thread_sequenced(request).map(|(thread, _seq)| thread)
+    }
+
+    /// Creates a thread as [`Self::post_thread`] does, and returns the seq of its `thread_posted` event too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the title or any attachment payload is invalid, or
+    /// [`Error::Database`] on SQLite failure.
+    pub fn post_thread_sequenced(&self, request: &NewThread) -> Result<(ThreadDetail, Seq)> {
+        let title = request.title.trim();
+        if title.is_empty() {
+            return Err(Error::Validation("thread title must not be empty".to_owned()));
+        }
+        let author_id = request.author_id.trim();
+        if author_id.is_empty() {
+            return Err(Error::Validation("author_id must not be empty".to_owned()));
+        }
+        for att in &request.attachments {
+            att.payload.validate()?;
+        }
+
+        let thread_id = match &request.id {
+            Some(id) => id.clone(),
+            None => self.next_id("thr")?,
+        };
+        let created_at = to_i64(request.created_at, "created_at")?;
+
+        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        tx.execute(
+            "INSERT INTO boards (id, slug, project_scope, description, created_at)
+             VALUES (?1, ?2, ?3, '', ?4)
+             ON CONFLICT(id) DO NOTHING",
+            params![request.board_id.as_str(), request.board_id.as_str(), request.board_id.as_str(), created_at],
+        )
+        .map_err(|e| db_err(&e))?;
+        tx.execute(
+            "INSERT INTO threads
+             (id, board_id, author_id, author_role, title, body, status, urgency, parent_ref,
+              created_at, updated_at, last_activity_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?9, ?9)",
+            params![
+                thread_id.as_str(),
+                request.board_id.as_str(),
+                author_id,
+                request.author_role.as_str(),
+                title,
+                request.body.trim(),
+                request.urgency.as_str(),
+                request.parent_ref.as_deref(),
+                created_at,
+            ],
+        )
+        .map_err(|e| db_err(&e))?;
+
+        for (index, att) in request.attachments.iter().enumerate() {
+            insert_attachment(&tx, &thread_id, None, att, index)?;
+        }
+        if request.author_role == AuthorRole::Operator {
+            mark_read(&tx, thread_id.as_str(), created_at)?;
+        }
+        tx.execute(
+            "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
+             VALUES (?1, 'thread_posted', NULL, NULL, ?2)",
+            params![thread_id.as_str(), created_at],
+        )
+        .map_err(|e| db_err(&e))?;
+        let seq = Seq::new(to_u64(tx.last_insert_rowid(), "thread_events.seq")?);
+        tx.commit().map_err(|e| db_err(&e))?;
+        let thread = self
+            .get_thread(&thread_id)?
+            .ok_or_else(|| Error::Database(format!("thread `{thread_id}` missing after insert")))?;
+        Ok((thread, seq))
+    }
+
+    /// Returns whether a thread with `thread_id` exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn thread_exists(&self, thread_id: &ThreadId) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row("SELECT 1 FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        Ok(found.is_some())
+    }
+
+    /// Returns the board ID of `thread_id`, if the thread exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn thread_board_id(&self, thread_id: &ThreadId) -> Result<Option<BoardId>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row("SELECT board_id FROM threads WHERE id = ?1", params![thread_id.as_str()], |r| r.get(0))
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        raw.map(|s| BoardId::parse(&s)).transpose()
+    }
+
+    /// Returns the thread ID owning `attachment_id`, if the attachment exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn attachment_thread_id(&self, attachment_id: &AttachmentId) -> Result<Option<ThreadId>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row("SELECT thread_id FROM attachments WHERE id = ?1", params![attachment_id.as_str()], |r| r.get(0))
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        raw.map(|s| ThreadId::parse(&s)).transpose()
+    }
+
+    /// Fetches a single thread's summary metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn get_thread_summary(&self, thread_id: &ThreadId) -> Result<Option<ThreadSummary>> {
+        let sql = format!("{THREAD_SUMMARY_SELECT} WHERE t.id = ?1");
+        let row = self
+            .conn
+            .query_row(&sql, params![thread_id.as_str()], read_summary_row)
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        row.map(decode_summary_row).transpose()
+    }
+
+    /// Fetches full thread details including nested messages and attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn get_thread(&self, thread_id: &ThreadId) -> Result<Option<ThreadDetail>> {
+        let Some(summary) = self.get_thread_summary(thread_id)? else {
+            return Ok(None);
+        };
+        let messages = self.list_messages(thread_id)?;
+        let attachments = self.list_attachments(thread_id)?;
+        Ok(Some(ThreadDetail { summary, messages, attachments }))
+    }
+
+    /// Lists thread summaries filtered by optional `board_id` and [`ThreadFilter`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn list_threads(&self, board_id: Option<&BoardId>, filter: ThreadFilter) -> Result<Vec<ThreadSummary>> {
+        let mut clauses = Vec::new();
+        if board_id.is_some() {
+            clauses.push("t.board_id = ?1");
+        }
+        if filter == ThreadFilter::OpenOnly {
+            clauses.push("t.status = 'open'");
+        }
+        let where_sql = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
+        let sql = format!("{THREAD_SUMMARY_SELECT}{where_sql} ORDER BY t.last_activity_at DESC, t.id ASC");
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| db_err(&e))?;
+        let raw_rows = match board_id {
+            Some(bid) => {
+                let mapped = stmt.query_map(params![bid.as_str()], read_summary_row).map_err(|e| db_err(&e))?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| db_err(&e))?
+            }
+            None => {
+                let mapped = stmt.query_map([], read_summary_row).map_err(|e| db_err(&e))?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| db_err(&e))?
+            }
+        };
+        raw_rows.into_iter().map(decode_summary_row).collect()
+    }
+
+    /// Appends a reply to a thread, updates `last_activity_at`, and appends a `reply_posted` event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if `body` is empty or the thread/parent does not exist, or
+    /// [`Error::Database`] on SQLite failure.
+    pub fn add_reply(&self, request: &NewReply) -> Result<(Message, Seq)> {
+        let body = request.body.trim();
+        if body.is_empty() {
+            return Err(Error::Validation("reply body must not be empty".to_owned()));
+        }
+        let message_id = match &request.id {
+            Some(id) => id.clone(),
+            None => self.next_message_id()?,
+        };
+        let created_at = to_i64(request.created_at, "created_at")?;
+        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        tx.execute(
+            "INSERT INTO messages (id, thread_id, parent_message_id, author_id, author_role, body, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                message_id.as_str(),
+                request.thread_id.as_str(),
+                request.parent_message_id.as_ref().map(MessageId::as_str),
+                request.author_id.trim(),
+                request.author_role.as_str(),
+                body,
+                created_at,
+            ],
+        )
+        .map_err(|e| db_err(&e))?;
+        tx.execute(
+            "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
+            params![created_at, request.thread_id.as_str()],
+        )
+        .map_err(|e| db_err(&e))?;
+        if request.author_role == AuthorRole::Operator {
+            mark_read(&tx, request.thread_id.as_str(), created_at)?;
+        }
+        tx.execute(
+            "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
+             VALUES (?1, 'reply_posted', ?2, NULL, ?3)",
+            params![request.thread_id.as_str(), message_id.as_str(), created_at],
+        )
+        .map_err(|e| db_err(&e))?;
+        let seq = Seq::new(to_u64(tx.last_insert_rowid(), "thread_events.seq")?);
+        tx.commit().map_err(|e| db_err(&e))?;
+        let message = Message {
+            id: message_id,
+            thread_id: request.thread_id.clone(),
+            parent_message_id: request.parent_message_id.clone(),
+            author_id: request.author_id.trim().to_owned(),
+            author_role: request.author_role,
+            body: body.to_owned(),
+            created_at: request.created_at,
+        };
+        Ok((message, seq))
+    }
+
+    /// Records a typed verdict on an attachment, logs an `attachment_resolved` event, and marks
+    /// the owning thread `resolved` once all of its attachments carry verdicts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Validation`] if the attachment does not exist, already has a verdict, or
+    /// the verdict violates the attachment kind's contract.
+    pub fn submit_verdict(&self, request: &NewVerdict) -> Result<AttachmentVerdict> {
+        let tx = self.conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT thread_id, kind FROM attachments WHERE id = ?1",
+                params![request.attachment_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        let Some((raw_thread_id, raw_kind)) = row else {
+            return Err(Error::Validation(format!("attachment `{}` was not found", request.attachment_id)));
+        };
+        let thread_id = ThreadId::parse(&raw_thread_id)?;
+        let kind = AttachmentKind::parse(&raw_kind)?;
+        let choice = request.choice.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        validate_verdict_for_kind(kind, request.verdict, choice.as_deref())?;
+
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM attachment_verdicts WHERE attachment_id = ?1",
+                params![request.attachment_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        if existing.is_some() {
+            return Err(Error::Validation(format!("attachment `{}` already has a verdict", request.attachment_id)));
+        }
+
+        let resolved_at = to_i64(request.resolved_at, "resolved_at")?;
+        tx.execute(
+            "INSERT INTO thread_events (thread_id, event_kind, message_id, attachment_id, created_at)
+             VALUES (?1, 'attachment_resolved', ?2, ?3, ?4)",
+            params![
+                thread_id.as_str(),
+                request.message_id.as_ref().map(MessageId::as_str),
+                request.attachment_id.as_str(),
+                resolved_at,
+            ],
+        )
+        .map_err(|e| db_err(&e))?;
+        let seq_i64 = tx.last_insert_rowid();
+        let seq = Seq::new(to_u64(seq_i64, "thread_events.seq")?);
+        tx.execute(
+            "INSERT INTO attachment_verdicts
+             (attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                request.attachment_id.as_str(),
+                seq_i64,
+                request.actor_id.trim(),
+                request.actor_role.as_str(),
+                request.verdict.as_str(),
+                choice.as_deref(),
+                request.note.trim(),
+                request.message_id.as_ref().map(MessageId::as_str),
+                resolved_at,
+            ],
+        )
+        .map_err(|e| db_err(&e))?;
+        if request.actor_role == AuthorRole::Operator {
+            mark_read(&tx, thread_id.as_str(), resolved_at)?;
+        }
+
+        let remaining: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM attachments a
+                 LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
+                 WHERE a.thread_id = ?1 AND v.attachment_id IS NULL",
+                params![thread_id.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| db_err(&e))?;
+        if remaining == 0 {
+            tx.execute(
+                "UPDATE threads SET status = 'resolved', updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1)
+                 WHERE id = ?2 AND status = 'open'",
+                params![resolved_at, thread_id.as_str()],
+            )
+            .map_err(|e| db_err(&e))?;
+        } else {
+            tx.execute(
+                "UPDATE threads SET updated_at = ?1, last_activity_at = MAX(last_activity_at, ?1) WHERE id = ?2",
+                params![resolved_at, thread_id.as_str()],
+            )
+            .map_err(|e| db_err(&e))?;
+        }
+        tx.commit().map_err(|e| db_err(&e))?;
+
+        Ok(AttachmentVerdict {
+            attachment_id: request.attachment_id.clone(),
+            seq,
+            actor_id: request.actor_id.trim().to_owned(),
+            actor_role: request.actor_role,
+            verdict: request.verdict,
+            choice,
+            note: request.note.trim().to_owned(),
+            message_id: request.message_id.clone(),
+            resolved_at: request.resolved_at,
+        })
+    }
+
+    /// Reads thread events strictly after `cursor`, ordered by monotonic `seq`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn events_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<ThreadEvent>> {
+        let cap = if limit == 0 { i64::MAX } else { i64::from(limit) };
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seq, thread_id, event_kind, message_id, attachment_id, created_at
+                 FROM thread_events
+                 WHERE seq > ?1
+                 ORDER BY seq ASC
+                 LIMIT ?2",
+            )
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, cap], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(|e| db_err(&e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| db_err(&e))?;
+
+        let mut events = Vec::new();
+        for (raw_seq, raw_thread, kind, raw_msg, raw_att, raw_created) in rows {
+            let seq = Seq::new(to_u64(raw_seq, "seq")?);
+            let thread_id = ThreadId::parse(&raw_thread)?;
+            let created_at = to_u64(raw_created, "created_at")?;
+            let body = match kind.as_str() {
+                "thread_posted" => {
+                    let summary = self
+                        .get_thread_summary(&thread_id)?
+                        .ok_or_else(|| Error::Database(format!("thread `{thread_id}` missing for event {seq}")))?;
+                    ThreadEventBody::ThreadPosted(summary)
+                }
+                "reply_posted" => {
+                    let msg_id =
+                        raw_msg.ok_or_else(|| Error::Database("reply_posted missing message_id".to_owned()))?;
+                    let msg = self
+                        .get_message(&MessageId::parse(&msg_id)?)?
+                        .ok_or_else(|| Error::Database(format!("message `{msg_id}` missing for event {seq}")))?;
+                    ThreadEventBody::ReplyPosted(msg)
+                }
+                "attachment_resolved" => {
+                    let att_id = raw_att
+                        .ok_or_else(|| Error::Database("attachment_resolved missing attachment_id".to_owned()))?;
+                    let verdict = self
+                        .get_verdict(&AttachmentId::parse(&att_id)?)?
+                        .ok_or_else(|| Error::Database(format!("verdict `{att_id}` missing for event {seq}")))?;
+                    ThreadEventBody::AttachmentResolved(verdict)
+                }
+                other => return Err(Error::Database(format!("unknown thread event kind `{other}`"))),
+            };
+            events.push(ThreadEvent { seq, thread_id, created_at, body });
+        }
+        Ok(events)
+    }
+
+    /// Reads verdicts with `seq > cursor` for durable subscriber catch-up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn verdicts_since(&self, cursor: Cursor, limit: u32) -> Result<Vec<AttachmentVerdict>> {
+        let cap = if limit == 0 { i64::MAX } else { i64::from(limit) };
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at
+                 FROM attachment_verdicts
+                 WHERE seq > ?1
+                 ORDER BY seq ASC
+                 LIMIT ?2",
+            )
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map(params![to_i64(cursor.after_seq(), "cursor")?, cap], read_verdict_row)
+            .map_err(|e| db_err(&e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| db_err(&e))?;
+        rows.into_iter().map(decode_verdict_row).collect()
+    }
+
+    /// Records the last verdict sequence number consumed by `consumer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn ack_subscription(&self, consumer: &str, seq: Seq, updated_at: u64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO subscription_checkpoints (consumer, last_verdict_seq, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(consumer) DO UPDATE SET
+                     last_verdict_seq = MAX(subscription_checkpoints.last_verdict_seq, excluded.last_verdict_seq),
+                     updated_at = excluded.updated_at",
+                params![consumer, to_i64(seq.value(), "seq")?, to_i64(updated_at, "updated_at")?],
+            )
+            .map_err(|e| db_err(&e))?;
+        Ok(())
+    }
+
+    /// Returns the last acknowledged verdict cursor for `consumer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure.
+    pub fn subscription_checkpoint(&self, consumer: &str) -> Result<Cursor> {
+        let raw: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT last_verdict_seq FROM subscription_checkpoints WHERE consumer = ?1",
+                params![consumer],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        match raw {
+            Some(seq) => Ok(Cursor::new(to_u64(seq, "last_verdict_seq")?)),
+            None => Ok(Cursor::START),
+        }
+    }
+
+    /// Inserts a reaction targeting strictly either a thread or a message.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] if the target foreign key does not exist or SQLite rejects the row.
+    pub fn add_reaction(
+        &self,
+        target: &ReactionTarget,
+        actor_id: &str,
+        kind: ReactionKind,
+        created_at: u64,
+    ) -> Result<Reaction> {
+        let (thread_id, message_id) = match target {
+            ReactionTarget::Thread(tid) => (Some(tid.as_str()), None),
+            ReactionTarget::Message(mid) => (None, Some(mid.as_str())),
+        };
+        self.conn
+            .execute(
+                "INSERT INTO reactions (target_kind, thread_id, message_id, actor_id, kind, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    target.kind_str(),
+                    thread_id,
+                    message_id,
+                    actor_id.trim(),
+                    kind.as_str(),
+                    to_i64(created_at, "created_at")?,
+                ],
+            )
+            .map_err(|e| db_err(&e))?;
+        Ok(Reaction {
+            id: self.conn.last_insert_rowid(),
+            target: target.clone(),
+            actor_id: actor_id.trim().to_owned(),
+            kind,
+            created_at,
+        })
+    }
+
+    /// Loads [`ThreadSnapshot`] values suitable for passing directly into `egregore_divining_rank::rank`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] on SQLite failure or [`Error::Validation`] if stored fields are malformed.
+    pub fn load_rank_snapshots(
+        &self,
+        board_id: Option<&BoardId>,
+        filter: ThreadFilter,
+        recent_since_epoch_secs: u64,
+    ) -> Result<Vec<ThreadSnapshot>> {
+        let summaries = self.list_threads(board_id, filter)?;
+        let pinned = self.thread_ids_with_reaction(ReactionKind::Pin)?;
+        let dismissed = self.thread_ids_with_reaction(ReactionKind::Dismiss)?;
+        let snoozed = self.thread_ids_with_reaction(ReactionKind::Snooze)?;
+        let since = to_i64(recent_since_epoch_secs, "recent_since")?;
+
+        let mut snapshots = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let recent_count: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND created_at >= ?2",
+                    params![summary.id.as_str(), since],
+                    |r| r.get(0),
+                )
+                .map_err(|e| db_err(&e))?;
+            let has_mention = summary.unresolved_attachments > 0
+                || summary.body.contains("@operator")
+                || summary.title.contains("@operator");
+            snapshots.push(ThreadSnapshot {
+                pinned: if pinned.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },
+                dismissed: if dismissed.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },
+                snoozed: if snoozed.contains(&summary.id) { FlagState::Present } else { FlagState::Absent },
+                unresolved_mention: if has_mention { FlagState::Present } else { FlagState::Absent },
+                recent_reply_count: to_u32(recent_count, "recent_reply_count")?,
+                summary,
+            });
+        }
+        Ok(snapshots)
+    }
+
+    fn thread_ids_with_reaction(&self, kind: ReactionKind) -> Result<BTreeSet<ThreadId>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT thread_id FROM reactions WHERE target_kind = 'thread' AND kind = ?1")
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map(params![kind.as_str()], |r| r.get::<_, String>(0))
+            .map_err(|e| db_err(&e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| db_err(&e))?;
+        let mut ids = BTreeSet::new();
+        for raw in rows {
+            ids.insert(ThreadId::parse(&raw)?);
+        }
+        Ok(ids)
+    }
+
+    fn list_messages(&self, thread_id: &ThreadId) -> Result<Vec<Message>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, thread_id, parent_message_id, author_id, author_role, body, created_at
+                 FROM messages WHERE thread_id = ?1 ORDER BY created_at ASC, id ASC",
+            )
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map(params![thread_id.as_str()], read_message_row)
+            .map_err(|e| db_err(&e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| db_err(&e))?;
+        rows.into_iter().map(decode_message_row).collect()
+    }
+
+    fn get_message(&self, message_id: &MessageId) -> Result<Option<Message>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, thread_id, parent_message_id, author_id, author_role, body, created_at
+                 FROM messages WHERE id = ?1",
+                params![message_id.as_str()],
+                read_message_row,
+            )
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        row.map(decode_message_row).transpose()
+    }
+
+    fn list_attachments(&self, thread_id: &ThreadId) -> Result<Vec<Attachment>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, thread_id, message_id, kind, payload_json FROM attachments WHERE thread_id = ?1 ORDER BY id ASC")
+            .map_err(|e| db_err(&e))?;
+        let rows = stmt
+            .query_map(params![thread_id.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| db_err(&e))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| db_err(&e))?;
+
+        let mut out = Vec::new();
+        for (raw_id, raw_tid, raw_mid, raw_kind, payload_json) in rows {
+            let id = AttachmentId::parse(&raw_id)?;
+            let verdict = self.get_verdict(&id)?;
+            out.push(Attachment {
+                id,
+                thread_id: ThreadId::parse(&raw_tid)?,
+                message_id: raw_mid.as_deref().map(MessageId::parse).transpose()?,
+                kind: AttachmentKind::parse(&raw_kind)?,
+                payload_json,
+                verdict,
+            });
+        }
+        Ok(out)
+    }
+
+    fn get_verdict(&self, attachment_id: &AttachmentId) -> Result<Option<AttachmentVerdict>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT attachment_id, seq, actor_id, actor_role, verdict, choice, note, message_id, resolved_at
+                 FROM attachment_verdicts WHERE attachment_id = ?1",
+                params![attachment_id.as_str()],
+                read_verdict_row,
+            )
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        row.map(decode_verdict_row).transpose()
+    }
+
+    fn next_id(&self, prefix: &str) -> Result<ThreadId> {
+        let next: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM threads", [], |r| r.get(0))
+            .map_err(|e| db_err(&e))?;
+        ThreadId::parse(&format!("{prefix}-{next}"))
+    }
+
+    fn next_message_id(&self) -> Result<MessageId> {
+        let next: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(rowid), 0) + 1 FROM messages", [], |r| r.get(0))
+            .map_err(|e| db_err(&e))?;
+        MessageId::parse(&format!("msg-{next}"))
+    }
+}
+
+pub(crate) fn insert_attachment(
+    tx: &rusqlite::Connection,
+    thread_id: &ThreadId,
+    message_id: Option<&MessageId>,
+    att: &NewAttachment,
+    index: usize,
+) -> Result<AttachmentId> {
+    let att_id = match &att.id {
+        Some(id) => id.clone(),
+        None => AttachmentId::parse(&format!("{thread_id}-att-{}", index.saturating_add(1)))?,
+    };
+    let payload_json = att.payload.to_json()?;
+    tx.execute(
+        "INSERT INTO attachments (id, thread_id, message_id, kind, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            att_id.as_str(),
+            thread_id.as_str(),
+            message_id.map(MessageId::as_str),
+            att.kind().as_str(),
+            payload_json,
+        ],
+    )
+    .map_err(|e| db_err(&e))?;
+    Ok(att_id)
+}
+
+pub(crate) const THREAD_SUMMARY_SELECT: &str = "
+SELECT
+    t.id,
+    t.board_id,
+    t.author_id,
+    t.author_role,
+    t.title,
+    t.body,
+    t.status,
+    t.urgency,
+    t.parent_ref,
+    t.created_at,
+    t.updated_at,
+    t.last_activity_at,
+    (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id),
+    (SELECT COUNT(*) FROM attachments a LEFT JOIN attachment_verdicts v ON v.attachment_id = a.id
+     WHERE a.thread_id = t.id AND v.attachment_id IS NULL)
+FROM threads t";
+
+type RawSummaryRow =
+    (String, String, String, String, String, String, String, String, Option<String>, i64, i64, i64, i64, i64);
+
+pub(crate) fn read_summary_row(r: &Row<'_>) -> rusqlite::Result<RawSummaryRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+        r.get(11)?,
+        r.get(12)?,
+        r.get(13)?,
+    ))
+}
+
+pub(crate) fn decode_summary_row(row: RawSummaryRow) -> Result<ThreadSummary> {
+    Ok(ThreadSummary {
+        id: ThreadId::parse(&row.0)?,
+        board_id: BoardId::parse(&row.1)?,
+        author_id: row.2,
+        author_role: AuthorRole::parse(&row.3)?,
+        title: row.4,
+        body: row.5,
+        status: ThreadStatus::parse(&row.6)?,
+        urgency: Urgency::parse(&row.7)?,
+        parent_ref: row.8,
+        created_at: to_u64(row.9, "created_at")?,
+        updated_at: to_u64(row.10, "updated_at")?,
+        last_activity_at: to_u64(row.11, "last_activity_at")?,
+        reply_count: to_u32(row.12, "reply_count")?,
+        unresolved_attachments: to_u32(row.13, "unresolved_attachments")?,
+    })
+}
+
+type RawMessageRow = (String, String, Option<String>, String, String, String, i64);
+
+fn read_message_row(r: &Row<'_>) -> rusqlite::Result<RawMessageRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+}
+
+fn decode_message_row(row: RawMessageRow) -> Result<Message> {
+    Ok(Message {
+        id: MessageId::parse(&row.0)?,
+        thread_id: ThreadId::parse(&row.1)?,
+        parent_message_id: row.2.as_deref().map(MessageId::parse).transpose()?,
+        author_id: row.3,
+        author_role: AuthorRole::parse(&row.4)?,
+        body: row.5,
+        created_at: to_u64(row.6, "created_at")?,
+    })
+}
+
+type RawVerdictRow = (String, i64, String, String, String, Option<String>, String, Option<String>, i64);
+
+fn read_verdict_row(r: &Row<'_>) -> rusqlite::Result<RawVerdictRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+}
+
+fn decode_verdict_row(row: RawVerdictRow) -> Result<AttachmentVerdict> {
+    Ok(AttachmentVerdict {
+        attachment_id: AttachmentId::parse(&row.0)?,
+        seq: Seq::new(to_u64(row.1, "seq")?),
+        actor_id: row.2,
+        actor_role: AuthorRole::parse(&row.3)?,
+        verdict: VerdictKind::parse(&row.4)?,
+        choice: row.5,
+        note: row.6,
+        message_id: row.7.as_deref().map(MessageId::parse).transpose()?,
+        resolved_at: to_u64(row.8, "resolved_at")?,
+    })
+}

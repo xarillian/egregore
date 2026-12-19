@@ -1,0 +1,16 @@
+[package]
+name = "egregore-divining-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egregore-contracts = { workspace = true }
+egregore-divining-domain = { workspace = true }
+egregore-divining-rank = { workspace = true }
+egregore-fulltext = { workspace = true }
+rusqlite = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

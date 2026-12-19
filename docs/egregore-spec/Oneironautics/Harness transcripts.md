@@ -4,7 +4,7 @@ tags: [egregore/oneironautics]
 ---
 # Harness transcripts
 
-Each harness writes transcripts differently. A **harness adapter** per program turns its records into the same `events` rows. Adding a harness means adding one adapter and one `--harness` value.
+Each harness writes transcripts differently. The shared parsers live in `harness/adapters` (with shared types in `harness/core`), so both `oneironautics` and the `egregore` factory use one implementation per harness. Adding a harness means adding one adapter and one harness variant.
 
 ## Event kinds
 
@@ -73,12 +73,12 @@ A transcript does not name its session's role. Ingestion reads it from the first
 | `# Resolve Conflicts` | `conflict-repair` |
 | `# Answer comments on` | `comment-handover` |
 
-Any other first line gives `other`. The role is set once and does not change, with one exception for the demiurge.
+Any other first line gives `other`. The role is set once and does not change, with one exception for the aeon.
 
-The demiurge transcript does not open with its prompt heading:
+The aeon transcript does not open with its prompt heading:
 
-- Claude Code receives the demiurge prompt as a system prompt and has no first message. Its session file holds the record `{"type":"agent-name","agentName":"egregore-demiurge"}`. When ingestion reads that record, it sets the role `demiurge` and replaces `other`, because the first user message of the demiurge is the maintainer's own text.
-- Antigravity and pi receive the prompt in their first message, after a wait instruction. A first user message that holds the line `# Egregore Demiurge` anywhere gives `demiurge`. This rule stops matching when #421 moves the prompt on those two harnesses to system context.
+- Claude Code receives the aeon prompt as a system prompt and has no first message. Its session file holds the record `{"type":"agent-name","agentName":"egregore-aeon"}` (and ingestion also recognizes older `egregore-demiurge` transcripts). When ingestion reads either record, it sets the role `aeon` and replaces `other`, because the first user message of the aeon is the operator's own text.
+- Antigravity and pi receive the prompt in their first message, after a wait instruction. A first user message that holds the line `# Egregore Aeon` (or legacy `# Egregore Demiurge`) anywhere gives `aeon`. This rule stops matching when #421 moves the prompt on those two harnesses to system context.
 
 ## See also
 

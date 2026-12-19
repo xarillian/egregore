@@ -1,0 +1,302 @@
+//! Runs `egregore report` as a subprocess to check where each project's snags are filed.
+
+mod isolated;
+mod support;
+
+use std::env;
+use std::fs;
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::thread;
+
+use egregore_factory_ledger::SqliteLedger;
+use egregore_factory_rules::ports::{LedgerStore, SnagInput, SnagKind};
+use egregore_factory_workflows::snags::snag_fingerprint;
+
+const SOURCE_REPO: &str = "acme/widgets";
+const SUMMARY: &str = "node is missing from PATH in daemon-launched shells";
+const CREDENTIAL_VARS: [&str; 7] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GITLAB_TOKEN",
+    "GL_TOKEN",
+    "LINEAR_API_KEY",
+    "LINEAR_CLIENT_ID",
+    "LINEAR_CLIENT_SECRET",
+];
+
+/// Holds a git checkout unique to one test and removes it on drop, even when the test fails.
+struct ScratchProject {
+    path: PathBuf,
+}
+
+impl ScratchProject {
+    fn new(name: &str, manifest: Option<&str>) -> io::Result<Self> {
+        let path = env::temp_dir().join(format!("egregore-cli-{name}-{}", std::process::id()));
+        if path.exists() {
+            fs::remove_dir_all(&path)?;
+        }
+        fs::create_dir_all(path.join("src"))?;
+        let project = Self { path };
+        project.git(&["init", "--quiet"])?;
+        project.git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"])?;
+        if let Some(manifest) = manifest {
+            fs::create_dir_all(project.path.join(".agents"))?;
+            fs::write(project.path.join(".agents/egregore.toml"), manifest)?;
+        }
+        Ok(project)
+    }
+
+    fn git(&self, args: &[&str]) -> io::Result<()> {
+        let status = Command::new("git").args(args).current_dir(&self.path).status()?;
+        if status.success() { Ok(()) } else { Err(io::Error::other(format!("git {args:?} failed"))) }
+    }
+
+    fn ledger(&self) -> PathBuf {
+        self.path.join("egregore.db")
+    }
+
+    /// Runs `egregore report` from `project` with only the credentials in `credentials` set and no `gh` login.
+    fn report(&self, project: &Path, extra: &[&str], credentials: &[(&str, &str)]) -> io::Result<Output> {
+        let path = support::gh_on_path(&self.path.join("fake-bin"), "exit 1")?;
+        let mut command = isolated::egregore(&self.path);
+        command.args(["snag", "--kind", "repair", "--repo-path"]).arg(project).arg("--ledger").arg(self.ledger());
+        command.args(extra).arg(SUMMARY).env("PATH", path);
+        for var in CREDENTIAL_VARS {
+            command.env_remove(var);
+        }
+        command.envs(credentials.iter().copied());
+        command.output()
+    }
+}
+
+impl Drop for ScratchProject {
+    fn drop(&mut self) {
+        let _cleanup: io::Result<()> = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Answers the first HTTP request on a local port with `body` and returns what that request said.
+struct OneShotServer {
+    base_url: String,
+    handle: thread::JoinHandle<io::Result<String>>,
+}
+
+impl OneShotServer {
+    fn start(body: &'static str) -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        let handle = thread::spawn(move || {
+            let (stream, _peer) = listener.accept()?;
+            let request = read_request(&stream)?;
+            let mut writer = stream;
+            write!(
+                writer,
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+            Ok(request)
+        });
+        Ok(Self { base_url, handle })
+    }
+
+    /// Returns the request the server saw, or an empty string when nothing called it.
+    fn request(self) -> String {
+        // Connect once more so a server nobody called stops waiting.
+        let _wake: io::Result<TcpStream> = TcpStream::connect(self.base_url.trim_start_matches("http://"));
+        self.handle.join().ok().and_then(Result::ok).unwrap_or_default()
+    }
+}
+
+fn read_request(stream: &TcpStream) -> io::Result<String> {
+    let mut reader = BufReader::new(stream);
+    let mut request = String::new();
+    let mut content_length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            content_length = value.trim().parse().unwrap_or(0);
+        }
+        request.push_str(&line);
+        if line.trim().is_empty() {
+            break;
+        }
+    }
+    let mut body = vec![0; content_length];
+    reader.read_exact(&mut body)?;
+    request.push_str(&String::from_utf8_lossy(&body));
+    Ok(request)
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn report_outside_a_managed_project_files_nothing_even_with_a_token() {
+    let project = ScratchProject::new("snag-unmanaged", None).expect("project");
+
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    assert!(output.status.success(), "the snag is still recorded: {output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("has no .agents/egregore.toml, so the snag stays in the local ledger"), "{stdout}");
+    assert!(!stdout.contains(" and filed "), "{stdout}");
+}
+
+#[test]
+fn report_from_a_ledger_project_files_nothing() {
+    let project = ScratchProject::new("snag-ledger", Some("[snags]\ntarget = \"ledger\"\n")).expect("project");
+
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("sets snags.target = \"ledger\""), "{stdout}");
+    assert!(!stdout.contains(" and filed "), "{stdout}");
+}
+
+#[test]
+fn report_files_on_the_projects_own_gitlab_tracker() {
+    let gitlab = OneShotServer::start(r#"{"iid": 5}"#).expect("gitlab");
+    let manifest =
+        format!("[forge]\nkind = \"gitlab\"\nhost = \"{}\"\n\n[tracker]\nkind = \"gitlab\"\n", gitlab.base_url);
+    let project = ScratchProject::new("snag-gitlab", Some(&manifest)).expect("project");
+    project.git(&["remote", "set-url", "origin", "git@gitlab.example.com:platform/billing.git"]).expect("origin");
+
+    let output = project
+        .report(&project.path.join("src"), &[], &[("GITLAB_TOKEN", "token"), ("GH_TOKEN", "token")])
+        .expect("run egregore");
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("filed platform/billing #5"), "{}", stdout(&output));
+    let request = gitlab.request();
+    assert!(request.starts_with("POST /api/v4/projects/platform%2Fbilling/issues "), "{request}");
+    assert!(request.contains("[self-repair] node is missing from PATH"), "{request}");
+    let recorded = SqliteLedger::open(&project.ledger()).expect("ledger").list_recent_snags(1).expect("snags");
+    assert_eq!(
+        recorded.first().map(|snag| (snag.repo.as_str(), snag.github_issue_number)),
+        Some(("platform/billing", Some(5)))
+    );
+}
+
+#[test]
+fn report_from_a_checkout_without_an_origin_names_the_project_by_its_directory() {
+    let project = ScratchProject::new("snag-no-origin", Some("default_branch = \"main\"\n")).expect("project");
+    project.git(&["remote", "remove", "origin"]).expect("remove origin");
+
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    assert!(output.status.success(), "the snag is still recorded: {output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("No issue filed on the project's tracker: the checkout has no origin remote"), "{stdout}");
+    let recorded = SqliteLedger::open(&project.ledger()).expect("ledger").list_recent_snags(1).expect("snags");
+    let directory = format!("egregore-cli-snag-no-origin-{}", std::process::id());
+    assert_eq!(recorded.first().map(|snag| snag.repo.clone()), Some(directory));
+}
+
+#[test]
+fn report_on_a_linear_project_without_credentials_names_the_team() {
+    let manifest = "[forge]\nkind = \"gitlab\"\n\n[tracker]\nkind = \"linear\"\nteam_key = \"OPS\"\n";
+    let project = ScratchProject::new("snag-linear", Some(manifest)).expect("project");
+
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    assert!(output.status.success(), "the snag is still recorded: {output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("No issue filed on Linear team OPS: "), "{stdout}");
+    assert!(stdout.contains("LINEAR_API_KEY"), "{stdout}");
+}
+
+#[test]
+fn report_to_a_linear_project_without_credentials_names_the_project() {
+    let manifest = "[snags]\ntarget = \"linear\"\nteam_key = \"OPS\"\nproject = \"Tech Debt\"\n";
+    let project = ScratchProject::new("snag-linear-project", Some(manifest)).expect("project");
+
+    let output = project.report(&project.path, &[], &[("GH_TOKEN", "token")]).expect("run egregore");
+
+    assert!(output.status.success(), "the snag is still recorded: {output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("No issue filed on Linear project \"Tech Debt\" in team OPS: "), "{stdout}");
+}
+
+#[test]
+fn report_to_a_github_target_without_a_token_says_no_issue_was_filed() {
+    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
+    let project = ScratchProject::new("snag-no-token", Some(manifest)).expect("project");
+
+    let output = project.report(&project.path, &[], &[]).expect("run egregore");
+
+    assert!(output.status.success(), "the snag is still recorded: {output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("Recorded snag"), "{stdout}");
+    assert!(stdout.contains("No issue filed on acme/factory: "), "{stdout}");
+    assert!(stdout.contains("no GitHub token: set GH_TOKEN or GITHUB_TOKEN"), "{stdout}");
+}
+
+#[test]
+fn report_with_no_issue_flag_stays_quiet_about_the_target() {
+    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
+    let project = ScratchProject::new("snag-no-issue", Some(manifest)).expect("project");
+
+    let output = project.report(&project.path, &["--no-issue"], &[]).expect("run egregore");
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("Recorded snag"), "{stdout}");
+    assert!(!stdout.contains("No issue filed"), "--no-issue asked for no issue: {stdout}");
+}
+
+#[test]
+fn report_of_an_already_filed_snag_stays_quiet_about_the_target() {
+    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"acme/factory\"\n";
+    let project = ScratchProject::new("snag-already-filed", Some(manifest)).expect("project");
+    let ledger = SqliteLedger::open(&project.ledger()).expect("ledger");
+    let fingerprint = snag_fingerprint(SnagKind::Repair, SOURCE_REPO, SUMMARY);
+    let input = SnagInput {
+        kind: SnagKind::Repair,
+        repo: SOURCE_REPO.to_owned(),
+        model: "unknown".to_owned(),
+        summary: SUMMARY.to_owned(),
+        hypothesis: None,
+    };
+    ledger.upsert_snag(&fingerprint, &input).expect("first report");
+    ledger.link_snag_issue(&fingerprint, 17).expect("link issue");
+    drop(ledger);
+
+    let output = project.report(&project.path, &["--repo", SOURCE_REPO], &[]).expect("run egregore");
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = stdout(&output);
+    assert!(stdout.contains("occurrences: 2"), "{stdout}");
+    assert!(!stdout.contains("No issue filed"), "the snag already has an issue: {stdout}");
+}
+
+#[test]
+fn report_with_an_invalid_snags_repo_fails_before_recording() {
+    let manifest = "[snags]\ntarget = \"github\"\nrepo = \"not-a-repo\"\n";
+    let project = ScratchProject::new("snag-bad-target", Some(manifest)).expect("project");
+
+    let output = project.report(&project.path, &[], &[]).expect("run egregore");
+
+    assert!(!output.status.success(), "an invalid snags.repo is an error: {output:?}");
+    assert!(!project.ledger().exists(), "nothing was recorded");
+}
+
+#[test]
+fn report_help_asks_for_observations_and_labels_the_hypothesis_as_inference() {
+    // Execute
+    let output = isolated::egregore(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .args(["snag", "--help"])
+        .output()
+        .expect("run egregore");
+
+    // Assert
+    assert!(output.status.success(), "{output:?}");
+    let help = stdout(&output);
+    assert!(help.contains("What you observed"), "{help}");
+    assert!(help.contains("unverified inference"), "{help}");
+}

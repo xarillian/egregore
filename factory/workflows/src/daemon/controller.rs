@@ -1,0 +1,172 @@
+//! The factory as a controller the swarm supervision loop hosts. A tick is one best-effort pass over the projects. A
+//! rest waits for the next pass and wakes early when a slot frees or a harness cooldown ends.
+
+use std::fmt;
+use std::io::Write;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use egregore_contracts::Controller;
+use egregore_factory_rules::daemon::DaemonConfig;
+use egregore_factory_rules::daemon_log::DaemonEvent;
+use egregore_factory_rules::error::Error;
+use egregore_factory_rules::ports::{DaemonPollingState, SleepInhibitor};
+
+use super::{
+    DaemonDeps, PassContext, PassLog, ProjectRoster, ReadPolicy, WaitOptions, log_loop_failure,
+    reconcile_inhibitor_after_failure, record_or_stderr, regina_hour, run_pass_with_context, update_sleep_inhibitor,
+    wait_for_next_pass,
+};
+use crate::digest::{DigestDelivery, send_due_digest};
+
+/// Timing, clock, digest, and stderr hooks for [`FactoryController`].
+pub struct ControllerOptions<N, D, W> {
+    pub interval: Duration,
+    pub poll_step: Duration,
+    pub now_epoch_secs: N,
+    pub connect_digest: D,
+    /// Receives the failures the daemon log itself cannot record.
+    pub stderr: W,
+}
+
+/// Runs best-effort factory passes over `projects`, bringing them up to date before each pass. A failed pass, sleep
+/// inhibitor, digest, or log write is logged, falling back to `stderr` when the log fails, and the next pass runs on
+/// schedule.
+pub struct FactoryController<'a, N, D, W> {
+    config: &'a DaemonConfig,
+    projects: &'a mut dyn ProjectRoster,
+    deps: &'a DaemonDeps<'a>,
+    context: &'a PassContext<'a>,
+    options: ControllerOptions<N, D, W>,
+    /// Agent runs active after the last pass. A rest wakes early when one of them ends.
+    active_runs: usize,
+}
+
+impl<N, D, W> fmt::Debug for ControllerOptions<N, D, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ControllerOptions")
+            .field("interval", &self.interval)
+            .field("poll_step", &self.poll_step)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<N, D, W> fmt::Debug for FactoryController<'_, N, D, W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FactoryController")
+            .field("options", &self.options)
+            .field("active_runs", &self.active_runs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, N, D, W> FactoryController<'a, N, D, W> {
+    /// Builds a controller for `projects` that has not run a pass yet.
+    pub fn new(
+        config: &'a DaemonConfig,
+        projects: &'a mut dyn ProjectRoster,
+        deps: &'a DaemonDeps<'a>,
+        context: &'a PassContext<'a>,
+        options: ControllerOptions<N, D, W>,
+    ) -> Self {
+        Self { config, projects, deps, context, options, active_runs: 0 }
+    }
+}
+
+impl<N, D, W> Controller for FactoryController<'_, N, D, W>
+where
+    N: FnMut() -> u64,
+    D: FnMut() -> Option<DigestDelivery>,
+    W: Write,
+{
+    fn tick(&mut self, inhibitor: &mut dyn SleepInhibitor) {
+        let Self { config, projects, deps, context, options, .. } = self;
+        projects.reload(&mut |event| record_or_stderr(deps.log, &mut options.stderr, event));
+        let handles = projects.handles();
+        let started_at = (options.now_epoch_secs)();
+        let hour = regina_hour(started_at);
+        let pass_log = PassLog::new(deps.log);
+        let pass_deps = DaemonDeps { log: &pass_log, ..**deps };
+        let pass_context = PassContext { policy: ReadPolicy::BestEffort, ..**context };
+        let active_runs = match run_pass_with_context(config, &handles, &pass_deps, hour, started_at, &pass_context) {
+            Ok(summary) => {
+                if let Err(err) = update_sleep_inhibitor(inhibitor, summary.active_runs) {
+                    log_loop_failure(deps.log, &mut options.stderr, "hold sleep inhibitor", &err);
+                }
+                if let Err(err) = send_due_digest(config, deps.ledger, hour, started_at, &mut options.connect_digest) {
+                    log_loop_failure(deps.log, &mut options.stderr, "send digest", &err);
+                }
+                let finished_at = (options.now_epoch_secs)();
+                record_or_stderr(
+                    deps.log,
+                    &mut options.stderr,
+                    &DaemonEvent::PassFinished {
+                        tally: summary.tally(),
+                        took_secs: finished_at.saturating_sub(started_at),
+                        next_pass_at: Some(finished_at.saturating_add(options.interval.as_secs())),
+                        outlook: &summary.outlook,
+                    },
+                );
+                summary.active_runs
+            }
+            Err(pass_err) => {
+                if pass_log.write_failed.load(Ordering::Relaxed) {
+                    // The daemon log itself failed, so stderr is the only remaining channel.
+                    drop(writeln!(options.stderr, "Daemon log write failed: {pass_err}"));
+                } else if !pass_log.call_failed_logged.load(Ordering::Relaxed) {
+                    log_loop_failure(deps.log, &mut options.stderr, "run pass", &pass_err);
+                }
+                let active_runs = if pass_log.list_terminals_failed.load(Ordering::Relaxed) {
+                    0
+                } else {
+                    reconcile_inhibitor_after_failure(deps, inhibitor, &mut options.stderr)
+                };
+                let finished_at = (options.now_epoch_secs)();
+                record_or_stderr(
+                    deps.log,
+                    &mut options.stderr,
+                    &DaemonEvent::PassFailed {
+                        took_secs: finished_at.saturating_sub(started_at),
+                        next_pass_at: Some(finished_at.saturating_add(options.interval.as_secs())),
+                    },
+                );
+                active_runs
+            }
+        };
+        self.active_runs = active_runs;
+    }
+
+    fn rest(&mut self, inhibitor: &mut dyn SleepInhibitor, sleep: &mut dyn FnMut(Duration)) {
+        let Self { config, deps, options, active_runs, .. } = self;
+        let ControllerOptions { interval, poll_step, now_epoch_secs, stderr, .. } = options;
+        wait_for_next_pass(
+            config,
+            deps.launcher,
+            deps.runtime_state,
+            inhibitor,
+            WaitOptions {
+                initial_active_runs: *active_runs,
+                interval: *interval,
+                poll_step: *poll_step,
+                now_epoch_secs,
+                sleep_fn: sleep,
+                on_step_failure: |call, err: &Error| log_loop_failure(deps.log, stderr, call, err),
+            },
+        );
+    }
+
+    fn polling_changed(&mut self, state: DaemonPollingState, inhibitor: &mut dyn SleepInhibitor) {
+        let Self { deps, options, .. } = self;
+        match state {
+            DaemonPollingState::Paused => {
+                if let Err(err) = update_sleep_inhibitor(inhibitor, 0) {
+                    log_loop_failure(deps.log, &mut options.stderr, "release sleep inhibitor", &err);
+                }
+                record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonPaused);
+            }
+            DaemonPollingState::Polling => {
+                record_or_stderr(deps.log, &mut options.stderr, &DaemonEvent::DaemonResumed);
+            }
+        }
+    }
+}
