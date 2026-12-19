@@ -1,28 +1,25 @@
-//! Carries board threads to the operator outside the interface. A thread that waits on the operator, and any post,
-//! reply, or verdict on the operator's threads or naming `@<operator>`, goes out as a Discord direct message and a
-//! Herdr focus on the aeon terminal. The operator's Discord replies come back as replies or verdicts.
+//! Carries board threads to the operator outside the interface. A thread that waits on the operator goes out as a
+//! Discord direct message and a Herdr focus on the aeon terminal, and the operator's Discord replies come back as
+//! replies or verdicts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use egregore_contracts::ids::{Cursor, Seq, ThreadId};
+use egregore_contracts::ids::ThreadId;
 use egregore_contracts::operator_name;
 use egregore_divining_bridge::{
     DiscordBridge, HerdrBridge, HerdrFocusAction, ParsedBridgeReply, TrackedLink, match_inbound_message,
     parse_reply_for_attachment,
 };
-use egregore_divining_domain::{
-    AuthorRole, ExternalLink, NewReply, NewVerdict, ThreadEvent, ThreadFilter, ThreadSummary,
-};
+use egregore_divining_domain::{AuthorRole, ExternalLink, NewReply, NewVerdict, ThreadFilter, ThreadSummary};
 use egregore_divining_server::StoreHandle;
 use egregore_factory_rules::daemon_log::{DaemonEvent, DaemonLog};
 use egregore_factory_rules::error::{Error, Result};
 use egregore_factory_rules::notify::{HerdrNotifyAction, NotifyConfig};
 use tokio::sync::oneshot;
 
-use crate::board_events::{Said, concerned, reason};
 use crate::interface::FaceLog;
 use crate::wiring::now_epoch_secs;
 
@@ -32,8 +29,6 @@ const BRIDGE_EVERY: Duration = Duration::from_secs(60);
 const DISCORD: &str = "discord";
 /// The `bridge_cursors` key holding the creation time the last announcement reached.
 const ANNOUNCED: (&str, &str) = ("operator", "announced");
-/// The `bridge_cursors` key holding the seq of the last thread event the operator was told about.
-const HEARD: (&str, &str) = ("operator", "heard");
 
 /// The channels that reach the operator, as `[notify]` configures them.
 pub(crate) struct OperatorBridge {
@@ -61,14 +56,10 @@ impl OperatorBridge {
         self.discord.is_none() && self.herdr.is_none()
     }
 
-    /// Announces new threads that wait on the operator and events that concern them, then reads the operator's
-    /// Discord replies.
+    /// Announces new threads that wait on the operator, then reads the operator's Discord replies.
     async fn pass(&self, store: &StoreHandle, now: u64, report: &dyn Fn(&'static str, &Error)) {
         if let Err(err) = self.announce_new_threads(store, now).await {
             report("announce new board threads", &err);
-        }
-        if let Err(err) = self.tell_of_events(store).await {
-            report("tell the operator about board events", &err);
         }
         if let Some(discord) = &self.discord {
             read_discord_replies(store, discord, now, report).await;
@@ -94,64 +85,6 @@ impl OperatorBridge {
         }
         store.set_bridge_cursor(bridge.to_owned(), channel.to_owned(), now.to_string()).await
     }
-
-    /// Tells the operator about each thread event since the last pass that concerns them. The first pass only records
-    /// where the log ends, so the operator hears nothing from before the bridge started.
-    async fn tell_of_events(&self, store: &StoreHandle) -> Result<()> {
-        let (bridge, channel) = HEARD;
-        let heard = store.bridge_cursor(bridge.to_owned(), channel.to_owned()).await?;
-        let heard = heard
-            .map(|seq| seq.parse::<u64>().map_err(|err| Error::Validation(format!("heard cursor {seq}: {err}"))))
-            .transpose()?;
-        let events = store.events_since(heard.map_or(Cursor::START, |seq| Cursor::after(Seq::new(seq))), 0).await?;
-        if heard.is_some() {
-            self.tell(store, &operator_news(store, &events).await?).await?;
-        }
-        let last = events.last().map_or(heard.unwrap_or(0), |event| event.seq.value());
-        store.set_bridge_cursor(bridge.to_owned(), channel.to_owned(), last.to_string()).await
-    }
-
-    async fn tell(&self, store: &StoreHandle, news: &[(ThreadId, String)]) -> Result<()> {
-        if let Some(discord) = &self.discord {
-            for (thread_id, text) in news {
-                let receipt =
-                    discord.notify_text(&format!("{text}\n\nReply to this message to answer on the board."))?;
-                store
-                    .record_external_link(ExternalLink {
-                        thread_id: thread_id.clone(),
-                        message_id: None,
-                        bridge: DISCORD.to_owned(),
-                        external_channel_id: receipt.external_channel_id,
-                        external_message_id: receipt.external_message_id,
-                    })
-                    .await?;
-            }
-        }
-        if let Some(herdr) = &self.herdr
-            && !news.is_empty()
-        {
-            herdr.notify_operator()?;
-        }
-        Ok(())
-    }
-}
-
-/// Returns a message for each event in `events` that concerns the operator. A new thread that waits on the operator
-/// is left out, because `announce_new_threads` already sends it whole.
-async fn operator_news(store: &StoreHandle, events: &[ThreadEvent]) -> Result<Vec<(ThreadId, String)>> {
-    let operator = operator_name();
-    let mut news = Vec::new();
-    for event in events {
-        let Some(thread) = store.get_thread_summary(event.thread_id.clone()).await? else {
-            continue;
-        };
-        let said = Said::of(&event.body);
-        let announced = matches!(said, Said::Thread(_)) && thread.unresolved_attachments > 0;
-        if !announced && concerned(&said, &thread).contains(&operator) {
-            news.push((thread.id.clone(), said.text(&thread, reason(&operator, &thread))));
-        }
-    }
-    Ok(news)
 }
 
 /// Returns the threads with an unanswered attachment created at or after `since`. The bound is inclusive because a
@@ -345,11 +278,11 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use egregore_contracts::ids::{BoardId, Cursor, ThreadId};
+    use egregore_contracts::ids::{BoardId, ThreadId};
     use egregore_divining_bridge::{HerdrBridge, HerdrFocusAction};
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, RequestedFile, ThreadStatus, ThreadSummary,
-        Urgency, VerdictKind,
+        AttachmentPayload, AuthorRole, NewAttachment, NewThread, RequestedFile, ThreadStatus, ThreadSummary, Urgency,
+        VerdictKind,
     };
     use egregore_divining_server::StoreHandle;
     use egregore_divining_store::DiviningStore;
@@ -358,7 +291,7 @@ mod tests {
 
     use egregore_contracts::operator_name;
 
-    use super::{OperatorBridge, operator_news, record_reply, waiting_since};
+    use super::{OperatorBridge, record_reply, waiting_since};
 
     fn thread(id: &str, created_at: u64, unresolved_attachments: u32) -> ThreadSummary {
         ThreadSummary {
@@ -478,53 +411,6 @@ mod tests {
         let replies: Vec<(String, &str)> =
             detail.messages.iter().map(|msg| (msg.author_id.clone(), msg.body.as_str())).collect();
         assert_eq!(replies, [(operator_name(), "why the lockfile?")]);
-    }
-
-    #[tokio::test]
-    async fn the_operator_hears_of_replies_on_their_threads_and_of_mentions_but_not_of_the_rest() {
-        // Setup
-        let dir = scratch_dir("operator-news");
-        let (bridge, calls) = recording_herdr(&dir);
-        let store = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
-        let mut asked = file_request(50);
-        asked.author_id = operator_name();
-        asked.author_role = AuthorRole::Operator;
-        asked.attachments.clear();
-        let mine = store.post_thread(asked).await.expect("operator thread");
-        let theirs = store.post_thread(file_request(60)).await.expect("agent thread");
-        let reply = |thread: &ThreadSummary, body: String| NewReply {
-            id: None,
-            thread_id: thread.id.clone(),
-            parent_message_id: None,
-            author_id: "ldthmrgp".to_owned(),
-            author_role: AuthorRole::Servitor,
-            body,
-            created_at: 70,
-        };
-
-        // Execute
-        bridge.pass(&store, 100, &no_failures).await;
-        store.add_reply(reply(&mine.summary, "Done".to_owned())).await.expect("reply on the operator's thread");
-        bridge.pass(&store, 160, &no_failures).await;
-        let after_own_thread = fs::read_to_string(&calls).expect("calls after the reply");
-        store.add_reply(reply(&theirs.summary, "Talking to myself".to_owned())).await.expect("quiet reply");
-        bridge.pass(&store, 220, &no_failures).await;
-        let after_quiet_reply = fs::read_to_string(&calls).expect("calls after the quiet reply");
-        let named = format!("@{} which crate?", operator_name());
-        store.add_reply(reply(&theirs.summary, named)).await.expect("mention");
-        let events = store.events_since(Cursor::START, 0).await.expect("events");
-        let news = operator_news(&store, &events).await.expect("news");
-        bridge.pass(&store, 280, &no_failures).await;
-
-        // Assert
-        assert_eq!(after_own_thread, "do agent.focus --terminal t9\n");
-        assert_eq!(after_quiet_reply, after_own_thread, "a reply that names no one stays quiet");
-        assert_eq!(fs::read_to_string(&calls).expect("calls").lines().count(), 2);
-        let texts: Vec<&str> = news.iter().map(|(_, text)| text.as_str()).collect();
-        assert!(texts[0].starts_with("ldthmrgp replied on your board thread"), "{texts:?}");
-        assert!(texts[1].contains("and mentioned you"), "{texts:?}");
-        assert_eq!(texts.len(), 2, "{texts:?}");
-        drop(fs::remove_dir_all(&dir));
     }
 
     #[tokio::test]

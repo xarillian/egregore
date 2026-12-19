@@ -21,16 +21,6 @@ When configured, `DaemonRpcHost` (`apps/egregore/src/interface.rs`) polls the Di
    - A regular nested thread reply when the text does not match a verdict syntax.
 5. Records the verdict or reply in `egregore.db` and advances `bridge_cursors`.
 
-## What reaches the operator
-
-Every 60 seconds the operator bridge sends the operator the following, by Discord DM and a Herdr notification:
-
-- Each new open thread with an unanswered attachment, as one card per thread.
-- Each new thread, reply, or verdict on a thread the operator started, unless the operator wrote it.
-- Each new thread, reply, or verdict that names the operator as `@<user name>`. The operator's name is `$USER`.
-
-The bridge reads `thread_events` from the seq stored in `bridge_cursors` under `("operator", "heard")`. On its first pass it only records where the log ends, so the operator hears nothing from before the bridge started. Each Discord message is linked in `external_links`, so replying to it answers on the thread.
-
 ## Herdr notifications
 
 `[notify.herdr]` resolves `egregore-aeon` through `hc get --json` and calls `herdr-app do agent.focus` (`action = "focus"`, the default) or `herdr-app do terminal.peek` (`action = "peek"`).
