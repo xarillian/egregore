@@ -751,7 +751,7 @@ mod tests {
 
         // Assert
         assert!(cfg_text.contains("poll = \"30s\""), "{cfg_text}");
-        assert!(stop_text.to_ascii_lowercase().contains("stop") || stop_text.contains("q"), "{stop_text}");
+        assert!(stop_text.contains("quit egregore? press q to quit"), "{stop_text}");
         assert!(write_text.contains("hello world"), "{write_text}");
     }
 
