@@ -9,7 +9,7 @@ mod worker;
 
 pub use capabilities::{
     ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client, board_reader_client,
-    feed_viewer_client, rank_weight_proposer_client, service_client, spawn_divining_uds_server,
+    feed_viewer_client, rank_weight_proposer_client, service_client, spawn_agent_uds_server, spawn_divining_uds_server,
     thread_subscription_client,
 };
 pub use client::{
@@ -33,8 +33,8 @@ mod tests {
     use egregore_contracts::ids::{BoardId, Cursor, Seq};
     use egregore_contracts::wire::{read_cursor, read_seq, write_cursor, write_seq};
     use egregore_divining_domain::{
-        AttachmentPayload, AuthorRole, NewAttachment, NewThread, RankWeights, RequestedFile, ThreadEvent, ThreadFilter,
-        Urgency,
+        AttachmentPayload, AuthorRole, NewAttachment, NewReply, NewThread, RankWeights, RequestedFile, ThreadEvent,
+        ThreadFilter, Urgency,
     };
     use egregore_divining_store::DiviningStore;
     use egregore_ipc::rpc::{connect_duplex, connect_uds};
@@ -43,7 +43,7 @@ mod tests {
     use super::{
         StoreHandle, ThreadScope, VerdictPermission, attention_log_reader_client, board_poster_client,
         feed_viewer_client, rank_weight_proposer_client, rpc_get_thread, rpc_list_threads, rpc_post_thread,
-        rpc_ranked_feed, spawn_divining_uds_server, thread_subscription_client,
+        rpc_ranked_feed, spawn_agent_uds_server, spawn_divining_uds_server, thread_subscription_client,
     };
     use crate::wire::{
         read_engagement, read_event, read_proposal, read_weights, write_new_thread_request, write_weights,
@@ -131,6 +131,78 @@ mod tests {
         assert_eq!(ranked.len(), 1);
         assert!(ranked[0].score > 75.0);
         assert!(!sock.exists());
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[tokio::test]
+    async fn an_agent_socket_posts_as_its_agent_and_hears_only_its_own_threads() {
+        // Setup
+        let dir = temp_socket_dir("agent");
+        let sock = dir.join("421-ldthmrgp.sock");
+        let handle = StoreHandle::spawn(DiviningStore::open_in_memory().expect("store"));
+        let mut other = sample_new_thread("acme", "Someone else's question");
+        other.author_id = "7-qrstvwxz".to_owned();
+        let other = handle.post_thread(other).await.expect("other thread");
+        let local = LocalSet::new();
+
+        // Execute
+        let (posted, reader_refused, heard) = local
+            .run_until(async {
+                let server = spawn_agent_uds_server(&sock, handle.clone(), "421-ldthmrgp".to_owned()).expect("serve");
+                let (service, task) = connect_uds::<dc::divining_service::Client>(&sock).await.expect("connect");
+                let mut spoofed = sample_new_thread("acme", "May I edit the lockfile?");
+                spoofed.author_id = "maintainer".to_owned();
+                spoofed.author_role = AuthorRole::Maintainer;
+                let posted = rpc_post_thread(&service, &spoofed).await.expect("post");
+                let reader_refused = rpc_list_threads(&service, None, ThreadFilter::OpenOnly).await.is_err();
+                for thread_id in [&posted.summary.id, &other.summary.id] {
+                    let reply = NewReply {
+                        id: None,
+                        thread_id: thread_id.clone(),
+                        parent_message_id: None,
+                        author_id: "maintainer".to_owned(),
+                        author_role: AuthorRole::Maintainer,
+                        body: "Answered".to_owned(),
+                        created_at: 10_100,
+                    };
+                    handle.add_reply(reply).await.expect("reply");
+                }
+                let subscription = service
+                    .thread_subscription_request()
+                    .send()
+                    .promise
+                    .await
+                    .expect("subscription")
+                    .get()
+                    .expect("results")
+                    .get_subscription()
+                    .expect("capability");
+                let mut since = subscription.events_since_request();
+                write_cursor(since.get().init_cursor(), Cursor::START);
+                let events = since.send().promise.await.expect("events");
+                let heard: Vec<String> = events
+                    .get()
+                    .expect("results")
+                    .get_events()
+                    .expect("events")
+                    .iter()
+                    .map(|event| read_event(event).expect("event").thread_id.to_string())
+                    .collect();
+                drop(service);
+                task.abort();
+                drop(task.await);
+                server.shutdown().await;
+                (posted, reader_refused, heard)
+            })
+            .await;
+
+        // Assert
+        assert_eq!(
+            (posted.summary.author_id.as_str(), posted.summary.author_role),
+            ("421-ldthmrgp", AuthorRole::Servitor)
+        );
+        assert!(reader_refused, "an agent socket grants no BoardReader");
+        assert_eq!(heard, [posted.summary.id.to_string()]);
         drop(fs::remove_dir_all(&dir));
     }
 

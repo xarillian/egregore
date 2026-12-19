@@ -9,7 +9,7 @@ use egregore_contracts::error::{Error, Result};
 use egregore_contracts::ids::{BoardId, Cursor, MessageId, ThreadId};
 use egregore_contracts::wire::{read_cursor, read_seq, read_thread_id, write_seq};
 use egregore_divining_domain::{
-    AttachmentId, NewReply, NewVerdict, ProposalDecision, ReactionTarget, ThreadEvent, ThreadFilter,
+    AttachmentId, AuthorRole, NewReply, NewVerdict, ProposalDecision, ReactionTarget, ThreadEvent, ThreadFilter,
 };
 use egregore_ipc::rpc::{UdsServerHandle, spawn_uds_server};
 use egregore_ipc::uds::PrivateUnixListener;
@@ -33,13 +33,20 @@ pub enum VerdictPermission {
 pub enum ThreadScope {
     All,
     Threads(BTreeSet<ThreadId>),
+    /// The threads one agent started, including ones it starts after the capability was minted.
+    AuthoredBy(String),
 }
 
 impl ThreadScope {
-    fn allows(&self, thread_id: &ThreadId) -> bool {
+    /// Checks whether the scope covers `thread_id`. A thread whose author cannot be read counts as outside it.
+    async fn permits(&self, handle: &StoreHandle, thread_id: &ThreadId) -> bool {
         match self {
             Self::All => true,
             Self::Threads(allowed) => allowed.contains(thread_id),
+            Self::AuthoredBy(agent_id) => handle
+                .get_thread_summary(thread_id.clone())
+                .await
+                .is_ok_and(|summary| summary.is_some_and(|summary| &summary.author_id == agent_id)),
         }
     }
 }
@@ -58,7 +65,19 @@ pub fn board_poster_client(
     board_scope: Option<BoardId>,
     verdicts: VerdictPermission,
 ) -> dc::board_poster::Client {
-    capnp_rpc::new_client(BoardPosterServer { handle, pinned_agent_id, board_scope, verdicts })
+    capnp_rpc::new_client(BoardPosterServer { handle, pinned_agent_id, pinned_role: None, board_scope, verdicts })
+}
+
+/// Builds the `BoardPoster` a servitor holds: every post, reply, and spec carries `agent_id` as a servitor, and it
+/// cannot submit verdicts.
+fn agent_poster_client(handle: StoreHandle, agent_id: String) -> dc::board_poster::Client {
+    capnp_rpc::new_client(BoardPosterServer {
+        handle,
+        pinned_agent_id: Some(agent_id),
+        pinned_role: Some(AuthorRole::Servitor),
+        board_scope: None,
+        verdicts: VerdictPermission::Denied,
+    })
 }
 
 /// Builds a `BoardReader` capability backed by `handle`.
@@ -99,6 +118,89 @@ pub fn rank_weight_proposer_client(handle: StoreHandle) -> dc::rank_weight_propo
 pub fn spawn_divining_uds_server(socket_path: &Path, handle: StoreHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
+}
+
+/// Binds an owner-only Unix domain socket at `socket_path` serving the `DiviningService` one agent may use: a
+/// `BoardPoster` pinned to `agent_id` and a `ThreadSubscription` on the threads it started. Every other capability
+/// is refused.
+///
+/// # Errors
+///
+/// Returns [`Error::Config`] or [`Error::Io`] if binding the private listener fails.
+pub fn spawn_agent_uds_server(socket_path: &Path, handle: StoreHandle, agent_id: String) -> Result<UdsServerHandle> {
+    let listener = PrivateUnixListener::bind(socket_path)?;
+    Ok(spawn_uds_server(listener, move |_peer| {
+        let service: dc::divining_service::Client =
+            capnp_rpc::new_client(AgentServiceServer { handle: handle.clone(), agent_id: agent_id.clone() });
+        service.client
+    }))
+}
+
+/// The `DiviningService` behind an agent's own socket.
+struct AgentServiceServer {
+    handle: StoreHandle,
+    agent_id: String,
+}
+
+impl AgentServiceServer {
+    fn refuse(capability: &str) -> capnp::Error {
+        capnp::Error::failed(format!(
+            "an agent socket grants only BoardPoster and ThreadSubscription, not {capability}"
+        ))
+    }
+}
+
+impl dc::divining_service::Server for AgentServiceServer {
+    async fn board_reader(
+        self: Rc<Self>,
+        _params: dc::divining_service::BoardReaderParams,
+        _results: dc::divining_service::BoardReaderResults,
+    ) -> capnp::Result<()> {
+        Err(Self::refuse("BoardReader"))
+    }
+
+    async fn board_poster(
+        self: Rc<Self>,
+        _params: dc::divining_service::BoardPosterParams,
+        mut results: dc::divining_service::BoardPosterResults,
+    ) -> capnp::Result<()> {
+        results.get().set_poster(agent_poster_client(self.handle.clone(), self.agent_id.clone()));
+        Ok(())
+    }
+
+    async fn thread_subscription(
+        self: Rc<Self>,
+        _params: dc::divining_service::ThreadSubscriptionParams,
+        mut results: dc::divining_service::ThreadSubscriptionResults,
+    ) -> capnp::Result<()> {
+        let scope = ThreadScope::AuthoredBy(self.agent_id.clone());
+        results.get().set_subscription(thread_subscription_client(self.handle.clone(), scope));
+        Ok(())
+    }
+
+    async fn feed_viewer(
+        self: Rc<Self>,
+        _params: dc::divining_service::FeedViewerParams,
+        _results: dc::divining_service::FeedViewerResults,
+    ) -> capnp::Result<()> {
+        Err(Self::refuse("FeedViewer"))
+    }
+
+    async fn attention_log_reader(
+        self: Rc<Self>,
+        _params: dc::divining_service::AttentionLogReaderParams,
+        _results: dc::divining_service::AttentionLogReaderResults,
+    ) -> capnp::Result<()> {
+        Err(Self::refuse("AttentionLogReader"))
+    }
+
+    async fn rank_weight_proposer(
+        self: Rc<Self>,
+        _params: dc::divining_service::RankWeightProposerParams,
+        _results: dc::divining_service::RankWeightProposerResults,
+    ) -> capnp::Result<()> {
+        Err(Self::refuse("RankWeightProposer"))
+    }
 }
 
 struct DiviningServiceServer {
@@ -181,6 +283,7 @@ impl dc::divining_service::Server for DiviningServiceServer {
 struct BoardPosterServer {
     handle: StoreHandle,
     pinned_agent_id: Option<String>,
+    pinned_role: Option<AuthorRole>,
     board_scope: Option<BoardId>,
     verdicts: VerdictPermission,
 }
@@ -202,6 +305,9 @@ impl dc::board_poster::Server for BoardPosterServer {
         }
         if let Some(agent_id) = &self.pinned_agent_id {
             req.author_id.clone_from(agent_id);
+        }
+        if let Some(role) = self.pinned_role {
+            req.author_role = role;
         }
         let detail = self.handle.post_thread(req).await.map_err(|e| capnp_err(&e))?;
         write_detail(results.get().init_thread(), &detail);
@@ -236,7 +342,7 @@ impl dc::board_poster::Server for BoardPosterServer {
                     .transpose()
                     .map_err(|e| capnp_err(&e))?,
                 author_id,
-                author_role: from_capnp_role(p.get_author_role()?),
+                author_role: self.pinned_role.unwrap_or(from_capnp_role(p.get_author_role()?)),
                 body: text_str(p.get_body()?).map_err(|e| capnp_err(&e))?.to_owned(),
                 created_at: p.get_created_at(),
             })
@@ -433,14 +539,12 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
     ) -> capnp::Result<()> {
         let p = params.get()?;
         let cursor = read_cursor(p.get_cursor()?);
-        let events: Vec<ThreadEvent> = self
-            .handle
-            .events_since(cursor, p.get_limit())
-            .await
-            .map_err(|e| capnp_err(&e))?
-            .into_iter()
-            .filter(|ev| self.scope.allows(&ev.thread_id))
-            .collect();
+        let mut events: Vec<ThreadEvent> = Vec::new();
+        for ev in self.handle.events_since(cursor, p.get_limit()).await.map_err(|e| capnp_err(&e))? {
+            if self.scope.permits(&self.handle, &ev.thread_id).await {
+                events.push(ev);
+            }
+        }
         let len = u32::try_from(events.len()).unwrap_or(u32::MAX);
         let mut out = results.get().init_events(len);
         for (idx, ev) in events.iter().enumerate() {
@@ -465,7 +569,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         let replayed = self.handle.events_since(cursor, 0).await.map_err(|e| capnp_err(&e))?;
         let mut last_seq = cursor.after_seq();
         for ev in replayed {
-            if !self.scope.allows(&ev.thread_id) {
+            if !self.scope.permits(&self.handle, &ev.thread_id).await {
                 continue;
             }
             let mut req = sink.on_event_request();
@@ -475,9 +579,10 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         }
 
         let scope = self.scope.clone();
+        let handle = self.handle.clone();
         drop(tokio::task::spawn_local(async move {
             while let Ok(ev) = live_rx.recv().await {
-                if ev.seq.value() <= last_seq || !scope.allows(&ev.thread_id) {
+                if ev.seq.value() <= last_seq || !scope.permits(&handle, &ev.thread_id).await {
                     continue;
                 }
                 let mut req = sink.on_event_request();
@@ -503,7 +608,7 @@ impl dc::thread_subscription::Server for ThreadSubscriptionServer {
         for v in all {
             if let Some(tid) =
                 self.handle.attachment_thread_id(v.attachment_id.clone()).await.map_err(|e| capnp_err(&e))?
-                && self.scope.allows(&tid)
+                && self.scope.permits(&self.handle, &tid).await
             {
                 filtered.push(v);
             }
