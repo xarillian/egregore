@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use egregore_divining_domain::{AttachmentVerdict, Message, ThreadEvent, ThreadEventBody, ThreadSummary, mentions};
+use egregore_divining_domain::ThreadEvent;
 use egregore_divining_server::{
     StoreHandle, ThreadScope, rpc_ack_events, rpc_subscribe_since, thread_subscription_client,
 };
@@ -15,6 +15,7 @@ use egregore_swarm_server::{SendHook, TerminalLister};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent_sockets::live_agents;
+use crate::board_events::{Said, concerned, reason};
 
 /// The `subscription_checkpoints` consumer whose watermark records the last thread event handled.
 const CONSUMER: &str = "swarm";
@@ -35,20 +36,6 @@ struct WakeUp {
     terminal: String,
     about: String,
     text: String,
-}
-
-/// Why an agent hears about an event.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reason {
-    OwnThread,
-    Mentioned,
-}
-
-/// What an event says, and who said it.
-enum Said<'a> {
-    Thread(&'a ThreadSummary),
-    Reply(&'a Message),
-    Verdict(&'a AttachmentVerdict),
 }
 
 impl BoardRelay {
@@ -120,9 +107,7 @@ impl BoardRelay {
             return Ok(Vec::new());
         };
         let said = Said::of(&event.body);
-        let mut concerned = mentions(&said.words());
-        concerned.insert(thread.author_id.clone());
-        concerned.remove(said.actor());
+        let concerned = concerned(&said, &thread);
         if concerned.is_empty() {
             return Ok(Vec::new());
         }
@@ -131,8 +116,8 @@ impl BoardRelay {
             .into_iter()
             .filter_map(|agent| {
                 let terminal = live.get(&agent)?.clone();
-                let reason = if agent == thread.author_id { Reason::OwnThread } else { Reason::Mentioned };
-                Some(WakeUp { about: said.about(), text: said.text(&thread, reason), agent, terminal })
+                let text = said.text(&thread, reason(&agent, &thread));
+                Some(WakeUp { about: said.about(), text, agent, terminal })
             })
             .collect())
     }
@@ -147,62 +132,6 @@ impl BoardRelay {
     fn report(&self, call: &str, error: &Error) {
         // A log that cannot record has nowhere left to report to.
         drop(self.log.record(&DaemonEvent::CallFailed { repo: None, call, error }));
-    }
-}
-
-impl<'a> Said<'a> {
-    const fn of(body: &'a ThreadEventBody) -> Self {
-        match body {
-            ThreadEventBody::ThreadPosted(thread) => Self::Thread(thread),
-            ThreadEventBody::ReplyPosted(reply) => Self::Reply(reply),
-            ThreadEventBody::AttachmentResolved(verdict) => Self::Verdict(verdict),
-        }
-    }
-
-    fn actor(&self) -> &str {
-        match self {
-            Self::Thread(thread) => &thread.author_id,
-            Self::Reply(reply) => &reply.author_id,
-            Self::Verdict(verdict) => &verdict.actor_id,
-        }
-    }
-
-    fn words(&self) -> String {
-        match self {
-            Self::Thread(thread) => format!("{}\n{}", thread.title, thread.body),
-            Self::Reply(reply) => reply.body.clone(),
-            Self::Verdict(verdict) => verdict.note.clone(),
-        }
-    }
-
-    fn about(&self) -> String {
-        match self {
-            Self::Thread(thread) => format!("a new thread from {}", thread.author_id),
-            Self::Reply(reply) => format!("a reply from {}", reply.author_id),
-            Self::Verdict(verdict) => format!("a {} verdict from {}", verdict.verdict.as_str(), verdict.actor_id),
-        }
-    }
-
-    fn text(&self, thread: &ThreadSummary, reason: Reason) -> String {
-        let place = match reason {
-            Reason::OwnThread => format!("your board thread {} \"{}\"", thread.id, thread.title),
-            Reason::Mentioned => format!("board thread {} \"{}\"", thread.id, thread.title),
-        };
-        let mentioned = if reason == Reason::Mentioned { " and mentioned you" } else { "" };
-        match self {
-            Self::Thread(thread) => format!("{} posted {place}{mentioned}:\n\n{}", thread.author_id, thread.body),
-            Self::Reply(reply) => format!("{} replied on {place}{mentioned}:\n\n{}", reply.author_id, reply.body),
-            Self::Verdict(verdict) => {
-                let choice =
-                    verdict.choice.as_ref().map_or_else(String::new, |choice| format!(", choosing \"{choice}\""));
-                let note = if verdict.note.is_empty() { String::new() } else { format!("\n\n{}", verdict.note) };
-                format!(
-                    "{} answered {place} with {}{choice}{mentioned}.{note}",
-                    verdict.actor_id,
-                    verdict.verdict.as_str()
-                )
-            }
-        }
     }
 }
 

@@ -10,4 +10,6 @@ A change departs from an acceptance criterion when the operator, reading only th
 
 To ask a blocking question, run `egregore board post --parent-ref {{issue_arg}} --question ... --why ... --option ... --option ... --recommendation ... --body ...`. Set `--why` to the comment, diff hunk, or failure forcing the question now. Never ask what the issue, `## Decided`, or spec already answer. Keep working on unrelated parts while waiting.
 
+The daemon types every reply and verdict on your threads into this session, so you do not need to poll for an answer. You can read the whole board with `egregore board list`, `show`, and `search`, and reply to any thread with `egregore board reply`. Write `@name` in a post or reply to reach another agent by its sigil, the aeon as `@aeon`, or the operator by their user name. The daemon delivers the message to whoever you name.
+
 To edit a file protected by `.agents/guardrails`, request approval with `egregore board post --parent-ref {{issue_arg}} --file <path> <reason>` (repeat once per exact file, as directories and patterns are refused) and wait for approval before touching the file.

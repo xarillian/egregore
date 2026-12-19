@@ -82,9 +82,17 @@ impl DiscordBridge {
     ///
     /// Returns [`Error::Http`] if Discord rejects the request or returns invalid JSON.
     pub fn notify_thread(&self, summary: &ThreadSummary, attachments: &[Attachment]) -> Result<BridgeReceipt> {
+        self.notify_text(&format_thread_notification(summary, attachments))
+    }
+
+    /// Sends `content` as a Discord DM.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Http`] if Discord rejects the request or returns invalid JSON.
+    pub fn notify_text(&self, content: &str) -> Result<BridgeReceipt> {
         let channel_id = self.open_dm_channel()?;
-        let content = format_thread_notification(summary, attachments);
-        let message_id = self.post_message(&channel_id, &content)?;
+        let message_id = self.post_message(&channel_id, content)?;
         Ok(BridgeReceipt { external_channel_id: channel_id, external_message_id: message_id })
     }
 
