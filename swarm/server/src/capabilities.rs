@@ -70,7 +70,8 @@ impl sc::swarm_observer::Server for SwarmObserverServer {
         mut results: sc::swarm_observer::SnapshotResults,
     ) -> capnp::Result<()> {
         let polling = self.handle.state.polling_state().map_err(|err| capnp_err(&err))?;
-        let terminals = (self.handle.list_terminals)().map_err(|err| capnp_err(&err))?;
+        let list = std::sync::Arc::clone(&self.handle.list_terminals);
+        let terminals = off_thread(move || list()).await?;
         let counts = AgentCounts::from_terminals(&terminals);
         let now = (self.handle.now_epoch_secs)();
         let mut snap = results.get().init_snapshot();
@@ -269,7 +270,9 @@ impl sc::swarm_control::Server for SwarmControlServer {
             .as_ref()
             .ok_or_else(|| capnp::Error::failed("swarm send control is not enabled".to_owned()))?;
         let p = params.get()?;
-        hook(p.get_terminal()?.to_str()?, p.get_text()?.to_str()?).map_err(|err| capnp_err(&err))
+        let (hook, terminal, text) =
+            (std::sync::Arc::clone(hook), p.get_terminal()?.to_string()?, p.get_text()?.to_string()?);
+        off_thread(move || hook(&terminal, &text)).await
     }
 
     async fn kill_and_remove(
@@ -282,7 +285,8 @@ impl sc::swarm_control::Server for SwarmControlServer {
             .kill_terminal
             .as_ref()
             .ok_or_else(|| capnp::Error::failed("swarm kill control is not enabled".to_owned()))?;
-        hook(params.get()?.get_terminal()?.to_str()?).map_err(|err| capnp_err(&err))
+        let (hook, terminal) = (std::sync::Arc::clone(hook), params.get()?.get_terminal()?.to_string()?);
+        off_thread(move || hook(&terminal)).await
     }
 }
 
@@ -324,6 +328,14 @@ pub fn swarm_control_client(handle: SwarmHandle) -> sc::swarm_control::Client {
 pub fn spawn_swarm_uds_server(socket_path: &Path, handle: SwarmHandle) -> Result<UdsServerHandle> {
     let listener = PrivateUnixListener::bind(socket_path)?;
     Ok(spawn_uds_server(listener, move |_peer| service_client(handle.clone()).client))
+}
+
+/// Runs an `hc` hook on the blocking pool, so a slow Herdr call does not stall every other RPC on this thread.
+async fn off_thread<T: Send + 'static>(hook: impl FnOnce() -> Result<T> + Send + 'static) -> capnp::Result<T> {
+    tokio::task::spawn_blocking(hook)
+        .await
+        .map_err(|err| capnp::Error::failed(err.to_string()))?
+        .map_err(|err| capnp_err(&err))
 }
 
 fn capnp_err(err: &egregore_contracts::error::Error) -> capnp::Error {
