@@ -1,0 +1,17 @@
+[package]
+name = "egregore-swarm-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+capnp = { workspace = true }
+capnp-rpc = { workspace = true }
+egregore-contracts = { workspace = true }
+egregore-ipc = { workspace = true }
+egregore-swarm-core = { workspace = true }
+egregore-swarm-runtime = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

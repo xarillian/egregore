@@ -469,24 +469,29 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "egregore"
 version = "0.1.0"
 dependencies = [
+ "capnp",
+ "capnp-rpc",
  "clap",
- "egregore-classify",
  "egregore-contracts",
  "egregore-divining-bridge",
  "egregore-divining-domain",
  "egregore-divining-rank",
  "egregore-divining-server",
  "egregore-divining-store",
- "egregore-domain",
- "egregore-engine",
- "egregore-forge",
+ "egregore-factory-classify",
+ "egregore-factory-forge",
+ "egregore-factory-graph",
+ "egregore-factory-ledger",
+ "egregore-factory-rules",
+ "egregore-factory-workflows",
  "egregore-harness-adapters",
  "egregore-harness-core",
  "egregore-harness-env",
  "egregore-interface",
  "egregore-ipc",
- "egregore-ledger",
- "egregore-runtime",
+ "egregore-swarm-core",
+ "egregore-swarm-runtime",
+ "egregore-swarm-server",
  "egregore-test-support",
  "jiff",
  "serde",
@@ -503,14 +508,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "egregore-classify"
+name = "egregore-config"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
- "egregore-domain",
+ "proptest",
+ "schemars",
  "serde",
  "serde_json",
- "ureq",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -520,6 +527,9 @@ dependencies = [
  "capnp",
  "egregore-contracts-gen",
  "proptest",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -586,40 +596,73 @@ dependencies = [
 ]
 
 [[package]]
-name = "egregore-domain"
+name = "egregore-factory-classify"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
- "egregore-harness-core",
- "proptest",
- "schemars",
+ "egregore-factory-rules",
  "serde",
  "serde_json",
- "serde_yaml_ng",
- "toml",
- "toml_edit",
+ "ureq",
 ]
 
 [[package]]
-name = "egregore-engine"
-version = "0.1.0"
-dependencies = [
- "egregore-domain",
- "serde_json",
-]
-
-[[package]]
-name = "egregore-forge"
+name = "egregore-factory-forge"
 version = "0.1.0"
 dependencies = [
  "base64",
  "egregore-contracts",
- "egregore-domain",
+ "egregore-factory-rules",
  "jiff",
  "ring",
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "egregore-factory-graph"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnp-rpc",
+ "egregore-contracts",
+ "egregore-factory-rules",
+ "egregore-ipc",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "egregore-factory-ledger"
+version = "0.1.0"
+dependencies = [
+ "egregore-factory-rules",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
+name = "egregore-factory-rules"
+version = "0.1.0"
+dependencies = [
+ "egregore-config",
+ "egregore-contracts",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+]
+
+[[package]]
+name = "egregore-factory-workflows"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-factory-graph",
+ "egregore-factory-rules",
+ "serde_json",
 ]
 
 [[package]]
@@ -646,9 +689,6 @@ name = "egregore-harness-core"
 version = "0.1.0"
 dependencies = [
  "egregore-contracts",
- "schemars",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -668,21 +708,27 @@ dependencies = [
 name = "egregore-integration"
 version = "0.1.0"
 dependencies = [
- "egregore-classify",
+ "capnp",
+ "capnp-rpc",
+ "egregore-config",
  "egregore-contracts",
  "egregore-divining-domain",
  "egregore-divining-rank",
  "egregore-divining-server",
  "egregore-divining-store",
- "egregore-domain",
- "egregore-engine",
- "egregore-forge",
+ "egregore-factory-classify",
+ "egregore-factory-forge",
+ "egregore-factory-graph",
+ "egregore-factory-ledger",
+ "egregore-factory-rules",
+ "egregore-factory-workflows",
  "egregore-harness-adapters",
  "egregore-harness-core",
  "egregore-harness-env",
  "egregore-ipc",
- "egregore-ledger",
- "egregore-runtime",
+ "egregore-swarm-core",
+ "egregore-swarm-runtime",
+ "egregore-swarm-server",
  "egregore-test-support",
  "jiff",
  "rusqlite",
@@ -695,7 +741,7 @@ dependencies = [
 name = "egregore-interface"
 version = "0.1.0"
 dependencies = [
- "egregore-domain",
+ "egregore-contracts",
  "egregore-style",
  "ratatui",
 ]
@@ -713,35 +759,56 @@ dependencies = [
 ]
 
 [[package]]
-name = "egregore-ledger"
-version = "0.1.0"
-dependencies = [
- "egregore-domain",
- "rusqlite",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "egregore-runtime"
-version = "0.1.0"
-dependencies = [
- "egregore-contracts",
- "egregore-domain",
- "egregore-test-support",
- "jiff",
- "serde",
- "serde_json",
- "signal-hook",
- "ureq",
-]
-
-[[package]]
 name = "egregore-style"
 version = "0.1.0"
 dependencies = [
  "base64",
  "ratatui",
+]
+
+[[package]]
+name = "egregore-swarm-core"
+version = "0.1.0"
+dependencies = [
+ "egregore-config",
+ "egregore-contracts",
+ "egregore-harness-core",
+ "proptest",
+]
+
+[[package]]
+name = "egregore-swarm-daemon"
+version = "0.1.0"
+dependencies = [
+ "egregore-contracts",
+ "egregore-swarm-core",
+]
+
+[[package]]
+name = "egregore-swarm-runtime"
+version = "0.1.0"
+dependencies = [
+ "egregore-config",
+ "egregore-contracts",
+ "egregore-test-support",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
+name = "egregore-swarm-server"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnp-rpc",
+ "egregore-contracts",
+ "egregore-ipc",
+ "egregore-swarm-core",
+ "egregore-swarm-runtime",
+ "tokio",
 ]
 
 [[package]]

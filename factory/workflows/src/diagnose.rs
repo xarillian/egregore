@@ -1,0 +1,995 @@
+//! Repository configuration and guardrail health diagnostics (`egregore diagnose`).
+
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use egregore_factory_rules::BETTERLEAKS_MISSING;
+use egregore_factory_rules::compose::ComposeProject;
+use egregore_factory_rules::config::{
+    ClassifierBackendKind, ForgeKind, MISSING_LINEAR_MAINTAINER, ProjectConfig, ReviewConfig, SpecConfig,
+    TrackerConfig, TrackerKind,
+};
+use egregore_factory_rules::daemon::roles::Role;
+use egregore_factory_rules::daemon::{DaemonConfig, Identity};
+use egregore_factory_rules::decision::{DecisionConfig, LocalDecisionModel, choose_local_model};
+use egregore_factory_rules::environment::{
+    AgentsConfig, RoleEnvironment, existing_manifest_path, missing_table_notice, role_skills,
+};
+use egregore_factory_rules::guardrails::{covers, listed_patterns};
+use egregore_factory_rules::issue_status::IssueStatus;
+use egregore_factory_rules::pickup::MISSING_PICKUP;
+use egregore_factory_rules::ports::{CodeForge, ScanFailure};
+use egregore_factory_rules::secrets::SecretsFile;
+use egregore_factory_rules::strata::{Readiness, ServerAnswer, StrataModel};
+use egregore_factory_rules::triage::classifiers::{
+    LINTS_DIR, load_issue_classifiers, load_lints, load_review_classifiers,
+};
+
+use crate::merge_rule::check_merge_rule;
+
+/// Result of one diagnostic check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckStatus {
+    Pass,
+    /// The check passed with a caveat the operator should read.
+    Warn,
+    Fail,
+    /// The check could not run, so it neither passed nor failed.
+    Skip,
+}
+
+/// Single diagnostic finding produced by `egregore diagnose`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorFinding {
+    pub check: String,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+impl DoctorFinding {
+    pub(crate) fn pass(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Pass, detail: detail.into() }
+    }
+
+    pub(crate) fn warn(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Warn, detail: detail.into() }
+    }
+
+    pub(crate) fn fail(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Fail, detail: detail.into() }
+    }
+
+    pub(crate) fn skip(check: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { check: check.into(), status: CheckStatus::Skip, detail: detail.into() }
+    }
+}
+
+/// Checks local repository configuration, the review size limit, guardrails, protected list, classifiers, triage
+/// secrets, and the merge rule.
+///
+/// `forge` is the forge to read the triage environment and the default branch's rulesets from, or the reason it is
+/// unavailable. `machine_agents` is the machine config's `[agents]`, which the role checks layer under the manifest's.
+#[must_use]
+pub fn run_doctor(
+    repo_path: &Path,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    machine_agents: &AgentsConfig,
+) -> Vec<DoctorFinding> {
+    let mut findings = Vec::new();
+    let config = ProjectConfig::load_from_repo(repo_path);
+
+    match &config {
+        Ok(cfg) => {
+            findings.push(DoctorFinding::pass(
+                "manifest",
+                format!(".agents/egregore.toml parsed (default_branch={})", cfg.default_branch),
+            ));
+            findings.push(check_size_limit(&cfg.review));
+            findings.push(check_triage_secrets(cfg, forge));
+            findings.push(check_merge_rule(forge, &cfg.default_branch));
+            findings.push(check_pickup(cfg));
+            findings.push(DoctorFinding::pass("triage-on-fail", cfg.triage.on_fail.as_str()));
+            findings.push(check_spec(&cfg.spec));
+            findings.extend(check_tracker_maintainer(&cfg.tracker));
+            findings.extend(check_agent_environments(repo_path, machine_agents, &cfg.agents));
+        }
+        Err(err) => findings.push(DoctorFinding::fail("manifest", err.to_string())),
+    }
+
+    let forge_kind = config.as_ref().ok().map(|cfg| cfg.forge.kind);
+    findings.extend(check_guardrails(repo_path, forge_kind));
+    findings.push(check_protected(repo_path));
+
+    let backend = config.as_ref().ok().map(|cfg| cfg.classifier.backend);
+    findings.push(check_lints(repo_path, backend));
+    findings.extend(check_classifiers(repo_path, backend));
+
+    findings
+}
+
+/// Reports, for each role, whether its `[agents.<role>]` table exists and every path it names is there.
+///
+/// A missing path only warns: the machine config's paths name the factory machine's files, which another machine
+/// running diagnose, such as CI, does not have.
+fn check_agent_environments(repo_path: &Path, machine: &AgentsConfig, manifest: &AgentsConfig) -> Vec<DoctorFinding> {
+    let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from) else {
+        return vec![DoctorFinding::warn("agents", "HOME is not set, so the paths [agents.*] names cannot be checked")];
+    };
+    let layered = |role: Role| {
+        let table = |agents: &AgentsConfig| agents.get(&role).cloned().unwrap_or_default();
+        RoleEnvironment::layered(&table(machine), &table(manifest))
+    };
+    Role::ALL.into_iter().map(|role| check_agent_environment(repo_path, &home, role, &layered(role))).collect()
+}
+
+fn check_agent_environment(repo_path: &Path, home: &Path, role: Role, declared: &RoleEnvironment) -> DoctorFinding {
+    let check = format!("agents.{role}");
+    if declared.is_unconfigured() {
+        return DoctorFinding::warn(
+            check,
+            format!("{role} agents get only the baseline: {}", missing_table_notice(role)),
+        );
+    }
+    let mut problems: Vec<String> = declared
+        .declared_paths()
+        .filter_map(|path| existing_manifest_path(path, role, Some(repo_path), home).err())
+        .map(|err| err.to_string())
+        .collect();
+    if problems.is_empty()
+        && let Err(err) = role_skills(declared, role, Some(repo_path), home)
+    {
+        problems.push(err.to_string());
+    }
+    if problems.is_empty() {
+        DoctorFinding::pass(check, format!("every path [agents.{role}] names is present"))
+    } else {
+        DoctorFinding::warn(check, format!("{role} agents will not launch on this machine: {}", problems.join("; ")))
+    }
+}
+
+/// Reports how many code lines a change may add or remove before review triage holds it for size. Every setting
+/// passes, `off` included.
+fn check_size_limit(review: &ReviewConfig) -> DoctorFinding {
+    let detail = review
+        .max_diff_lines
+        .map_or_else(|| "off (max_diff_lines = 0)".to_owned(), |lines| format!("{lines} code lines"));
+    DoctorFinding::pass("size-limit", detail)
+}
+
+/// Reports the `[pickup]` filter in force, failing when the section is missing, since `egregore run` then refuses the
+/// project.
+fn check_pickup(config: &ProjectConfig) -> DoctorFinding {
+    match &config.pickup {
+        Some(filter) => DoctorFinding::pass("pickup", filter.to_string()),
+        None => DoctorFinding::fail("pickup", MISSING_PICKUP),
+    }
+}
+
+/// Reports whether the spec stage is on and which worktree directory holds specs.
+fn check_spec(spec: &SpecConfig) -> DoctorFinding {
+    let stage = if spec.enabled { "enabled" } else { "disabled" };
+    DoctorFinding::pass("spec", format!("{stage}; worktree dir {}", spec.dir.display()))
+}
+
+/// Checks that a Linear tracker names its maintainer. Other trackers produce no finding.
+fn check_tracker_maintainer(tracker: &TrackerConfig) -> Option<DoctorFinding> {
+    if tracker.kind != TrackerKind::Linear || tracker.team_key.is_none() {
+        return None;
+    }
+    Some(match tracker.maintainer.as_deref() {
+        Some(maintainer) => DoctorFinding::pass("tracker:maintainer", maintainer),
+        None => DoctorFinding::fail("tracker:maintainer", MISSING_LINEAR_MAINTAINER),
+    })
+}
+
+fn check_guardrails(repo_path: &Path, forge: Option<ForgeKind>) -> Vec<DoctorFinding> {
+    let guardrails_path = repo_path.join(".agents/guardrails");
+    match fs::read_to_string(&guardrails_path) {
+        Ok(raw) => {
+            let patterns = listed_patterns(&raw);
+            let status = if patterns.is_empty() {
+                DoctorFinding::fail("guardrails", ".agents/guardrails defines no patterns")
+            } else {
+                DoctorFinding::pass("guardrails", format!(".agents/guardrails defines {} patterns", patterns.len()))
+            };
+            vec![status, check_guardrail_coverage(&patterns, forge, repo_path)]
+        }
+        Err(err) => vec![DoctorFinding::fail("guardrails", format!("missing .agents/guardrails: {err}"))],
+    }
+}
+
+fn check_protected(repo_path: &Path) -> DoctorFinding {
+    let protected_path = repo_path.join(".agents/protected");
+    match fs::read_to_string(&protected_path) {
+        Ok(raw) => {
+            let count = listed_patterns(&raw).len();
+            if count == 0 {
+                DoctorFinding::fail("protected", ".agents/protected defines no patterns")
+            } else {
+                DoctorFinding::pass("protected", format!(".agents/protected defines {count} patterns"))
+            }
+        }
+        Err(err) => DoctorFinding::fail("protected", format!("missing .agents/protected: {err}")),
+    }
+}
+
+fn check_classifiers(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> Vec<DoctorFinding> {
+    if backend == Some(ClassifierBackendKind::None) {
+        return vec![DoctorFinding::pass(
+            "classifiers",
+            "classifier backend is `none`; skipping YAML classifier checks",
+        )];
+    }
+    let issues = match load_issue_classifiers(repo_path) {
+        Ok(map) => DoctorFinding::pass("issue-classifiers", format!("validated {} issue classifier(s)", map.len())),
+        Err(err) => DoctorFinding::fail("issue-classifiers", err.to_string()),
+    };
+    let review = match load_review_classifiers(repo_path) {
+        Ok(map) => DoctorFinding::pass("review-classifiers", format!("validated {} review classifier(s)", map.len())),
+        Err(err) => DoctorFinding::fail("review-classifiers", err.to_string()),
+    };
+    vec![issues, review]
+}
+
+/// Validates the lints in `.agents/lints/`. A repository without lints passes because lints are optional and the check
+/// ran, while a project without a decision model fails because `egregore lint` cannot judge its lints.
+fn check_lints(repo_path: &Path, backend: Option<ClassifierBackendKind>) -> DoctorFinding {
+    match load_lints(repo_path) {
+        Ok(None) => {
+            DoctorFinding::pass("lints", format!("no {LINTS_DIR}/ directory, so `egregore lint` has nothing to judge"))
+        }
+        Ok(Some(_)) if backend == Some(ClassifierBackendKind::None) => {
+            DoctorFinding::fail("lints", "lints need a decision model, but [classifier].backend is `none`")
+        }
+        Ok(Some(lints)) => DoctorFinding::pass("lints", format!("validated {} lint(s)", lints.len())),
+        Err(err) => DoctorFinding::fail("lints", err.to_string()),
+    }
+}
+
+/// Checks that the guardrails cover the protected list, classifiers, manifest, and the forge's CI entry point.
+///
+/// `forge` is `None` when the manifest failed to load, so the manifest check reports that and the CI path is skipped
+/// rather than guessed. A repository at `repo_path` with `.agents/lints/` must cover it too, since an agent climbing
+/// against a lint must not be able to weaken it.
+fn check_guardrail_coverage(patterns: &[&str], forge: Option<ForgeKind>, repo_path: &Path) -> DoctorFinding {
+    let ci_entry_point = forge.map(ForgeKind::ci_entry_point);
+    let lints_probe = format!("{LINTS_DIR}/rubric.yml");
+    let required = [".agents/protected", ".agents/classifiers/issues/scope.yml", ".agents/egregore.toml"];
+    let uncovered: Vec<&str> = required
+        .into_iter()
+        .chain(ci_entry_point)
+        .chain(repo_path.join(LINTS_DIR).is_dir().then_some(lints_probe.as_str()))
+        .filter(|rel| !patterns.iter().any(|p| covers(p, Path::new(rel))))
+        .collect();
+    if !uncovered.is_empty() {
+        return DoctorFinding::fail("guardrail-coverage", format!("guardrails do not cover: {}", uncovered.join(", ")));
+    }
+    let detail = match ci_entry_point {
+        Some(path) => format!("guardrails cover protected list, classifiers, manifest, and CI entry point {path}"),
+        None => "guardrails cover protected list, classifiers, and manifest; CI entry point unknown".to_owned(),
+    };
+    DoctorFinding::pass("guardrail-coverage", detail)
+}
+
+/// Reports where the GitHub token came from, never the token itself, or why there is none.
+///
+/// A missing token skips rather than fails: a GitLab project needs none, and CI runs `diagnose` without one.
+#[must_use]
+pub fn check_github_token(source: std::result::Result<&str, &str>) -> DoctorFinding {
+    match source {
+        Ok(source) => DoctorFinding::pass("github-token", format!("read from {source}")),
+        Err(reason) => DoctorFinding::skip("github-token", reason),
+    }
+}
+
+/// Checks that the secret scanner the agents' secret guard needs runs, failing with how to install it when it is missing.
+#[must_use]
+pub fn check_secret_scanner(probe: std::result::Result<(), ScanFailure>) -> DoctorFinding {
+    match probe {
+        Ok(()) => DoctorFinding::pass("secret-scanner", "betterleaks runs"),
+        Err(ScanFailure::NotInstalled) => DoctorFinding::fail("secret-scanner", BETTERLEAKS_MISSING),
+        Err(ScanFailure::Failed(reason)) => {
+            DoctorFinding::fail("secret-scanner", format!("betterleaks fails: {reason}"))
+        }
+    }
+}
+
+/// Checks for Docker Compose projects that ran in an agent worktree under `worktrees` that no longer exists, as a
+/// removed worktree leaves behind when the manifest has no `[worktree] teardown_cmd` or the teardown failed.
+///
+/// `projects` is every Compose project on the host, `None` when Docker is not installed, or why it could not be read.
+#[must_use]
+pub fn check_worktree_stacks(
+    worktrees: &Path,
+    projects: std::result::Result<Option<&[ComposeProject]>, &str>,
+) -> DoctorFinding {
+    let projects = match listed_projects(WORKTREE_STACKS, projects) {
+        Ok(projects) => projects,
+        Err(skipped) => return skipped,
+    };
+    let left: Vec<String> =
+        projects.iter().filter(|project| project.outlived_its_worktree(worktrees)).map(describe_stack).collect();
+    if left.is_empty() {
+        return DoctorFinding::pass(WORKTREE_STACKS, "no Compose project outlived its agent worktree");
+    }
+    DoctorFinding::warn(
+        WORKTREE_STACKS,
+        format!(
+            "Compose projects outlived their agent worktrees: {}. Stop each with `docker compose -p <name> down`, and \
+             set [worktree] teardown_cmd so the daemon stops them when it removes a worktree",
+            left.join("; ")
+        ),
+    )
+}
+
+const WORKTREE_STACKS: &str = "worktree-stacks";
+
+/// Checks for Compose projects of which only networks are left, whichever repository started them. Each such network
+/// holds one of Docker's address pools, and no container label ties it to a directory, so it is reported for the host.
+///
+/// `projects` is every Compose project on the host, `None` when Docker is not installed, or why it could not be read.
+#[must_use]
+pub fn check_compose_networks(projects: std::result::Result<Option<&[ComposeProject]>, &str>) -> DoctorFinding {
+    let projects = match listed_projects(COMPOSE_NETWORKS, projects) {
+        Ok(projects) => projects,
+        Err(skipped) => return skipped,
+    };
+    let left: Vec<String> = projects
+        .iter()
+        .filter(|project| project.left_only_networks())
+        .map(|project| format!("{} (project {})", project.networks.join(", "), project.name))
+        .collect();
+    if left.is_empty() {
+        return DoctorFinding::pass(COMPOSE_NETWORKS, "every Compose network has a container");
+    }
+    DoctorFinding::warn(
+        COMPOSE_NETWORKS,
+        format!(
+            "Compose networks are left without containers, each holding an address pool: {}. Remove each with \
+             `docker network rm <name>`",
+            left.join("; ")
+        ),
+    )
+}
+
+const COMPOSE_NETWORKS: &str = "compose-networks";
+
+/// Returns the listed Compose projects, or the finding `check` gives when they could not be listed.
+fn listed_projects<'a>(
+    check: &str,
+    projects: std::result::Result<Option<&'a [ComposeProject]>, &str>,
+) -> std::result::Result<&'a [ComposeProject], DoctorFinding> {
+    match projects {
+        Ok(Some(projects)) => Ok(projects),
+        Ok(None) => Err(DoctorFinding::skip(check, "docker is not installed")),
+        Err(reason) => Err(DoctorFinding::skip(check, format!("cannot list Compose projects: {reason}"))),
+    }
+}
+
+fn describe_stack(project: &ComposeProject) -> String {
+    let networks = if project.networks.is_empty() { "none".to_owned() } else { project.networks.join(", ") };
+    format!(
+        "{} (containers: {}; networks: {networks}) from {}",
+        project.name,
+        project.containers,
+        project.working_dir.as_deref().map_or_else(String::new, |dir| dir.display().to_string())
+    )
+}
+
+/// Checks that the repository's issues can take every status the daemon moves them through, matched by name.
+///
+/// `found` is the names of the statuses GitHub lists for the repository, or why they could not be read.
+#[must_use]
+pub fn check_issue_statuses(found: std::result::Result<&[String], &str>) -> DoctorFinding {
+    let names = match found {
+        Ok(names) => names,
+        Err(reason) => return DoctorFinding::skip("issue-statuses", format!("cannot read issue statuses: {reason}")),
+    };
+    let missing: Vec<&str> = IssueStatus::ALL
+        .iter()
+        .filter(|status| !names.iter().any(|name| IssueStatus::from_name(name) == Some(**status)))
+        .map(|status| status.name())
+        .collect();
+    if missing.is_empty() {
+        DoctorFinding::pass("issue-statuses", format!("issues can take {}", names.join(", ")))
+    } else {
+        DoctorFinding::fail("issue-statuses", format!("issues cannot take {}", missing.join(", ")))
+    }
+}
+
+/// Checks each local decision model in the machine config so its model file exists and its command resolves on
+/// `search_path`. A project whose classifier `backend` is `local` also needs the machine's default to name one.
+///
+/// `machine` is the machine config's `[decision]` table (`None` when it has none), or why the machine config could not
+/// be read. `backend` is `None` when the project manifest could not be read.
+#[must_use]
+pub fn check_decision_models(
+    machine: std::result::Result<Option<&DecisionConfig>, &str>,
+    backend: Option<ClassifierBackendKind>,
+    search_path: Option<&OsStr>,
+) -> Vec<DoctorFinding> {
+    let decision = match machine {
+        Err(reason) => return vec![DoctorFinding::fail("machine-config", reason)],
+        Ok(decision) => decision,
+    };
+    let local_default =
+        backend.filter(|kind| *kind == ClassifierBackendKind::Local).map(|_| check_local_default(decision));
+    let models = decision.into_iter().flat_map(|decision| {
+        decision
+            .models
+            .iter()
+            .map(|(name, model)| check_decision_model(name, model, decision.default.as_deref(), search_path))
+    });
+    local_default.into_iter().chain(models).collect()
+}
+
+/// Checks that the machine's `[decision].default` names a local model for a project that never runs Jev.
+fn check_local_default(machine: Option<&DecisionConfig>) -> DoctorFinding {
+    match choose_local_model(None, machine) {
+        Ok((name, _)) => DoctorFinding::pass("local-backend", format!("triage runs the machine default `{name}`")),
+        Err(err) => DoctorFinding::fail("local-backend", err.to_string()),
+    }
+}
+
+fn check_decision_model(
+    name: &str,
+    model: &LocalDecisionModel,
+    default: Option<&str>,
+    search_path: Option<&OsStr>,
+) -> DoctorFinding {
+    let mut problems = Vec::new();
+    if !model.path.is_file() {
+        problems.push(format!("model file {} is missing", model.path.display()));
+    }
+    if let Some(program) = model.command.first()
+        && !command_found(program, search_path)
+    {
+        problems.push(format!("`{program}` is not on PATH"));
+    }
+    let check = format!("decision:{name}");
+    if problems.is_empty() {
+        let marker = if default == Some(name) { " (default)" } else { "" };
+        DoctorFinding::pass(check, format!("{} runs {}{marker}", model.command.join(" "), model.path.display()))
+    } else {
+        DoctorFinding::fail(check, problems.join("; "))
+    }
+}
+
+/// Returns whether `program` names a file, either as a path or as a bare name found in a `search_path` directory.
+fn command_found(program: &str, search_path: Option<&OsStr>) -> bool {
+    let program = Path::new(program);
+    if program.components().count() > 1 {
+        return program.is_file();
+    }
+    search_path.is_some_and(|paths| env::split_paths(paths).any(|dir| dir.join(program).is_file()))
+}
+
+/// Checks each `[strata."<model>"]` table: its `serve` program must resolve on `search_path`, and the finding reports what
+/// `probe` finds at the server and host RAM (`available_ram_gib`, or why it is unknown) against the entry's floor.
+#[must_use]
+pub fn check_strata(
+    entries: &[StrataModel],
+    search_path: Option<&OsStr>,
+    available_ram_gib: std::result::Result<u64, &str>,
+    probe: impl Fn(&StrataModel) -> ServerAnswer,
+) -> Vec<DoctorFinding> {
+    entries.iter().map(|entry| check_strata_entry(entry, search_path, available_ram_gib, &probe)).collect()
+}
+
+fn check_strata_entry(
+    entry: &StrataModel,
+    search_path: Option<&OsStr>,
+    available_ram_gib: std::result::Result<u64, &str>,
+    probe: &impl Fn(&StrataModel) -> ServerAnswer,
+) -> DoctorFinding {
+    let program = entry.serve.first().map_or("", String::as_str);
+    if !command_found(program, search_path) {
+        return DoctorFinding::fail("strata", format!("{}: serve program `{program}` is not on PATH", entry.model));
+    }
+    let readiness = entry.judge(&probe(entry));
+    let server = describe_readiness(entry, &readiness);
+    let ram = describe_ram(entry, available_ram_gib, &readiness);
+    DoctorFinding::pass("strata", format!("{}: {server}; {ram}", entry.model))
+}
+
+fn describe_readiness(entry: &StrataModel, readiness: &Readiness) -> String {
+    let url = entry.models_url();
+    match readiness {
+        Readiness::Serving => format!("{url} serves {}", entry.served_id()),
+        Readiness::Stopped => format!("nothing listens at {url} (starts on demand)"),
+        Readiness::Loading => format!("{url} is loading"),
+        Readiness::ServesOther(ids) => {
+            format!(
+                "{url} serves {} instead of {}, so pi launches on it are refused",
+                ids.join(", "),
+                entry.served_id()
+            )
+        }
+    }
+}
+
+/// Reports host RAM against the floor, warning only when a launch would have to start the server.
+fn describe_ram(
+    entry: &StrataModel,
+    available_ram_gib: std::result::Result<u64, &str>,
+    readiness: &Readiness,
+) -> String {
+    let floor = entry.min_free_ram_gib;
+    match available_ram_gib {
+        Ok(gib) if gib < floor && *readiness == Readiness::Stopped => {
+            format!("MemAvailable {gib} GiB is below the {floor} GiB floor, so starting the server would be refused")
+        }
+        Ok(gib) => format!("MemAvailable {gib} GiB (floor {floor} GiB)"),
+        Err(reason) => format!("MemAvailable unknown ({reason}; floor {floor} GiB)"),
+    }
+}
+
+/// Reports the secrets file and whether a daemon serves agents' credentials, without reading any secret.
+///
+/// `file` is the parsed secrets file, `None` when there is none, or why it could not be read. `daemon_serving` is whether
+/// a daemon answers on the credential socket, or why the socket cannot be located.
+#[must_use]
+pub fn check_secrets(
+    file: std::result::Result<Option<&SecretsFile>, &str>,
+    daemon_serving: std::result::Result<bool, &str>,
+) -> DoctorFinding {
+    let daemon = match daemon_serving {
+        Ok(true) => "the daemon serves agents' credentials".to_owned(),
+        Ok(false) => "no daemon is serving credentials, so agent commands read secrets themselves".to_owned(),
+        Err(reason) => format!("the credential socket cannot be located ({reason})"),
+    };
+    match file {
+        Err(reason) => DoctorFinding::fail("secrets", reason),
+        Ok(None) => DoctorFinding::pass(
+            "secrets",
+            format!("no ~/.config/egregore/secrets.env, so secrets come from the environment and keyring; {daemon}"),
+        ),
+        Ok(Some(file)) => {
+            let named: Vec<String> =
+                file.entries().map(|(secret, source)| format!("{secret} ({})", source.kind())).collect();
+            DoctorFinding::pass("secrets", format!("secrets.env names {}; {daemon}", named.join(", ")))
+        }
+    }
+}
+
+/// Whether a required credential is available in env or system keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialStatus {
+    Present,
+    Missing,
+}
+
+/// How the local machine would authenticate to Linear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinearIdentityMode {
+    /// `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` are set (OAuth app actor).
+    OAuthClientCredentials,
+    /// Only a personal `LINEAR_API_KEY` is set.
+    PersonalApiKey,
+    /// Neither OAuth credentials nor a personal API key is set.
+    Unconfigured,
+}
+
+/// Machine-level credential signals inspected by [`check_agent_identity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentIdentityCheck {
+    /// Who the machine configuration says agents act as.
+    pub identity: Identity,
+    /// Result of validating `[github_app]` from machine config:
+    /// `Ok(Some(detail))` when valid, `Ok(None)` when absent, `Err(reason)` when misconfigured.
+    pub github_app: std::result::Result<Option<String>, String>,
+    /// Linear authentication mode available on this machine.
+    pub linear_auth: LinearIdentityMode,
+}
+
+/// Checks that agents act as the identity the machine configuration names.
+///
+/// As the operator, agents use the operator's own logins, so only a Linear project's missing `LINEAR_API_KEY` is
+/// reported. As the servitor, fails when a GitHub or GitLab token resolves to the maintainer account, when
+/// `[github_app]` is invalid, or when a Linear project authenticates with a personal `LINEAR_API_KEY`, naming the fix
+/// in each case.
+#[must_use]
+pub fn check_agent_identity(
+    config: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    identity: &AgentIdentityCheck,
+) -> DoctorFinding {
+    if identity.identity == Identity::Operator {
+        return check_operator_identity(config, identity.linear_auth);
+    }
+    let mut results = vec![check_forge_identity(config, forge, identity)];
+    if config.tracker.kind == TrackerKind::Linear {
+        results.push(check_linear_identity(identity.linear_auth));
+    }
+
+    let failures: Vec<&str> =
+        results.iter().filter(|(status, _)| *status == CheckStatus::Fail).map(|(_, detail)| detail.as_str()).collect();
+    if !failures.is_empty() {
+        return DoctorFinding::fail("agent-identity", failures.join("; "));
+    }
+    let details: Vec<&str> = results.iter().map(|(_, detail)| detail.as_str()).collect();
+    if results.iter().any(|(status, _)| *status == CheckStatus::Skip) {
+        DoctorFinding::skip("agent-identity", details.join("; "))
+    } else {
+        DoctorFinding::pass("agent-identity", details.join("; "))
+    }
+}
+
+fn check_operator_identity(config: &ProjectConfig, linear: LinearIdentityMode) -> DoctorFinding {
+    const OPERATOR: &str = "agents act as you (identity = \"operator\" in ~/.config/egregore/config.toml)";
+    if config.tracker.kind == TrackerKind::Linear && linear != LinearIdentityMode::PersonalApiKey {
+        return DoctorFinding::skip(
+            "agent-identity",
+            format!("{OPERATOR}, but LINEAR_API_KEY is not set, so Linear cannot be reached"),
+        );
+    }
+    DoctorFinding::pass("agent-identity", OPERATOR)
+}
+
+fn check_forge_identity(
+    config: &ProjectConfig,
+    forge: std::result::Result<&dyn CodeForge, &str>,
+    identity: &AgentIdentityCheck,
+) -> (CheckStatus, String) {
+    match config.forge.kind {
+        ForgeKind::GitHub => match &identity.github_app {
+            Err(reason) => (
+                CheckStatus::Fail,
+                format!(
+                    "invalid [github_app] configuration ({reason}); fix [github_app] in ~/.config/egregore/config.toml"
+                ),
+            ),
+            Ok(Some(detail)) => (CheckStatus::Pass, format!("GitHub uses App identity ({detail})")),
+            Ok(None) => match forge {
+                Ok(forge) => check_forge_actor(
+                    forge,
+                    config.tracker.effective_maintainer(forge.repo_id()),
+                    "GitHub",
+                    "configure [github_app] in ~/.config/egregore/config.toml",
+                ),
+                Err(reason) => (
+                    CheckStatus::Skip,
+                    format!(
+                        "cannot verify GitHub agent identity ({reason}); configure [github_app] in \
+                         ~/.config/egregore/config.toml"
+                    ),
+                ),
+            },
+        },
+        ForgeKind::GitLab => match forge {
+            Ok(forge) => check_forge_actor(
+                forge,
+                config.tracker.effective_maintainer(forge.repo_id()),
+                "GitLab",
+                "set GITLAB_TOKEN to a project access token or a dedicated Developer bot user token",
+            ),
+            Err(reason) => (
+                CheckStatus::Skip,
+                format!(
+                    "cannot verify GitLab agent identity ({reason}); set GITLAB_TOKEN to a project access token or a \
+                     dedicated Developer bot user token"
+                ),
+            ),
+        },
+        ForgeKind::Forgejo => match forge {
+            Ok(forge) => check_forge_actor(
+                forge,
+                config.tracker.effective_maintainer(forge.repo_id()),
+                "Forgejo",
+                "set FORGEJO_TOKEN to a dedicated servitor user's token",
+            ),
+            Err(reason) => (
+                CheckStatus::Skip,
+                format!(
+                    "cannot verify Forgejo agent identity ({reason}); set FORGEJO_TOKEN to a dedicated servitor user's \
+                     token"
+                ),
+            ),
+        },
+    }
+}
+
+fn check_forge_actor(forge: &dyn CodeForge, maintainer: &str, forge_name: &str, fix: &str) -> (CheckStatus, String) {
+    match forge.authenticated_actor() {
+        Ok(actor) if !actor.is_bot && actor.login.eq_ignore_ascii_case(maintainer) => {
+            (CheckStatus::Fail, format!("{forge_name} token belongs to maintainer `{}`; {fix}", actor.login))
+        }
+        Ok(actor) if actor.is_bot => {
+            (CheckStatus::Pass, format!("{forge_name} authenticates as bot `{}`", actor.login))
+        }
+        Ok(actor) => (
+            CheckStatus::Pass,
+            format!("{forge_name} authenticates as `{}` (distinct from maintainer `{maintainer}`)", actor.login),
+        ),
+        Err(err) => (CheckStatus::Skip, format!("cannot identify {forge_name} token actor: {err}")),
+    }
+}
+
+fn check_linear_identity(mode: LinearIdentityMode) -> (CheckStatus, String) {
+    match mode {
+        LinearIdentityMode::OAuthClientCredentials => {
+            (CheckStatus::Pass, "Linear uses OAuth client credentials (LINEAR_CLIENT_ID / LINEAR_CLIENT_SECRET)".to_owned())
+        }
+        LinearIdentityMode::PersonalApiKey => (
+            CheckStatus::Fail,
+            "Linear authenticates with personal LINEAR_API_KEY; set LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET and unset \
+             LINEAR_API_KEY"
+                .to_owned(),
+        ),
+        LinearIdentityMode::Unconfigured => (
+            CheckStatus::Skip,
+            "Linear credentials are not set; set LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET".to_owned(),
+        ),
+    }
+}
+
+/// Checks `[aeon]` model resolution and `[notify]` credentials in the machine configuration.
+#[must_use]
+pub fn check_aeon_config(
+    machine: std::result::Result<Option<&DaemonConfig>, &str>,
+    discord_token: CredentialStatus,
+) -> Vec<DoctorFinding> {
+    let Ok(Some(cfg)) = machine else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    if cfg.aeon.is_some() {
+        let names: Vec<String> = cfg.aeon_chain().iter().map(|c| format!("{}/{}", c.harness, c.model)).collect();
+        findings.push(DoctorFinding::pass("aeon", format!("models: {}", names.join(", "))));
+    }
+    if let Some(notify) = &cfg.notify {
+        if let Some(discord) = &notify.discord {
+            match discord_token {
+                CredentialStatus::Present => findings.push(DoctorFinding::pass(
+                    "notify:discord",
+                    format!("DISCORD_BOT_TOKEN available for user {}", discord.user_id),
+                )),
+                CredentialStatus::Missing => findings.push(DoctorFinding::fail(
+                    "notify:discord",
+                    "DISCORD_BOT_TOKEN is missing from env and system keyring",
+                )),
+            }
+        }
+        if let Some(herdr) = &notify.herdr {
+            findings.push(DoctorFinding::pass("notify:herdr", format!("action: {}", herdr.action.as_str())));
+        }
+    }
+    findings
+}
+
+/// Checks that the triage environment named in the manifest holds every secret the classifier backend needs.
+fn check_triage_secrets(config: &ProjectConfig, forge: std::result::Result<&dyn CodeForge, &str>) -> DoctorFinding {
+    let environment = &config.triage.environment;
+    let required = config.classifier.backend.required_triage_secrets();
+    if required.is_empty() {
+        return DoctorFinding::pass("triage-secrets", "classifier backend needs no triage secrets");
+    }
+    let forge = match forge {
+        Ok(forge) => forge,
+        Err(reason) => return DoctorFinding::skip("triage-secrets", format!("cannot read the forge: {reason}")),
+    };
+    let repo = forge.repo_id();
+    match forge.environment_secret_names(environment) {
+        Err(err) => DoctorFinding::skip("triage-secrets", format!("cannot read the forge: {err}")),
+        Ok(None) => {
+            DoctorFinding::fail("triage-secrets", format!("environment `{environment}` does not exist in {repo}"))
+        }
+        Ok(Some(names)) => {
+            let missing: Vec<&str> = required.iter().copied().filter(|name| !names.iter().any(|n| n == name)).collect();
+            if missing.is_empty() {
+                DoctorFinding::pass(
+                    "triage-secrets",
+                    format!("environment `{environment}` has {}", required.join(", ")),
+                )
+            } else {
+                DoctorFinding::fail(
+                    "triage-secrets",
+                    format!("environment `{environment}` is missing {}", missing.join(", ")),
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use egregore_factory_rules::daemon::DaemonConfig;
+    use egregore_factory_rules::strata::{ServerAnswer, StrataModel};
+
+    use egregore_factory_rules::BETTERLEAKS_MISSING;
+    use egregore_factory_rules::ports::ScanFailure;
+
+    use super::{
+        CheckStatus, CredentialStatus, check_aeon_config, check_compose_networks, check_issue_statuses,
+        check_secret_scanner, check_strata, check_worktree_stacks,
+    };
+    use egregore_factory_rules::compose::ComposeProject;
+
+    fn stack(name: &str, working_dir: &std::path::Path) -> ComposeProject {
+        ComposeProject {
+            name: name.to_owned(),
+            working_dir: Some(working_dir.to_path_buf()),
+            containers: 3,
+            networks: vec![format!("{name}_default")],
+        }
+    }
+
+    #[test]
+    fn a_compose_project_whose_worktree_is_gone_warns_and_one_still_in_use_does_not() {
+        // Setup
+        let worktrees = std::env::temp_dir().join(format!("egregore-worktree-stacks-{}", std::process::id()));
+        let live = worktrees.join("441-search");
+        std::fs::create_dir_all(&live).expect("live worktree");
+        let projects = [
+            stack("app-409", &worktrees.join("409-login")),
+            stack("app-441", &live),
+            stack("elsewhere", std::path::Path::new("/srv/gone")),
+        ];
+
+        // Execute
+        let finding = check_worktree_stacks(&worktrees, Ok(Some(&projects)));
+
+        // Assert
+        assert_eq!(finding.status, CheckStatus::Warn);
+        assert!(
+            finding.detail.contains(&format!(
+                "app-409 (containers: 3; networks: app-409_default) from {}",
+                worktrees.join("409-login").display()
+            )),
+            "{}",
+            finding.detail
+        );
+        assert!(!finding.detail.contains("app-441") && !finding.detail.contains("elsewhere"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn a_compose_project_left_with_only_networks_warns_naming_them() {
+        // Setup
+        let orphan = ComposeProject {
+            name: "487".to_owned(),
+            working_dir: None,
+            containers: 0,
+            networks: vec!["487_default".to_owned(), "487_db".to_owned()],
+        };
+        let running = stack("app-441", std::path::Path::new("/repo/.agents/worktrees/441-search"));
+
+        // Execute
+        let finding = check_compose_networks(Ok(Some(&[orphan, running])));
+
+        // Assert
+        assert_eq!(finding.status, CheckStatus::Warn);
+        assert!(finding.detail.contains("487_default, 487_db (project 487)"), "{}", finding.detail);
+        assert!(!finding.detail.contains("app-441"), "{}", finding.detail);
+    }
+
+    #[test]
+    fn compose_networks_pass_when_every_project_has_a_container_and_skip_without_docker() {
+        // Setup
+        let running = stack("app-441", std::path::Path::new("/repo/.agents/worktrees/441-search"));
+
+        // Execute
+        let clean = check_compose_networks(Ok(Some(&[running])));
+        let no_docker = check_compose_networks(Ok(None));
+
+        // Assert
+        assert_eq!(clean.status, CheckStatus::Pass);
+        assert_eq!((no_docker.status, no_docker.detail.as_str()), (CheckStatus::Skip, "docker is not installed"));
+    }
+
+    #[test]
+    fn worktree_stacks_pass_when_none_outlived_a_worktree_and_skip_without_docker() {
+        // Setup
+        let worktrees = std::path::Path::new("/repo/.agents/worktrees");
+
+        // Execute
+        let clean = check_worktree_stacks(worktrees, Ok(Some(&[])));
+        let no_docker = check_worktree_stacks(worktrees, Ok(None));
+        let refused = check_worktree_stacks(worktrees, Err("permission denied"));
+
+        // Assert
+        assert_eq!(clean.status, CheckStatus::Pass);
+        assert_eq!((no_docker.status, no_docker.detail.as_str()), (CheckStatus::Skip, "docker is not installed"));
+        assert_eq!(refused.status, CheckStatus::Skip);
+        assert!(refused.detail.contains("permission denied"), "{}", refused.detail);
+    }
+
+    #[test]
+    fn the_secret_scanner_check_fails_with_the_install_message_when_betterleaks_is_missing() {
+        let missing = check_secret_scanner(Err(ScanFailure::NotInstalled));
+        let broken = check_secret_scanner(Err(ScanFailure::Failed("exited with 1".to_owned())));
+
+        assert_eq!(check_secret_scanner(Ok(())).status, CheckStatus::Pass);
+        assert_eq!((missing.status, missing.detail.as_str()), (CheckStatus::Fail, BETTERLEAKS_MISSING));
+        assert_eq!(broken.status, CheckStatus::Fail);
+    }
+
+    #[test]
+    fn issue_statuses_pass_only_when_every_status_the_daemon_moves_issues_through_exists() {
+        let complete: Vec<String> =
+            ["Backlog", "Todo", "In progress", "In review", "Done", "Not planned"].map(str::to_owned).to_vec();
+        let without_review: Vec<String> = ["Backlog", "Todo", "In Progress", "Done"].map(str::to_owned).to_vec();
+
+        let passing = check_issue_statuses(Ok(&complete));
+        let failing = check_issue_statuses(Ok(&without_review));
+        let unread = check_issue_statuses(Err("no GitHub token"));
+
+        assert_eq!(passing.status, CheckStatus::Pass, "{}", passing.detail);
+        assert_eq!(failing.status, CheckStatus::Fail);
+        assert_eq!(failing.detail, "issues cannot take In review");
+        assert_eq!(unread.status, CheckStatus::Skip);
+    }
+
+    fn strata_entries(serve: &str) -> Vec<StrataModel> {
+        DaemonConfig::parse(&format!("[strata.\"llama.cpp/qwen\"]\nserve = [\"{serve}\", \"launch\"]\n"))
+            .expect("cfg")
+            .strata
+    }
+
+    #[test]
+    fn a_strata_serve_program_missing_from_path_fails() {
+        let findings = check_strata(&strata_entries("no-such-strata"), Some(OsStr::new("/bin")), Ok(20), |_| {
+            ServerAnswer::NotListening
+        });
+
+        assert_eq!(findings[0].check, "strata");
+        assert_eq!(findings[0].status, CheckStatus::Fail);
+        assert!(findings[0].detail.contains("`no-such-strata` is not on PATH"), "{}", findings[0].detail);
+    }
+
+    #[test]
+    fn a_stopped_strata_server_reports_it_starts_on_demand_and_warns_below_the_ram_floor() {
+        let findings = check_strata(&strata_entries("/bin/sh"), None, Ok(8), |_| ServerAnswer::NotListening);
+
+        assert_eq!(findings[0].status, CheckStatus::Pass);
+        assert!(findings[0].detail.contains("starts on demand"), "{}", findings[0].detail);
+        assert!(findings[0].detail.contains("8 GiB is below the 12 GiB floor"), "{}", findings[0].detail);
+    }
+
+    #[test]
+    fn a_serving_strata_server_reports_its_model_and_ram_without_a_warning() {
+        let findings =
+            check_strata(&strata_entries("/bin/sh"), None, Ok(8), |_| ServerAnswer::Models(vec!["qwen".to_owned()]));
+
+        assert_eq!(findings[0].status, CheckStatus::Pass);
+        assert!(findings[0].detail.contains("/v1/models serves qwen"), "{}", findings[0].detail);
+        assert!(findings[0].detail.contains("MemAvailable 8 GiB (floor 12 GiB)"), "{}", findings[0].detail);
+    }
+
+    #[test]
+    fn a_strata_server_on_another_model_is_reported() {
+        let findings = check_strata(&strata_entries("/bin/sh"), None, Err("no /proc"), |_| {
+            ServerAnswer::Models(vec!["other".to_owned()])
+        });
+
+        assert!(findings[0].detail.contains("serves other instead of qwen"), "{}", findings[0].detail);
+        assert!(findings[0].detail.contains("MemAvailable unknown (no /proc"), "{}", findings[0].detail);
+    }
+
+    #[test]
+    fn check_aeon_config_lists_the_chain_and_fails_without_the_discord_token() {
+        // Setup
+        let cfg = DaemonConfig::parse("[aeon]\n[notify.discord]\nuser_id = \"149367034700890113\"\n[notify.herdr]\n")
+            .expect("cfg");
+
+        // Execute
+        let missing_tok = check_aeon_config(Ok(Some(&cfg)), CredentialStatus::Missing);
+        let with_tok = check_aeon_config(Ok(Some(&cfg)), CredentialStatus::Present);
+
+        // Assert
+        assert_eq!(missing_tok[0].status, CheckStatus::Pass);
+        assert!(
+            missing_tok[0].detail.contains("antigravity/gemini-pro-orchestrator-neon"),
+            "{}",
+            missing_tok[0].detail
+        );
+        assert_eq!(missing_tok[1].check, "notify:discord");
+        assert_eq!(missing_tok[1].status, CheckStatus::Fail);
+        assert_eq!(missing_tok[2].check, "notify:herdr");
+        assert_eq!(missing_tok[2].status, CheckStatus::Pass);
+        assert!(with_tok.iter().all(|f| f.status == CheckStatus::Pass), "{with_tok:?}");
+    }
+}

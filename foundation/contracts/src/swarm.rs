@@ -1,0 +1,526 @@
+//! Decoupled agent terminal, worktree, sleep-inhibitor, and runtime-state contracts shared across `swarm`, `factory`,
+//! and `interface`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::declared_env::{DeclaredEnvironment, EmbeddedSkill};
+use crate::error::Result;
+use crate::fingerprint::Fingerprint;
+use crate::git::CommitMessage;
+use crate::ids::RepoId;
+use crate::usage_limit::UsageLimit;
+
+/// Terminal label marking the harness running inside an agent terminal.
+pub const HARNESS_LABEL: &str = "egregore.harness";
+/// Terminal label naming the repository of an agent launched by the daemon.
+pub const REPO_LABEL: &str = "egregore.repo";
+/// Terminal label naming an agent's stage: `spec`, `implement`, or `repair`.
+pub const STAGE_LABEL: &str = "egregore.stage";
+/// Terminal label naming the model of an agent launched by the daemon.
+pub const MODEL_LABEL: &str = "egregore.model";
+/// Terminal label carrying the fingerprint of an agent's work.
+pub const FINGERPRINT_LABEL: &str = "egregore.fingerprint";
+
+/// Fixed terminal name for the long-lived aeon agent.
+pub const AEON_TERMINAL_NAME: &str = "aeon";
+/// Previous aeon terminal name kept for recognizing already-running terminals during upgrade.
+pub const LEGACY_AEON_TERMINAL_NAME: &str = "egregore-aeon";
+/// Previous terminal name kept for recognizing already-running terminals during upgrade.
+pub const LEGACY_DEMIURGE_TERMINAL_NAME: &str = "egregore-demiurge";
+/// Terminal name for the daemon that bare `egregore` starts in Herdr when run outside it.
+pub const DAEMON_TERMINAL_NAME: &str = "egregore";
+
+/// Terminal label key marking the aeon or daemon role without claiming a harness slot.
+pub const AEON_ROLE_LABEL: &str = "egregore.role";
+/// Terminal label value marking the aeon role.
+pub const AEON_ROLE_VALUE: &str = "aeon";
+/// Previous role label value kept for recognizing already-running terminals during upgrade.
+pub const LEGACY_DEMIURGE_ROLE_VALUE: &str = "demiurge";
+/// Value of [`AEON_ROLE_LABEL`] that bare `egregore` puts on the terminal its daemon runs in.
+pub const DAEMON_ROLE_VALUE: &str = "daemon";
+
+/// Whether the daemon is actively polling or paused in standby.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DaemonPollingState {
+    #[default]
+    Polling,
+    Paused,
+}
+
+/// Opaque reference tying a `swarm` agent launch to higher-level work (such as a factory issue or pull request).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkRef {
+    pub kind: String,
+    pub key: String,
+    pub labels: Vec<(String, String)>,
+}
+
+/// Message for an idle agent that waits because its harness has no slot to give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldMessage {
+    pub terminal: String,
+    /// What the message is about, such as `CI repair for pull request #145`.
+    pub about: String,
+    pub reason: String,
+}
+
+/// Activity timing and status message reported for a live terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalActivity {
+    pub started_at_epoch_secs: Option<u64>,
+    pub status_since_epoch_secs: Option<u64>,
+    pub status_message: Option<String>,
+    /// Command line of the process in the terminal's foreground, in full.
+    pub foreground: Option<String>,
+    /// The usage-limit notice on the screen. Only resting agent terminals carry one.
+    pub usage_limit: Option<UsageLimit>,
+}
+
+/// What an agent terminal showed when the daemon last saw it change, and since when (Unix epoch seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityMark {
+    pub terminal: String,
+    pub state: String,
+    pub status_message: Option<String>,
+    pub foreground: Option<String>,
+    pub since: u64,
+}
+
+/// Terminal handle reported by [`HarnessLauncher`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalInfo {
+    pub address: String,
+    pub name: Option<String>,
+    pub cwd: PathBuf,
+    pub status_state: String,
+    pub labels: BTreeMap<String, String>,
+    pub activity: TerminalActivity,
+}
+
+/// Summary counts of active swarm agents reported over `SwarmObserver`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentCounts {
+    pub working: usize,
+    pub waiting: usize,
+    pub aeon: String,
+}
+
+impl AgentCounts {
+    /// Counts working and waiting agent terminals (those carrying [`HARNESS_LABEL`]) and identifies the aeon address.
+    #[must_use]
+    pub fn from_terminals(terminals: &[TerminalInfo]) -> Self {
+        let mut working = 0;
+        let mut waiting = 0;
+        let mut aeon = String::new();
+        for terminal in terminals {
+            if is_aeon_terminal(terminal) && aeon.is_empty() {
+                aeon.clone_from(&terminal.address);
+            }
+            if !terminal.labels.contains_key(HARNESS_LABEL) {
+                continue;
+            }
+            if is_busy_status(&terminal.status_state) {
+                working += 1;
+            } else {
+                waiting += 1;
+            }
+        }
+        Self { working, waiting, aeon }
+    }
+}
+
+/// Returns whether a terminal status string indicates active work.
+#[must_use]
+pub fn is_busy_status(state: &str) -> bool {
+    matches!(state, "working" | "running" | "busy")
+}
+
+/// Returns whether `terminal` is the long-lived aeon (or legacy `demiurge`) terminal.
+#[must_use]
+pub fn is_aeon_terminal(terminal: &TerminalInfo) -> bool {
+    let by_name = matches!(
+        terminal.name.as_deref(),
+        Some(AEON_TERMINAL_NAME | LEGACY_AEON_TERMINAL_NAME | LEGACY_DEMIURGE_TERMINAL_NAME)
+    );
+    let by_label = matches!(
+        terminal.labels.get(AEON_ROLE_LABEL).map(String::as_str),
+        Some(AEON_ROLE_VALUE | LEGACY_DEMIURGE_ROLE_VALUE)
+    );
+    by_name || by_label
+}
+
+/// Returns whether `terminal` is the terminal running the egregore daemon interface.
+#[must_use]
+pub fn is_daemon_terminal(terminal: &TerminalInfo) -> bool {
+    terminal.name.as_deref() == Some(DAEMON_TERMINAL_NAME)
+        || terminal.labels.get(AEON_ROLE_LABEL).map(String::as_str) == Some(DAEMON_ROLE_VALUE)
+}
+
+/// Advances `stored` marks to what `terminals` show at `now`, covering only agent terminals.
+///
+/// A terminal showing what its stored mark shows keeps the mark's `since`. Any other agent terminal is marked at
+/// `now`, and marks of terminals that no longer exist drop out.
+#[must_use]
+pub fn advance_activity(stored: &[ActivityMark], terminals: &[TerminalInfo], now: u64) -> Vec<ActivityMark> {
+    terminals
+        .iter()
+        .filter(|terminal| terminal.labels.contains_key(HARNESS_LABEL))
+        .map(|terminal| {
+            let seen = ActivityMark {
+                terminal: terminal.address.clone(),
+                state: terminal.status_state.clone(),
+                status_message: terminal.activity.status_message.clone(),
+                foreground: terminal.activity.foreground.clone(),
+                since: now,
+            };
+            match stored.iter().find(|mark| mark.terminal == seen.terminal) {
+                Some(prior) if shows_the_same(prior, &seen) => ActivityMark { since: prior.since, ..seen },
+                _ => seen,
+            }
+        })
+        .collect()
+}
+
+fn shows_the_same(prior: &ActivityMark, seen: &ActivityMark) -> bool {
+    prior.state == seen.state && prior.status_message == seen.status_message && prior.foreground == seen.foreground
+}
+
+/// Role-agnostic environment data passed from `factory` or `swarm` into [`HarnessCommandBuilder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentBundle {
+    pub scope_label: String,
+    pub profile_label: String,
+    pub repo_root: Option<PathBuf>,
+    pub declared: DeclaredEnvironment,
+    pub baseline_skills: Vec<EmbeddedSkill>,
+    pub include_code_intelligence: bool,
+    pub claude_disallowed_tools: Vec<String>,
+    pub pi_excluded_tools: Vec<String>,
+}
+
+/// Parameters required to spawn an agent in a worktree.
+#[derive(Debug, Clone)]
+pub struct AgentLaunchSpec {
+    pub name: String,
+    pub title: String,
+    pub heading: String,
+    pub repo: RepoId,
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    pub work: WorkRef,
+    pub worktree: PathBuf,
+    pub branch: String,
+    pub prompt: String,
+    pub cargo_target_dir: Option<PathBuf>,
+    pub environment: EnvironmentBundle,
+    pub fingerprint: Fingerprint,
+}
+
+impl AgentLaunchSpec {
+    /// Returns the terminal labels naming the agent's work reference and its fingerprint.
+    #[must_use]
+    pub fn work_labels(&self) -> Vec<(String, String)> {
+        let mut labels = self.work.labels.clone();
+        labels.push((FINGERPRINT_LABEL.to_owned(), self.fingerprint.to_string()));
+        labels
+    }
+}
+
+/// Parameters required to spawn the long-lived aeon terminal without a worktree or branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AeonLaunchSpec {
+    pub name: String,
+    pub heading: String,
+    pub harness: String,
+    pub model: String,
+    pub mode: Option<String>,
+    pub effort: String,
+    pub cwd: PathBuf,
+    pub prompt: String,
+    pub environment: EnvironmentBundle,
+}
+
+/// Builds harness command lines and reads harness rate/usage limits without coupling runtime adapters directly to
+/// `harness/*` implementation crates.
+pub trait HarnessCommandBuilder: fmt::Debug + Send + Sync {
+    /// Runs any identity preflight check before launching a terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the preflight fails.
+    fn preflight(&self) -> Result<()>;
+
+    /// Builds the argv that starts an agent terminal for `spec`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if preparing the environment or wrapping the identity fails.
+    fn build_agent_command(&self, spec: &AgentLaunchSpec) -> Result<Vec<String>>;
+
+    /// Builds the argv that starts an aeon terminal for `spec`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if preparing the environment or wrapping the identity fails.
+    fn build_aeon_command(&self, spec: &AeonLaunchSpec) -> Result<Vec<String>>;
+
+    /// Returns whether launch output or a launch error names a rate or usage limit.
+    fn looks_rate_limited(&self, text: &str) -> bool;
+
+    /// Returns any usage-limit notice shown at the bottom of a resting agent's `screen`.
+    fn usage_limit_on_screen(&self, screen: &str, rested_at: u64) -> Option<UsageLimit>;
+}
+
+/// Outcome of launching an agent via [`HarnessLauncher`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchOutcome {
+    Launched { terminal_address: String, tab: TabNaming },
+    RateLimited { reason: String },
+}
+
+/// How naming an agent's Herdr tab went at launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabNaming {
+    Named,
+    Pending { reason: String },
+}
+
+/// Herdr tab that [`HarnessLauncher::name_pending_tabs`] named after its agent terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedTab {
+    pub address: String,
+    pub name: String,
+}
+
+/// Terminal launcher and process orchestrator port (implemented via Herdr `hc`).
+pub trait HarnessLauncher: Sync {
+    /// Lists live terminals currently managed by the swarm.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on query failure.
+    fn list_terminals(&self) -> Result<Vec<TerminalInfo>>;
+
+    /// Spawns a coding agent inside `spec.worktree` and waits until it starts working.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if launching fails unexpectedly.
+    fn launch(&self, spec: &AgentLaunchSpec) -> Result<LaunchOutcome>;
+
+    /// Spawns the long-lived aeon terminal in `spec.cwd` without `egregore.harness`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if launching fails or times out.
+    fn launch_aeon(&self, spec: &AeonLaunchSpec) -> Result<LaunchOutcome>;
+
+    /// Submits `text` to the terminal at `address` as if typed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the terminal does not take the text.
+    fn send(&self, address: &str, text: &str) -> Result<()>;
+
+    /// Terminates and removes terminal `address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on failure.
+    fn kill_and_remove(&self, address: &str) -> Result<()>;
+
+    /// Names the Herdr tab of each agent terminal in `terminals` whose tab still has Herdr's positional name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the Herdr app answers with something unreadable.
+    fn name_pending_tabs(&self, terminals: &[TerminalInfo]) -> Result<Vec<NamedTab>>;
+}
+
+/// Herdr window pane manager.
+pub trait PaneManager {
+    /// Focuses the pane holding `terminal_address`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the window refuses focus.
+    fn focus_terminal(&self, terminal_address: &str) -> Result<()>;
+}
+
+/// Git checkout of a branch: the main checkout or a linked worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkout {
+    pub path: PathBuf,
+    pub branch: String,
+    pub head: String,
+    /// The fingerprint the daemon wrote into the checkout's git directory, `None` for a checkout it did not make.
+    pub fingerprint: Option<Fingerprint>,
+}
+
+/// Alias kept for mirror and reconciler call sites that refer to a branch checkout as a managed worktree.
+pub type ManagedWorktree = Checkout;
+
+/// Git worktree lifecycle manager port.
+pub trait WorktreeManager: Sync {
+    /// Lists worktrees currently checked out under `<repo_path>/.agents/worktrees/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] on git worktree inspection failure.
+    fn list_managed(&self, repo_path: &Path) -> Result<Vec<Checkout>>;
+
+    /// Lists every checkout of `repo_path` that has a branch, the main checkout included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] on git worktree inspection failure.
+    fn list_checkouts(&self, repo_path: &Path) -> Result<Vec<Checkout>>;
+
+    /// Opens or reuses a worktree at `<repo_path>/.agents/worktrees/<slug>` off `origin/<default_branch>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if git worktree creation fails.
+    fn open_or_reuse(&self, repo_path: &Path, default_branch: &str, slug: &str, branch: &str) -> Result<PathBuf>;
+
+    /// Opens or reuses a worktree at `<repo_path>/.agents/worktrees/<slug>` holding the head of `origin/<head_ref>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if the fetch or worktree creation fails.
+    fn open_for_pull_request(&self, repo_path: &Path, slug: &str, head_ref: &str) -> Result<PathBuf>;
+
+    /// Writes `fingerprint` into the git directory of `worktree`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if the git directory cannot be found or written.
+    fn write_fingerprint(&self, worktree: &Path, fingerprint: &Fingerprint) -> Result<()>;
+
+    /// Reads the fingerprint in the git directory of `worktree`, `None` when there is none or it does not parse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if the git directory cannot be found or the file cannot be read.
+    fn read_fingerprint(&self, worktree: &Path) -> Result<Option<Fingerprint>>;
+
+    /// Returns whether `worktree` has uncommitted modifications.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if git status fails.
+    fn is_dirty(&self, worktree: &Path) -> Result<bool>;
+
+    /// Lists commits checked out in `worktree` that no remote-tracking branch holds, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if `git log` fails.
+    fn unpushed_commits(&self, worktree: &Path) -> Result<Vec<CommitMessage>>;
+
+    /// Returns whether `worktree`'s `HEAD` has commits that `base` does not, pushed or not.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if `git rev-list` fails.
+    fn has_commits_beyond(&self, worktree: &Path, base: &str) -> Result<bool>;
+
+    /// Runs the project's teardown `command` in `worktree`, stopping it if it runs too long.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::RuleCommand`] when the command cannot start, fails, or runs too long.
+    fn tear_down(&self, worktree: &Path, command: &[String]) -> Result<()>;
+
+    /// Removes `worktree` and deletes its local `branch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Git`] if removal fails.
+    fn remove_worktree(&self, repo_path: &Path, worktree: &Path, branch: &str) -> Result<()>;
+
+    /// Returns the shared Cargo target directory path for `repo_path`.
+    fn shared_target_dir(&self, repo_path: &Path) -> PathBuf;
+}
+
+/// OS power-management inhibitor preventing idle/lid-close sleep while coding agents are active.
+pub trait SleepInhibitor {
+    /// Acquires (or keeps holding) the sleep inhibitor with human-readable `reason`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Io`] if the platform inhibitor command fails to spawn.
+    fn acquire(&mut self, reason: &str) -> Result<()>;
+
+    /// Releases the sleep inhibitor if currently held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Io`] if releasing or reaping the inhibitor fails.
+    fn release(&mut self) -> Result<()>;
+
+    /// Returns whether the sleep inhibitor is currently active.
+    fn is_active(&self) -> bool;
+}
+
+/// Pure-RAM swarm runtime state served by the daemon over Cap'n Proto RPC (never stored in SQLite).
+pub trait SwarmRuntimeState: Sync {
+    /// Returns the activity mark of each agent terminal the daemon last saw.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn load_agent_activity(&self) -> Result<Vec<ActivityMark>>;
+
+    /// Replaces the stored activity marks with `marks`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn save_agent_activity(&self, marks: &[ActivityMark]) -> Result<()>;
+
+    /// Replaces the messages held for `repo`, keeping the earliest `held_at` time for unchanged entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn replace_held_messages(&self, repo: &str, held: &[HeldMessage], at_epoch_secs: u64) -> Result<()>;
+
+    /// Returns the messages held for `repo`, each paired with the epoch second it was first held.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn held_messages(&self, repo: &str) -> Result<Vec<(HeldMessage, u64)>>;
+
+    /// Returns whether `harness` is currently in rate-limit cooldown at `now_epoch_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn is_harness_in_cooldown(&self, harness: &str, now_epoch_secs: u64) -> Result<bool>;
+
+    /// Places `harness` into cooldown until `until_epoch_secs` with `reason`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn set_harness_cooldown(&self, harness: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
+
+    /// Returns whether `(harness, model)` is currently in cooldown at `now_epoch_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn is_model_in_cooldown(&self, harness: &str, model: &str, now_epoch_secs: u64) -> Result<bool>;
+
+    /// Places `(harness, model)` into cooldown until `until_epoch_secs` with `reason`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backing store or RPC fails.
+    fn set_model_cooldown(&self, harness: &str, model: &str, until_epoch_secs: u64, reason: &str) -> Result<()>;
+}

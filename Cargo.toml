@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "divining/*", "foundation/*", "harness/*", "oneironautics"]
+members = [
+    "apps/*",
+    "divining/*",
+    "factory/*",
+    "foundation/*",
+    "harness/*",
+    "interface",
+    "oneironautics",
+    "swarm/*",
+]
 
 [workspace.package]
 # Egregore is not versioned: this stays at 0.1.0 and nobody bumps it. The commit tells builds apart.
@@ -10,7 +19,7 @@ license = "MIT"
 
 [workspace.dependencies]
 egregore-betterleaks = { path = "foundation/betterleaks" }
-egregore-classify = { path = "crates/classify" }
+egregore-config = { path = "foundation/config" }
 egregore-contracts = { path = "foundation/contracts" }
 egregore-contracts-gen = { path = "foundation/contracts-gen" }
 egregore-divining-bridge = { path = "divining/bridge" }
@@ -18,18 +27,23 @@ egregore-divining-domain = { path = "divining/domain" }
 egregore-divining-rank = { path = "divining/rank" }
 egregore-divining-server = { path = "divining/server" }
 egregore-divining-store = { path = "divining/store" }
-egregore-domain = { path = "crates/domain" }
-egregore-engine = { path = "crates/engine" }
-egregore-forge = { path = "crates/forge" }
+egregore-factory-classify = { path = "factory/classify" }
+egregore-factory-forge = { path = "factory/forge" }
+egregore-factory-graph = { path = "factory/graph" }
+egregore-factory-ledger = { path = "factory/ledger" }
+egregore-factory-rules = { path = "factory/rules" }
+egregore-factory-workflows = { path = "factory/workflows" }
 egregore-fulltext = { path = "foundation/fulltext" }
 egregore-harness-adapters = { path = "harness/adapters" }
 egregore-harness-core = { path = "harness/core" }
 egregore-harness-env = { path = "harness/env" }
-egregore-interface = { path = "crates/interface" }
+egregore-interface = { path = "interface" }
 egregore-ipc = { path = "foundation/ipc" }
-egregore-ledger = { path = "crates/ledger" }
-egregore-runtime = { path = "crates/runtime" }
 egregore-style = { path = "foundation/style" }
+egregore-swarm-core = { path = "swarm/core" }
+egregore-swarm-daemon = { path = "swarm/daemon" }
+egregore-swarm-runtime = { path = "swarm/runtime" }
+egregore-swarm-server = { path = "swarm/server" }
 egregore-test-support = { path = "foundation/test-support" }
 
 base64 = "0.23"
@@ -49,7 +63,6 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 toml = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
-signal-hook = "0.3"
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal", "io-util"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 ureq = { version = "3", features = ["json"] }

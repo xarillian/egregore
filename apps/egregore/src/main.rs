@@ -1,0 +1,236 @@
+#![cfg_attr(not(test), deny(unused_crate_dependencies))]
+
+//! CLI entrypoint for egregore: workspace launcher, daemon lifecycle, and factory commands.
+
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
+use egregore_factory_rules::error::Result;
+
+mod commands;
+mod credentials;
+mod divining_adapter;
+mod github_token;
+mod interface;
+mod issue_command;
+mod projects;
+mod wiring;
+
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("EGREGORE_COMMIT"), ")");
+
+/// Output format shared by CLI query commands.
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[derive(Parser)]
+#[command(
+    name = "egregore",
+    version = VERSION,
+    about = "Egregore is a software factory for agent-driven development",
+    long_about = "Egregore is a software factory for agent-driven development. Runs the paused daemon's interface in this terminal, and starts the aeon beside it, when run with no subcommand."
+)]
+struct Cli {
+    /// Path to the daemon config TOML (defaults to ~/.config/egregore/config.toml).
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Path to the SQLite ledger (defaults to `$XDG_DATA_HOME/egregore/egregore.db`).
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Manage the factory daemon (run, pause).
+    Daemon {
+        #[command(subcommand)]
+        action: commands::daemon::DaemonAction,
+    },
+    /// Show factory status, active runs, and daemon state.
+    Status(commands::status::StatusArgs),
+    /// Draw each project's dependency graph from its tracker.
+    Graph(commands::graph::GraphArgs),
+    /// Rewrite configuration files that still use removed or reshaped keys, and print their schemas and keys (migrate,
+    /// schema, explain).
+    Config {
+        #[command(subcommand)]
+        action: commands::config::ConfigAction,
+    },
+    /// Manage `divining` boards, threads, replies, verdicts, and legacy migration.
+    Board {
+        #[command(subcommand)]
+        action: commands::board::BoardAction,
+    },
+    /// Manage tracked issues (create, resolve).
+    Issue {
+        #[command(subcommand)]
+        action: commands::issue::IssueAction,
+    },
+    /// Manage pull or merge requests (open).
+    Pr {
+        #[command(subcommand)]
+        action: commands::pr::PrAction,
+    },
+    /// Submit, review, or list design specifications.
+    Spec {
+        #[command(subcommand)]
+        action: commands::spec::SpecAction,
+    },
+    /// Run deterministic and classifier triage on an issue or pull request.
+    Triage {
+        #[command(subcommand)]
+        target: commands::triage::TriageTarget,
+    },
+    /// Report a snag or bug encountered while working in the factory.
+    Snag(commands::snag::SnagArgs),
+    /// Run commit and repository lint rules against the current branch.
+    Lint(commands::lint::LintArgs),
+    /// Sync the egregore workflow file into a project repository.
+    Sync(commands::sync::SyncArgs),
+    /// Check tools, credentials, config, and repository health.
+    Diagnose(commands::diagnose::DiagnoseArgs),
+    /// Summarize token usage and ledger statistics.
+    Tally(commands::tally::TallyArgs),
+    /// Generate a digest brief of recent factory activity.
+    Brief(commands::brief::BriefArgs),
+    /// Rebuild and install the egregore binary from the source checkout.
+    Update,
+    /// Internal agent hook handlers.
+    #[command(hide = true)]
+    Hook(commands::hook::HookArgs),
+    /// Git credential helper for GitHub App installation tokens.
+    #[command(hide = true)]
+    Token(commands::token::TokenArgs),
+}
+
+/// Renders the full CLI help text for embedding in agent prompts.
+pub(crate) fn render_cli_help() -> String {
+    let mut cmd = Cli::command();
+    cmd.render_long_help().to_string()
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match dispatch(cli) {
+        Ok(code) => code,
+        Err(err) => {
+            drop(writeln!(io::stderr().lock(), "Error: {err}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(cli: Cli) -> Result<ExitCode> {
+    let Some(command) = cli.command else {
+        return commands::workspace::handle_workspace(cli.config.as_deref(), cli.ledger.as_deref());
+    };
+
+    match command {
+        Commands::Daemon { action } => commands::daemon::handle_daemon(action),
+        Commands::Status(args) => commands::status::handle_status(&args),
+        Commands::Graph(args) => commands::graph::handle_graph(&args),
+        Commands::Config { action } => commands::config::handle_config(action),
+        Commands::Board { action } => commands::board::handle_board(action),
+        Commands::Issue { action } => commands::issue::handle_issue(action),
+        Commands::Pr { action } => commands::pr::handle_pr(action),
+        Commands::Spec { action } => commands::spec::handle_spec(action),
+        Commands::Triage { target } => commands::triage::handle_triage(target),
+        Commands::Snag(args) => commands::snag::handle_snag(args),
+        Commands::Lint(args) => Ok(commands::lint::handle_lint(&args)),
+        Commands::Sync(args) => commands::sync::handle_sync(&args),
+        Commands::Diagnose(args) => commands::diagnose::handle_diagnose(&args),
+        Commands::Tally(args) => commands::tally::handle_tally(&args),
+        Commands::Brief(args) => commands::brief::handle_brief(args),
+        Commands::Update => commands::update::handle_update(),
+        Commands::Hook(args) => commands::hook::handle_hook(args),
+        Commands::Token(args) => commands::token::handle_token(&args),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_egregore_parses_workspace_invocation() {
+        let cli = Cli::try_parse_from(["egregore", "--config", "/tmp/c.toml", "--ledger", "/tmp/l.db"])
+            .expect("bare egregore parses");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.config, Some(PathBuf::from("/tmp/c.toml")));
+        assert_eq!(cli.ledger, Some(PathBuf::from("/tmp/l.db")));
+    }
+
+    #[test]
+    fn daemon_run_and_pause_parse() {
+        assert!(Cli::try_parse_from(["egregore", "daemon", "run"]).is_ok());
+        assert!(Cli::try_parse_from(["egregore", "daemon", "run", "--once"]).is_ok());
+        assert!(Cli::try_parse_from(["egregore", "daemon", "run", "--paused"]).is_ok());
+        assert!(Cli::try_parse_from(["egregore", "daemon", "pause"]).is_ok());
+    }
+
+    #[test]
+    fn noun_verb_subcommands_parse() {
+        assert!(Cli::try_parse_from(["egregore", "status"]).is_ok());
+        assert!(Cli::try_parse_from(["egregore", "graph", "--all", "--dir", "/tmp/graphs"]).is_ok());
+        assert!(Cli::try_parse_from(["egregore", "spec", "show", "7"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "egregore",
+                "issue",
+                "create",
+                "owner/repo",
+                "--title",
+                "Fix bug",
+                "--body-file",
+                "body.md",
+                "--repo-path",
+                "."
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "egregore",
+                "pr",
+                "open",
+                "owner/repo",
+                "--title",
+                "Fix",
+                "--body-file",
+                "body.md",
+                "--head",
+                "feat/x"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["egregore", "snag", "--kind", "repair", "--repo-path", ".", "bug"]).is_ok());
+    }
+
+    #[test]
+    fn board_subcommands_parse() {
+        // Setup
+        let cases: &[&[&str]] = &[
+            &["egregore", "board", "post", "--board", "acme", "--question", "Which?", "--option", "A", "--option", "B"],
+            &["egregore", "board", "list", "--ranked", "--all"],
+            &["egregore", "board", "show", "thr-1", "--format", "json"],
+            &["egregore", "board", "reply", "thr-1", "sounds good"],
+            &["egregore", "board", "verdict", "thr-1-att-1", "--verdict", "approve", "--note", "ship"],
+            &["egregore", "board", "record", "--question", "Which?", "--answer", "A"],
+            &["egregore", "board", "search", "ship"],
+            &["egregore", "board", "migrate", "--from", "/tmp/old.db", "--db", "/tmp/new.db"],
+        ];
+
+        // Execute / Assert
+        for args in cases {
+            assert!(Cli::try_parse_from(*args).is_ok(), "failed to parse {args:?}");
+        }
+    }
+}

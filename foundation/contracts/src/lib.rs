@@ -1,17 +1,38 @@
 #![cfg_attr(not(test), deny(unused_crate_dependencies))]
 
 //! Shared contract types across Egregore pillars: error definitions, core identifiers, XDG path
-//! resolution, and typed wrappers over generated Cap'n Proto schemas.
+//! resolution, cross-pillar log/graph/swarm/git contracts, and typed wrappers over generated Cap'n
+//! Proto schemas.
 
+pub mod declared_env;
+pub mod email;
 pub mod error;
+pub mod fingerprint;
+pub mod git;
+pub mod graph;
 pub mod guardrails;
 pub mod hooks;
 pub mod ids;
+pub mod log;
+pub mod sigil;
+pub mod swarm;
+pub mod usage_limit;
 pub mod wire;
 pub mod xdg;
 
-pub use egregore_contracts_gen::{common_capnp, divining_capnp, ipc_capnp};
+pub use egregore_contracts_gen::{common_capnp, divining_capnp, factory_capnp, ipc_capnp, swarm_capnp};
+pub use email::{DigestEmail, EmailSender};
 pub use error::{Error, Result};
 pub use hooks::{BETTERLEAKS_MISSING, HookVerdict, ScanFailure};
 pub use ids::{AgentId, BoardId, Cursor, MessageId, RepoId, Seq, ThreadId};
+pub use log::{LogBlock, LogRecord, LogTone, StructuredLog};
+pub use swarm::{
+    AEON_ROLE_LABEL, AEON_ROLE_VALUE, AEON_TERMINAL_NAME, ActivityMark, AeonLaunchSpec, AgentCounts, AgentLaunchSpec,
+    Checkout, DAEMON_ROLE_VALUE, DAEMON_TERMINAL_NAME, DaemonPollingState, EnvironmentBundle, FINGERPRINT_LABEL,
+    HARNESS_LABEL, HarnessCommandBuilder, HarnessLauncher, HeldMessage, LEGACY_AEON_TERMINAL_NAME,
+    LEGACY_DEMIURGE_ROLE_VALUE, LEGACY_DEMIURGE_TERMINAL_NAME, LaunchOutcome, MODEL_LABEL, ManagedWorktree, NamedTab,
+    PaneManager, REPO_LABEL, STAGE_LABEL, SleepInhibitor, SwarmRuntimeState, TabNaming, TerminalActivity, TerminalInfo,
+    WorkRef, WorktreeManager, advance_activity, is_aeon_terminal, is_busy_status, is_daemon_terminal,
+};
+pub use usage_limit::UsageLimit;
 pub use xdg::xdg_path;

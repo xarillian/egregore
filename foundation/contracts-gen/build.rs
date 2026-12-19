@@ -4,7 +4,13 @@ use std::path::PathBuf;
 fn main() -> Result<(), Box<dyn Error>> {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let schema_dir = manifest_dir.join("../contracts/schema");
-    let schemas = [schema_dir.join("common.capnp"), schema_dir.join("divining.capnp"), schema_dir.join("ipc.capnp")];
+    let schemas = [
+        schema_dir.join("common.capnp"),
+        schema_dir.join("divining.capnp"),
+        schema_dir.join("factory.capnp"),
+        schema_dir.join("ipc.capnp"),
+        schema_dir.join("swarm.capnp"),
+    ];
 
     for schema in &schemas {
         println!("cargo:rerun-if-changed={}", schema.display());

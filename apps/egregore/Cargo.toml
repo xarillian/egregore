@@ -1,0 +1,40 @@
+[package]
+name = "egregore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+capnp = { workspace = true }
+capnp-rpc = { workspace = true }
+clap = { workspace = true }
+egregore-contracts = { workspace = true }
+egregore-divining-bridge = { workspace = true }
+egregore-divining-domain = { workspace = true }
+egregore-divining-rank = { workspace = true }
+egregore-divining-server = { workspace = true }
+egregore-divining-store = { workspace = true }
+egregore-factory-classify = { workspace = true }
+egregore-factory-forge = { workspace = true }
+egregore-factory-graph = { workspace = true }
+egregore-factory-ledger = { workspace = true }
+egregore-factory-rules = { workspace = true }
+egregore-factory-workflows = { workspace = true }
+egregore-harness-adapters = { workspace = true }
+egregore-harness-core = { workspace = true }
+egregore-harness-env = { workspace = true }
+egregore-interface = { workspace = true }
+egregore-ipc = { workspace = true }
+egregore-swarm-core = { workspace = true }
+egregore-swarm-runtime = { workspace = true }
+egregore-swarm-server = { workspace = true }
+jiff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+egregore-test-support = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,147 @@
+//! Agent friction reporting (`egregore report`) feeding self-repair and self-improvement loops.
+
+use egregore_factory_rules::error::Result;
+use egregore_factory_rules::fingerprint::fnv1a_64;
+use egregore_factory_rules::labels::Priority;
+use egregore_factory_rules::ports::{IssueDraft, IssueId, IssueTracker, LedgerStore, SnagInput, SnagKind, SnagRecord};
+use egregore_factory_rules::triage::issue_rules::IssueType;
+
+const SNAG_ISSUE_TEMPLATE: &str = include_str!("snag_issue_template.md");
+
+/// Outcome of recording a snag locally and optionally filing a GitHub triage issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnagReportOutcome {
+    pub record: SnagRecord,
+    pub created_issue: Option<IssueId>,
+}
+
+/// Computes a stable 64-bit FNV-1a hex fingerprint normalized over kind, repo, and summary whitespace.
+#[must_use]
+pub fn snag_fingerprint(kind: SnagKind, repo: &str, summary: &str) -> String {
+    let normalized_summary = summary.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let canonical = format!("{}:{}:{}", kind.as_str(), repo.trim().to_ascii_lowercase(), normalized_summary);
+    format!("{:016x}", fnv1a_64(canonical.as_bytes()))
+}
+
+/// Deduplicates `input` in SQLite and opens a triaged issue on `tracker` the first time it appears.
+///
+/// # Errors
+///
+/// Returns an error if SQLite storage or remote issue creation fails.
+pub fn report_snag(
+    ledger: &dyn LedgerStore,
+    tracker: Option<&dyn IssueTracker>,
+    input: &SnagInput,
+) -> Result<SnagReportOutcome> {
+    let fingerprint = snag_fingerprint(input.kind, &input.repo, &input.summary);
+    let mut record = ledger.upsert_snag(&fingerprint, input)?;
+    let mut created_issue = None;
+
+    if record.github_issue_number.is_none()
+        && let Some(issue_tracker) = tracker
+    {
+        let title_prefix = match input.kind {
+            SnagKind::Repair => "[self-repair]",
+            SnagKind::Improvement => "[self-improvement]",
+        };
+        let short_summary = single_line_summary(&input.summary, 72);
+        let title = format!("{title_prefix} {short_summary}");
+        let body = render_snag_issue_body(&record);
+        let (priority, issue_type) = match input.kind {
+            SnagKind::Repair => (Priority::P1, IssueType::Bug),
+            SnagKind::Improvement => (Priority::P2, IssueType::Enhancement),
+        };
+        let draft = IssueDraft {
+            title,
+            body,
+            priority,
+            issue_type: Some(issue_type),
+            labels: vec![format!("snag:{}", input.kind.as_str())],
+            ready_for_triage: true,
+        };
+        let issue_id = issue_tracker.create_issue(&draft)?;
+        let num = issue_id.telemetry_number();
+        if num > 0 {
+            ledger.link_snag_issue(&fingerprint, num)?;
+            record.github_issue_number = Some(num);
+        }
+        created_issue = Some(issue_id);
+    }
+
+    Ok(SnagReportOutcome { record, created_issue })
+}
+
+fn render_snag_issue_body(record: &SnagRecord) -> String {
+    let hypothesis = suspected_cause(record.hypothesis.as_deref());
+    SNAG_ISSUE_TEMPLATE
+        .replace("{{summary}}", &record.summary)
+        .replace("{{repo}}", &record.repo)
+        .replace("{{model}}", &record.model)
+        .replace("{{kind}}", record.kind.as_str())
+        .replace("{{hypothesis}}", &hypothesis)
+        .replace("{{occurrences}}", &record.occurrences.to_string())
+        .replace("{{fingerprint}}", &record.fingerprint)
+}
+
+/// Labels a hypothesis as the reporter's unverified inference, so the maintainer never reads it as a finding.
+fn suspected_cause(hypothesis: Option<&str>) -> String {
+    match hypothesis.filter(|text| !text.trim().is_empty()) {
+        Some(text) => format!("The reporting agent's inference, not verified:\n{text}"),
+        None => "No hypothesis provided yet.".to_owned(),
+    }
+}
+
+fn single_line_summary(summary: &str, max_chars: usize) -> String {
+    let joined = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = joined.chars().count();
+    if count <= max_chars {
+        joined
+    } else {
+        let prefix: String = joined.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{prefix}...")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egregore_factory_rules::ports::{SnagKind, SnagRecord};
+    use egregore_factory_rules::triage::issue_rules::open_entries;
+
+    use super::render_snag_issue_body;
+
+    fn record(hypothesis: Option<&str>) -> SnagRecord {
+        SnagRecord {
+            fingerprint: "0123456789abcdef".into(),
+            kind: SnagKind::Repair,
+            repo: "acme/widgets".into(),
+            model: "claude-sonnet".into(),
+            summary: "cargo is not on PATH in daemon-launched shells".into(),
+            hypothesis: hypothesis.map(str::to_owned),
+            occurrences: 1,
+            github_issue_number: None,
+            updated_at: "2026-12-09T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn snag_issue_marks_the_summary_as_observed_and_the_hypothesis_as_inference() {
+        let body = render_snag_issue_body(&record(Some("rustup installs no proxies")));
+
+        assert!(
+            body.contains(
+                "cargo is not on PATH in daemon-launched shells\n\nObserved by the reporting agent, `claude-sonnet`, and filed before the maintainer reviewed it."
+            ),
+            "{body}"
+        );
+        assert!(body.contains("The reporting agent's inference, not verified:\nrustup installs no proxies"), "{body}");
+        assert!(open_entries(&body).is_empty(), "{body}");
+    }
+
+    #[test]
+    fn snag_issue_without_a_hypothesis_says_so_without_calling_it_an_inference() {
+        let body = render_snag_issue_body(&record(None));
+
+        assert!(body.contains("# Suspected Cause\nNo hypothesis provided yet."), "{body}");
+        assert!(!body.contains("inference"), "{body}");
+    }
+}

@@ -47,6 +47,9 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps
 
+      - name: Check pillar dependency DAG
+        run: cargo run --package egregore --locked -- diagnose --pillar-dag
+
   test:
     name: Test
     runs-on: ubuntu-latest

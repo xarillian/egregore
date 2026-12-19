@@ -77,6 +77,12 @@ impl From<capnp::Error> for Error {
     }
 }
 
+impl From<capnp::NotInSchema> for Error {
+    fn from(err: capnp::NotInSchema) -> Self {
+        Self::Ipc(err.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;

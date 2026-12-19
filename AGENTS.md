@@ -6,17 +6,18 @@ A design spec for one change lives in `.agents/specs/`, named `<YYYY-MM-DD>-<slu
 
 ## Crate boundaries
 
-- `crates/domain` holds pure domain logic and port traits (`IssueTracker`, `CodeForge`, `ClassifierBackend`, `GitInspector`, `RuleRunner`, `LedgerStore`, `PaneManager`). Never add HTTP, SQLite, or CLI dependencies to `crates/domain`.
-- `crates/engine` holds application orchestration depending only on `egregore-domain`. Never import concrete adapters into `crates/engine`.
-- `crates/forge` implements `IssueTracker` and `CodeForge` for GitHub, GitLab, Forgejo, and Linear.
-- `crates/ledger` implements `LedgerStore` on SQLite, including daemon polling state, runs, triage, issue stages, decisions, and snags.
-- `crates/classify` implements `ClassifierBackend` and `DecisionModel` for Jev, `chorus-decide`, and CLI harness voting.
-- `crates/harnesses` manages agent environment preparation, agent identity and the servitor's `gh` and `glab` wrappers, hook templates, usage-limit parsing, and launch command construction for Claude Code, Antigravity, and Pi.
-- `crates/runtime` implements local system adapters: Herdr (`hc`) terminal launching and window commands, Strata server integration, git and worktree management, daemon logging, notifications, sleep inhibition, secret scanning, the secrets file and password-manager reads, and the daemon's credential socket.
-- `crates/interface` draws the daemon's full-screen interface with ratatui. It depends on `egregore-domain` only, and reaches the ledger and Herdr through the `Operator` the CLI gives it.
-- `crates/cli` parses arguments and wires concrete adapters.
-- `crates/integration` houses walking-skeleton integration tests.
-- `crates/test-support` writes the fixtures more than one crate's tests need, such as a script another test thread's fork must not hold open for writing.
+The workspace follows the pillar DAG enforced by `egregore diagnose --pillar-dag`, `.githooks/pre-commit`, and CI:
+
+- `foundation/` holds shared leaf crates: `betterleaks`, `style` (UI crates only), `contracts-gen` (pure `capnpc` output), `contracts` (IDs, `Error`, XDG paths, cross-pillar contracts), `config` (composed TOML config, migrations, and JSON schemas), `ipc` (UDS Cap'n Proto transport), `fulltext` (`websearch()`), and `test-support`.
+- `harness/` (`core`, `adapters`, `env`) is a stateless leaf library tier depending only on `foundation/` (never `style`).
+- `divining/` (`domain`, `rank`, `store`, `server`, `bridge`) owns the message board, specs, and ranked feed in `egregore.db`. Depends only on `foundation/`.
+- `oneironautics/` owns standalone `memory.db` and transcript/memory tooling. Depends only on `foundation/` and `harness/`.
+- `swarm/` (`core`, `runtime`, `daemon`, `server`) owns generic agent/slot/Herdr/Strata/secrets orchestration and `tokio::signal` shutdown, with zero SQLite tables (live state in RAM served over Cap'n Proto RPC). Depends only on `foundation/` and `harness/`.
+- `factory/` (`rules`, `graph`, `forge`, `classify`, `ledger`, `workflows`) owns trackers, forges, classifiers, dependency graphs, durable factory tables in `egregore.db`, and PR/issue workflows. Depends only on `foundation/`.
+- `interface/` draws the daemon's full-screen ratatui TUI (`l` log, `m` board, `g` graph). Depends only on `foundation/` (including `foundation/style`) and talks to `divining`, `swarm`, and `factory` strictly over Cap'n Proto RPC.
+- `apps/` holds `egregore` (the thin CLI binary wiring pillars, RPC host, and daemon) and `integration` (walking-skeleton integration tests).
+
+No stateful pillar may import another stateful pillar's implementation crate. Cross-pillar calls go through Cap'n Proto object capabilities.
 
 # Engineering rules
 
@@ -28,7 +29,7 @@ A design spec for one change lives in `.agents/specs/`, named `<YYYY-MM-DD>-<slu
 - Keep functions small, single-purpose, and free of duplicated logic.
 - Default to private fields and narrow visibility (`pub(crate)` when internal sharing suffices).
 - Do not edit files listed in `.agents/guardrails` without maintainer authorization. Ask for it with `egregore board post --file <path> <reason>`, one `--file` per file.
-- Every library crate root (`crates/*/src/lib.rs`) and `crates/cli/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
+- Every library crate root (`src/lib.rs`, except `foundation/contracts-gen/src/lib.rs`) and `apps/egregore/src/main.rs` must open with `#![cfg_attr(not(test), deny(unused_crate_dependencies))]`.
 - Unit tests must be in "Setup", "Execute", "Assert" format. Tests that are not in that format that you encounter should be updated.
 
 # Documentation and comments
@@ -60,6 +61,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace --all-targets
 cargo run --package egregore -- diagnose
+cargo run --package egregore -- diagnose --pillar-dag
 ```
 
 Weekly mutation testing (`cargo mutants` with `cargo nextest`) runs via `.github/workflows/mutants.yml` targeting at least 95% caught mutants. Keep unit and walking-skeleton integration tests strong enough to catch mutations in new code.
