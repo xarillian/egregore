@@ -8,6 +8,7 @@
 mod antigravity;
 mod baseline;
 mod claude;
+mod code_intelligence;
 mod egregore_hooks;
 mod pi;
 mod tools;
