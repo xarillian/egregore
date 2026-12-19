@@ -400,4 +400,22 @@ watch_minutes = 15
         assert!(prompt.contains("Usage: egregore <COMMAND>"), "{prompt}");
         assert!(!prompt.contains("{{"), "{prompt}");
     }
+
+    #[test]
+    fn render_aeon_prompt_keeps_board_talk_on_the_board_and_never_counts_it() {
+        // Setup
+        let prompt = rendered_prompt();
+
+        // Execute
+        let rules = [
+            "Answer each one on its thread with `egregore board reply <thread> <text>`, not in this session",
+            "name it in one line with its ID",
+            "Never report how many board items are waiting.",
+        ];
+
+        // Assert
+        for rule in rules {
+            assert!(prompt.contains(rule), "missing {rule:?}");
+        }
+    }
 }

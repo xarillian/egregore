@@ -65,8 +65,17 @@ impl<'a> Said<'a> {
         }
     }
 
-    /// Returns the message that tells someone about the event, worded for why they hear of it.
+    /// Returns the message that tells someone about the event, worded for why they hear of it, and how to answer on the
+    /// thread.
     pub(crate) fn text(&self, thread: &ThreadSummary, reason: Reason) -> String {
+        format!(
+            "{}\n\nAnswer on the thread with `egregore board reply {} <text>`.",
+            self.news(thread, reason),
+            thread.id
+        )
+    }
+
+    fn news(&self, thread: &ThreadSummary, reason: Reason) -> String {
         let place = match reason {
             Reason::OwnThread => format!("your board thread {} \"{}\"", thread.id, thread.title),
             Reason::Mentioned => format!("board thread {} \"{}\"", thread.id, thread.title),

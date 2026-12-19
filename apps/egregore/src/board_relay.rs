@@ -310,7 +310,12 @@ mod tests {
             .await;
 
         // Assert
-        let to_agent = |text: &str| ("ldthmrgp".to_owned(), text.to_owned());
+        let to_agent = |text: &str| {
+            (
+                "ldthmrgp".to_owned(),
+                format!("{text}\n\nAnswer on the thread with `egregore board reply {thread} <text>`."),
+            )
+        };
         assert_eq!(
             sent,
             [
